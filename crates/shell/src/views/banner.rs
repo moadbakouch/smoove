@@ -1,0 +1,100 @@
+//! Notifications in the top right corner.
+use crate::state::*;
+use crate::ui::*;
+use smooth_compose::painter::Shared;
+use smooth_compose::{Align, TextStyle};
+use smooth_core::i18n::tr;
+use smooth_core::rect;
+
+pub const W: f32 = 328.0;
+pub const RADIUS: f32 = 18.0;
+pub const MARGIN_X: f32 = 16.0;
+pub const MARGIN_TOP: f32 = 16.0;
+pub const GAP: f32 = 10.0;
+
+const PAD_X: f32 = 13.0;
+const PAD_Y: f32 = 10.0;
+const ICON: f32 = 34.0;
+const ICON_GAP: f32 = 11.0;
+const CLOSE: f32 = 24.0;
+const MIN_H: f32 = 62.0;
+
+struct Metrics {
+    has_app: bool,
+    app_h: f32,
+    title_h: f32,
+    body_h: f32,
+    total_h: f32,
+}
+
+fn clean_body(body: &str) -> String {
+    body.trim().replace("\r\n", "\n")
+}
+
+fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
+    let Toast { note: n, .. } = st.toast_by_seq(seq)?;
+    let body_w = W - PAD_X - ICON - ICON_GAP - PAD_X;
+    let has_app = !n.app.is_empty() && !n.title.is_empty() && n.app != n.title;
+    let app_h = if has_app { 16.0 } else { 0.0 };
+    let title_h = 20.0;
+    let body = clean_body(&n.body);
+    let max_body = if has_app { 36.0 } else { 52.0 };
+    let body_h = if body.is_empty() { 0.0 } else { sh.measure(&body, 12.5, 400, Some(body_w)).1.clamp(18.0, max_body) };
+    let gap = if body_h > 0.0 { 2.0 } else { 0.0 };
+    let content_h = app_h + title_h + gap + body_h;
+    let total_h = (PAD_Y * 2.0 + content_h).max(MIN_H).ceil();
+    Some(Metrics { has_app, app_h, title_h, body_h, total_h })
+}
+
+pub fn size(st: &State, sh: &Shared, seq: u64) -> (f32, f32) {
+    let h = measure(st, sh, seq).map_or(MIN_H, |m| m.total_h);
+    (W, h)
+}
+
+pub fn draw(ui: &mut Ui, seq: u64) {
+    let Some(Toast { note: n, .. }) = ui.st.toast_by_seq(seq) else { return };
+    let Some(m) = measure(ui.st, ui.p.shared(), seq) else { return };
+    let (c, a) = (ui.c, ui.p.area());
+
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let body = clean_body(&n.body);
+    let label = if n.app.is_empty() || n.app == *title { format!("{title}. {body}") } else { format!("{}: {title}. {body}", n.app) };
+    let s = ui.spot(a, &label, RADIUS, Act::ToastOpen(seq));
+    s.alt = Act::ToastDismiss(seq);
+
+    let icon_r = rect(a.x + PAD_X, a.cy() - ICON / 2.0, ICON, ICON);
+    match smooth_core::color::Color::parse(&n.body) {
+        _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, icon_r),
+        Some(picked) => ui.p.fill(icon_r.center(34.0, 34.0), 10.0, picked),
+        None if n.app == smooth_core::APP => super::welcome::mark(ui, icon_r.center(30.0, 30.0)),
+        None => {
+            ui.p.fill(icon_r, 11.0, c.track);
+            ui.p.icon(g::BELL, icon_r, 18.0, c.dim);
+        }
+    }
+
+    let tx = a.x + PAD_X + ICON + ICON_GAP;
+    let body_w = a.right() - PAD_X - tx;
+    let top_w = (body_w - CLOSE - 4.0).max(80.0);
+    let content_h = m.app_h + m.title_h + if m.body_h > 0.0 { 2.0 + m.body_h } else { 0.0 };
+    let mut y = (a.cy() - content_h / 2.0).max(a.y + PAD_Y);
+
+    if m.has_app {
+        ui.text(&n.app, rect(tx, y, top_w, m.app_h), 11.5, 600, c.faint);
+        y += m.app_h;
+        ui.text(title, rect(tx, y, top_w, m.title_h), 13.5, 600, c.text);
+    } else {
+        ui.text(title, rect(tx, y, top_w, m.title_h), 13.5, 600, c.text);
+    }
+    y += m.title_h;
+
+    if !body.is_empty() && m.body_h > 0.0 {
+        y += 2.0;
+        let br = rect(tx, y, body_w, (a.bottom() - PAD_Y - y).max(18.0));
+        ui.p.text(&body, br, TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    }
+
+    // After the card, so that it gets the click.
+    let close_r = rect(a.right() - PAD_X - CLOSE + 4.0, a.y + PAD_Y - 4.0, CLOSE, CLOSE);
+    ui.icon_button(close_r, g::CLOSE, tr("Dismiss"), Act::ToastDismiss(seq));
+}

@@ -1240,7 +1240,10 @@ fn rows(l: &mut List, p: Page) {
         Page::About => {
             l.group(tr("Version and updates"), |l| {
                 let u = &st.update;
-                let title = format!("{} {}", tr("Version"), Version::own());
+                let mut title = format!("{} {}", tr("Version"), Version::own());
+                if smooth_core::release::own_patch() > 0 {
+                    title += &format!(", {} {}", tr("soft patch"), smooth_core::release::own_patch());
+                }
                 let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
                 l.tags("version update check release latest download");
                 match (&u.stage, u.newer()) {
@@ -1259,9 +1262,21 @@ fn rows(l: &mut List, p: Page) {
                         cfg.general.auto_update,
                         |c| c.general.auto_update ^= true,
                     );
+                    l.tags("soft patch patches softpatch small fixes quiet silent background update").toggle(
+                        tr("Small fixes by themselves"),
+                        tr("Soft patches and versions like 0.3.2 arrive quietly while you are away"),
+                        cfg.general.soft_patches,
+                        |c| c.general.soft_patches ^= true,
+                    );
                 }
             });
             l.group(tr("Help"), |l| {
+                l.tags("soft patch patches softpatch list changes fixes history github").button(
+                    tr("Soft patches"),
+                    tr("Every small fix that came by itself is listed on GitHub"),
+                    tr("Show the list"),
+                    Act::Url(smooth_core::release::PATCHES.into()),
+                );
                 l.tags("bug report problem issue feedback crash help broken github").button(
                     tr("Report a bug"),
                     tr("Opens a form on GitHub with the version filled in; nothing is sent until you do"),

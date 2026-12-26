@@ -262,6 +262,8 @@ pub struct General {
     pub updates: bool,
     /// Put them in place without asking, while nobody is at the computer.
     pub auto_update: bool,
+    /// The same for the small fixes in between, see `release::PATCHES`.
+    pub soft_patches: bool,
 }
 
 /// The narrowest and the widest pill.
@@ -443,6 +445,7 @@ impl Default for General {
             welcomed: false,
             updates: true,
             auto_update: false,
+            soft_patches: true,
         }
     }
 }

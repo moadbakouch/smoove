@@ -54,6 +54,8 @@ pub enum Msg {
     Limits(Vec<Plan>, Found),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     Release(crate::update::Answer),
+    /// A soft patch for the version that is running.
+    Patch(smooth_core::release::Release),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
     /// It is in place, or what went wrong.

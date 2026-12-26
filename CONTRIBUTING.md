@@ -37,8 +37,23 @@ cargo test --workspace
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smoove offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smoove hears of it within six hours,
+so try the build before the tag. One like 0.4.0 is announced with a notification. One that only raises the last number, like 0.3.2, is not: it installs
+itself quietly, unless small fixes are switched off. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+
+## Making a soft patch
+
+A soft patch is a small fix that nobody should have to wait for. It goes to everybody who has that version, by itself, so it is for fixes only:
+nothing new, nothing that looks different, no new settings.
+
+1. Branch off the newest soft patch of that version, or its release: `git switch -c softpatch/0.3.1-1 v0.3.1`. Fix it there and leave the version alone.
+2. Bring the fix to `main` as well, with an entry `## 0.3.1+1` in [SOFTPATCHES.md](SOFTPATCHES.md): what was wrong, in a list, in plain words.
+3. Try it: `SMOOVE_PATCH=1 cargo build -p smooth-shell --profile fast`.
+4. `git tag softpatch-0.3.1-1` on the branch of the patch, and push that tag.
+
+[The workflow](.github/workflows/softpatch.yml) refuses a patch that is not on the list, not built on the release, or not newer than the last one. The
+program ends up on the branch `softpatches`, and copies of that version take it within six hours. One that does not start is taken back by itself. To
+take one back that starts but is wrong, publish the next number.
 
 ## Reporting a problem
 

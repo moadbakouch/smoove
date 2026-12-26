@@ -781,7 +781,7 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                    self.ask_for_versions();
                     self.after(Tick::Update, LOOK);
                 }
             }
@@ -789,7 +789,10 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Desk => self.show_desk(),
-            Tick::Quiet => self.update_quietly(),
+            Tick::Quiet => {
+                self.update_quietly();
+                self.patch_quietly();
+            }
             Tick::Replaced => self.replaced.clear(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
@@ -1221,6 +1224,10 @@ impl App {
                 self.limits();
             }
             Msg::Release(a) => self.newest(a),
+            Msg::Patch(r) => {
+                st.update.patch = Some(r);
+                self.patch_quietly();
+            }
             Msg::Fetched(v) => {
                 if st.update.busy() {
                     st.update.stage = Stage::Fetching(v);
@@ -2384,7 +2391,7 @@ impl App {
         let c = &self.st.cfg;
         let screens: Vec<_> = self.screens.iter().map(|s| format!("{}×{} at {}%", s.m.w, s.m.h, (s.m.scale * 100.0).round())).collect();
         let mut v = vec![
-            format!("{} {}", smooth_core::APP, Version::own()),
+            format!("{} {}", smooth_core::APP, smooth_core::release::own_name()),
             format!("Windows {}", util::build()),
             format!("Screens: {}", screens.join(", ")),
             format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.edge, c.bar.hide, c.bar.free, c.general.size),
@@ -2402,7 +2409,12 @@ impl App {
         }
     }
     pub fn fetch_update(&mut self, by_itself: bool) {
-        if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
+        if let Some(r) = self.st.update.newer().cloned() {
+            self.fetch(r, by_itself);
+        }
+    }
+    fn fetch(&mut self, r: smooth_core::release::Release, by_itself: bool) {
+        if !self.st.update.busy() {
             self.by_itself = by_itself;
             self.st.update.stage = Stage::Fetching(0.0);
             self.dirty |= topic::UPDATE;
@@ -2411,22 +2423,47 @@ impl App {
     }
     /// Put the new version in place once nobody would notice.
     fn update_quietly(&mut self) {
-        let g = &self.st.cfg.general;
-        let Some(v) = self.st.update.newer().map(|r| r.version.to_string()) else { return };
-        if !g.updates || !g.auto_update || self.st.update.busy() || self.memory.refused == v {
+        if self.st.update.busy() || !self.comes_by_itself() {
             return;
         }
-        let used = self.game || self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
-        if used || !self.run.hands_off && util::idle_seconds() < AWAY {
+        if self.somebody_there() {
             return self.later(Tick::Quiet, 20_000);
         }
         self.fetch_update(true);
+    }
+    /// Is there a new version that needs no click? Small ones belong to the small fixes.
+    fn comes_by_itself(&self) -> bool {
+        let g = &self.st.cfg.general;
+        let wanted = |v: Version| g.auto_update || g.soft_patches && !v.is_big_after(Version::own());
+        self.st.update.newer().is_some_and(|r| g.updates && wanted(r.version) && self.memory.refused != r.version.to_string())
+    }
+    /// The same for a soft patch, which nobody hears about. A new version has it already.
+    fn patch_quietly(&mut self) {
+        let g = &self.st.cfg.general;
+        let u = &self.st.update;
+        let Some(r) = u.patch.clone().filter(|r| g.updates && g.soft_patches && !u.busy() && self.memory.refused != r.name()) else { return };
+        if self.comes_by_itself() {
+            return;
+        }
+        if self.somebody_there() {
+            return self.later(Tick::Quiet, 20_000);
+        }
+        self.fetch(r, true);
+    }
+    /// Would anybody notice if this were gone for a moment?
+    fn somebody_there(&self) -> bool {
+        let used = self.game || self.st.desk != 0 || self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
+        used || !self.run.hands_off && util::idle_seconds() < AWAY
+    }
+    fn ask_for_versions(&self) {
+        let g = &self.st.cfg.general;
+        crate::update::look(&self.link, g.updates && g.soft_patches);
     }
     pub fn look_for_update(&mut self) {
         if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+            self.ask_for_versions();
         }
     }
     fn newest(&mut self, a: Answer) {
@@ -2449,8 +2486,12 @@ impl App {
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        if self.st.cfg.general.auto_update && self.memory.refused != v.to_string() {
+        if self.comes_by_itself() {
             return self.update_quietly();
+        }
+        // Who wants to know can see it under About.
+        if !v.is_big_after(Version::own()) {
+            return;
         }
         let looking = asked || matches!(self.panel(), Some(What::Update));
         if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
@@ -2555,7 +2596,7 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update {
+        if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update || now.general.soft_patches && !was.general.soft_patches {
             self.look_for_update();
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {

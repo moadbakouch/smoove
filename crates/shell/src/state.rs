@@ -142,7 +142,7 @@ impl Page {
             }
             Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
             Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
-            Page::About => (to.general.updates, to.general.auto_update) = (c.general.updates, c.general.auto_update),
+            Page::About => (to.general.updates, to.general.auto_update, to.general.soft_patches) = (c.general.updates, c.general.auto_update, c.general.soft_patches),
         }
         to.repair();
     }
@@ -454,6 +454,8 @@ pub enum To {
 pub struct Update {
     /// The newest one, which may be the one that is running.
     pub release: Option<Release>,
+    /// A soft patch that waits for nobody to be there.
+    pub patch: Option<Release>,
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
@@ -917,6 +919,7 @@ week_starts_monday = false
 welcomed = true
 updates = false
 auto_update = true
+soft_patches = false
 [look]
 theme = "light"
 glass = "live"

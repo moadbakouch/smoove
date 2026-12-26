@@ -224,7 +224,8 @@ process means nothing. An app counts as gone when its entry is, and only then do
 ## Updating
 
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every six hours, and tells about each
-version once. It installs one by itself only if that is switched on, and then waits until nobody has touched the computer for a minute.
+version once, but only from 0.3 to 0.4. One that only raises the last number is a small fix like a soft patch: it says nothing and installs itself, unless
+that is switched off. Bigger ones do so only if `general.auto_update` is on. Either way it waits until nobody has touched the computer for a minute.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smoove.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
@@ -238,6 +239,11 @@ A running program cannot be overwritten, but it can be renamed. So:
 3. `smoove.old.exe --handover` waits for the running copy to end, starts the new one and watches it for 20 seconds. If it ends badly or has no
    windows by then, the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smoove.old.exe` once that is over.
+
+Soft patches are small fixes for a version that is out, and take the same way. The branch `softpatches` holds the newest one and a `latest.json` with its
+version, number, size and sum. A copy takes it if it is for exactly its own version, and only while nobody is at the computer; it is on unless switched off
+(`general.soft_patches`). The number is built in (`SMOOVE_PATCH`), and `--version` says `Smoove x.y.z+n`. Nothing is announced, but About shows the number
+and [SOFTPATCHES.md](../SOFTPATCHES.md) says what each one did. The sum lies next to the file here, so it guards against broken downloads and nothing else.
 
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 

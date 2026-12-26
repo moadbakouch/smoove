@@ -15,6 +15,7 @@ pub mod removal;
 pub mod search;
 pub mod spaces;
 pub mod stash;
+pub mod stats;
 pub mod store;
 pub mod tasks;
 pub mod toast;

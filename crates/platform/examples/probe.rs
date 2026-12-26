@@ -78,7 +78,7 @@ fn main() {
             "stats" => {
                 let mut s = stats::Sampler::default();
                 s.sample();
-                s.top(5, false);
+                let _ = s.top(5, false);
                 wait(500);
                 let t = Instant::now();
                 println!("{:?} in {:?}", s.sample(), t.elapsed());

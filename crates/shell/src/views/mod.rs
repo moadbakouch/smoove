@@ -51,6 +51,7 @@ pub fn title(st: &State, w: &What) -> String {
     match w {
         What::Home => tr("Home").into(),
         What::PillApps => tr("Apps in the pill").into(),
+        What::BarApps => tr("Apps on the bar").into(),
         What::Notifications => tr("Notifications").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
@@ -77,7 +78,7 @@ pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
+        What::Island(I::Pill) => UPDATE | PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Notifications) => NOTES | VIEW,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Apps) => APPS | ICONS | PILL | MEDIA | TIMER | NOTES | AGENDA | CLOCK | SOUND | LISTS,
@@ -91,7 +92,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Spaces) => VIEW | LISTS,
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
         What::Widget(_) => VIEW,
-        What::PillApps => APPS | ICONS | EDIT | VIEW,
+        What::PillApps | What::BarApps => APPS | ICONS | EDIT | VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | APPS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Notifications => NOTES | ICONS | CLOCK | VIEW,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -106,7 +107,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
-        What::Banner(_) => NOTES | ICONS,
+        What::Banner(_) => NOTES | ICONS | UPDATE,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -152,7 +153,7 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::PillApps => ("pill-apps".into(), st.draft(Field::PillApps).to_string()),
+        What::PillApps | What::BarApps => (format!("{w:?}"), st.draft(Field::PillApps).to_string()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -170,7 +171,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
-        What::PillApps => home::choose_size(ctx),
+        What::PillApps | What::BarApps => home::choose_size(ctx),
         What::Notifications => notes::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
@@ -188,6 +189,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
+}
+
+/// Whether rows come and go in its list while it stays as it is.
+pub fn settles(w: &What) -> bool {
+    matches!(w, What::Settings(_) | What::Quick(_))
 }
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
@@ -220,7 +226,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
-        What::PillApps => home::choose(ui),
+        What::PillApps => home::choose(ui, false),
+        What::BarApps => home::choose(ui, true),
         What::Notifications => notes::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
@@ -250,7 +257,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home => home::body(ui),
-        What::PillApps => home::choose_body(ui),
+        What::PillApps => home::choose_body(ui, false),
+        What::BarApps => home::choose_body(ui, true),
         What::Notifications => notes::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),

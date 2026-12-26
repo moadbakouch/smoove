@@ -18,12 +18,16 @@ const ICON: f32 = 34.0;
 const ICON_GAP: f32 = 11.0;
 const CLOSE: f32 = 24.0;
 const MIN_H: f32 = 62.0;
+/// The buttons below the text, with the space above them.
+const ANSWER: f32 = 30.0;
+const ANSWERS: f32 = ANSWER + 10.0;
 
 struct Metrics {
     has_app: bool,
     app_h: f32,
     title_h: f32,
     body_h: f32,
+    answers: Vec<(&'static str, Act)>,
     total_h: f32,
 }
 
@@ -32,7 +36,9 @@ fn clean_body(body: &str) -> String {
 }
 
 fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
-    let Toast { note: n, .. } = st.toast_by_seq(seq)?;
+    let t = st.toast_by_seq(seq)?;
+    let n = &t.note;
+    let answers = st.answers(t);
     let body_w = W - PAD_X - ICON - ICON_GAP - PAD_X;
     let has_app = !n.app.is_empty() && !n.title.is_empty() && n.app != n.title;
     let app_h = if has_app { 16.0 } else { 0.0 };
@@ -42,8 +48,8 @@ fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
     let body_h = if body.is_empty() { 0.0 } else { sh.measure(&body, 12.5, 400, Some(body_w)).1.clamp(18.0, max_body) };
     let gap = if body_h > 0.0 { 2.0 } else { 0.0 };
     let content_h = app_h + title_h + gap + body_h;
-    let total_h = (PAD_Y * 2.0 + content_h).max(MIN_H).ceil();
-    Some(Metrics { has_app, app_h, title_h, body_h, total_h })
+    let total_h = (PAD_Y * 2.0 + content_h).max(MIN_H).ceil() + if answers.is_empty() { 0.0 } else { ANSWERS };
+    Some(Metrics { has_app, app_h, title_h, body_h, answers, total_h })
 }
 
 pub fn size(st: &State, sh: &Shared, seq: u64) -> (f32, f32) {
@@ -52,15 +58,30 @@ pub fn size(st: &State, sh: &Shared, seq: u64) -> (f32, f32) {
 }
 
 pub fn draw(ui: &mut Ui, seq: u64) {
-    let Some(Toast { note: n, .. }) = ui.st.toast_by_seq(seq) else { return };
-    let Some(m) = measure(ui.st, ui.p.shared(), seq) else { return };
-    let (c, a) = (ui.c, ui.p.area());
+    let st = ui.st;
+    let Some(t) = st.toast_by_seq(seq) else { return };
+    let n = &t.note;
+    let Some(m) = measure(st, ui.p.shared(), seq) else { return };
+    let (c, mut a) = (ui.c, ui.p.area());
 
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     let body = clean_body(&n.body);
     let label = if n.app.is_empty() || n.app == *title { format!("{title}. {body}") } else { format!("{}: {title}. {body}", n.app) };
     let s = ui.spot(a, &label, RADIUS, Act::ToastOpen(seq));
     s.alt = Act::ToastDismiss(seq);
+
+    if !m.answers.is_empty() {
+        let mut row = a.cut_bottom(ANSWERS);
+        row = rect(row.x + PAD_X, row.y, row.w - 2.0 * PAD_X, ANSWER);
+        if let Some((v, label)) = st.progress(t) {
+            ui.progress(row, v, label);
+        } else {
+            let cells = row.columns(m.answers.len(), 8.0);
+            for (i, ((label, act), r)) in m.answers.into_iter().zip(cells).enumerate() {
+                ui.button(r, None, label, if i == 0 { Kind::Primary } else { Kind::Normal }, act);
+            }
+        }
+    }
 
     let icon_r = rect(a.x + PAD_X, a.cy() - ICON / 2.0, ICON, ICON);
     match smooth_core::color::Color::parse(&n.body) {

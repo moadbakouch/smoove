@@ -114,6 +114,25 @@ fn plain(s: &str) -> String {
     out.replace("**", "").replace('`', "").trim().chars().take(400).collect()
 }
 
+/// The page on GitHub where a mistake can be reported, with the form filled in as far as we can.
+/// `about`: what this copy runs on, a line each. Whoever reports sees all of it before it is sent.
+pub fn report(about: &[String]) -> String {
+    let form = ["What happened?", "What did you expect?", "How can it be made to happen again?"].map(|q| format!("**{q}**\n\n\n")).concat();
+    let about: String = about.iter().map(|l| format!("- {l}\n")).collect();
+    format!("https://github.com/{REPO}/issues/new?body={}", crate::search::encode(&format!("{form}---\n{about}")))
+}
+/// Where in the program it was, from the note a crash leaves behind: only the name of the file and the
+/// line, because everything else in there may say something about the computer.
+pub fn crash_place(note: &str, own: Version) -> Option<String> {
+    let mut lines = note.lines();
+    if lines.next()?.split(' ').nth(1).and_then(Version::parse) != Some(own) {
+        return None;
+    }
+    let at = lines.find_map(|l| l.split_once("panicked at "))?.1.trim_end_matches(':');
+    let place = at.rsplit(['\\', '/']).next()?;
+    place.contains(".rs:").then(|| place.into())
+}
+
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -124,6 +143,10 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// The same one, for as long as it is the newest: it is not tried again without being asked.
+    pub refused: String,
+    /// When the last crash that was spoken about happened, in seconds since 1970.
+    pub crash: i64,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -135,7 +158,10 @@ impl Memory {
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => {
+                self.refused = f.clone();
+                Some(News::Failed(f))
+            }
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
     }
@@ -198,6 +224,17 @@ mod tests {
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]
+    fn a_report_says_nothing_private() {
+        let own = Version(0, 2, 1);
+        let note = "Smoove 0.2.1\npanicked at C:\\Users\\ada\\x\\crates\\shell\\src\\app.rs:12:3:\nno file C:\\Users\\ada\\list.txt\n   0: std::backtrace";
+        assert_eq!(crash_place(note, own).as_deref(), Some("app.rs:12:3"));
+        assert_eq!(crash_place(note, Version(0, 2, 2)), None);
+        assert_eq!(crash_place("", own), None);
+        let url = report(&["Smoove 0.2.1".into(), "2 screens & more".into()]);
+        assert!(url.starts_with("https://github.com/moadbakouch/smoove/issues/new?body=") && !url.contains(['\n', ' ', '#']), "{url}");
+        assert_eq!(url.matches('&').count(), 0);
+    }
+    #[test]
     fn told_once() {
         let mut m = Memory::default();
         assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
@@ -213,6 +250,7 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
+        assert_eq!(m.refused, "0.3.1");
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
 }

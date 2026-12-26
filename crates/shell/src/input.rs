@@ -73,6 +73,11 @@ const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
 
+/// The end or the middle that something of width `w` with its left side at `left` is close to.
+fn near(left: f32, w: f32, width: f32) -> Option<f32> {
+    [MARGIN, (width - w) / 2.0, width - MARGIN - w].into_iter().find(|s| (s - left).abs() < SNAP)
+}
+
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
         self.screens.iter().position(|s| s.input == win)
@@ -189,10 +194,14 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && (*i != Island::Pill || self.st.cfg.bar.free) && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.is_island(n, *slot) => {
                         let (i, place) = (*i, *place);
-                        let off = *px - self.screens[n].island(i).map_or(*px, |r| r.cx());
+                        // From where it is, so it does not jump.
+                        let off = x - self.screens[n].island(i).map_or(x, |r| r.cx());
                         self.hide_tip();
+                        if self.panel().is_some_and(|p| !crate::overlay::in_the_middle(&self.st, p)) {
+                            self.close(false);
+                        }
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Island(i, off);
@@ -226,6 +235,7 @@ impl App {
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
+                self.st.sliding = true;
                 self.slide(&s, r, thick, x, y);
             }
             Grab::Text(f, slot) => {
@@ -358,7 +368,9 @@ impl App {
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+            Some((Act::App(id), _)) if !self.st.cfg.bar.launcher && matches!(hit, Some((_, Slot::Bar(_), _))) => {
+                self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone())
+            }
             _ => None,
         };
         if self.soft {
@@ -733,6 +745,7 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        self.st.sliding = false;
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
@@ -818,14 +831,15 @@ impl App {
         if self.st.cfg.bar.free {
             let Some(r) = self.screens[n].island(i) else { return };
             let (w, left) = (self.screens[n].ctx.w, x - r.w / 2.0);
-            let last = w - MARGIN - r.w;
-            // The ends and the middle attract it a little.
-            let snap = [MARGIN, (w - r.w) / 2.0, last].into_iter().find(|s| (s - left).abs() < SNAP);
-            let at = pin(snap.unwrap_or(left), r.w, w, MARGIN);
+            // The ends and the middle attract it: the nearer it is, the less it leaves them.
+            let at = match near(left, r.w, w) {
+                Some(s) => s + (left - s) * (left - s).abs() / SNAP,
+                None => left,
+            };
             self.st.lead = Some(i);
-            return self.set(|c| {
-                c.bar.spots.insert(i, at);
-            });
+            // Not through `set`: that looks at every setting and paints everything, for each step of the mouse.
+            self.st.cfg.bar.spots.insert(i, pin(at, r.w, w, MARGIN));
+            return;
         }
         // The first island to the right of the pointer comes after it.
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
@@ -840,25 +854,32 @@ impl App {
 
     /// Whoever had to step aside for the dropped island stays there.
     fn drop_island(&mut self, n: Option<usize>) {
-        self.shown.held = None;
+        let held = self.shown.held.take();
         self.dirty |= topic::VIEW;
-        let Some(mut ctx) = n.map(|n| self.screens[n].ctx).filter(|_| self.st.lead.is_some()) else {
+        if self.st.lead.is_none() {
+            return;
+        }
+        self.keep_config();
+        let Some((mut ctx, n)) = n.map(|n| (self.screens[n].ctx, n)) else {
             self.st.lead = None;
             return;
         };
+        let w = ctx.w;
+        if let Some(((i, x), r)) = held.and_then(|h| Some((h, self.screens[n].island(h.0)?))) {
+            if let Some(s) = near(x - r.w / 2.0, r.w, w) {
+                self.st.cfg.bar.spots.insert(i, pin(s, r.w, w, MARGIN));
+            }
+        }
         // Not where they are on the screen: that is a step behind the pointer.
         let now = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx, None);
         self.st.lead = None;
-        let w = ctx.w;
-        self.set(|c| {
-            for (i, r) in now {
-                let at = pin(r.x, r.w, w, MARGIN);
-                let moved = |old: f32| ((old - at) * (w - 2.0 * MARGIN - r.w)).abs() > 1.5;
-                if c.bar.spots.get(&i).is_none_or(|old| moved(*old)) {
-                    c.bar.spots.insert(i, at);
-                }
+        for (i, r) in now {
+            let at = pin(r.x, r.w, w, MARGIN);
+            let moved = |old: f32| ((old - at) * (w - 2.0 * MARGIN - r.w)).abs() > 1.5;
+            if self.st.cfg.bar.spots.get(&i).is_none_or(|old| moved(*old)) {
+                self.st.cfg.bar.spots.insert(i, at);
             }
-        });
+        }
     }
 
     fn wheel(&mut self, h: isize, delta: i32, x: i32, y: i32) {
@@ -954,6 +975,7 @@ impl App {
         });
         self.hover = None;
         self.point(n, Some((x, y)));
+        crate::uia::publish(self);
         self.point_clip();
     }
     /// Louder or quieter, and show how much.
@@ -1352,7 +1374,7 @@ impl App {
                 self.focus_tray = true;
             }
             Key::App(n, new) => {
-                if let Some(id) = self.st.tasks.get(n).map(|t| t.id.clone()) {
+                if let Some(id) = self.st.dock().get(n).map(|t| t.id.clone()) {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, self.keyboard());
                 }
             }

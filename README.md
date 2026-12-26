@@ -23,7 +23,7 @@ Needs Windows 11 on x64.
 
 | | |
 |---|---|
-| Update | the pill tells you when there is a new version; nothing is installed without a click |
+| Update | a notification tells you when there is a new version and brings it with one click, or by itself if you allow that |
 | Quit | `.\smoove.exe --quit` |
 | Uninstall | *Installed apps* in Windows, or `.\smoove.exe --uninstall` |
 | Taskbar did not come back | `.\smoove.exe --restore` |

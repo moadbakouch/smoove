@@ -3,6 +3,29 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.2.1
+
+### New
+
+- Only a launcher: the bar and the pill can show just the apps you chose, and nothing about which ones are open. Turn it on under
+  Settings → Apps.
+- The notification about a new version brings it with one click, and shows how far it has come.
+- New versions can install themselves while you are away from the computer. This is off until you turn it on under Settings → About.
+- Report a bug, in Settings → About and with a right-click on a pill. It opens a form on GitHub with the version filled in, and nothing is
+  sent until you do.
+
+### Better
+
+- Switches, choices, sliders and volume bars glide to their new place.
+- Rows that appear in the settings fade in.
+- A pill that is being dragged follows the pointer without a jump, and eases into the middle and the ends.
+
+### Fixed
+
+- The pill with the music can be dragged like the others, also when all of them stand in one row.
+- Pills can be dragged while the settings are open.
+- The settings stay where you scrolled to when something is clicked. They used to jump to the top.
+
 ## 0.2.0
 
 ### New

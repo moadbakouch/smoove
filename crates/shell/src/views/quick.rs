@@ -453,11 +453,7 @@ fn draw_mixer_card(ui: &mut Ui, r: Rect, interactive: bool) {
         let line = row.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
-        ui.p.fill(b, 3.0, c.track);
-        if v > 0.0 {
-            ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
-        }
-        ui.p.circle(b.x + 6.0 + (b.w - 12.0).max(0.0) * v, b.cy(), 6.5, c.accent.mix(c.text, 0.35));
+        ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0).max(0.0) * v, 6.0), c.accent, Some((6.5, c.accent.mix(c.text, 0.35))), false);
         let sp = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
         sp.role = Role::Slider;
         sp.glow = None;
@@ -899,9 +895,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let line = r.cut_top(18.0);
                 let v = if s.muted { 0.0 } else { s.volume };
                 let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
-                ui.p.fill(b, 3.0, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
-                ui.p.circle(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
+                ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0) * v, 6.0), c.accent, Some((7.0, c.accent.mix(c.text, 0.35))), false);
                 let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
                 s.role = Role::Slider;
                 s.glow = None;

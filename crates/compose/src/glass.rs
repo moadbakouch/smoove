@@ -447,6 +447,23 @@ pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, dela
     v.StartAnimation(h!("Opacity"), &a)
 }
 
+/// One of two things in the same place that are mostly alike: `on` comes as the other one goes. Together
+/// they stay about as bright as either, so what is the same in both does not flicker.
+pub fn cross(v: &impl Interface, on: bool, time: Duration) -> Result<()> {
+    let to = on as u8 as f32;
+    if time.is_zero() {
+        return fade(v, None, to, time, time);
+    }
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    let (p, q) = if on { ((0.25, 0.46), (0.45, 0.94)) } else { ((0.55, 0.09), (0.68, 0.53)) };
+    a.InsertKeyFrame(0.0, 1.0 - to)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(Vector2 { X: p.0, Y: p.1 }, Vector2 { X: q.0, Y: q.1 })?)?;
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Opacity"), &a)
+}
+
 /// Both sides of a visual's size, each animated on its own: other movements touch only one of them.
 const SIDES: [&HSTRING; 2] = [h!("Scale.X"), h!("Scale.Y")];
 

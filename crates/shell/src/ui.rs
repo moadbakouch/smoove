@@ -1,6 +1,7 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+use smooth_compose::parts::Piece;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
@@ -82,6 +83,7 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const BUG: char = '\u{EBE8}';
     pub const GAME: char = '\u{E7FC}';
     pub const DOCK: char = '\u{E90E}';
     pub const SPACES: char = '\u{E7C4}';
@@ -156,9 +158,24 @@ impl PartialEq for Drawn {
     }
 }
 
+/// The part of a control that moves when it is used.
+#[derive(Clone)]
+pub struct Moving {
+    /// Says which one it is, after it was painted again.
+    pub key: String,
+    pub r: Rect,
+    /// Relative to `r`.
+    pub list: Vec<Piece>,
+    /// Below what is painted, for words that stand on it.
+    pub under: bool,
+    /// How much there is of something: that must not swing past its end.
+    pub level: bool,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
+    pub moving: Vec<Moving>,
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
@@ -246,6 +263,17 @@ impl<'a, 'p> Ui<'a, 'p> {
         });
         self.out.spots.last_mut().unwrap()
     }
+    /// A button that has become as wide as the work is long, and fills up.
+    pub fn progress(&mut self, r: Rect, v: f32, label: &str) {
+        let (c, done) = (self.c, r.w * v);
+        for (x, w, back, ink) in [(done, r.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
+            self.p.clip(rect(r.x + x, r.y, w, r.h));
+            self.p.fill(r, 14.0, back);
+            self.center(label, r, 13.0, 600, ink);
+            self.p.unclip();
+        }
+        self.spot(r, label, 14.0, Act::None).glow = None;
+    }
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         self.p.icon(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
@@ -273,22 +301,37 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// The whole row is interactive. Padding positions only the switch itself.
     pub fn toggle(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
-        self.draw_toggle(r, pad, on);
+        let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
+        let (back, knob, x) = if on { (self.c.accent, self.c.on_accent, 30.0) } else { (self.c.track, self.c.dim, 12.0) };
+        self.moving("t", label, t, vec![(rect(0.0, 0.0, t.w, t.h), 12.0, back), (rect(x - 8.5, 3.5, 17.0, 17.0), 8.5, knob)], false);
         self.spot(r, label, radius, act).role = Role::Toggle(on);
     }
-    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
-        let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
-        self.p.fill(t, 12.0, if on { self.c.accent } else { self.c.track });
-        let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
-        self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
+    fn moving(&mut self, kind: &str, name: &str, r: Rect, list: Vec<Piece>, under: bool) {
+        // A card on the pointer lies above the others, with everything on it. And a picture does not move.
+        if self.st.flat || self.st.quick_drag.is_some() {
+            return list.iter().for_each(|(p, q, c)| self.p.fill(p.offset(r.x, r.y), *q, *c));
+        }
+        let start = format!("{kind}{name}#");
+        let n = self.out.moving.iter().filter(|m| m.key.starts_with(&start)).count();
+        self.out.moving.push(Moving { key: format!("{start}{n}"), r, list, under, level: kind == "l" });
+    }
+    /// How full something is. `knob`: the radius of the handle at the end, if it has one, and its colour.
+    pub fn level(&mut self, name: &str, r: Rect, fill: Rect, col: Color, knob: Option<(f32, Color)>, under: bool) {
+        let q = r.w.min(r.h) / 2.0;
+        let room = knob.map_or(0.0, |k| k.0);
+        let all = r.inset(-room, -room);
+        let at = |x: Rect| x.offset(-all.x, -all.y);
+        let mut list = vec![(at(r), q, self.c.track), (at(fill), q.min(fill.w.min(fill.h) / 2.0), col)];
+        if let Some((k, c)) = knob {
+            list.push((at(rect(fill.right() - k, r.cy() - k, 2.0 * k, 2.0 * k)), k, c));
+        }
+        self.moving("l", name, all, list, under);
     }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
-        self.p.fill(r, q, self.c.track);
-        let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        self.level(label, r, rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h), self.c.accent, None, true);
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }
@@ -300,10 +343,12 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
         self.p.fill(r, 12.0, self.c.well);
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
+        if let Some(at) = items.iter().position(|i| i.1) {
+            let names: String = items.iter().map(|i| i.0.as_str()).collect();
+            let plate = (cells[at].offset(-r.x, -r.y), 9.5, self.c.raised);
+            self.moving("s", &names, r, vec![plate], true);
+        }
         for ((label, on, act), cell) in items.iter().zip(cells) {
-            if *on {
-                self.p.fill(cell, 9.5, self.c.raised);
-            }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
             let s = self.spot(cell, label, 9.5, act.clone());
             s.role = Role::Radio(*on);

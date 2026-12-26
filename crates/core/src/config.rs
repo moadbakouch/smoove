@@ -256,6 +256,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Put them in place without asking, while nobody is at the computer.
+    pub auto_update: bool,
 }
 
 /// The narrowest and the widest pill.
@@ -309,6 +311,8 @@ pub struct Bar {
     pub free: bool,
     /// Where that is, from 0 at the left end to 1 at the right one.
     pub spots: BTreeMap<Island, f32>,
+    /// Only what is pinned, and nothing about what is open.
+    pub launcher: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -430,6 +434,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            auto_update: false,
         }
     }
 }
@@ -470,6 +475,7 @@ impl Default for Bar {
             gap: 8.0,
             free: false,
             spots: BTreeMap::new(),
+            launcher: false,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),

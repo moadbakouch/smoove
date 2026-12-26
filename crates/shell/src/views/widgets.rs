@@ -35,7 +35,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Spaces => (400.0, (PAD * 2.0 + 30.0 + 48.0 + if st.spaces.is_empty() { 110.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(560.0)),
             Island::Apps => {
-                let n = st.tasks.len().saturating_sub(ctx.apps).max(1);
+                let n = st.dock().len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -169,7 +169,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Apps => {
-            let rest = &st.tasks[ui.ctx.apps.min(st.tasks.len())..];
+            let dock = st.dock();
+            let rest = &dock[ui.ctx.apps.min(dock.len())..];
             for (n, t) in rest.iter().enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
                 let name = st.app_name(&t.id);
@@ -177,7 +178,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
                 ui.picture(&IconRef::App(t.id.clone()), rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0));
                 ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
-                if !t.windows.is_empty() {
+                if !t.windows.is_empty() && !st.cfg.bar.launcher {
                     let col = if st.alert(t) { c.warn } else { c.accent };
                     ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
                 }

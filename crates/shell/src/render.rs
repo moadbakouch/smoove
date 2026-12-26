@@ -222,6 +222,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let seq = st.push_toast(n, soon, To::Sender).seq;
             What::Banner(seq)
         }
+        "banner-offer" | "banner-fetching" | "banner-updated" | "banner-crash" => {
+            let (to, title, body) = match name {
+                "banner-updated" => (To::Update, tr("Smoove is now {}").replace("{}", &Version::own().to_string()), tr("If something is wrong with it, please say so").to_string()),
+                "banner-crash" => (To::Crash, tr("Smoove had to start again").to_string(), tr("Something went wrong in it. A report helps to find out what.").to_string()),
+                _ => (To::Offer, tr("Smoove {} is here").replace("{}", "0.3.0"), tr("You have {}").replace("{}", &Version::own().to_string())),
+            };
+            if name == "banner-fetching" {
+                st.update.stage = Stage::Fetching(0.4);
+            }
+            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, ..st.notes[0].clone() };
+            let n = os::notify::Note { aumid: String::new(), face: None, ..n };
+            What::Banner(st.push_toast(n, Instant::now() + Duration::from_secs(60), to).seq)
+        }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
@@ -249,6 +262,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         if let Some(n) = st.notes.first().cloned() {
                             st.push_toast(n, soon, To::Sender);
                         }
+                    }
+                    "offer" => {
+                        st.cfg.alerts.place = AlertPlace::Pill;
+                        let n = os::notify::Note {
+                            app: smooth_core::APP.into(),
+                            aumid: String::new(),
+                            title: "Smoove 0.3.0 is here".into(),
+                            body: "You have 0.2.0".into(),
+                            face: None,
+                            ..st.notes[0].clone()
+                        };
+                        st.push_toast(n, soon, To::Offer);
                     }
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
@@ -517,6 +542,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
+    st.flat = true;
     let picture = match wall {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
         None => None,

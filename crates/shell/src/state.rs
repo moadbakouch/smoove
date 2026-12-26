@@ -5,6 +5,7 @@ use smooth_core::config::{AlertPlace, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -27,6 +28,8 @@ pub enum What {
     Home,
     /// Which apps are in there.
     PillApps,
+    /// The same for the bar.
+    BarApps,
     Notifications,
     Start,
     Code,
@@ -258,6 +261,7 @@ pub enum Act {
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
+    ReportBug,
     Update,
     ColorPicker,
     ToggleColorPicker(ColorKind),
@@ -349,7 +353,12 @@ pub struct Toast {
 pub enum To {
     /// Whoever sent it.
     Sender,
+    /// What is new, for a version that is not here yet. It can be fetched right there.
+    Offer,
+    /// What is new, for this one.
     Update,
+    /// Nowhere: it was about a crash.
+    Crash,
 }
 
 /// What is known about new versions.
@@ -464,6 +473,10 @@ pub struct State {
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
+    /// For a picture: nothing is left to the compositor.
+    pub flat: bool,
+    /// A slider is being dragged.
+    pub sliding: bool,
     /// The island on the pointer, for which the others make room.
     pub lead: Option<Island>,
     /// The apps used the most, and how far the line of apps in the pill has been scrolled.
@@ -572,6 +585,8 @@ impl State {
             app_mixer_pending: None,
             quick_edit: false,
             quick_drag: None,
+            flat: false,
+            sliding: false,
             lead: None,
             often: vec![],
             strip_at: 0,
@@ -693,6 +708,24 @@ impl State {
     pub fn toast_by_seq(&self, seq: u64) -> Option<&Toast> {
         self.toasts.iter().find(|t| t.seq == seq)
     }
+    /// What can be done about it right there, the most likely first.
+    pub fn answers(&self, t: &Toast) -> Vec<(&'static str, Act)> {
+        match t.to {
+            To::Sender => vec![],
+            To::Offer => vec![(tr("Update now"), Act::Update), (tr("What is new"), Act::ToastOpen(t.seq))],
+            To::Update => vec![(tr("What is new"), Act::ToastOpen(t.seq)), (tr("Report a bug"), Act::ReportBug)],
+            To::Crash => vec![(tr("Report a bug"), Act::ReportBug)],
+        }
+    }
+    /// How far the version it is about has come, and what is being done.
+    pub fn progress(&self, t: &Toast) -> Option<(f32, &'static str)> {
+        match self.update.stage {
+            _ if t.to != To::Offer => None,
+            Stage::Fetching(v) => Some((v, tr("Fetching the new version"))),
+            Stage::Ready => Some((1.0, tr("Starting it"))),
+            _ => None,
+        }
+    }
     pub fn pill_toast(&self) -> Option<&Toast> {
         if self.cfg.alerts.place == AlertPlace::TopRight {
             return None;
@@ -733,6 +766,10 @@ impl State {
         }
     }
     /// Does a program want the user?
+    /// The apps the bar shows.
+    pub fn dock(&self) -> Vec<&Task> {
+        self.tasks.iter().filter(|t| t.pinned || !self.cfg.bar.launcher).collect()
+    }
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w))
     }
@@ -771,6 +808,16 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn a_launcher_shows_only_what_is_pinned() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Config::default(), look);
+        st.tasks = [("mail", true, vec![1]), ("web", false, vec![2, 3]), ("notes", true, vec![])].map(|(id, pinned, windows)| Task { id: id.into(), windows, pinned }).into();
+        let ids = |st: &State| st.dock().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&st), ["mail", "web", "notes"]);
+        st.cfg.bar.launcher = true;
+        assert_eq!(ids(&st), ["mail", "notes"]);
     }
     #[test]
     fn top_right_banners_stay_out_of_the_pill_and_stack() {

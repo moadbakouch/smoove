@@ -38,11 +38,8 @@ pub fn app_volume(ui: &mut Ui) {
     a.cut_bottom(8.0);
     let track = a.center(20.0, a.h.max(40.0));
     let q = track.w / 2.0;
-    ui.p.fill(track, q, c.track);
-    if v > 0.0 {
-        let fh = (track.h * v).max(track.w);
-        ui.p.fill(rect(track.x, track.bottom() - fh, track.w, fh), q, c.accent);
-    }
+    let fh = if v > 0.0 { (track.h * v).max(track.w) } else { 0.0 };
+    ui.level(&m.app, track, rect(track.x, track.bottom() - fh, track.w, fh), c.accent, None, false);
     let s = ui.spot(rect(a.x, track.y, a.w, track.h), &ui.st.app_name(&m.app), q, Act::Slide(Slide::AppMixer(m.exe.clone())));
     s.role = Role::Slider;
     s.glow = None;
@@ -513,8 +510,15 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.glow = None;
         }
     });
-    let n = st.tasks.len().min(ctx.apps);
-    for t in &st.tasks[..n] {
+    let (dock, plain) = (st.dock(), st.cfg.bar.launcher);
+    if dock.is_empty() && plain {
+        f.add(SLOT, |ui, r| {
+            let s = ui.icon_button(r.center(36.0, 32.0), g::ADD, tr("Choose apps"), Act::Open(What::BarApps));
+            s.tip = Some(tr("Choose apps").into());
+        });
+    }
+    let n = dock.len().min(ctx.apps);
+    for t in &dock[..n] {
         f.add(SLOT, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
@@ -535,7 +539,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
+            if !t.windows.is_empty() && !plain {
                 let w = if on {
                     16.0
                 } else if t.windows.len() > 1 {
@@ -554,9 +558,9 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if n < st.tasks.len() {
+    if n < dock.len() {
         f.add(SLOT, |ui, r| {
-            let alert = st.tasks[n..].iter().any(|t| st.alert(t));
+            let alert = !plain && dock[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             let s = ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
             if !st.cfg.bar.icon_hover {
@@ -616,8 +620,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
             f.gap(8.0);
             f.add(84.0, |ui, r| {
                 let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
-                ui.p.fill(b, 2.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 5.0 } else { 0.0 }), b.h), 2.5, c.accent);
+                ui.level("volume", b, rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 5.0 } else { 0.0 }), b.h), c.accent, None, false);
             });
             f.gap(8.0);
             f.sized(&percent(v), "100%", 12.5, 600, c.text);
@@ -806,7 +809,8 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap((8.0 * s).round());
         }
         Pill::Toast => {
-            let Some(Toast { seq, note: n, .. }) = st.pill_toast() else { return };
+            let Some(t) = st.pill_toast() else { return };
+            let Toast { seq, note: n, .. } = t;
             let ico = (32.0 * s).round();
             f.gap((16.0 * s).round());
             f.add(ico, |ui, r| match smooth_core::color::Color::parse(&n.body) {
@@ -827,6 +831,18 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap((8.0 * s).round());
             let btn = (30.0 * s).round();
+            if let Some((label, act)) = st.answers(t).into_iter().next() {
+                let doing = st.progress(t);
+                let w = f.sh.measure(label, 13.0, 600, None).0.ceil() + 28.0;
+                f.add(w, |ui, r| {
+                    let r = r.center(w, btn);
+                    match doing {
+                        Some((v, _)) => ui.progress(r, v, &percent(v)),
+                        None => drop(ui.button(r, None, label, Kind::Primary, act)),
+                    }
+                });
+                f.gap((6.0 * s).round());
+            }
             f.add(btn, |ui, r| {
                 ui.icon_button(r.center((28.0 * s).round(), (28.0 * s).round()), g::CLOSE, tr("Dismiss"), Act::ToastDismiss(*seq));
             });
@@ -875,8 +891,7 @@ fn pill(f: &mut Flow, st: &State) {
             let bh = (6.0 * s).round().max(4.0);
             f.add(f.elastic(130.0, true), |ui, r| {
                 let b = rect(r.x, r.cy() - bh / 2.0, r.w, bh);
-                ui.p.fill(b, bh / 2.0, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { bh } else { 0.0 }), b.h), bh / 2.0, c.accent);
+                ui.level("volume", b, rect(b.x, b.y, (b.w * v).max(if v > 0.0 { bh } else { 0.0 }), b.h), c.accent, None, false);
             });
             f.gap((12.0 * s).round());
             f.sized(&percent(v), "100%", 13.0 * s, 600, c.text);

@@ -114,6 +114,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                i(g::BUG, tr("Report a bug"), Act::ReportBug),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);

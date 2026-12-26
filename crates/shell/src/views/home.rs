@@ -181,7 +181,7 @@ pub fn strip(st: &State) -> Vec<(String, bool)> {
     let h = &st.cfg.home;
     let mut out: Vec<(String, bool)> = h.app_pins.iter().map(|id| (id.clone(), true)).collect();
     if h.app_often {
-        for id in st.often.iter().chain(st.tasks.iter().map(|t| &t.id)) {
+        for id in st.often.iter().chain(st.tasks.iter().map(|t| &t.id).filter(|_| !st.cfg.bar.launcher)) {
             if !h.app_skip.contains(id) && !out.iter().any(|o| o.0 == *id) {
                 out.push((id.clone(), false));
             }
@@ -253,7 +253,7 @@ fn apps(ui: &mut Ui, r: Rect) {
             None => Drawn::Letter(name),
         };
         ui.out.sprites.push(Sprite { key, r: q.center(30.0, 30.0).offset(0.0, -2.0), draw, magnify: false });
-        if let Some(t) = st.tasks.iter().find(|t| t.id == *id && !t.windows.is_empty()) {
+        if let Some(t) = st.tasks.iter().find(|t| t.id == *id && !t.windows.is_empty() && !st.cfg.bar.launcher) {
             let on = t.windows.contains(&st.active);
             let w = if on { 14.0 } else { 4.0 };
             let col = if st.alert(t) {
@@ -271,10 +271,10 @@ fn apps(ui: &mut Ui, r: Rect) {
 pub fn choose_size(ctx: Ctx) -> (f32, f32) {
     (W, 600.0f32.min(ctx.h - 24.0))
 }
-/// All apps to choose from: the chosen ones first, in their order.
-pub fn choices(st: &State) -> Vec<(&str, &str, bool)> {
+/// All apps to choose from, for the bar or for the pill: the chosen ones first, in their order.
+pub fn choices(st: &State, bar: bool) -> Vec<(&str, &str, bool)> {
     let q = st.draft(Field::PillApps).trim();
-    let pins = &st.cfg.home.app_pins;
+    let pins = if bar { st.pins() } else { &st.cfg.home.app_pins };
     let mut rest: Vec<_> = st.apps.iter().filter(|a| !pins.contains(&a.id)).map(|a| (a.id.as_str(), a.name.as_str())).collect();
     rest.sort_by_key(|a| a.1.to_lowercase());
     let name = |id: &str| st.app(id).map(|a| a.name.as_str());
@@ -287,29 +287,41 @@ pub fn choices(st: &State) -> Vec<(&str, &str, bool)> {
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     hits.into_iter().map(|h| h.1).collect()
 }
-pub fn choose(ui: &mut Ui) {
+pub fn choose(ui: &mut Ui, bar: bool) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(36.0);
-    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Home));
+    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(if bar { What::Settings(Page::Apps) } else { What::Home }));
     head.cut_left(8.0);
-    ui.text(tr("Apps in the pill"), head, 15.0, 600, c.text);
+    ui.text(if bar { tr("Apps on the bar") } else { tr("Apps in the pill") }, head, 15.0, 600, c.text);
     a.cut_top(10.0);
     ui.field(a.cut_top(38.0), Field::PillApps, tr("Search for an app"), Some(g::SEARCH), 13.5);
     a.cut_top(10.0);
-    let n = choices(st).len();
+    let n = choices(st, bar).len();
     if n == 0 {
         ui.empty(a, g::SEARCH, tr("Nothing matches"), "");
     } else {
         ui.out.body = Some((a, n as f32 * 46.0));
     }
 }
-pub fn choose_body(ui: &mut Ui) {
+pub fn choose_body(ui: &mut Ui, bar: bool) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    for (id, name, on) in choices(st) {
+    for (id, name, on) in choices(st, bar) {
         let mut r = a.cut_top(46.0);
-        ui.spot(r.inset(0.0, 1.0), name, 12.0, Act::PillPin(id.to_string())).role = Role::Toggle(on);
+        ui.spot(
+            r.inset(0.0, 1.0),
+            name,
+            12.0,
+            if !bar {
+                Act::PillPin(id.to_string())
+            } else if on {
+                Act::Unpin(id.to_string())
+            } else {
+                Act::Pin(id.to_string())
+            },
+        )
+        .role = Role::Toggle(on);
         r.cut_left(8.0);
         ui.picture(&IconRef::App(st.cfg.bar.icons.get(id).cloned().unwrap_or(id.to_string())), r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
@@ -398,10 +410,8 @@ fn media(ui: &mut Ui, r: Rect) {
         let line = rect(a.x, a.y + 3.0, a.w, 14.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
-        ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        ui.level(&t.title, bar, rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), tint, t.can_seek.then(|| (5.0, tint.mix(c.text, 0.3))), false);
         if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
             s.role = Role::Slider;
             s.glow = None;

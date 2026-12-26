@@ -894,6 +894,15 @@ fn rows(l: &mut List, p: Page) {
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
             });
+            l.group(tr("What they show"), |l| {
+                l.tags("launcher only pinned hide open running opened apps windows dots").toggle(
+                    tr("Only a launcher"),
+                    tr("Just the apps you chose; open ones do not appear by themselves"),
+                    cfg.bar.launcher,
+                    |c| c.bar.launcher ^= true,
+                );
+                l.tags("choose pin apps bar dock launcher favourites").button(tr("Apps on the bar"), tr("Drag them there to arrange them"), tr("Choose apps"), Act::Open(What::BarApps));
+            });
             l.group(tr("Icons on the bar"), |l| {
                 l.tags("magnify zoom dock hover grow float macos").toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
                 if cfg.bar.magnify {
@@ -1174,6 +1183,22 @@ fn rows(l: &mut List, p: Page) {
                     (Stage::Rest, None) => l.button(&title, "", tr("Look for updates"), Act::LookForUpdate),
                 }
                 l.tags("auto update check versions smoove").toggle(tr("Look for new versions"), "", cfg.general.updates, |c| c.general.updates ^= true);
+                if cfg.general.updates {
+                    l.tags("automatic auto update install background silent").toggle(
+                        tr("Install them automatically"),
+                        tr("While you are away from the computer, never in the middle of something"),
+                        cfg.general.auto_update,
+                        |c| c.general.auto_update ^= true,
+                    );
+                }
+            });
+            l.group(tr("Help"), |l| {
+                l.tags("bug report problem issue feedback crash help broken github").button(
+                    tr("Report a bug"),
+                    tr("Opens a form on GitHub with the version filled in; nothing is sent until you do"),
+                    tr("Report"),
+                    Act::ReportBug,
+                );
             });
             l.group(tr("Application"), |l| {
                 l.tags("quit exit close stop smoove restore taskbar").button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);

@@ -93,17 +93,7 @@ pub fn draw(ui: &mut Ui) {
         _ => None,
     };
     if let Some((v, label)) = part {
-        // The button has become as wide as the work is long, and fills up.
-        let r = foot;
-        let done = r.w * v;
-        for (x, w, back, ink) in [(done, r.w - done, c.track, c.text), (0.0, done, c.accent, c.on_accent)] {
-            ui.p.clip(rect(r.x + x, r.y, w, r.h));
-            ui.p.fill(r, 14.0, back);
-            ui.center(label, r, 13.0, 600, ink);
-            ui.p.unclip();
-        }
-        ui.spot(r, label, 14.0, Act::None).glow = None;
-        return;
+        return ui.progress(foot, v, label);
     }
     let mut last = |label: &str, kind, act| {
         let w = (ui.p.measure(label, 13.0, 600) + 36.0).max(92.0);

@@ -118,6 +118,82 @@ impl Frame {
     }
 }
 
+/// A rounded shape of a control, relative to the control: place, radius, colour.
+pub type Piece = (Rect, f32, Color);
+
+/// The moving pieces of a control, such as the knob of a switch: they glide to their new places and
+/// change their colours on the way.
+pub struct Pieces {
+    pub visual: ShapeVisual,
+    parts: Vec<(CompositionRoundedRectangleGeometry, CompositionColorBrush)>,
+    now: Vec<Piece>,
+    at: Rect,
+}
+
+impl Pieces {
+    /// `r`: the control.
+    pub fn new(gfx: &Gfx, r: Rect, list: &[Piece]) -> Result<Pieces> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        let mut parts = vec![];
+        for (p, q, col) in list {
+            let (geo, brush) = (c.CreateRoundedRectangleGeometry()?, c.CreateColorBrushWithColor(ui_color(*col))?);
+            geo.SetOffset(v2(p.x, p.y))?;
+            geo.SetSize(v2(p.w, p.h))?;
+            geo.SetCornerRadius(v2(*q, *q))?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetFillBrush(&brush)?;
+            visual.Shapes()?.Append(&shape)?;
+            parts.push((geo, brush));
+        }
+        let mut new = Pieces { visual, parts, now: list.to_vec(), at: Rect::default() };
+        new.put(r)?;
+        Ok(new)
+    }
+    fn put(&mut self, r: Rect) -> Result<()> {
+        if self.at != r {
+            self.at = r;
+            self.visual.SetSize(v2(r.w, r.h))?;
+            self.visual.SetOffset(v3(r.x, r.y))?;
+        }
+        Ok(())
+    }
+    /// False if this is another kind of control by now.
+    pub fn go(&mut self, r: Rect, list: &[Piece], on: Option<Spring>, time: Duration) -> Result<bool> {
+        if list.len() != self.now.len() {
+            return Ok(false);
+        }
+        // With another size nothing is where it was.
+        let on = on.filter(|_| (self.at.w, self.at.h) == (r.w, r.h));
+        self.put(r)?;
+        for (((geo, brush), was), new) in self.parts.iter().zip(&mut self.now).zip(list) {
+            if was.0 != new.0 {
+                Frame::parts(new.0).into_iter().try_for_each(|(n, v)| go(geo, n, None, v, on, Duration::ZERO))?;
+            }
+            if was.1 != new.1 {
+                geo.SetCornerRadius(v2(new.1, new.1))?;
+            }
+            if was.2 != new.2 {
+                let a = brush.Compositor()?.CreateColorKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, ui_color(new.2))?;
+                a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+                brush.StartAnimation(h!("Color"), &a)?;
+            }
+            *was = *new;
+        }
+        Ok(true)
+    }
+    /// Fade at the edges of a scrolled view, as `soft_edges` does for what is painted.
+    pub fn soften(&self, scroller: &Visual, view: f32, total: f32, soft: f32) -> Result<()> {
+        let y = self.at.cy();
+        let near = |far: String, left: String| format!("Clamp(({far}) / Max(1, Clamp({left}, 0, {soft})), 0, 1)");
+        let e = near(format!("{y} + s.Offset.Y"), "-s.Offset.Y".into()) + " * " + &near(format!("{view} - {y} - s.Offset.Y"), format!("{total} - {view} + s.Offset.Y"));
+        let e = self.visual.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+        e.SetReferenceParameter(h!("s"), scroller)?;
+        self.visual.StartAnimation(h!("Opacity"), &e)
+    }
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

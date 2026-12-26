@@ -222,7 +222,7 @@ process means nothing. An app counts as gone when its entry is, and only then do
 ## Updating
 
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every six hours, and tells about each
-version once. It never installs anything by itself.
+version once. It installs one by itself only if that is switched on, and then waits until nobody has touched the computer for a minute.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smoove.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
@@ -273,5 +273,4 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Updates that install themselves: a shell should not restart in the middle of something.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

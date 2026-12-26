@@ -208,7 +208,8 @@ impl App {
                         n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                         _ => {}
                     },
-                    To::Update => self.act(Act::Open(What::Update), at),
+                    To::Offer | To::Update => self.act(Act::Open(What::Update), at),
+                    To::Crash => {}
                 }
             }
             Act::ToastDismiss(seq) => self.dismiss_toast(seq),
@@ -436,12 +437,12 @@ impl App {
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
             Act::LookForUpdate => self.look_for_update(),
-            Act::Update => {
-                if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
-                    self.st.update.stage = Stage::Fetching(0.0);
-                    self.dirty |= topic::UPDATE;
-                    crate::update::fetch(&self.link, r, self.run.trial);
-                }
+            Act::Update => self.fetch_update(false),
+            Act::ReportBug => {
+                self.st.toasts.retain(|t| !matches!(t.to, To::Update | To::Crash));
+                self.dirty |= topic::NOTES | topic::PILL;
+                let url = smooth_core::release::report(&self.about_this());
+                self.act(Act::Url(url), at);
             }
             Act::ColorPicker => {
                 self.picker_target = None;
@@ -686,14 +687,14 @@ impl App {
                 clear(self);
             }
             Field::PillApps => {
-                if let Some(id) = crate::views::home::choices(&self.st).first().map(|a| a.0.to_string()).filter(|_| !text.is_empty()) {
-                    self.set(|c| {
-                        if !c.home.app_pins.contains(&id) {
-                            c.home.app_pins.push(id)
-                        }
-                    });
-                    clear(self);
+                let bar = self.panel() == Some(&What::BarApps);
+                let Some(id) = crate::views::home::choices(&self.st, bar).first().map(|a| a.0.to_string()).filter(|_| !text.is_empty()) else { return };
+                let mut pins = if bar { self.st.pins().to_vec() } else { self.st.cfg.home.app_pins.clone() };
+                if !pins.contains(&id) {
+                    pins.push(id);
                 }
+                self.set(|c| if bar { c.bar.pins = Some(pins) } else { c.home.app_pins = pins });
+                clear(self);
             }
             Field::SpaceName => {
                 clear(self);

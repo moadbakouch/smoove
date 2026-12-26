@@ -56,7 +56,7 @@ pub fn home_island(st: &State) -> Island {
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     let home = home_island(st);
     match w {
-        What::Home | What::PillApps | What::Code | What::Shot | What::Update => Some(home),
+        What::Home | What::PillApps | What::BarApps | What::Code | What::Shot | What::Update => Some(home),
         What::Start | What::Clips if st.cfg.search.style == StartStyle::Panel => Some(home),
         What::Notifications => Some(Island::Notifications),
         What::Quick(_) | What::Weather => Some(Island::Status),
@@ -125,6 +125,8 @@ pub struct Shown {
     pub banner_monitor: Option<isize>,
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
+    /// The panel was here before, scrolled that far: it does not come in again.
+    pub still: Option<f32>,
     pub cargo: Option<Cargo>,
 }
 
@@ -149,6 +151,7 @@ pub struct Banner {
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
+    edge: Edge,
     pub ctx: Ctx,
     pub show: isize,
     pub input: isize,
@@ -191,6 +194,8 @@ pub struct Overlay {
     alone: bool,
     /// What was out of sight goes to its new place unseen.
     unseen: bool,
+    /// It takes the place of another one like it, so it is there at once.
+    still: bool,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
@@ -222,6 +227,7 @@ impl Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
             scale,
+            edge: st.cfg.bar.edge,
             show,
             input,
             gfx: gfx.clone(),
@@ -256,12 +262,30 @@ impl Overlay {
             side: Side::Here,
             alone: false,
             unseen: false,
+            still: false,
             kept_off: false,
             hide_at: None,
         };
         win::visible(show, true);
         win::visible(input, true);
         Ok(o)
+    }
+    /// Take the place of the overlay that was on this screen.
+    pub fn follow(&mut self, old: &Overlay, st: &State) {
+        (self.side, self.alone) = (old.side, old.alone);
+        self.still = old.edge == st.cfg.bar.edge;
+    }
+    /// Another one has taken its place, or the bar has gone to the other edge. Says how long it is still needed.
+    pub fn retire(&mut self, st: &State, motion: Motion) -> Duration {
+        self.strip = None;
+        self.thumbs.clear();
+        if self.edge == st.cfg.bar.edge {
+            return Duration::from_millis(50);
+        }
+        for (_, c) in &self.carriers {
+            let _ = c.vanish(0.0, motion.vanish());
+        }
+        motion.vanish()
     }
     fn shadow(st: &State) -> f32 {
         if st.pal.dark {
@@ -386,8 +410,11 @@ impl Overlay {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, edge)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
-                    if first || !self.side.shows_for(*i, home) {
-                        c.stow()?;
+                    let shows = self.side.shows_for(*i, home);
+                    if first || !shows {
+                        if !(shows && self.still) {
+                            c.stow()?;
+                        }
                         s.glass.show()?;
                     } else {
                         s.glass.pop_in(px(*r, self.scale).center_point(), motion.popover())?;
@@ -403,7 +430,7 @@ impl Overlay {
             self.leaving.push((s, c));
         }
 
-        if first {
+        if first && !std::mem::take(&mut self.still) {
             self.carry(st, motion, None, |i| self.side.shows_for(i, home).then_some(true));
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -448,8 +475,14 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    if let Some(y) = shown.still {
+                        s.page.scroll_to(&cx, &p.what, y)?;
+                        s.glass.show()?;
+                        *slot = Some(s);
+                        continue;
+                    }
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
                         w if in_the_middle(st, w) => (r.cx(), r.cy()),

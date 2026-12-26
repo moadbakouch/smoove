@@ -75,7 +75,10 @@ pub enum Tick {
     /// What an update has left behind can go.
     Clean,
     Save,
-    Restyle,
+    /// The overlays that were replaced can go.
+    Replaced,
+    /// Is this a good moment for a new version?
+    Quiet,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -105,6 +108,8 @@ const LEAVE: Duration = Duration::from_millis(12);
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+/// Seconds without the mouse and the keyboard after which nobody is at the computer.
+const AWAY: u32 = 60;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -224,11 +229,17 @@ pub struct App {
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
+    /// The colours have changed.
+    recolour: bool,
+    /// Overlays whose place others have taken.
+    replaced: Vec<Overlay>,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
     /// About updates, from one run to the next.
     memory: Memory,
+    /// Nobody has asked for the version that is being fetched.
+    by_itself: bool,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     /// Where a colour picked from the screen goes; `None` copies it.
@@ -332,9 +343,12 @@ impl App {
             sketch: None,
             taking: None,
             reveal: false,
+            recolour: false,
+            replaced: vec![],
             apps_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
+            by_itself: false,
             pins_were: vec![],
             picker_target: None,
             reopen_settings: None,
@@ -437,6 +451,9 @@ impl App {
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
         if self.dirty != 0 {
+            if std::mem::take(&mut self.recolour) {
+                self.restyle();
+            }
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
@@ -463,6 +480,7 @@ impl App {
                 let _ = s.refresh(&self.st, self.motion, &self.shown, topic::ALL);
             }
         }
+        self.shown.still = None;
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
         if std::mem::take(&mut self.reveal) {
@@ -757,7 +775,8 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
-            Tick::Restyle => self.restyle(),
+            Tick::Quiet => self.update_quietly(),
+            Tick::Replaced => self.replaced.clear(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
@@ -1166,6 +1185,9 @@ impl App {
             Msg::Fetched(v) => {
                 if st.update.busy() {
                     st.update.stage = Stage::Fetching(v);
+                    // The notification stays for as long as it has something to show.
+                    let until = Instant::now() + Duration::from_secs(10);
+                    st.toasts.iter_mut().filter(|t| t.to == To::Offer).for_each(|t| t.until = t.until.max(until));
                     self.dirty |= topic::UPDATE;
                 }
             }
@@ -1176,7 +1198,7 @@ impl App {
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
+                if self.panel() != Some(&What::Update) && !std::mem::take(&mut self.by_itself) {
                     self.say(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
@@ -1280,9 +1302,19 @@ impl App {
         }
     }
     fn build(&mut self) -> Result<()> {
-        self.screens.clear();
+        let mut old = std::mem::take(&mut self.screens);
         for m in self.monitors() {
-            self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
+            let mut s = Overlay::new(&self.gfx, &self.st, &m)?;
+            if let Some(o) = old.iter().find(|o| o.m == s.m) {
+                s.follow(o, &self.st);
+            }
+            self.screens.push(s);
+        }
+        // They stay until the new ones can be seen.
+        let time = old.iter_mut().map(|o| o.retire(&self.st, self.motion)).max();
+        self.replaced.extend(old);
+        if let Some(t) = time {
+            self.later(Tick::Replaced, t.as_millis() as u64);
         }
         for s in &self.screens {
             crate::drop::accept(s.input);
@@ -1312,10 +1344,23 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
+        // Stay in the settings while trying things out.
+        let open = self.shown.panel.take().filter(|p| matches!(p.what, What::Settings(_) | What::Welcome(_)));
+        let scrolled = open.as_ref().and_then(|p| Some(self.screen(p.monitor)?.surface(Slot::Sheet)?.page.scrolled()));
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
+            if let (Some(mut p), Some(first)) = (open, self.screens.first().map(|s| s.m.id)) {
+                if self.screen(p.monitor).is_none() {
+                    p.monitor = first;
+                }
+                let input = self.screen(p.monitor).map(|s| s.input);
+                (self.shown.panel, self.shown.still) = (Some(p), scrolled);
+                if let Some(h) = input.filter(|_| !self.run.hands_off) {
+                    win::focus(h);
+                }
+            }
             if self.failed >= GIVE_BACK {
                 self.take_over();
             }
@@ -1791,7 +1836,7 @@ impl App {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);
                 self.st.drafts.insert(Field::SpaceName, TextBox::default());
             }
-            What::PillApps => {
+            What::PillApps | What::BarApps => {
                 self.st.drafts.insert(Field::PillApps, TextBox::default());
                 self.set_field(Some(Field::PillApps));
                 self.refresh_apps();
@@ -2081,18 +2126,67 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
-            None => {}
+            Some(News::Updated) => self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8),
+            Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
+            None => self.after_a_crash(),
         }
     }
-    /// A word about a version; a click on it shows more.
-    fn say_update(&mut self, title: &str, body: &str) {
+    /// It has come back by itself, but whoever was using it may wonder.
+    fn after_a_crash(&mut self) {
+        let note = file("crash.txt");
+        let when = std::fs::metadata(&note).and_then(|m| m.modified()).ok().and_then(|t| Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64));
+        let Some(when) = when.filter(|w| *w > self.memory.crash) else { return };
+        self.memory.crash = when;
+        let _ = store::save(&crate::update::memory_file(), &self.memory);
+        if util::now() - when < 10 * 60 && self.last_crash().is_some() {
+            self.say_update(tr("Smoove had to start again"), tr("Something went wrong in it. A report helps to find out what."), To::Crash, 12);
+        }
+    }
+    fn last_crash(&self) -> Option<String> {
+        smooth_core::release::crash_place(&std::fs::read_to_string(file("crash.txt")).ok()?, Version::own())
+    }
+    /// What a report about a bug should say about this copy, and nothing about whose it is.
+    pub fn about_this(&self) -> Vec<String> {
+        let c = &self.st.cfg;
+        let screens: Vec<_> = self.screens.iter().map(|s| format!("{}×{} at {}%", s.m.w, s.m.h, (s.m.scale * 100.0).round())).collect();
+        let mut v = vec![
+            format!("{} {}", smooth_core::APP, Version::own()),
+            format!("Windows {}", util::build()),
+            format!("Screens: {}", screens.join(", ")),
+            format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.edge, c.bar.hide, c.bar.free, c.general.size),
+            format!("Look: {:?}, {:?}, {:?}, {:?}, corners {}", c.look.theme, c.look.glass, c.look.style, c.look.speed, c.look.corners),
+        ];
+        v.extend(self.last_crash().map(|p| format!("Last crash: {p}")));
+        v
+    }
+    /// A word about a version, with what can be done about it.
+    fn say_update(&mut self, title: &str, body: &str, to: To, longer: u64) {
         self.say(title, body);
         if let Some(t) = self.st.toasts.first_mut() {
-            t.to = To::Update;
-            t.until += Duration::from_secs(6);
+            t.to = to;
+            t.until += Duration::from_secs(longer);
         }
+    }
+    pub fn fetch_update(&mut self, by_itself: bool) {
+        if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
+            self.by_itself = by_itself;
+            self.st.update.stage = Stage::Fetching(0.0);
+            self.dirty |= topic::UPDATE;
+            crate::update::fetch(&self.link, r, self.run.trial);
+        }
+    }
+    /// Put the new version in place once nobody would notice.
+    fn update_quietly(&mut self) {
+        let g = &self.st.cfg.general;
+        let Some(v) = self.st.update.newer().map(|r| r.version.to_string()) else { return };
+        if !g.updates || !g.auto_update || self.st.update.busy() || self.memory.refused == v {
+            return;
+        }
+        let used = self.game || self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
+        if used || !self.run.hands_off && util::idle_seconds() < AWAY {
+            return self.later(Tick::Quiet, 20_000);
+        }
+        self.fetch_update(true);
     }
     pub fn look_for_update(&mut self) {
         if !self.st.update.busy() {
@@ -2121,13 +2215,17 @@ impl App {
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
+        if self.st.cfg.general.auto_update && self.memory.refused != v.to_string() {
+            return self.update_quietly();
+        }
         let looking = asked || matches!(self.panel(), Some(What::Update));
         if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
             if looking {
                 return;
             }
-            self.say_update(&tr("Smoove {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            let have = tr("You have {}").replace("{}", &Version::own().to_string());
+            self.say_update(&tr("Smoove {} is here").replace("{}", &v.to_string()), &have, To::Offer, 20);
         }
     }
     /// A timer goes on in the next copy.
@@ -2150,6 +2248,11 @@ impl App {
 
     // Settings and files.
 
+    /// They were changed without `set`.
+    pub fn keep_config(&mut self) {
+        self.unsaved.config = true;
+        self.after(Tick::Save, 400);
+    }
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -2159,8 +2262,7 @@ impl App {
         if was == now {
             return;
         }
-        self.unsaved.config = true;
-        self.after(Tick::Save, 400);
+        self.keep_config();
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -2185,15 +2287,13 @@ impl App {
             if was.look.glass != now.look.glass {
                 self.wallpaper();
             }
-            self.after(Tick::Restyle, 25);
+            // What only moves differently, or has other corners, keeps its colours.
+            let colours =
+                |c: &smooth_core::config::Look| smooth_core::config::Look { style: Default::default(), speed: Default::default(), corners: 1.0, marquee: true, album_colour: true, ..c.clone() };
+            self.recolour |= colours(&was.look) != colours(&now.look);
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
-            let open = self.shown.panel.clone();
             self.start_over();
-            // Stay in the settings while trying things out.
-            if let Some(p) = open {
-                self.open(p.what, Some(p.monitor), None);
-            }
         }
         let g = |c: &Config| {
             let g = &c.general;
@@ -2221,7 +2321,7 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
+        if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update {
             self.look_for_update();
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
@@ -2231,7 +2331,7 @@ impl App {
             crate::search::pins_changed(&mut self.st);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.magnify_style != now.bar.magnify_style {
-            self.after(Tick::Restyle, 0);
+            self.recolour = true;
         }
         if was.bar.pill_size != now.bar.pill_size || was.bar.order.contains(&Island::Pill) != now.bar.order.contains(&Island::Pill) {
             self.reserve();
@@ -2285,6 +2385,7 @@ impl App {
         keys::stop();
         tray::stop();
         self.screens.clear();
+        self.replaced.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

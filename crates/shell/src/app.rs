@@ -1,7 +1,7 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
-use crate::jobs::{self, Link, Loader, Msg};
+use crate::jobs::{self, Link, Loader, Msg, Top};
 use crate::overlay::{alone, Overlay, Panel, Scene, Screens, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
@@ -260,6 +260,8 @@ pub struct App {
     pub reopen_settings: Option<Page>,
     /// For double and triple clicks in text fields.
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
+    /// True while system or per-process stats are seeding a fresh baseline.
+    stats_warming: bool,
     quit: bool,
 }
 
@@ -372,6 +374,7 @@ impl App {
             picker_target: None,
             reopen_settings: None,
             last_text_click: None,
+            stats_warming: false,
             quit: false,
         };
         a.tidy();
@@ -538,10 +541,10 @@ impl App {
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
-            // Real numbers as soon as possible: the processor's load needs two looks.
+            // Real numbers as soon as possible: processor load and top-CPU need two fresh looks.
             self.after(
                 Tick::Stats,
-                if self.st.cpu.len() < 2 {
+                if self.stats_warming || !self.st.stats.ready {
                     250
                 } else if widget.is_some() {
                     1000
@@ -550,6 +553,7 @@ impl App {
                 },
             );
         } else if !stats {
+            self.stats_warming = false;
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
@@ -1111,16 +1115,25 @@ impl App {
                 }
             }
             Msg::Stats(s, top) => {
-                st.cpu.push_back(s.cpu);
-                st.traffic.push_back((s.down as f32, s.up as f32));
-                while st.cpu.len() > 60 {
-                    st.cpu.pop_front();
+                let ready = s.ready;
+                if ready {
+                    st.cpu.push_back(s.cpu);
+                    st.traffic.push_back((s.down as f32, s.up as f32));
+                    while st.cpu.len() > 60 {
+                        st.cpu.pop_front();
+                    }
+                    while st.traffic.len() > 60 {
+                        st.traffic.pop_front();
+                    }
+                    st.stats = s;
+                } else {
+                    st.stats.mem_used = s.mem_used;
+                    st.stats.mem_total = s.mem_total;
+                    st.stats.disks = s.disks;
+                    st.stats.ready = false;
                 }
-                while st.traffic.len() > 60 {
-                    st.traffic.pop_front();
-                }
-                st.stats = s;
-                if let Some(t) = top {
+                self.stats_warming = !ready || matches!(top, Top::Warming);
+                if let Top::Ready(t) = top {
                     st.top = t;
                 }
                 self.dirty |= topic::STATS;

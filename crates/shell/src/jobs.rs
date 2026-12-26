@@ -31,7 +31,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Stats, Top),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -192,6 +192,13 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
+/// Result of sampling the top processes alongside system stats.
+pub enum Top {
+    Skip,
+    Warming,
+    Ready(Vec<os::stats::Process>),
+}
+
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
 pub fn stats(link: &Link) -> Sender<Option<bool>> {
     let (tx, rx) = channel::<Option<bool>>();
@@ -203,7 +210,14 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
                 top = t;
             }
             let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            let list = match top {
+                None => Top::Skip,
+                Some(m) => match s.top(6, m) {
+                    Some(v) => Top::Ready(v),
+                    None => Top::Warming,
+                },
+            };
+            link.send(Msg::Stats(now, list));
         }
     });
     tx

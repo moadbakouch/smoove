@@ -1264,7 +1264,7 @@ fn rows(l: &mut List, p: Page) {
                     );
                     l.tags("soft patch patches softpatch small fixes quiet silent background update").toggle(
                         tr("Small fixes by themselves"),
-                        tr("Soft patches for this version arrive quietly while you are away"),
+                        tr("Soft patches and versions like 0.3.2 arrive quietly while you are away"),
                         cfg.general.soft_patches,
                         |c| c.general.soft_patches ^= true,
                     );

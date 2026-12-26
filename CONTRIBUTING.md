@@ -37,8 +37,9 @@ cargo test --workspace
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smoove offers the new version within six hours,
-so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
+[The workflow](.github/workflows/release.yml) compares the three, tests, builds and publishes. Every copy of Smoove hears of it within six hours,
+so try the build before the tag. One like 0.4.0 is announced with a notification. One that only raises the last number, like 0.3.2, is not: it installs
+itself quietly, unless small fixes are switched off. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Making a soft patch
 

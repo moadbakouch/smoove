@@ -42,6 +42,10 @@ impl Version {
         let v = Version(n.next()??, n.next()??, n.next()??);
         n.next().is_none().then_some(v)
     }
+    /// Worth a word: from 0.3 to 0.4. Whatever only raises the last number comes and goes quietly.
+    pub fn is_big_after(self, was: Version) -> bool {
+        (self.0, self.1) > (was.0, was.1)
+    }
     /// The one that is running.
     pub fn own() -> Version {
         Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
@@ -214,14 +218,14 @@ impl Memory {
             f if !f.is_empty() => {
                 self.refused = f.clone();
                 // One that was never announced is not missed either.
-                (!f.contains('+')).then_some(News::Failed(f))
+                Version::parse(&f).is_some_and(|v| v.is_big_after(own)).then_some(News::Failed(f))
             }
-            _ => was.filter(|w| *w < own).map(|_| News::Updated),
+            _ => was.filter(|w| own.is_big_after(*w)).map(|_| News::Updated),
         }
     }
-    /// Whether this version is still news. It is only once.
+    /// Whether this version is still news. It is only once, and 0.4.1 is none after 0.4.0.
     pub fn tell(&mut self, v: Version) -> bool {
-        let new = Version::parse(&self.told).is_none_or(|t| t < v);
+        let new = Version::parse(&self.told).is_none_or(|t| v.is_big_after(t));
         if new {
             self.told = v.to_string();
         }
@@ -315,7 +319,9 @@ mod tests {
     #[test]
     fn told_once() {
         let mut m = Memory::default();
-        assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
+        assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)));
+        // Small ones are no news, the next big one is, and so is one that comes with a small number at once.
+        assert!(!m.tell(Version(0, 3, 1)) && !m.tell(Version(0, 3, 9)) && m.tell(Version(0, 4, 1)) && !m.tell(Version(0, 4, 2)) && m.tell(Version(1, 0, 0)));
     }
     #[test]
     fn after_an_update() {
@@ -324,6 +330,10 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         assert_eq!(m.begin(Version(0, 3, 0)), Some(News::Updated));
         assert_eq!(m.begin(Version(0, 3, 0)), None);
+        // A small one comes quietly, and one that did not start leaves quietly.
+        assert_eq!(m.begin(Version(0, 3, 1)), None);
+        m.failed = "0.3.2".into();
+        assert_eq!((m.begin(Version(0, 3, 1)), m.refused.as_str()), (None, "0.3.2"));
         // Back to an old one by hand.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();

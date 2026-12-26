@@ -2423,9 +2423,7 @@ impl App {
     }
     /// Put the new version in place once nobody would notice.
     fn update_quietly(&mut self) {
-        let g = &self.st.cfg.general;
-        let Some(v) = self.st.update.newer().map(|r| r.version.to_string()) else { return };
-        if !g.updates || !g.auto_update || self.st.update.busy() || self.memory.refused == v {
+        if self.st.update.busy() || !self.comes_by_itself() {
             return;
         }
         if self.somebody_there() {
@@ -2433,12 +2431,18 @@ impl App {
         }
         self.fetch_update(true);
     }
+    /// Is there a new version that needs no click? Small ones belong to the small fixes.
+    fn comes_by_itself(&self) -> bool {
+        let g = &self.st.cfg.general;
+        let wanted = |v: Version| g.auto_update || g.soft_patches && !v.is_big_after(Version::own());
+        self.st.update.newer().is_some_and(|r| g.updates && wanted(r.version) && self.memory.refused != r.version.to_string())
+    }
     /// The same for a soft patch, which nobody hears about. A new version has it already.
     fn patch_quietly(&mut self) {
         let g = &self.st.cfg.general;
         let u = &self.st.update;
         let Some(r) = u.patch.clone().filter(|r| g.updates && g.soft_patches && !u.busy() && self.memory.refused != r.name()) else { return };
-        if g.auto_update && u.newer().is_some_and(|n| self.memory.refused != n.version.to_string()) {
+        if self.comes_by_itself() {
             return;
         }
         if self.somebody_there() {
@@ -2482,8 +2486,12 @@ impl App {
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        if self.st.cfg.general.auto_update && self.memory.refused != v.to_string() {
+        if self.comes_by_itself() {
             return self.update_quietly();
+        }
+        // Who wants to know can see it under About.
+        if !v.is_big_after(Version::own()) {
+            return;
         }
         let looking = asked || matches!(self.panel(), Some(What::Update));
         if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {

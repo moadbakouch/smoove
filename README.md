@@ -23,7 +23,7 @@ Needs Windows 11 on x64.
 
 | | |
 |---|---|
-| Update | a notification tells you when there is a new version and brings it with one click, or by itself if you allow that |
+| Update | a notification tells you when there is a new version and brings it with one click, or by itself if you allow that. Small fixes come quietly in between, and are [listed here](SOFTPATCHES.md) |
 | Quit | `.\smoove.exe --quit` |
 | Uninstall | *Installed apps* in Windows, or `.\smoove.exe --uninstall` |
 | Taskbar did not come back | `.\smoove.exe --restore` |

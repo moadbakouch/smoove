@@ -7,6 +7,29 @@ use std::fmt;
 pub const REPO: &str = "moadbakouch/smoove";
 /// The file of a release that is the program.
 const FILE: &str = "smoove.exe";
+/// Soft patches: small fixes for a version that is out. They are no releases, but every one is on this list.
+pub const PATCHES: &str = "https://github.com/moadbakouch/smoove/blob/main/SOFTPATCHES.md";
+/// The branch with the newest of them, and what it is.
+const PATCH_FILES: &str = "https://raw.githubusercontent.com/moadbakouch/smoove/softpatches/";
+pub fn patch_note() -> String {
+    format!("{PATCH_FILES}latest.json")
+}
+/// Which soft patch of its version is running; 0 for the version as it was released. Set while building.
+pub fn own_patch() -> u32 {
+    option_env!("SMOOVE_PATCH").and_then(|p| p.parse().ok()).unwrap_or(0)
+}
+/// `0.3.0`, or `0.3.0+2` with the second soft patch.
+pub fn name(v: Version, patch: u32) -> String {
+    if patch == 0 {
+        v.to_string()
+    } else {
+        format!("{v}+{patch}")
+    }
+}
+pub fn own_name() -> String {
+    name(Version::own(), own_patch())
+}
+
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
@@ -40,6 +63,8 @@ pub enum Note {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: Version,
+    /// 0, unless it is a soft patch.
+    pub patch: u32,
     pub notes: Vec<Note>,
     /// Where the program can be fetched, and the same for somebody who has signed in.
     pub url: String,
@@ -61,6 +86,7 @@ pub fn read(json: &str) -> Option<Release> {
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
         version: Version::parse(&text(&v, "tag_name"))?,
+        patch: 0,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
         api: text(file, "url"),
@@ -71,8 +97,35 @@ pub fn read(json: &str) -> Option<Release> {
     let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
         && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
         && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
-    let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
-    (ours && whole).then_some(r)
+    (ours && whole(&r)).then_some(r)
+}
+/// Can what arrives be checked?
+fn whole(r: &Release) -> bool {
+    r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size)
+}
+impl Release {
+    /// What its `--version` says after the name of the program.
+    pub fn name(&self) -> String {
+        name(self.version, self.patch)
+    }
+}
+/// The newest soft patch, from its `latest.json`, if it is one for exactly this version and newer than what is running.
+/// Where the file is does not depend on what is written there.
+pub fn read_patch(json: &str, own: Version, have: u32) -> Option<Release> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let version = Version::parse(v.get("version")?.as_str()?)?;
+    let patch = u32::try_from(v.get("patch")?.as_u64()?).ok()?;
+    let r = Release {
+        version,
+        patch,
+        notes: vec![],
+        url: format!("{PATCH_FILES}smoove-{version}-{patch}.exe"),
+        api: String::new(),
+        size: v.get("size")?.as_u64()?,
+        sum: v.get("sha256")?.as_str()?.to_lowercase(),
+        page: PATCHES.into(),
+    };
+    (version == own && patch > have && whole(&r)).then_some(r)
 }
 
 /// The Markdown of a release as plain lines.
@@ -160,7 +213,8 @@ impl Memory {
         match std::mem::take(&mut self.failed) {
             f if !f.is_empty() => {
                 self.refused = f.clone();
-                Some(News::Failed(f))
+                // One that was never announced is not missed either.
+                (!f.contains('+')).then_some(News::Failed(f))
             }
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
@@ -202,6 +256,30 @@ mod tests {
             assert_eq!(v(bad), None, "{bad}");
         }
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+    }
+    #[test]
+    fn soft_patches() {
+        let own = Version(0, 3, 1);
+        let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        let read = |version: &str, patch: Value, size: u64, sum: &str, have| read_patch(&serde_json::json!({ "version": version, "patch": patch, "size": size, "sha256": sum }).to_string(), own, have);
+        let r = read("0.3.1", 2.into(), 4_000_000, sum, 1).unwrap();
+        assert_eq!((r.name().as_str(), r.sum.as_str()), ("0.3.1+2", sum.to_lowercase().as_str()));
+        assert_eq!(r.url, "https://raw.githubusercontent.com/moadbakouch/smoove/softpatches/smoove-0.3.1-2.exe");
+        // For another version, one that is there already, and what cannot be checked.
+        assert!(read("0.3.0", 2.into(), 1, sum, 0).is_none() && read("0.4.0", 2.into(), 1, sum, 0).is_none());
+        assert!(read("0.3.1", 2.into(), 1, sum, 2).is_none() && read("0.3.1", 0.into(), 1, sum, 0).is_none());
+        assert!(read("0.3.1", 2.into(), 0, sum, 0).is_none() && read("0.3.1", 2.into(), LARGEST + 1, sum, 0).is_none() && read("0.3.1", 2.into(), 1, "abc", 0).is_none());
+        assert!(read("0.3.1", (-1).into(), 1, sum, 0).is_none() && read("0.3.1", "2".into(), 1, sum, 0).is_none() && read_patch("404: Not Found", own, 0).is_none());
+        assert_eq!((name(own, 0), name(own, 3)), ("0.3.1".into(), "0.3.1+3".into()));
+    }
+    /// Nobody is told about a soft patch, but the next version is still news after one.
+    #[test]
+    fn soft_patches_are_quiet() {
+        let mut m = Memory { ran: "0.3.1".into(), ..Default::default() };
+        assert_eq!(m.begin(Version(0, 3, 1)), None);
+        m.failed = "0.3.1+2".into();
+        assert_eq!((m.begin(Version(0, 3, 1)), m.refused.as_str()), (None, "0.3.1+2"));
+        assert_eq!(m.begin(Version(0, 4, 0)), Some(News::Updated));
     }
     #[test]
     fn a_release() {

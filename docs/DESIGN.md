@@ -239,6 +239,11 @@ A running program cannot be overwritten, but it can be renamed. So:
    windows by then, the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smoove.old.exe` once that is over.
 
+Soft patches are small fixes for a version that is out, and take the same way. The branch `softpatches` holds the newest one and a `latest.json` with its
+version, number, size and sum. A copy takes it if it is for exactly its own version, and only while nobody is at the computer; it is on unless switched off
+(`general.soft_patches`). The number is built in (`SMOOVE_PATCH`), and `--version` says `Smoove x.y.z+n`. Nothing is announced, but About shows the number
+and [SOFTPATCHES.md](../SOFTPATCHES.md) says what each one did. The sum lies next to the file here, so it guards against broken downloads and nothing else.
+
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 
 GitHub answers “not found” for a repository that is not public. In that case Smoove asks `gh`, GitHub's own command line tool, if it is installed;

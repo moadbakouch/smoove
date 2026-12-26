@@ -4,9 +4,9 @@ use crate::Post;
 use smooth_core::toast::{face, lines, link, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
@@ -33,9 +33,21 @@ pub enum Event {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
-    Look,
     Remove(u32),
     Clear,
+}
+
+/// The list that Windows itself keeps.
+fn list_file() -> Option<PathBuf> {
+    Some(Path::new(&std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
+}
+/// Changes whenever that list does. What is new goes into a file next to it first. They are opened for this: the folder only
+/// hears about the size and the time once a file is closed. `None` when there is nothing to go by.
+fn stamp(list: &Path) -> Option<[(u64, SystemTime); 2]> {
+    let of = |p: &Path| std::fs::File::open(p).and_then(|f| f.metadata()).and_then(|m| Ok((m.len(), m.modified()?))).ok();
+    let mut log = list.as_os_str().to_os_string();
+    log.push("-wal");
+    Some([of(list)?, of(Path::new(&log))?])
 }
 
 /// Read them from the list that Windows itself keeps. The official way to the words of a notification brings
@@ -44,8 +56,7 @@ pub enum Cmd {
 /// from the last time.
 fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
     const ONE: &CStr = c"SELECT n.Payload, h.PrimaryId, n.ArrivalTime FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Id = ?1 ORDER BY n.ArrivalTime DESC LIMIT 1";
-    let dir = std::env::var_os("LOCALAPPDATA")?;
-    let db = Db::open(&Path::new(&dir).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))?;
+    let db = Db::open(&list_file()?)?;
     let mut out = vec![];
     for id in ids {
         let Some([xml, sender, at]) = db.rows(ONE, *id as i64)?.pop().and_then(|r| <[String; 3]>::try_from(r).ok()) else { continue };
@@ -90,6 +101,10 @@ fn ask(n: &UserNotification) -> Result<Note> {
     })
 }
 
+/// How often to see whether there is something new, and how often to ask even if it does not look like it.
+const LOOK: Duration = Duration::from_millis(1500);
+const ANYWAY: Duration = Duration::from_secs(60);
+
 /// Removing or clearing a notification through the listener does not always take: Windows keeps handing
 /// the same ones back, so they would reappear. We remember the ids the user got rid of and leave them out
 /// until Windows drops them for good. `present` are the ids it lists now; `cleared` means the user just
@@ -116,11 +131,13 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
         let mut gone: HashSet<u32> = HashSet::new();
+        let file = list_file();
+        let (mut stamped, mut asked) = (None, Instant::now());
+        // Until a look has succeeded they are still to be done.
+        let (mut cleared, mut forced) = (false, false);
         loop {
             // The change event only works for packaged apps, so look every now and then.
-            // One look costs well under a millisecond when nothing changed.
-            let (mut cleared, mut forced) = (false, false);
-            match rx.recv_timeout(Duration::from_millis(1500)) {
+            match rx.recv_timeout(LOOK) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
@@ -131,16 +148,22 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     cleared = true;
                     forced = true;
                 }
-                Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
+            }
+            // Asking Windows takes some 30 ms of work each time, and most of the time there is nothing new.
+            let now = file.as_deref().and_then(stamp);
+            if !forced && late == 0 && now.is_some() && now == stamped && asked.elapsed() < ANYWAY {
+                continue;
             }
             if !allowed(l.GetAccessStatus()) {
                 continue;
             }
             let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join()) else { continue };
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
-            still_gone(&mut gone, &ids, cleared);
-            if !forced && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
+            (stamped, asked) = (now, Instant::now());
+            still_gone(&mut gone, &ids, std::mem::take(&mut cleared));
+            if !std::mem::take(&mut forced) && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
                 continue;
             }
             let mut now = match read(&ids, &last) {
@@ -193,6 +216,23 @@ mod tests {
         // Once they all leave, nothing is remembered and an id may be reused.
         still_gone(&mut gone, &[], false);
         assert!(gone.is_empty());
+    }
+
+    #[test]
+    fn the_stamp_follows_a_file_that_stays_open() {
+        use std::io::Write;
+        let list = std::env::temp_dir().join(format!("smoove-notes-{}.db", std::process::id()));
+        let log = PathBuf::from(format!("{}-wal", list.display()));
+        std::fs::write(&list, "list").unwrap();
+        assert_eq!(stamp(&list), None, "without the second file there is nothing to go by");
+        let mut open = std::fs::File::create(&log).unwrap();
+        let before = stamp(&list);
+        assert!(before.is_some() && before == stamp(&list));
+        open.write_all(b"one more").unwrap();
+        let after = stamp(&list);
+        drop(open);
+        let _ = (std::fs::remove_file(&list), std::fs::remove_file(&log));
+        assert_ne!(before, after);
     }
 
     #[test]

@@ -129,6 +129,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = ClientToScreen(h, &mut p);
             (p.x, p.y)
         };
+        let button = |ev: fn(isize, Button, i32, i32) -> Ev, b| {
+            let (sx, sy) = screen(x, y);
+            push(ev(me, b, sx, sy));
+        };
+        let (press, release) = (|b| button(Ev::Press, b), |b| button(Ev::Release, b));
         let [shell, explorer, call] = IDS.get();
         match m {
             WM_MOUSEMOVE => {
@@ -144,30 +149,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 WATCHED.set(0);
                 push(Ev::Leave(me));
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Left, sx, sy));
-            }
-            WM_RBUTTONDOWN => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Right, sx, sy));
-            }
-            WM_MBUTTONDOWN => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Middle, sx, sy));
-            }
-            WM_LBUTTONUP => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Release(me, Button::Left, sx, sy));
-            }
-            WM_RBUTTONUP => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Release(me, Button::Right, sx, sy));
-            }
-            WM_MBUTTONUP => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Release(me, Button::Middle, sx, sy));
-            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => press(Button::Left),
+            WM_RBUTTONDOWN => press(Button::Right),
+            WM_MBUTTONDOWN => press(Button::Middle),
+            WM_LBUTTONUP => release(Button::Left),
+            WM_RBUTTONUP => release(Button::Right),
+            WM_MBUTTONUP => release(Button::Middle),
             WM_CAPTURECHANGED => push(Ev::Lost),
             WM_MOUSEWHEEL => {
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, x, y));

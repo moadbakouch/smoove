@@ -77,7 +77,7 @@ impl Shared {
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
     }
-    pub fn has_family(&self, name: &str) -> bool {
+    fn has_family(&self, name: &str) -> bool {
         unsafe {
             let mut c = None;
             let (mut i, mut ok) = (0, BOOL(0));
@@ -277,7 +277,7 @@ impl<'a> Painter<'a> {
     }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
-    pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {
+    fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {
         let len = (to - from).clamp(0.0, 1.0);
         if len <= 0.002 {
             return;

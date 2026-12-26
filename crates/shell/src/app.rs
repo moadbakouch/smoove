@@ -676,11 +676,7 @@ impl App {
             Tick::Cover => {
                 if !self.run.trial && self.st.cfg.general.replace_taskbar && !self.game {
                     taskbar::cover();
-                    for s in &self.screens {
-                        if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
-                            s.raise();
-                        }
-                    }
+                    self.raise();
                 }
             }
             Tick::Edge => {
@@ -702,13 +698,7 @@ impl App {
                         })
                     };
                     if let Some(id) = hit_id {
-                        self.revealed = Some(id);
-                        self.revealed_left = None;
-                        self.aside();
-                        if let Some(s) = self.screen(id) {
-                            s.raise();
-                        }
-                        self.after(Tick::Leave, 40);
+                        self.reveal_on(id);
                     } else if self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id)) {
                         self.after(Tick::Edge, 30);
                     }
@@ -742,13 +732,7 @@ impl App {
                     Some(s.m.id)
                 });
                 if let Some(id) = hit_id {
-                    self.revealed = Some(id);
-                    self.revealed_left = None;
-                    self.aside();
-                    if let Some(s) = self.screen(id) {
-                        s.raise();
-                    }
-                    self.after(Tick::Leave, 40);
+                    self.reveal_on(id);
                 }
             }
             Tick::Hop => self.hop(),
@@ -973,12 +957,7 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
-            for s in &self.screens {
-                // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
-                    s.raise();
-                }
-            }
+            self.raise();
         }
         self.after(Tick::Windows, 40);
     }
@@ -1124,11 +1103,7 @@ impl App {
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial && self.st.cfg.general.replace_taskbar && !self.game {
                     taskbar::cover();
-                    for s in &self.screens {
-                        if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
-                            s.raise();
-                        }
-                    }
+                    self.raise();
                     self.after(Tick::Cover, 150);
                 }
             }
@@ -1262,7 +1237,8 @@ impl App {
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) && !std::mem::take(&mut self.by_itself) {
+                let by_itself = std::mem::take(&mut self.by_itself);
+                if self.panel() != Some(&What::Update) && !by_itself {
                     self.say(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
@@ -1284,8 +1260,8 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
-            Msg::ChosenIcon(id, path) => self.set(move |c| {
-                c.bar.icons.insert(id.clone(), path.clone());
+            Msg::ChosenIcon(id, path) => self.set(|c| {
+                c.bar.icons.insert(id, path);
             }),
             Msg::ChosenMediaBlock(path) => {
                 if let Some(path) = path {
@@ -1414,7 +1390,10 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
-        // Stay in the welcome while trying things out.
+        // Stay in the welcome while trying things out. Anything else is closed in an orderly way.
+        if !matches!(self.panel(), Some(What::Welcome(_) | What::Start)) {
+            self.close(false);
+        }
         let open = self.shown.panel.take();
         // A game that had another resolution gives it back when Start opens over it.
         let start = open.as_ref().filter(|p| p.what == What::Start).map(|p| (p.monitor, self.before));
@@ -1711,6 +1690,24 @@ impl App {
             self.called = Some(Instant::now());
             self.play(false);
         }
+    }
+    /// Above all other windows again.
+    fn raise(&self) {
+        for s in &self.screens {
+            // A tray app's own popup must be free to appear over Quick settings.
+            if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                s.raise();
+            }
+        }
+    }
+    /// The pointer has called the bar on this screen.
+    fn reveal_on(&mut self, id: isize) {
+        (self.revealed, self.revealed_left) = (Some(id), None);
+        self.aside();
+        if let Some(s) = self.screen(id) {
+            s.raise();
+        }
+        self.after(Tick::Leave, 40);
     }
     /// A bar that the pointer has called stays for as long as that is near.
     fn still_wanted(&mut self) {
@@ -2378,12 +2375,9 @@ impl App {
         let Some(when) = when.filter(|w| *w > self.memory.crash) else { return };
         self.memory.crash = when;
         let _ = store::save(&crate::update::memory_file(), &self.memory);
-        if util::now() - when < 10 * 60 && self.last_crash().is_some() {
+        if util::now() - when < 10 * 60 && last_crash().is_some() {
             self.say_update(tr("Smoove had to start again"), tr("Something went wrong in it. A report helps to find out what."), To::Crash, 12);
         }
-    }
-    fn last_crash(&self) -> Option<String> {
-        smooth_core::release::crash_place(&std::fs::read_to_string(file("crash.txt")).ok()?, Version::own())
     }
     /// What a report about a bug should say about this copy, and nothing about whose it is.
     pub fn about_this(&self) -> Vec<String> {
@@ -2396,7 +2390,7 @@ impl App {
             format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.edge, c.bar.hide, c.bar.free, c.general.size),
             format!("Look: {:?}, {:?}, {:?}, {:?}, corners {}", c.look.theme, c.look.glass, c.look.style, c.look.speed, c.look.corners),
         ];
-        v.extend(self.last_crash().map(|p| format!("Last crash: {p}")));
+        v.extend(last_crash().map(|p| format!("Last crash: {p}")));
         v
     }
     /// A word about a version, with what can be done about it.
@@ -2665,6 +2659,10 @@ impl App {
     pub fn before(&self) -> isize {
         self.before
     }
+}
+
+fn last_crash() -> Option<String> {
+    smooth_core::release::crash_place(&std::fs::read_to_string(file("crash.txt")).ok()?, Version::own())
 }
 
 /// Start the interface and stay in it until the end.

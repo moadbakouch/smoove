@@ -23,7 +23,7 @@ impl Date {
         let doy = (153 * mp + 2) / 5 + self.d as i64 - 1;
         era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
     }
-    pub fn from_days(z: i64) -> Self {
+    fn from_days(z: i64) -> Self {
         let z = z + 719_468;
         let era = z.div_euclid(146_097);
         let doe = z - era * 146_097;

@@ -395,14 +395,6 @@ pub fn minimize_quiet(h: isize) {
         }
     }
 }
-pub fn restore_quiet(h: isize) {
-    unsafe {
-        let w = hwnd(h);
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
-        }
-    }
-}
 /// Where a window was before Show Desktop, also when it was snapped or maximised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -473,9 +465,6 @@ pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
     }
-}
-pub fn hung(h: isize) -> bool {
-    unsafe { IsHungAppWindow(hwnd(h)).as_bool() }
 }
 /// The process that draws the desktop.
 pub fn is_shell(pid: u32) -> bool {

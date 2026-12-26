@@ -240,7 +240,7 @@ pub fn settle() {
 }
 
 /// The screen-edge rectangle a strip reserves on `m`.
-pub fn strip_rect(m: &crate::util::Monitor, top: bool, height: i32) -> RECT {
+fn strip_rect(m: &crate::util::Monitor, top: bool, height: i32) -> RECT {
     let h = height.max(0);
     let (from, to) = if top { (m.y, m.y + h) } else { (m.y + m.h - h, m.y + m.h) };
     RECT { left: m.x, top: from, right: m.x + m.w, bottom: to }

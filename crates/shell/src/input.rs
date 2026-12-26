@@ -592,6 +592,7 @@ impl App {
                     Button::Middle => match spot.act {
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                        Act::Tray(i) => self.tray_icon(i, at, smooth_platform::tray::Click::Middle),
                         _ => {}
                     },
                 }

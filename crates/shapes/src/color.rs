@@ -27,7 +27,7 @@ impl Color {
         let f = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
         0.2126 * f(self.r) + 0.7152 * f(self.g) + 0.0722 * f(self.b)
     }
-    pub fn contrast(self, o: Color) -> f32 {
+    fn contrast(self, o: Color) -> f32 {
         let (a, b) = (self.luminance(), o.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
@@ -102,7 +102,7 @@ pub fn accent(rgba: &[u8]) -> Option<Color> {
 }
 
 /// Same hue, in the range where it works as an accent on dark and light glass.
-pub fn vivid(c: Color) -> Color {
+fn vivid(c: Color) -> Color {
     let (h, s, l) = c.hsl();
     let mut out = Color::from_hsl(h, s.clamp(0.55, 0.85), l.clamp(0.58, 0.68));
     // Blues and violets look darker than their lightness says.

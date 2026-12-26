@@ -103,10 +103,8 @@ pub fn draw(ui: &mut Ui, seq: u64) {
     if m.has_app {
         ui.text(&n.app, rect(tx, y, top_w, m.app_h), 11.5, 600, c.faint);
         y += m.app_h;
-        ui.text(title, rect(tx, y, top_w, m.title_h), 13.5, 600, c.text);
-    } else {
-        ui.text(title, rect(tx, y, top_w, m.title_h), 13.5, 600, c.text);
     }
+    ui.text(title, rect(tx, y, top_w, m.title_h), 13.5, 600, c.text);
     y += m.title_h;
 
     if !body.is_empty() && m.body_h > 0.0 {

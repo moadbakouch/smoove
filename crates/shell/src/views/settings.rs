@@ -476,33 +476,18 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             f(self);
             return;
         }
-        if self.sections > 0 {
-            self.a.cut_top(12.0);
-        }
-        self.sections += 1;
-        let hdr = self.a.cut_top(26.0);
+        self.heading(title);
         if !self.is_dry() {
-            self.ui.text(title, hdr.inset(4.0, 0.0), 12.0, 600, self.ui.c.dim);
-        }
-        self.a.cut_top(2.0);
-        if self.is_dry() {
-            let prev = self.in_group;
-            self.in_group = true;
-            self.group_rows = 0;
-            f(self);
-            self.in_group = prev;
-            return;
-        }
-        let gh = {
+            // The card lies below its rows, so how tall it gets has to be known first.
             let mut m = List::normal(self.ui, rect(self.a.x, self.a.y, self.a.w, 1e5), true);
             m.section = title;
             m.seq = self.seq;
             m.in_group = true;
             f(&mut m);
-            1e5 - m.a.h
-        };
-        if gh > 0.0 {
-            self.ui.p.fill(rect(self.a.x, self.a.y, self.a.w, gh), ROW_RADIUS, self.ui.c.card);
+            let h = 1e5 - m.a.h;
+            if h > 0.0 {
+                self.ui.p.fill(rect(self.a.x, self.a.y, self.a.w, h), ROW_RADIUS, self.ui.c.card);
+            }
         }
         let prev = self.in_group;
         self.in_group = true;
@@ -739,12 +724,12 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Colours"), |l| {
                 l.tags("primary accent colour color palette picker eyedropper rainbow hsl hex custom code");
-                accent(l);
+                colour_row(l, ColorKind::Accent);
                 if st.color_picker == Some(ColorKind::Accent) && (l.is_normal() || l.last_was_hit()) {
                     color_picker_card(l, ColorKind::Accent);
                 }
                 l.tags("secondary glass background tint colour color palette picker eyedropper rainbow hsl hex custom code");
-                glass_colour(l);
+                colour_row(l, ColorKind::Glass);
                 if st.color_picker == Some(ColorKind::Glass) && (l.is_normal() || l.last_was_hit()) {
                     color_picker_card(l, ColorKind::Glass);
                 }
@@ -1343,74 +1328,53 @@ fn block(l: &mut List, i: usize) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
-fn accent(l: &mut List) {
+/// Colours to choose from, "A" for automatic, and the two ways to any other one.
+fn colour_row(l: &mut List, kind: ColorKind) {
     let st = l.ui.st;
-    let cur = st.cfg.look.accent.clone();
-    let open = st.color_picker == Some(ColorKind::Accent);
-    let Some(q) = l.row(tr("Primary colour"), tr("Automatic follows the wallpaper"), 348.0) else { return };
     let c = l.ui.c;
+    let dark = smooth_core::color::rgb(0x101014);
+    let (title, sub, cur, auto, letter, choices): (_, _, _, _, _, &[&str]) = match kind {
+        ColorKind::Accent => {
+            let choices = &["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
+            (tr("Primary colour"), tr("Automatic follows the wallpaper"), &st.cfg.look.accent, st.accent, dark, choices)
+        }
+        ColorKind::Glass => {
+            let choices = &["", "#0b0d14", "#0f172a", "#1a1026", "#0d1f1c", "#241418", "#1f1912", "#f4f7ff"];
+            (tr("Secondary colour"), tr("Automatic follows the theme"), &st.cfg.look.glass_colour, st.pal.solid, c.text, choices)
+        }
+    };
+    let Some(q) = l.row(title, sub, 78.0 + 30.0 * choices.len() as f32) else { return };
+    let open = st.color_picker == Some(kind);
     let mut x = q.right();
-    let drop_r = rect(x - 28.0, q.cy() - 14.0, 28.0, 28.0);
-    x -= 32.0;
-    l.ui.p.fill(drop_r, 9.0, c.track);
-    l.ui.p.icon(g::PICKER, drop_r, 13.5, c.text);
-    l.ui.spot(drop_r, tr("Pick from screen"), 9.0, Act::PickScreenColor(ColorKind::Accent)).tip = Some(tr("Pick from screen").into());
-    let pick_r = rect(x - 28.0, q.cy() - 14.0, 28.0, 28.0);
-    x -= 36.0;
-    l.ui.p.fill(pick_r, 9.0, if open { c.accent } else { c.track });
-    l.ui.p.icon(g::BRUSH, pick_r, 13.5, if open { c.on_accent } else { c.text });
-    l.ui.spot(pick_r, tr("Colour picker"), 9.0, Act::ToggleColorPicker(ColorKind::Accent)).tip = Some(tr("Colour picker").into());
-    let choices = ["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
-    for hex in choices.iter().rev() {
-        let r = rect(x - 26.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 30.0;
-        let col = smooth_core::color::Color::parse(hex).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if hex.is_empty() {
-            l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
-        }
-        if *hex == cur {
-            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
-        }
-        let v = hex.to_string();
-        let name = if hex.is_empty() { tr("Automatic") } else { hex };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+    for (glyph, name, on, act) in [(g::PICKER, tr("Pick from screen"), false, Act::PickScreenColor(kind)), (g::BRUSH, tr("Colour picker"), open, Act::ToggleColorPicker(kind))] {
+        let r = rect(x - 28.0, q.cy() - 14.0, 28.0, 28.0);
+        x -= 32.0;
+        l.ui.p.fill(r, 9.0, if on { c.accent } else { c.track });
+        l.ui.p.icon(glyph, r, 13.5, if on { c.on_accent } else { c.text });
+        l.ui.spot(r, name, 9.0, act).tip = Some(name.into());
     }
-}
-
-fn glass_colour(l: &mut List) {
-    let st = l.ui.st;
-    let cur = st.cfg.look.glass_colour.clone();
-    let open = st.color_picker == Some(ColorKind::Glass);
-    let Some(q) = l.row(tr("Secondary colour"), tr("Automatic follows the theme"), 318.0) else { return };
-    let c = l.ui.c;
-    let mut x = q.right();
-    let drop_r = rect(x - 28.0, q.cy() - 14.0, 28.0, 28.0);
-    x -= 32.0;
-    l.ui.p.fill(drop_r, 9.0, c.track);
-    l.ui.p.icon(g::PICKER, drop_r, 13.5, c.text);
-    l.ui.spot(drop_r, tr("Pick from screen"), 9.0, Act::PickScreenColor(ColorKind::Glass)).tip = Some(tr("Pick from screen").into());
-    let pick_r = rect(x - 28.0, q.cy() - 14.0, 28.0, 28.0);
-    x -= 36.0;
-    l.ui.p.fill(pick_r, 9.0, if open { c.accent } else { c.track });
-    l.ui.p.icon(g::BRUSH, pick_r, 13.5, if open { c.on_accent } else { c.text });
-    l.ui.spot(pick_r, tr("Colour picker"), 9.0, Act::ToggleColorPicker(ColorKind::Glass)).tip = Some(tr("Colour picker").into());
-    let choices = ["", "#0b0d14", "#0f172a", "#1a1026", "#0d1f1c", "#241418", "#1f1912", "#f4f7ff"];
+    x -= 4.0;
     for hex in choices.iter().rev() {
         let r = rect(x - 26.0, q.cy() - 13.0, 26.0, 26.0);
         x -= 30.0;
-        let col = smooth_core::color::Color::parse(hex).unwrap_or(st.pal.solid);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        l.ui.p.ring(r.cx(), r.cy(), 10.0, 1.0, 1.0, c.line, c.line);
-        if hex.is_empty() {
-            l.ui.center("A", r, 11.0, 600, c.text);
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, smooth_core::color::Color::parse(hex).unwrap_or(auto));
+        if kind == ColorKind::Glass {
+            // Dark ones would be lost on a dark card.
+            l.ui.p.ring(r.cx(), r.cy(), 10.0, 1.0, 1.0, c.line, c.line);
         }
-        if *hex == cur {
+        if hex.is_empty() {
+            l.ui.center("A", r, 11.0, 600, letter);
+        }
+        if hex == cur {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
         let v = hex.to_string();
         let name = if hex.is_empty() { tr("Automatic") } else { hex };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.glass_colour = v.clone()))).role = Role::Radio(*hex == cur);
+        let set = move |c: &mut Config| match kind {
+            ColorKind::Accent => c.look.accent = v.clone(),
+            ColorKind::Glass => c.look.glass_colour = v.clone(),
+        };
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(set))).role = Role::Radio(hex == cur);
     }
 }
 

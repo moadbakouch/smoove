@@ -199,8 +199,8 @@ impl Stash {
         s
     }
     /// How many are kept, not counting pinned ones: pictures, and everything else.
-    pub const PICTURES: usize = 60;
-    pub const OTHERS: usize = 150;
+    const PICTURES: usize = 60;
+    const OTHERS: usize = 150;
     /// How much all of them may take.
     const PICTURE_BYTES: u64 = 400_000_000;
     const TEXT_BYTES: u64 = 1_500_000;

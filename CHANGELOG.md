@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.3.1
+
+### New
+
+- Small fixes come by themselves. Soft patches, and versions that only raise the last number, arrive quietly while nobody is at the computer. You
+  are only told about bigger ones, like 0.4. Every soft patch is listed on GitHub, and *Settings → About* shows which one you have, leads to the
+  list, and can switch this off.
+
+### Fixed
+
+- An update no longer restarts Smoove while its settings are open.
+
 ## 0.3.0
 
 ### New

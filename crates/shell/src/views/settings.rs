@@ -136,6 +136,12 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(48.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    if ui.st.desk != 0 {
+        ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimise"), Act::Minimize);
+    }
+    if !searching {
+        page_reset(ui, &mut head, p);
+    }
 
     if searching {
         let hits = collect_hits(ui, &query);
@@ -175,6 +181,66 @@ pub fn draw(ui: &mut Ui, p: Page) {
             1e5 - l.a.h
         };
         ui.out.body = Some((a, h + 16.0));
+    }
+}
+
+/// Puts one page back to how it came, or takes that back. Nothing where there is nothing to do.
+fn page_reset(ui: &mut Ui, head: &mut Rect, p: Page) {
+    let part = Part::Page(p);
+    let reset = (!part.is_default(&ui.st.cfg)).then(|| (tr("Back to default"), Act::Reset(part)));
+    let undo = ui.st.can_undo(part).then(|| (tr("Undo"), Act::ResetUndo(part)));
+    for (label, act) in reset.into_iter().chain(undo) {
+        head.cut_right(6.0);
+        let w = ui.p.measure(label, 13.0, 600) + 32.0;
+        ui.button(head.cut_right(w).center(w, 32.0), None, label, Kind::Normal, act).detail = page_info(p).1.into();
+    }
+    head.cut_right(8.0);
+}
+
+/// Everything at once: a question first, and a way back after it.
+fn reset_all(l: &mut List) {
+    let st = l.ui.st;
+    let part = Part::All;
+    let (title, sub) = (tr("Reset all settings"), tr("Every page and the quick settings. To-dos, copied things and workspaces stay."));
+    l.tags("reset default defaults factory restore everything original start over clear undo");
+    if part.is_default(&st.cfg) {
+        return match st.can_undo(part) {
+            true => l.button(tr("Everything is back to default"), tr("Your own settings can come back until Smoove is closed"), tr("Undo"), Act::ResetUndo(part)),
+            false => drop(l.row(title, tr("Everything is as it came"), 0.0)),
+        };
+    }
+    if !l.begin_item(title, sub) {
+        return;
+    }
+    let r = l.a.cut_top(110.0);
+    if l.is_dry() {
+        return;
+    }
+    let c = l.ui.c;
+    let mut q = r.inset(ROW_PAD, 0.0);
+    q.cut_top(10.0);
+    let asked = st.reset_ask.is_some();
+    if asked {
+        l.ui.text(tr("Reset all settings?"), q.cut_top(20.0), 13.5, 600, c.text);
+        l.ui.text(tr("Your pinned apps, own icons, colours, town and calendar addresses go too."), q.cut_top(18.0), 12.0, 400, c.dim);
+    } else {
+        l.ui.text(title, q.cut_top(20.0), 13.5, 400, c.text);
+        l.ui.text(sub, q.cut_top(18.0), 12.0, 400, c.faint);
+    }
+    q.cut_top(8.0);
+    let row = q.cut_top(42.0);
+    if asked {
+        let [no, yes] = row.columns(2, 8.0)[..] else { return };
+        l.ui.button(no, None, tr("Cancel"), Kind::Normal, Act::ResetAsk(false));
+        l.ui.button(yes, None, tr("Reset everything"), Kind::Primary, Act::Reset(part));
+    } else {
+        let mut row = row;
+        if st.can_undo(part) {
+            let w = l.ui.p.measure(tr("Undo the last reset"), 13.0, 600) + 40.0;
+            l.ui.button(row.cut_right(w), None, tr("Undo the last reset"), Kind::Normal, Act::ResetUndo(part));
+            row.cut_right(8.0);
+        }
+        l.ui.button(row, Some(g::RESTART), tr("Reset everything"), Kind::Normal, Act::ResetAsk(true)).detail = sub.into();
     }
 }
 
@@ -338,7 +404,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
         crumb.cut_left(6.0);
         let path = if hit.section.is_empty() { pname.to_string() } else { format!("{pname}  ›  {}", hit.section) };
         ui.text(&path, crumb, 11.5, 600, c.dim);
-        ui.p.fill(rect(card_r.x + ROW_PAD, card_r.y + 28.0, card_r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line.alpha(0.45));
+        ui.p.fill(rect(card_r.x + ROW_PAD, card_r.y + 28.0, card_r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
 
         let mut l = List::single(ui, rect(card_r.x, card_r.y + 28.0, card_r.w, item_h), hit.seq, false);
         rows(&mut l, hit.page);
@@ -477,7 +543,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let c = self.ui.c;
         if self.in_group {
             if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line.alpha(0.45));
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
             }
             self.group_rows += 1;
         }
@@ -551,7 +617,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let c = self.ui.c;
         if self.in_group {
             if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line.alpha(0.45));
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
             }
             self.group_rows += 1;
         }
@@ -603,7 +669,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let c = self.ui.c;
         if self.in_group {
             if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line.alpha(0.45));
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
             }
             self.group_rows += 1;
         }
@@ -644,6 +710,7 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("taskbar windows bar hide explorer shell")
                     .toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             });
+            l.group(tr("Start afresh"), reset_all);
         }
         Page::Look => {
             l.group(tr("Theme"), |l| {
@@ -934,10 +1001,18 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("While you play"), |l| {
                 l.tags("games gaming anticheat anti-cheat vanguard riot valorant fullscreen fps hooks").toggle(
                     tr("Step aside for games"),
-                    tr("Disables keyboard hooks, overlays, and process polling while a game is focused (anti-cheat safe)"),
+                    tr("No overlays, no shortcuts and no process polling while a game is in front"),
                     cfg.games.step_aside,
                     |c| c.games.step_aside ^= true,
                 );
+                if cfg.games.step_aside && cfg.general.win_key {
+                    l.tags("windows win key start menu bar taskbar fullscreen borderless game overlay hook anticheat").toggle(
+                        tr("Windows key opens Start in games"),
+                        tr("The bar comes with it. For this, Smoove listens for that key while you play"),
+                        cfg.games.start_key,
+                        |c| c.games.start_key ^= true,
+                    );
+                }
                 l.tags("fn win lock gaming keyboard shortcut ctrl alt win disable windows key").toggle(
                     tr("Windows key lock shortcut"),
                     tr("Press Ctrl+Alt+Win to lock or unlock the Windows key (like Fn+Win)"),
@@ -960,6 +1035,13 @@ fn rows(l: &mut List, p: Page) {
                     picks!(cfg.search.style, search.style; tr("Floating pill") => StartStyle::Pill, tr("Full Start menu") => StartStyle::Panel),
                 );
                 if cfg.search.style == StartStyle::Panel {
+                    if cfg.bar.order.contains(&Island::Pill) && cfg.bar.order.contains(&Island::Apps) {
+                        l.tags("start menu opens from apps pill where position windows").pick(
+                            tr("Opens from"),
+                            tr("Above your apps like in Windows, or out of the pill"),
+                            picks!(cfg.search.from, search.from; tr("The apps") => StartFrom::Apps, tr("The pill") => StartFrom::Pill),
+                        );
+                    }
                     l.tags("recent files documents history start").toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
                     l.tags("all apps list pinned start menu")
                         .toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
@@ -1162,7 +1244,9 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("clipboard history copy paste stash passwords")
                     .toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
                 l.tags("data folder local storage config files directory").button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
-                l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+                l.note(tr(
+                    "There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere. Login codes are only saved if you pin them.",
+                ));
             });
             l.group(tr("Network use"), |l| {
                 l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser."));

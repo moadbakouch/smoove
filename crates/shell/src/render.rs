@@ -213,6 +213,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-bar" => What::Menu(Menu::Bar),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -241,6 +242,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "settings-search" => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);
+            What::Settings(Page::General)
+        }
+        "settings-reset-ask" => {
+            st.reset_ask = Some(Instant::now());
+            What::Settings(Page::General)
+        }
+        "settings-reset-done" => {
+            for part in [Part::All, Part::Page(Page::General)] {
+                st.before_reset.insert(part, vec![st.cfg.clone()]);
+            }
+            Part::All.copy(&Config::default(), &mut st.cfg);
+            What::Settings(Page::General)
+        }
+        // And something was changed after it.
+        "settings-reset-then" => {
+            for part in [Part::All, Part::Page(Page::General)] {
+                st.before_reset.insert(part, vec![st.cfg.clone()]);
+            }
             What::Settings(Page::General)
         }
         "settings-search-empty" => {

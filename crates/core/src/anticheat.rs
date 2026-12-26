@@ -123,8 +123,24 @@ const DESKTOP_CLASSES: &[&str] = &[
 ];
 
 /// Window classes created by real 3D game engines.
-const GAME_CLASSES: &[&str] =
-    &["UnrealWindow", "UnityWndClass", "Valve001", "Respawn001", "RiotWindowClass", "grcWindow", "Frostbite", "CryENGINE", "CreationEngine", "RE Engine", "W2ViewportClass", "WINDOWSCLIENT"];
+const GAME_CLASSES: &[&str] = &[
+    "UnrealWindow",
+    "UnityWndClass",
+    "Valve001",
+    "Respawn001",
+    "RiotWindowClass",
+    "grcWindow",
+    "Frostbite",
+    "CryENGINE",
+    "CreationEngine",
+    "RE Engine",
+    "W2ViewportClass",
+    "WINDOWSCLIENT",
+    "LaunchUnrealUWindowsClient",
+];
+
+/// Windows of games that run inside something else, such as Java. In full screen nothing but a game has them.
+const FULLSCREEN_CLASSES: &[&str] = &["GLFW30", "LWJGL"];
 
 /// Engine/middleware files or folders found right next to genuine PC game executables (pure filesystem check, zero OpenProcess).
 const GAME_MARKERS: &[&str] = &[
@@ -173,6 +189,22 @@ const DESKTOP_APPS: &[&str] = &[
     "mpv.exe",
     "obs64.exe",
     "obs32.exe",
+    "mpc-hc.exe",
+    "mpc-hc64.exe",
+    "mpc-be.exe",
+    "mpc-be64.exe",
+    "potplayer.exe",
+    "potplayer64.exe",
+    "potplayermini.exe",
+    "potplayermini64.exe",
+    "smplayer.exe",
+    "wmplayer.exe",
+    "kodi.exe",
+    "plex.exe",
+    "powerpnt.exe",
+    "vmware.exe",
+    "vmplayer.exe",
+    "virtualboxvm.exe",
     "code.exe",
     "cursor.exe",
     "windsurf.exe",
@@ -194,12 +226,38 @@ const DESKTOP_APPS: &[&str] = &[
     "smoove.exe",
 ];
 
+/// Shops and launchers. They live among the games and are built like them, but nobody plays in them.
+const LAUNCHERS: &[&str] = &[
+    "leagueclient.exe",
+    "leagueclientux.exe",
+    "leagueclientuxrender.exe",
+    "riot client.exe",
+    "riotclientux.exe",
+    "riotclientservices.exe",
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "battle.net.exe",
+    "battle.net launcher.exe",
+    "eadesktop.exe",
+    "ealauncher.exe",
+    "origin.exe",
+    "ubisoftconnect.exe",
+    "upc.exe",
+    "galaxyclient.exe",
+    "xboxpcapp.exe",
+];
+
+/// Folders that programs of all kinds share. What lies in them says nothing about any one of them.
+const SHARED_FOLDERS: &[&str] = &["local", "locallow", "roaming", "programs", "program files", "program files (x86)", "programdata"];
+
 fn file_name_lower(path_or_name: &str) -> String {
     let base = path_or_name.rsplit(['\\', '/']).next().unwrap_or(path_or_name);
     base.trim().to_ascii_lowercase()
 }
 
-/// True for browsers, chat apps, editors, and other everyday desktop programs that must never trigger Game Mode.
+/// True for browsers, chat apps, editors, launchers, and other everyday desktop programs that must never trigger Game Mode.
 pub fn is_desktop_app(path_or_name: &str) -> bool {
     let lower = path_or_name.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -209,7 +267,7 @@ pub fn is_desktop_app(path_or_name: &str) -> bool {
         return true;
     }
     let name = file_name_lower(&lower);
-    !name.is_empty() && DESKTOP_APPS.iter().any(|a| name == *a)
+    DESKTOP_APPS.iter().chain(LAUNCHERS).any(|a| name == *a)
 }
 
 pub fn is_desktop_class(class: &str) -> bool {
@@ -235,7 +293,9 @@ pub fn has_game_markers(exe: &str) -> bool {
         return true;
     }
     // Unreal Engine binaries often live under `<Game>\Binaries\Win64\Foo.exe` with `Content\Paks` two levels up.
-    if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+    // Anti-cheats also leave folders of their own in `AppData\Local`, two levels above `Local\<App>\current\app.exe`.
+    let shared = |p: &std::path::Path| p.file_name().is_none_or(|n| SHARED_FOLDERS.iter().any(|s| n.eq_ignore_ascii_case(s)));
+    if let Some(root) = dir.parent().and_then(|p| p.parent()).filter(|p| !shared(p)) {
         if root.join("Content").join("Paks").is_dir() || root.join("EasyAntiCheat").is_dir() || root.join("BattlEye").is_dir() {
             return true;
         }
@@ -263,6 +323,11 @@ pub fn classify_game(exe: &str, class: &str, custom: &[String], front_full: bool
     if is_custom_game(exe, custom) {
         return true;
     }
+    // Games known by name, wherever they are: those of Microsoft lie in the folder of its everyday apps.
+    let name = file_name_lower(exe);
+    if GAME_EXES.iter().any(|g| name == *g) || front_full && FULLSCREEN_CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c)) {
+        return true;
+    }
     // Hard non-game barrier: Chromium/Electron, browsers, chat apps, IDEs, Windows system apps can NEVER be games.
     if is_desktop_class(class) || is_desktop_app(exe) {
         return false;
@@ -273,6 +338,12 @@ pub fn classify_game(exe: &str, class: &str, custom: &[String], front_full: bool
     }
     // Direct3D exclusive fullscreen or Windows GameConfigStore — only when actually fullscreen and past the non-game barrier.
     front_full && (d3d_fullscreen || store_listed)
+}
+
+/// Whether something full screen keeps the edge of the screen to itself, also while another window has the keyboard. All
+/// games do, and what nobody knows might be one. Videos and presentations let the pointer call the bar.
+pub fn keeps_the_edge(exe: &str, class: &str, game: bool) -> bool {
+    game || !is_desktop_class(class) && !is_desktop_app(exe)
 }
 
 pub fn is_anticheat(path_or_name: &str) -> bool {
@@ -387,6 +458,53 @@ mod tests {
 
         // Custom user override wins even for unusual exes.
         assert!(classify_game(r"C:\MyApp\custom.exe", "Chrome_WidgetWin_1", &["custom.exe".into()], false, false, false, false));
+    }
+
+    #[test]
+    fn games_inside_something_else() {
+        let java = r"C:\Program Files\Java\bin\javaw.exe";
+        assert!(classify_game(java, "GLFW30", &[], true, false, false, false));
+        assert!(!classify_game(java, "SunAwtFrame", &[], true, true, false, false) && !classify_game(java, "GLFW30", &[], false, false, false, false));
+        assert!(classify_game(r"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.21\Minecraft.Windows.exe", "Bedrock", &[], true, false, false, false));
+        assert!(classify_game(r"D:\Old\Binaries\Win32\Some.exe", "LaunchUnrealUWindowsClient", &[], false, false, false, false));
+    }
+
+    #[test]
+    fn who_keeps_the_edge() {
+        assert!(keeps_the_edge(r"D:\Games\Nobody Knows\it.exe", "SDL_app", false), "it might be a game");
+        assert!(keeps_the_edge("", "Whatever", false), "and so might one that hides its name");
+        assert!(keeps_the_edge("javaw.exe", "GLFW30", true));
+        for (exe, class) in [("brave.exe", "Chrome_WidgetWin_1"), ("vlc.exe", "Qt5QWindowIcon"), ("mpc-hc64.exe", "MediaPlayerClassicW"), ("POWERPNT.EXE", "screenClass")] {
+            assert!(!keeps_the_edge(exe, class, false), "{exe}");
+        }
+    }
+
+    #[test]
+    fn launchers_are_not_games() {
+        for (exe, class) in [
+            (r"C:\Riot Games\League of Legends\LeagueClientUx.exe", "RCLIENT"),
+            (r"C:\Riot Games\Riot Client\RiotClientServices.exe", ""),
+            (r"C:\Users\me\AppData\Local\Epic Games\Launcher\EpicGamesLauncher.exe", "UnrealWindow"),
+            (r"C:\Program Files (x86)\Battle.net\Battle.net.exe", "Qt5QWindowIcon"),
+        ] {
+            assert!(!classify_game(exe, class, &[], true, true, true, true), "{exe}");
+        }
+        assert!(classify_game(r"C:\Riot Games\League of Legends\Game\League of Legends.exe", "RiotWindowClass", &[], false, false, false, false));
+        assert!(classify_game(r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe", "UnrealWindow", &[], false, false, false, false));
+        // Whoever wants it can still have it.
+        assert!(classify_game(r"C:\Riot Games\League of Legends\LeagueClientUx.exe", "RCLIENT", &["LeagueClientUx.exe".into()], false, false, false, false));
+    }
+
+    #[test]
+    fn what_an_anticheat_leaves_behind_makes_no_games_of_its_neighbours() {
+        let base = std::env::temp_dir().join(format!("smooth-markers-{}", std::process::id()));
+        for d in [r"Local\BattlEye", r"Local\notes\current", r"Some Game\BattlEye", r"Some Game\Binaries\Win64"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let has = |p: &str| has_game_markers(&base.join(p).to_string_lossy());
+        let (app, game) = (has(r"Local\notes\current\notes.exe"), has(r"Some Game\Binaries\Win64\some.exe"));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!((app, game), (false, true));
     }
 
     #[test]

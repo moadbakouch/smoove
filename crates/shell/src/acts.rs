@@ -53,7 +53,9 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::Close if at.monitor == self.st.desk && self.st.desk != 0 => self.close_desk(),
             Act::Close => self.close(true),
+            Act::Minimize => crate::win::minimize(self.st.desk),
 
             Act::App(id) => self.app(&id),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -364,14 +366,13 @@ impl App {
                 self.set(|c| c.quick = smooth_core::config::QuickCfg::default());
             }
             Act::Mode(m) => {
-                power::set_mode(m);
-                self.st.mode = power::mode();
+                self.st.mode = Some(m);
+                let _ = self.to.power.send(power::Pick::Mode(m));
                 self.dirty |= topic::POWER;
             }
             Act::Plan(id) => {
-                power::set_plan(id);
-                self.st.plans = power::plans();
-                self.st.mode = power::mode();
+                self.st.plans.iter_mut().for_each(|p| p.active = p.id == id);
+                let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
 
@@ -473,6 +474,18 @@ impl App {
                 self.st.drafts.insert(Field::SettingsSearch, TextBox::new(&q));
                 self.set_field(focus.then_some(Field::SettingsSearch));
                 self.dirty |= topic::EDIT | topic::VIEW;
+            }
+            // The answer appears under the pointer, and a double click is none.
+            Act::Reset(Part::All) if self.st.reset_ask.is_none_or(|t| t.elapsed() < Duration::from_millis(500)) => {}
+            Act::Reset(part) => self.reset(part),
+            Act::ResetAsk(on) => {
+                self.st.reset_ask = on.then(Instant::now);
+                self.dirty |= topic::VIEW;
+            }
+            Act::ResetUndo(part) => {
+                if let Some(was) = self.st.before_reset.get_mut(&part).and_then(|v| v.pop()) {
+                    self.set_part(part, &was);
+                }
             }
             Act::ChooseMediaBlock => {
                 self.reopen_settings = Some(Page::Home);
@@ -633,7 +646,8 @@ impl App {
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
             let x = screen.m.x + (at.x * screen.scale).round() as i32;
             let y = screen.m.y + (at.y * screen.scale).round() as i32;
-            if c == tray::Click::Right && self.panel() == Some(&What::Quick(Quick::Main)) {
+            // Some programs open their menu with the left button too.
+            if c == tray::Click::Right || self.shown.panel.is_none() {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y);
@@ -668,9 +682,10 @@ impl App {
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
-                let Some(e) = quickadd::parse(&text, today) else { return };
                 // On another day's page a day has to be named only to mean a different one.
-                let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
+                let page = if f == Field::Agenda { self.st.day } else { today };
+                let Some(e) = quickadd::parse(&text, today, page) else { return };
+                let day = e.day;
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
                         self.st.todos.push(Todo { text: e.title, done: false, day });

@@ -83,6 +83,7 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const MINIMIZE: char = '\u{E921}';
     pub const BUG: char = '\u{EBE8}';
     pub const GAME: char = '\u{E7FC}';
     pub const DOCK: char = '\u{E90E}';

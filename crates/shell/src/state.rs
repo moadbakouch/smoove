@@ -81,7 +81,7 @@ pub enum Menu {
     Tray(u32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     General,
     Look,
@@ -99,6 +99,88 @@ pub enum Page {
 }
 impl Page {
     pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+
+    /// Take over from `from` whatever can be changed on this page.
+    pub fn copy(self, from: &Config, to: &mut Config) {
+        let c = from.clone();
+        match self {
+            Page::General => {
+                (to.general.name, to.general.language, to.general.clock) = (c.general.name, c.general.language, c.general.clock);
+                (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
+            }
+            Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
+            Page::Bar => {
+                // Where the apps are is asked on their own page.
+                let apps = to.bar.order.contains(&Island::Apps);
+                (to.bar.order, to.bar.spots, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.free, c.bar.gap);
+                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
+                (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
+                if !apps {
+                    to.bar.order.retain(|i| *i != Island::Apps);
+                }
+            }
+            Page::Home => {
+                (to.home, to.bar.pill_size, to.bar.pill_width) = (c.home, c.bar.pill_size, c.bar.pill_width);
+                same_place(Island::Apps, from, to);
+            }
+            Page::Apps => {
+                (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
+                (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
+                (to.bar.labels, to.bar.app_scroll_volume) = (c.bar.labels, c.bar.app_scroll_volume);
+                same_place(Island::Apps, from, to);
+            }
+            Page::Search => (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins),
+            Page::Alerts => to.alerts = c.alerts,
+            Page::Keys => {
+                (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
+                (to.general.media_keys, to.general.clips_key) = (c.general.media_keys, c.general.clips_key);
+            }
+            Page::Games => to.games = c.games,
+            Page::Ai => {
+                to.ai = c.ai;
+                same_place(Island::Ai, from, to);
+            }
+            Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
+            Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
+            Page::About => (to.general.updates, to.general.auto_update) = (c.general.updates, c.general.auto_update),
+        }
+        to.repair();
+    }
+}
+
+/// On the bar or not, as in `from`. The others stay where they are.
+fn same_place(i: Island, from: &Config, to: &mut Config) {
+    match (from.bar.order.iter().position(|x| *x == i), to.bar.order.contains(&i)) {
+        (Some(at), false) => to.bar.order.insert(at.min(to.bar.order.len()), i),
+        (None, true) => to.bar.order.retain(|x| *x != i),
+        _ => {}
+    }
+}
+
+/// What goes back to how it came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Page(Page),
+    /// All of it, also what is not on any page.
+    All,
+}
+impl Part {
+    pub fn copy(self, from: &Config, to: &mut Config) {
+        match self {
+            Part::Page(p) => p.copy(from, to),
+            Part::All => {
+                // Whoever starts afresh still knows the program.
+                let welcomed = to.general.welcomed;
+                *to = from.clone();
+                to.general.welcomed = welcomed;
+            }
+        }
+    }
+    pub fn is_default(self, cfg: &Config) -> bool {
+        let mut c = cfg.clone();
+        self.copy(&Config::default(), &mut c);
+        c == *cfg
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,11 +344,17 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     ReportBug,
+    /// The window of the settings.
+    Minimize,
     Update,
     ColorPicker,
     ToggleColorPicker(ColorKind),
     PickScreenColor(ColorKind),
     SettingsQuery(String),
+    /// Back to how it came; everything at once only after it has asked.
+    Reset(Part),
+    ResetAsk(bool),
+    ResetUndo(Part),
     ChooseMediaBlock,
     ShowDesktop,
     PillPin(String),
@@ -473,6 +561,8 @@ pub struct State {
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
+    /// The window of the settings, or 0.
+    pub desk: isize,
     /// For a picture: nothing is left to the compositor.
     pub flat: bool,
     /// A slider is being dragged.
@@ -495,6 +585,10 @@ pub struct State {
     /// The one being renamed, and the one about to be deleted.
     pub space_edit: Option<u64>,
     pub space_doomed: Option<u64>,
+    /// The settings from before a part of them went back to default, the last ones at the end.
+    pub before_reset: HashMap<Part, Vec<Config>>,
+    /// Since when it is being asked whether to reset everything.
+    pub reset_ask: Option<Instant>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -585,6 +679,7 @@ impl State {
             app_mixer_pending: None,
             quick_edit: false,
             quick_drag: None,
+            desk: 0,
             flat: false,
             sliding: false,
             lead: None,
@@ -600,6 +695,8 @@ impl State {
             space_now: None,
             space_edit: None,
             space_doomed: None,
+            before_reset: HashMap::new(),
+            reset_ask: None,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -790,6 +887,9 @@ impl State {
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
+    pub fn can_undo(&self, p: Part) -> bool {
+        self.before_reset.get(&p).is_some_and(|v| !v.is_empty())
+    }
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
@@ -798,6 +898,181 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Everything somebody could have changed. No `..` here: a new setting has to be given a page as well.
+    fn changed() -> Config {
+        use smooth_core::config::*;
+        let mut c = Config::parse(
+            r##"
+[general]
+language = "pl"
+name = "Ola"
+size = "large"
+replace_taskbar = false
+win_key = false
+alt_tab = false
+media_keys = false
+clips_key = false
+clock = "h12"
+week_starts_monday = false
+welcomed = true
+updates = false
+auto_update = true
+[look]
+theme = "light"
+glass = "live"
+tint = 0.5
+accent = "#ff0000"
+glass_colour = "#00ff00"
+font = "Arial"
+style = "calm"
+speed = "snappy"
+marquee = false
+album_colour = false
+corners = 0.25
+[bar]
+edge = "top"
+order = ["pill", "status", "network", "notifications"]
+all_screens = false
+hide = "always"
+reserve_space = false
+magnify = false
+magnify_style = "focused"
+icon_hover = false
+labels = false
+show_desktop = false
+app_scroll_volume = false
+pill_size = 1.2
+pill_width = 300.0
+gap = 20.0
+free = true
+launcher = true
+pins = ["a"]
+hidden_apps = ["b"]
+start_pins = ["c"]
+[bar.spots]
+pill = 0.5
+[bar.icons]
+a = "x.png"
+[home]
+blocks = ["calendar", "music", "timer", "apps", "clipboard", "lists"]
+apps = true
+app_pins = ["a"]
+app_often = false
+app_skip = ["b"]
+clips = true
+clips_rows = 5
+lists = false
+media = false
+media_disabled = ["chrome.exe"]
+timer = false
+stash = false
+todo = false
+notifications = false
+calendar = false
+focus_minutes = 45
+[quick]
+controls = ["volume"]
+[weather]
+units = "fahrenheit"
+town = { name = "Rabat", region = "", lat = 34.0, lon = -6.8 }
+[search]
+style = "pill"
+from = "pill"
+engine = "bing"
+files = false
+recent = false
+all_apps = false
+[alerts]
+do_not_disturb = true
+place = "top-right"
+center = "pill"
+swipe = false
+codes = false
+seconds = 10
+shots = false
+muted = ["m"]
+[games]
+step_aside = false
+start_key = false
+win_lock_key = true
+auto_win_lock = true
+exes = ["g.exe"]
+[feeds]
+calendars = ["https://a.b/c.ics"]
+clipboard = false
+[ai]
+codex = false
+sources = ["x.json"]
+number = "week"
+count = "used"
+detail = "names"
+warn = false
+"##,
+        );
+        c.ai.accounts.insert("me".into(), Seat::Hidden);
+        c.quick.sizes.insert(Control::Volume, ControlSize::Compact);
+        c
+    }
+    fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {
+        let v = serde_json::to_value(c).unwrap();
+        let mut out = std::collections::BTreeMap::new();
+        for (section, keys) in v.as_object().unwrap() {
+            for (k, v) in keys.as_object().unwrap() {
+                out.insert(format!("{section}.{k}"), v.to_string());
+            }
+        }
+        out
+    }
+    #[test]
+    fn the_changed_settings_are_all_changed() {
+        let (a, b) = (flat(&changed()), flat(&Config::default()));
+        let same: Vec<_> = a.iter().filter(|(k, v)| b.get(*k) == Some(v)).map(|(k, _)| k).collect();
+        assert!(same.is_empty(), "add these to `changed`: {same:?}");
+    }
+    #[test]
+    fn every_setting_belongs_to_a_page() {
+        let mut c = changed();
+        for p in Page::ALL {
+            assert!(!Part::Page(p).is_default(&c), "{p:?}");
+            p.copy(&Config::default(), &mut c);
+            assert!(Part::Page(p).is_default(&c), "{p:?}");
+        }
+        // The quick settings have a button of their own.
+        let (a, b) = (flat(&c), flat(&Config::default()));
+        let left: Vec<_> = a.iter().filter(|(k, v)| b.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
+        assert_eq!(left, ["general.welcomed", "quick.controls", "quick.sizes"]);
+    }
+    #[test]
+    fn a_reset_page_comes_back_whole() {
+        for p in Page::ALL {
+            let (was, mut c) = (changed(), changed());
+            p.copy(&Config::default(), &mut c);
+            assert_ne!(c, was, "{p:?}");
+            p.copy(&was, &mut c);
+            assert_eq!(c, was, "{p:?}");
+        }
+    }
+    #[test]
+    fn a_page_leaves_the_others_alone() {
+        let mut c = changed();
+        Page::Look.copy(&Config::default(), &mut c);
+        let (now, was) = (flat(&c), flat(&changed()));
+        for k in now.keys().filter(|k| now[*k] != was[*k]) {
+            assert!(k.starts_with("look.") || k == "general.size", "{k}");
+        }
+        // The apps stay in the pill when only the bar starts afresh.
+        let mut c = changed();
+        Page::Bar.copy(&Config::default(), &mut c);
+        assert!(c.home.apps && !c.bar.order.contains(&Island::Apps));
+    }
+    #[test]
+    fn everything_goes_back_but_the_welcome() {
+        let mut c = changed();
+        Part::All.copy(&Config::default(), &mut c);
+        assert!(c.general.welcomed && Part::All.is_default(&c));
+        c.general.welcomed = false;
+        assert_eq!(c, Config::default());
+    }
     #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });

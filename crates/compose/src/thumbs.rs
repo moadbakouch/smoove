@@ -1,6 +1,7 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -29,6 +30,61 @@ pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
+    /// The point around which they grow and shrink, and until when they are on their way out.
+    centre: (f32, f32),
+    out: Option<Instant>,
+}
+
+/// The two ways things move in `glass`: `ease` for what comes, `drift` for what goes.
+const EASE: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
+const DRIFT: [f32; 4] = [0.35, 0.0, 0.65, 1.0];
+/// Where a Bézier curve from 0 to 1 is at `x`.
+fn along(c: [f32; 4], x: f32) -> f32 {
+    let at = |a: f32, b: f32, t: f32| 3.0 * a * t * (1.0 - t) * (1.0 - t) + 3.0 * b * t * t * (1.0 - t) + t * t * t;
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..20 {
+        let mid = (lo + hi) / 2.0;
+        if at(c[0], c[2], mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(c[1], c[3], (lo + hi) / 2.0)
+}
+impl Tree {
+    /// The same movement the glass makes, in the words of this other compositor.
+    fn curve(&self, c: [f32; 4], from: f32, to: f32, time: Duration) -> Result<IDCompositionAnimation> {
+        const STEPS: usize = 24;
+        let t = time.as_secs_f32().max(0.001);
+        let v = |i: usize| from + (to - from) * along(c, i as f32 / STEPS as f32);
+        unsafe {
+            let a = self.dev.CreateAnimation()?;
+            for i in 0..STEPS {
+                a.AddCubic((t * i as f32 / STEPS as f32) as f64, v(i), (v(i + 1) - v(i)) / (t / STEPS as f32), 0.0, 0.0)?;
+            }
+            a.End(t as f64, to)?;
+            Ok(a)
+        }
+    }
+    fn go(&self, c: [f32; 4], centre: (f32, f32), size: (f32, f32), see: (f32, f32), time: Duration) -> Result<()> {
+        unsafe {
+            let s = self.dev.CreateScaleTransform()?;
+            s.SetCenterX2(centre.0)?;
+            s.SetCenterY2(centre.1)?;
+            s.SetScaleX(&self.curve(c, size.0, size.1, time)?)?;
+            s.SetScaleY(&self.curve(c, size.0, size.1, time)?)?;
+            self.host.SetTransform(&s)?;
+            self.host.cast::<IDCompositionVisual3>()?.SetOpacity(&self.curve(c, see.0, see.1, time)?)?;
+            self.dev.Commit()
+        }
+    }
+    fn still(&self) -> Result<()> {
+        unsafe {
+            self.host.SetTransform(None)?;
+            self.host.cast::<IDCompositionVisual3>()?.SetOpacity2(1.0)
+        }
+    }
 }
 
 struct Pic {
@@ -37,14 +93,25 @@ struct Pic {
     at: Rect,
     fills: Rect,
     k: f32,
+    /// Of the window itself.
+    size: (f32, f32),
     id: isize,
-    /// Only with rounded corners.
-    page: Option<IDCompositionVisual2>,
+    /// Only with rounded corners, which have to be as round at every size.
+    page: Option<(IDCompositionVisual2, IDCompositionRectangleClip)>,
+}
+/// How much smaller it gets, and where it goes, to fit into `at`.
+fn fit(at: Rect, (w, h): (f32, f32)) -> (f32, Rect) {
+    let k = (at.w / w).min(at.h / h).min(1.0);
+    let q = at.center((w * k).round(), (h * k).round());
+    (k, rect(q.x.round(), q.y.round(), q.w, q.h))
 }
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], centre: (0.0, 0.0), out: None }
+    }
+    pub fn leaving(&self) -> bool {
+        self.out.is_some()
     }
     pub fn count(&self) -> usize {
         self.shown.len()
@@ -67,18 +134,43 @@ impl Thumbs {
         }
         self.tree.as_ref()
     }
+    /// They come together with the glass they are on, which grows around `centre` from `size`.
+    pub fn enter(&mut self, centre: (f32, f32), size: f32, time: Duration) {
+        self.centre = centre;
+        if let Some(t) = self.tree.as_ref().filter(|_| !time.is_zero()) {
+            let _ = t.go(EASE, centre, (size, 1.0), (0.0, 1.0), time);
+        }
+    }
+    /// And they leave with it.
+    pub fn leave(&mut self, size: f32, time: Duration) {
+        if self.shown.is_empty() || self.out.is_some() {
+            return;
+        }
+        match self.tree.as_ref().filter(|_| !time.is_zero() && self.shown.iter().all(|p| p.page.is_some())) {
+            Some(t) if t.go(DRIFT, self.centre, (1.0, size), (1.0, 0.0), time).is_ok() => self.out = Some(Instant::now() + time),
+            _ => self.clear(),
+        }
+    }
+    /// Returns when to call again.
+    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.out.is_some_and(|t| now >= t) {
+            self.clear();
+        }
+        self.out
+    }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+        if self.out.is_some() {
+            self.clear();
+        }
         if self.matches(list) {
             return;
         }
         let mut old = std::mem::take(&mut self.shown);
         for (source, at) in list {
-            // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
-            // pixels may have changed its size by one.
-            let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
+            // Starting over makes it blink, so one that is there already goes to its new place.
+            let pic = match old.iter().position(|p| p.source == *source) {
+                Some(i) => Some(old.remove(i).moved(*at, radius)),
                 None => self.add(*source, *at, radius),
             };
             self.shown.extend(pic);
@@ -92,7 +184,13 @@ impl Thumbs {
             }
         }
     }
+    /// At once.
     pub fn clear(&mut self) {
+        if self.out.take().is_some() {
+            if let Some(t) = &self.tree {
+                let _ = t.still();
+            }
+        }
         if self.shown.is_empty() {
             return;
         }
@@ -108,7 +206,7 @@ impl Thumbs {
     fn drop_pic(&self, p: Pic) {
         unsafe {
             let _ = DwmUnregisterThumbnail(p.id);
-            if let (Some(v), Some(t)) = (p.page, &self.tree) {
+            if let (Some((v, _)), Some(t)) = (p.page, &self.tree) {
                 let _ = t.host.RemoveVisual(&v);
             }
         }
@@ -124,9 +222,7 @@ impl Thumbs {
                 return None;
             }
             let (w, h) = (size.cx as f32, size.cy as f32);
-            let k = (at.w / w).min(at.h / h).min(1.0);
-            let q = at.center((w * k).round(), (h * k).round());
-            let q = rect(q.x.round(), q.y.round(), q.w, q.h);
+            let (k, q) = fit(at, (w, h));
             let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if let (Some(f), Some(t)) = (shared(), self.tree()) {
                 const ENABLE_3D: u32 = 0x400_0000;
@@ -143,12 +239,12 @@ impl Thumbs {
                     let v = IUnknown::from_raw(v);
                     if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
                         let _ = DwmUnregisterThumbnail(plain);
-                        return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });
+                        return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page) });
                     }
                     let _ = DwmUnregisterThumbnail(id);
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
+            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None };
             p.put();
             Some(p)
         }
@@ -156,17 +252,22 @@ impl Thumbs {
 }
 
 impl Pic {
-    fn moved(mut self, at: Rect) -> Pic {
-        self.fills = self.fills.offset(at.x - self.at.x, at.y - self.at.y);
-        self.at = at;
-        self.put();
+    fn moved(mut self, at: Rect, radius: f32) -> Pic {
+        if self.at != at {
+            (self.k, self.fills) = fit(at, self.size);
+            self.at = at;
+            if let Some((_, clip)) = &self.page {
+                let _ = round(clip, radius / self.k);
+            }
+            self.put();
+        }
         self
     }
     fn put(&self) {
         let q = self.fills;
         unsafe {
             let _ = match &self.page {
-                Some(v) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
+                Some((v, _)) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
                 None => {
                     let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
                     let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION, rcDestination: to, fVisible: true.into(), ..Default::default() };
@@ -177,15 +278,8 @@ impl Pic {
     }
 }
 
-fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<IDCompositionVisual2> {
+fn round(clip: &IDCompositionRectangleClip, q: f32) -> Result<()> {
     unsafe {
-        let v: IDCompositionVisual2 = v.cast()?;
-        let clip = t.dev.CreateRectangleClip()?;
-        clip.SetLeft2(0.0)?;
-        clip.SetTop2(0.0)?;
-        clip.SetRight2(size.0)?;
-        clip.SetBottom2(size.1)?;
-        let q = radius / k;
         clip.SetTopLeftRadiusX2(q)?;
         clip.SetTopLeftRadiusY2(q)?;
         clip.SetTopRightRadiusX2(q)?;
@@ -193,18 +287,50 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetBottomLeftRadiusX2(q)?;
         clip.SetBottomLeftRadiusY2(q)?;
         clip.SetBottomRightRadiusX2(q)?;
-        clip.SetBottomRightRadiusY2(q)?;
+        clip.SetBottomRightRadiusY2(q)
+    }
+}
+fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<(IDCompositionVisual2, IDCompositionRectangleClip)> {
+    unsafe {
+        let v: IDCompositionVisual2 = v.cast()?;
+        let clip = t.dev.CreateRectangleClip()?;
+        clip.SetLeft2(0.0)?;
+        clip.SetTop2(0.0)?;
+        clip.SetRight2(size.0)?;
+        clip.SetBottom2(size.1)?;
+        round(&clip, radius / k)?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: at.x, M32: at.y })?;
         page.SetClip(&clip)?;
         page.AddVisual(&v, false, None)?;
         t.host.AddVisual(&page, false, None)?;
-        Ok(page)
+        Ok((page, clip))
     }
 }
 
 impl Drop for Thumbs {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn curves_go_all_the_way_and_never_back() {
+        for c in [EASE, DRIFT] {
+            assert!(along(c, 0.0).abs() < 1e-3 && (along(c, 1.0) - 1.0).abs() < 1e-3);
+            assert!((1..=50).all(|i| along(c, i as f32 / 50.0) >= along(c, (i - 1) as f32 / 50.0) - 1e-4));
+        }
+        // What comes is there almost at once, what goes takes its time.
+        assert!(along(EASE, 0.3) > 0.8 && along(DRIFT, 0.3) < 0.25);
+    }
+    #[test]
+    fn pictures_keep_their_shape() {
+        let (k, r) = fit(rect(10.0, 20.0, 320.0, 200.0), (1920.0, 1080.0));
+        assert!((r.w / r.h - 16.0 / 9.0).abs() < 0.01 && (r.cx() - 170.0).abs() <= 1.0 && (r.w - 1920.0 * k).abs() < 1.0);
+        // A small one is not made larger.
+        assert_eq!(fit(rect(0.0, 0.0, 300.0, 200.0), (100.0, 50.0)).0, 1.0);
     }
 }

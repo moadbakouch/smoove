@@ -37,7 +37,8 @@ impl App {
         let monitors = util::monitors();
         let kept = |w: &wins::Win| {
             // What fills the screen is a game or a video, and neither is a place to come back to.
-            if w.minimized || wins::fullscreen(w.hwnd).is_some() {
+            // The settings are no part of it either.
+            if w.hwnd == self.st.desk || w.minimized || wins::fullscreen(w.hwnd).is_some() {
                 return None;
             }
             let m = monitors.iter().find(|m| m.id == w.monitor)?;

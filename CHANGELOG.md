@@ -3,6 +3,48 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.3.0
+
+### New
+
+- The Windows key works in games: the bar and Start open over the game, and closing them brings you back to it. The pointer alone still calls
+  nothing there. It can be switched off under *Settings → Games*.
+- Back to default, on every page of the settings, and one button under *General* that resets everything. Both can be undone until Smoove is
+  closed.
+- Clear all notifications: always in sight in the notification centre, and in the menu of a right-click on the bar.
+- The settings are a window of their own. It can be moved, minimised and left open while you try things out.
+- Start can open above your apps, as in Windows, or out of the pill. Choose under *Settings → Start and search*.
+
+### Better
+
+- Smoove does much less while nothing happens. It used to ask Windows for all notifications every second and a half.
+- More games are recognised, Minecraft among them. Launchers such as Steam, Epic Games and the Riot client no longer count as games, so the
+  Windows key and the bar work there.
+- A key opens its panel on the screen the pointer is on.
+- Sums understand thousands: 5,000+500 is 5500, or 505 where decimals are written with a comma.
+- Search finds names without their accents in more languages.
+- Previews of windows come and go together with their panel.
+- Which program uses the microphone is known on every version of Windows.
+
+### Fixed
+
+- The Windows key opened the Start menu of Windows while some ordinary programs were in front.
+- Login codes are no longer written to the disk, unless you pin one.
+- Telephone numbers are not taken for login codes, and codes that look like a year are found.
+- Notifications that were cleared stay cleared.
+- Icons in the background come back after Explorer has started again, their menus are no longer covered by the bar, and a middle click reaches
+  them.
+- The space for the bar comes back when Windows forgets it.
+- Windows no longer turns on "do not disturb" because of Smoove.
+- "Sun", "sat" and "wed" inside a sentence do not become dates, and prices do not become times.
+- Repeating events in calendars fall on the right days in more cases.
+- A program started as administrator keeps the arguments of its shortcut.
+- Drawing on a screenshot works with newer versions of the Snipping Tool.
+- Games from Steam appear only once in Start.
+- A panel that is open while the resolution changes is closed properly.
+
+Some of these fixes come from Smooth.
+
 ## 0.2.1
 
 ### New

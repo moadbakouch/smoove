@@ -53,7 +53,7 @@ pub fn draw(ui: &mut Ui) {
         let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
         if on {
-            ui.out.ring = Some((r, 16.0));
+            ui.p.stroke(r, 16.0, 2.0, c.accent);
         }
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
@@ -78,12 +78,24 @@ pub fn draw(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_gfx() -> std::rc::Rc<smooth_compose::Gfx> {
+        use windows::Win32::System::WinRT::*;
+        // The compositor wants one on its thread, kept alive for the thread's lifetime.
+        thread_local! {
+            static QUEUE: std::cell::OnceCell<windows::System::DispatcherQueueController> = const { std::cell::OnceCell::new() };
+        }
+        QUEUE.with(|q| {
+            q.get_or_init(|| {
+                let opts = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+                unsafe { CreateDispatcherQueueController(opts) }.unwrap()
+            });
+        });
+        smooth_compose::Gfx::new().unwrap()
+    }
+
     #[test]
     fn minimized_windows_have_a_picture_too() {
-        use windows::Win32::System::WinRT::*;
-        // The compositor wants one on its thread.
-        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         let mut st = State::new(Default::default(), look);
         for (hwnd, minimized) in [(1, false), (2, true)] {
@@ -93,7 +105,7 @@ mod tests {
         let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
         let (w, h) = size(&st, ctx);
         let mut shown = vec![];
-        let gfx = smooth_compose::Gfx::new().unwrap();
+        let gfx = test_gfx();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
             p.inner(rect(0.0, 0.0, w, h), |p| {
                 let mut ui = Ui::new(p, &st, ctx);
@@ -103,6 +115,41 @@ mod tests {
         })
         .unwrap();
         assert_eq!(shown, [1, 2]);
+    }
+
+    #[test]
+    fn selection_border_is_painted_in_place_without_animated_ring() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Default::default(), look);
+        for hwnd in [1, 2] {
+            st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 });
+            st.switch.push(hwnd);
+        }
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (w, h) = size(&st, ctx);
+        let (pw, ph) = (w.ceil() as u32, h.ceil() as u32);
+        let gfx = test_gfx();
+        for sel in [0, 1] {
+            st.selected = sel;
+            let mut out = Out::default();
+            let bgra = gfx
+                .offscreen(pw, ph, 1.0, |p| {
+                    p.inner(rect(0.0, 0.0, w, h), |p| {
+                        let mut ui = Ui::new(p, &st, ctx);
+                        draw(&mut ui);
+                        out = ui.out;
+                    })
+                })
+                .unwrap();
+            assert!(out.ring.is_none(), "switcher should not use the animated gliding ring");
+            assert_eq!(out.spots.len(), 2);
+            let alpha_at = |r: smooth_core::Rect| {
+                let (x, y) = (r.cx().round() as u32, (r.y + 1.0).round() as u32);
+                bgra[((y * pw + x) * 4 + 3) as usize]
+            };
+            assert!(alpha_at(out.spots[sel].r) > 200, "selected tile border should be painted");
+            assert_eq!(alpha_at(out.spots[1 - sel].r), 0, "unselected tile should have no border");
+        }
     }
 
     #[test]

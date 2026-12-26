@@ -189,13 +189,6 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::Agent(id) => {
-                self.st.toasts.retain(|t| t.to != To::Thread(id.clone()));
-                self.dirty |= topic::NOTES;
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
-                    self.act(Act::Url(link), at);
-                }
-            }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or_else(|| self.st.toasts.iter().find(|t| t.note.id == id).map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -215,7 +208,6 @@ impl App {
                         n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                         _ => {}
                     },
-                    To::Thread(id) => self.act(Act::Agent(id), at),
                     To::Update => self.act(Act::Open(What::Update), at),
                 }
             }
@@ -486,6 +478,24 @@ impl App {
                 jobs::choose_media_block(&self.link);
             }
             Act::ShowDesktop => self.toggle_desktop(),
+            Act::PillPin(id) => self.set(|c| {
+                c.home.app_skip.retain(|p| *p != id);
+                if c.home.app_pins.contains(&id) {
+                    c.home.app_pins.retain(|p| *p != id);
+                } else {
+                    c.home.app_pins.push(id);
+                }
+            }),
+            Act::PillSkip(id) => self.set(|c| c.home.app_skip.push(id)),
+            Act::Strip(by) => self.strip(by),
+            Act::SpaceOpen(id) => self.space_open(id),
+            Act::SpaceUpdate(id) => self.space_update(id),
+            Act::SpaceRename(id) => self.space_rename(id),
+            Act::SpaceDelete(id, sure) => self.space_delete(id, sure),
+            Act::SpaceKeep => {
+                self.st.space_doomed = None;
+                self.dirty |= topic::VIEW;
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -542,6 +552,11 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
+    }
+    pub fn strip(&mut self, by: i32) {
+        let end = crate::views::home::strip_end(&self.st);
+        self.st.strip_at = self.st.strip_at.min(end).saturating_add_signed(by as isize).min(end);
+        self.dirty |= topic::VIEW;
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
@@ -670,6 +685,22 @@ impl App {
                 }
                 clear(self);
             }
+            Field::PillApps => {
+                if let Some(id) = crate::views::home::choices(&self.st).first().map(|a| a.0.to_string()).filter(|_| !text.is_empty()) {
+                    self.set(|c| {
+                        if !c.home.app_pins.contains(&id) {
+                            c.home.app_pins.push(id)
+                        }
+                    });
+                    clear(self);
+                }
+            }
+            Field::SpaceName => {
+                clear(self);
+                self.set_field(None);
+                self.space_save(&text);
+            }
+            Field::SpaceRename => self.space_renamed(&text),
             Field::Timer => {
                 if let Some(s) = quickadd::duration(&text) {
                     clear(self);
@@ -734,7 +765,7 @@ impl App {
                     });
                 }
             }
-            Field::Name | Field::Font | Field::Accent | Field::GlassColour | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Accent | Field::GlassColour => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -753,11 +784,6 @@ impl App {
                 let hex = smooth_core::color::Color::parse(&t).map_or(String::new(), |c| c.hex());
                 self.st.drafts.insert(Field::GlassColour, TextBox::new(&hex));
                 self.set(|c| c.look.glass_colour = hex);
-            }
-            Field::Github => {
-                // A pasted address of the profile is fine too.
-                let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
-                self.set(|c| c.feeds.github = name)
             }
             _ => {}
         }

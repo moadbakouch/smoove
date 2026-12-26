@@ -47,6 +47,11 @@ choice!(
 );
 choice!(ControlSize { Normal, Wide, Compact });
 
+choice!(
+    /// What the panel of the pill is made of. The lists are the tabs with to-dos and the like.
+    Block { Music, Timer, Apps, Clipboard, Lists, Calendar }
+);
+
 /// The tiles of the quick settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -130,10 +135,6 @@ impl Control {
     }
 }
 choice!(
-    /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
-    Agents { Off, Needed, All }
-);
-choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
@@ -190,9 +191,9 @@ pub enum Island {
     Disk,
     Network,
     Ai,
-    Github,
     ScreenTime,
     Wallpaper,
+    Spaces,
 }
 
 impl Island {
@@ -206,14 +207,20 @@ impl Island {
         Island::Disk,
         Island::Network,
         Island::Ai,
-        Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
+        Island::Spaces,
     ];
     /// These cannot be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Notifications | Island::Apps | Island::Status)
     }
+}
+
+/// Deserializes `bar.order` while silently dropping removed island names (e.g. legacy `"github"`).
+fn deserialize_islands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Island>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value::<Island>(v).ok()).collect())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -251,6 +258,10 @@ pub struct General {
     pub updates: bool,
 }
 
+/// The narrowest and the widest pill.
+pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
+pub const MAX_GAP: f32 = 60.0;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -267,12 +278,15 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// 0 (square) – 1 (as round as it gets).
+    pub corners: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    #[serde(deserialize_with = "deserialize_islands")]
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
@@ -287,8 +301,14 @@ pub struct Bar {
     pub app_scroll_volume: bool,
     /// 0.8 – 1.35.
     pub pill_size: f32,
-    /// 0.75 – 1.6.
+    /// In units; 0 makes it as wide as what it shows.
     pub pill_width: f32,
+    /// Between the islands, in units.
+    pub gap: f32,
+    /// Every island stays where it is dropped, in place of one row in the middle.
+    pub free: bool,
+    /// Where that is, from 0 at the left end to 1 at the right one.
+    pub spots: BTreeMap<Island, f32>,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -299,6 +319,19 @@ pub struct Bar {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    /// From top to bottom, also those that are switched off.
+    pub blocks: Vec<Block>,
+    /// A line of apps: those that were pinned to it, and then the ones used the most.
+    pub apps: bool,
+    pub app_pins: Vec<String>,
+    pub app_often: bool,
+    /// Used often, but not wanted there.
+    pub app_skip: Vec<String>,
+    /// What was copied last, and how much of it.
+    pub clips: bool,
+    pub clips_rows: u8,
+    /// To-dos and the like, one tab each.
+    pub lists: bool,
     pub media: bool,
     /// Players the pill ignores: app ids, file names or parts of them.
     pub media_disabled: Vec<String>,
@@ -345,7 +378,6 @@ pub struct Alerts {
     pub swipe: bool,
     pub codes: bool,
     pub seconds: u32,
-    pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
@@ -355,13 +387,16 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    /// Press Ctrl+Alt+Win to lock/unlock the Windows key (mimics Fn+Win on gaming keyboards).
+    pub win_lock_key: bool,
+    /// Automatically lock the Windows key while a genuine game is focused.
+    pub auto_win_lock: bool,
     pub exes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Feeds {
-    pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
 }
@@ -369,8 +404,6 @@ pub struct Feeds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
-    /// Read what T3 Code knows.
-    pub t3: bool,
     pub codex: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
@@ -413,6 +446,7 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            corners: 1.0,
         }
     }
 }
@@ -432,7 +466,10 @@ impl Default for Bar {
             show_desktop: true,
             app_scroll_volume: true,
             pill_size: 1.0,
-            pill_width: 1.0,
+            pill_width: 0.0,
+            gap: 8.0,
+            free: false,
+            spots: BTreeMap::new(),
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -442,7 +479,24 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, media_disabled: vec![], timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self {
+            blocks: Block::ALL.to_vec(),
+            apps: false,
+            app_pins: vec![],
+            app_often: true,
+            app_skip: vec![],
+            clips: false,
+            clips_rows: 3,
+            lists: true,
+            media: true,
+            media_disabled: vec![],
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            focus_minutes: 25,
+        }
     }
 }
 impl Default for QuickCfg {
@@ -463,23 +517,23 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, swipe: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self { step_aside: true, win_lock_key: false, auto_win_lock: false, exes: vec![] }
     }
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { calendars: vec![], clipboard: true }
     }
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -532,8 +586,10 @@ impl Config {
         self.bar.order.retain(|i| seen.insert(*i));
         let mut seen_ctrl = std::collections::HashSet::new();
         self.quick.controls.retain(|c| seen_ctrl.insert(*c));
+        // The apps can move into the pill, but not disappear altogether.
+        let inside = self.home.apps && self.bar.order.contains(&Island::Pill);
         for (must, at) in [(Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) {
+            if !self.bar.order.contains(&must) && !(must == Island::Apps && inside) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
@@ -543,7 +599,12 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.05, 0.95) } else { 0.95 };
         self.bar.pill_size = if self.bar.pill_size.is_finite() { self.bar.pill_size.clamp(0.8, 1.35) } else { 1.0 };
-        self.bar.pill_width = if self.bar.pill_width.is_finite() { self.bar.pill_width.clamp(0.75, 1.6) } else { 1.0 };
+        // Version 0.1.0 kept a factor here.
+        self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
+        self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
+        self.bar.spots.retain(|_, at| at.is_finite());
+        self.bar.spots.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
+        self.look.corners = if self.look.corners.is_finite() { self.look.corners.clamp(0.0, 1.0) } else { 1.0 };
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -552,6 +613,19 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        let mut seen = vec![];
+        self.home.blocks.retain(|b| {
+            !seen.contains(b) && {
+                seen.push(*b);
+                true
+            }
+        });
+        for (i, b) in Block::ALL.iter().enumerate() {
+            if !self.home.blocks.contains(b) {
+                self.home.blocks.insert(i.min(self.home.blocks.len()), *b);
+            }
+        }
+        self.home.clips_rows = self.home.clips_rows.clamp(1, 6);
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -587,6 +661,11 @@ mod tests {
         }
         assert!(!c.bar.order.contains(&Island::Pill), "pill can be turned off in bar.order");
         assert_eq!(Config::parse("not toml ["), Config::default());
+        // Legacy configs with removed T3/GitHub fields still parse cleanly and keep the rest of bar.order.
+        let legacy = Config::parse("[bar]\norder = [\"apps\", \"github\", \"network\", \"status\"]\n[alerts]\nagents = \"all\"\n[feeds]\ngithub = \"octocat\"\n[ai]\nt3 = true\n");
+        assert!(legacy.bar.order.contains(&Island::Network));
+        assert!(legacy.bar.order.contains(&Island::Apps));
+        assert!(legacy.bar.order.contains(&Island::Status));
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {
@@ -615,6 +694,26 @@ mod tests {
         assert_eq!(Config::parse("[alerts]\nplace = \"off\"\n").alerts.place, AlertPlace::Off);
         assert_eq!(Config::parse("[alerts]\nplace = \"top-right\"\n").alerts.place, AlertPlace::TopRight);
         assert_eq!(Config::parse("[alerts]\nplace = \"invalid\"\n").alerts.place, AlertPlace::Pill);
+    }
+    #[test]
+    fn the_apps_are_always_somewhere() {
+        let apps = |t: &str| Config::parse(t).bar.order.contains(&Island::Apps);
+        assert!(apps("[bar]\norder = [\"pill\", \"status\"]\n"));
+        assert!(!apps("[bar]\norder = [\"pill\", \"status\"]\n[home]\napps = true\n"));
+        assert!(apps("[bar]\norder = [\"status\"]\n[home]\napps = true\n"), "nor can they be inside a pill that is not there");
+        let c = Config::parse("[home]\nblocks = [\"calendar\", \"clipboard\", \"clipboard\"]\nclips_rows = 99\n");
+        assert_eq!((c.home.blocks.len(), c.home.clips_rows), (6, 6));
+        assert_eq!(Config::default().home.blocks, Block::ALL);
+    }
+    #[test]
+    fn shape_and_places_of_the_bar() {
+        let d = Config::default();
+        assert_eq!((d.look.corners, d.bar.gap, d.bar.free, d.bar.pill_width), (1.0, 8.0, false, 0.0));
+        let c = Config::parse("[look]\ncorners = -3.0\n[bar]\ngap = 900.0\nfree = true\npill_width = 0.98\n[bar.spots]\npill = 0.5\napps = 7.0\n");
+        assert_eq!((c.look.corners, c.bar.gap, c.bar.free, c.bar.pill_width), (0.0, MAX_GAP, true, 0.0));
+        assert_eq!(c.bar.spots, BTreeMap::from([(Island::Pill, 0.5), (Island::Apps, 1.0)]));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert_eq!(Config::parse("[bar]\npill_width = 300.0\n").bar.pill_width, 300.0);
     }
     #[test]
     fn custom_shell_options_default_and_round_trip() {

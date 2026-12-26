@@ -105,6 +105,21 @@ impl ScreenTime {
     pub fn total(&self, day: Date) -> i64 {
         self.days.get(&day.key()).map_or(0, |d| d.values().sum())
     }
+    /// The apps used the most, lately more than long ago. `known` gives an app its present name, or
+    /// none if it should be left out.
+    pub fn favourites(&self, today: Date, known: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        let mut sum: BTreeMap<String, f64> = BTreeMap::new();
+        for (ago, day) in (0..30).map(|n| (n, today.add(-n))) {
+            for (app, secs) in self.days.get(&day.key()).into_iter().flatten() {
+                if let Some(id) = known(app) {
+                    *sum.entry(id).or_default() += *secs as f64 * 0.9f64.powi(ago as i32);
+                }
+            }
+        }
+        let mut v: Vec<_> = sum.into_iter().filter(|(_, s)| *s >= 60.0).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.into_iter().map(|x| x.0).collect()
+    }
     pub fn top(&self, day: Date, n: usize) -> Vec<(String, i64)> {
         let mut v: Vec<_> = self.days.get(&day.key()).into_iter().flatten().map(|(a, s)| (a.clone(), *s)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -156,5 +171,19 @@ mod tests {
         s.add(d, "Edge", 60);
         assert_eq!((s.total(d), s.top(d, 1)), (210, vec![("Edge".into(), 120)]));
         assert_eq!(s.days.len(), 1);
+    }
+    #[test]
+    fn favourites_are_what_is_used_now() {
+        let d = Date::new(2026, 12, 24);
+        let mut s = ScreenTime::default();
+        for (ago, app, secs) in [(20, "Old", 3000), (0, "Chat", 900), (0, r"C:\\web.exe", 500), (1, "Web", 700), (0, "Setup", 5000), (0, "Glimpse", 10)] {
+            s.add(d.add(-ago), app, secs);
+        }
+        let known = |a: &str| match a {
+            "Setup" => None,
+            r"C:\\web.exe" => Some("Web".to_string()),
+            a => Some(a.to_string()),
+        };
+        assert_eq!(s.favourites(d, known), ["Web", "Chat", "Old"]);
     }
 }

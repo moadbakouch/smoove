@@ -3,14 +3,17 @@ use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
-use smooth_core::date::{span, Date, DAY};
+use smooth_core::date::{span, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
+use smooth_core::spaces::Space;
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+/// The height of a workspace in the list.
+const SPACE: f32 = 72.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -28,9 +31,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Spaces => (400.0, (PAD * 2.0 + 30.0 + 48.0 + if st.spaces.is_empty() { 110.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(560.0)),
             Island::Apps => {
                 let n = st.tasks.len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -141,7 +144,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
-        Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
             title_settings(ui, &mut a, tr("Wallpaper"), "", Some(Page::Look));
@@ -150,6 +152,21 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_bottom(10.0);
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
+        }
+        Island::Spaces => {
+            title(ui, &mut a, tr("Workspaces"), "");
+            let mut foot = a.cut_bottom(48.0);
+            foot.cut_top(12.0);
+            let label = tr("Save what is open");
+            let w = ui.p.measure(label, 13.0, 600) + 32.0;
+            ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
+            foot.cut_right(8.0);
+            ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
+            if st.spaces.is_empty() {
+                ui.empty(a, g::SPACES, tr("Arrange your windows, then save them"), tr("One click brings them all back"));
+            } else {
+                ui.out.body = Some((a, st.spaces.len() as f32 * SPACE));
+            }
         }
         Island::Apps => {
             let rest = &st.tasks[ui.ctx.apps.min(st.tasks.len())..];
@@ -168,6 +185,46 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         _ => {}
     }
+}
+
+fn space(ui: &mut Ui, r: Rect, s: &Space) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut a = r.inset(14.0, 0.0);
+    if st.space_edit == Some(s.id) {
+        ui.icon_button(a.cut_right(32.0).center(32.0, 32.0), g::CHECK, tr("Save"), Act::Submit(Field::SpaceRename));
+        a.cut_right(8.0);
+        return ui.field(a.center(a.w, 34.0), Field::SpaceRename, tr("Name"), None, 13.0);
+    }
+    if st.space_doomed == Some(s.id) {
+        for (label, kind, act) in [(tr("Delete"), Kind::Primary, Act::SpaceDelete(s.id, true)), (tr("Cancel"), Kind::Normal, Act::SpaceKeep)] {
+            let w = ui.p.measure(label, 13.0, 600) + 28.0;
+            ui.button(a.cut_right(w).center(w, 32.0), None, label, kind, act);
+            a.cut_right(8.0);
+        }
+        return ui.text(&tr("Delete {}?").replace("{}", &s.name), a, 13.0, 400, c.text);
+    }
+    let n = s.windows.len();
+    let windows = plural(n as u64, "window", "windows", ["okno", "okna", "okien"]);
+    ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
+    for (glyph, label, act) in
+        [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id))), (g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id))]
+    {
+        let b = a.cut_right(32.0).center(30.0, 30.0);
+        ui.icon_button(b, glyph, label, act).tip = Some(label.into());
+    }
+    a.cut_right(8.0);
+    let on = st.space_now == Some(s.id);
+    ui.text(&s.name, rect(a.x, r.y + 10.0, a.w, 20.0), 13.5, 600, if on { c.accent } else { c.text });
+    let mut row = rect(a.x, r.y + 33.0, a.w, 20.0);
+    let apps = crate::spaces::apps_of(s);
+    let fit = ((row.w - 70.0) / 25.0).max(1.0) as usize;
+    for id in apps.iter().take(fit) {
+        ui.picture(&IconRef::App(st.cfg.bar.icons.get(*id).cloned().unwrap_or(id.to_string())), row.cut_left(20.0));
+        row.cut_left(5.0);
+    }
+    row.cut_left(3.0);
+    ui.text(&windows, row, 12.0, 400, c.dim);
 }
 
 fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
@@ -376,43 +433,6 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
 }
 
-fn github(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let user = &st.cfg.feeds.github;
-    title_settings(ui, &mut a, "GitHub", user, Some(Page::Feeds));
-    if user.is_empty() || st.github.is_empty() {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 46.0), g::CODE, if user.is_empty() { tr("Whose contributions?") } else { tr("Nothing to show yet") }, tr("Enter a user name in settings"));
-        ui.button(a.cut_bottom(36.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
-        return;
-    }
-    let today = st.today();
-    let sum = |n: i64| st.github.iter().filter(|d| d.0 > today.add(-n) && d.0 <= today).map(|d| d.2 as u64).sum::<u64>();
-    let row = a.cut_top(56.0).columns(3, 8.0);
-    for (r, (l, v)) in row.into_iter().zip([(tr("Today"), sum(1)), (tr("Week"), sum(7)), (tr("Streak"), streak(st, today))]) {
-        ui.card(r);
-        ui.text(&v.to_string(), rect(r.x + 13.0, r.y + 7.0, r.w - 20.0, 24.0), 18.0, 600, c.text);
-        ui.text(l, rect(r.x + 13.0, r.y + 31.0, r.w - 20.0, 16.0), 11.5, 400, c.dim);
-    }
-    a.cut_top(12.0);
-    let weeks = 24;
-    let first = today.week_start(st.cfg.general.week_starts_monday).add(-(weeks - 1) * 7);
-    let cell = (a.w + 3.0) / weeks as f32;
-    for d in &st.github {
-        let n = d.0.days() - first.days();
-        if n >= 0 && d.0 <= today {
-            ui.p.fill(rect(a.x + (n / 7) as f32 * cell, a.y + (n % 7) as f32 * cell, cell - 3.0, cell - 3.0), 3.4, level_color(&c, d.1));
-        }
-    }
-    let area = rect(a.x, a.y, a.w, 7.0 * cell);
-    ui.spot(area, tr("Open profile"), 6.0, Act::Url(format!("https://github.com/{user}"))).glow = None;
-}
-fn streak(st: &State, today: Date) -> u64 {
-    let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);
-    // Today does not break the streak until it is over.
-    let start = if n(today) > 0 { 0 } else { 1 };
-    (start..400i64).take_while(|i| n(today.add(-i)) > 0).count() as u64
-}
-
 fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let today = st.today();
@@ -512,6 +532,12 @@ pub fn body(ui: &mut Ui, w: &What) {
         for p in &all {
             let r = a.cut_top(plan_height(p, utc(st)));
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        }
+        return;
+    }
+    if *w == What::Widget(Island::Spaces) {
+        for s in &st.spaces {
+            space(ui, a.cut_top(SPACE).inset(0.0, 4.0), s);
         }
         return;
     }

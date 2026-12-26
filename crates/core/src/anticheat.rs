@@ -46,11 +46,9 @@ const ANTICHEAT_EXES: &[&str] = &[
 const GAME_PATHS: &[&str] =
     &["\\steamapps\\common\\", "\\riot games\\", "\\epic games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\gog galaxy\\games\\", "\\xboxgames\\", "\\battle.net\\"];
 
-/// Games with a kernel anti-cheat that may run in a window.
+/// Genuine games that may run windowed or outside standard launcher folders.
 const GAME_EXES: &[&str] = &[
     "league of legends.exe",
-    "leagueclient.exe",
-    "leagueclientux.exe",
     "valorant-win64-shipping.exe",
     "valorant.exe",
     "cs2.exe",
@@ -75,11 +73,206 @@ const GAME_EXES: &[&str] = &[
     "marvel-win64-shipping.exe",
     "deadlock.exe",
     "dota2.exe",
+    "robloxplayerbeta.exe",
+    "fivem.exe",
+    "osu!.exe",
+    "minecraft.windows.exe",
+    "genshinimpact.exe",
+    "starrail.exe",
+    "zenlesszonezero.exe",
+    "warframe.x64.exe",
+    "wow.exe",
+    "ffxiv_dx11.exe",
+    "eldenring.exe",
+    "cyberpunk2077.exe",
+    "rocketleague.exe",
+    "aces.exe",
+    "pathofexile.exe",
+    "pathofexilesteam.exe",
+    "blackdesert64.exe",
+    "lostark.exe",
+    "bg3.exe",
+    "bg3_dx11.exe",
+    "palworld-win64-shipping.exe",
+    "forzahorizon5.exe",
+    "forzahorizon6.exe",
+];
+
+/// Window classes that belong exclusively to browsers, Electron/Chromium apps, shells, terminals, or Office — never real games.
+const DESKTOP_CLASSES: &[&str] = &[
+    "Chrome_WidgetWin_0",
+    "Chrome_WidgetWin_1",
+    "MozillaWindowClass",
+    "CabinetWClass",
+    "ExploreWClass",
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "CASCADIA_HOSTING_WINDOW_CLASS",
+    "ConsoleWindowClass",
+    "mintty",
+    "ApplicationFrameWindow",
+    "Notepad",
+    "XLMAIN",
+    "OpusApp",
+    "PPTFrameClass",
+    "AcrobatSDIWindow",
+    "XamlExplorerHostIslandWindow",
+    "Windows.UI.Core.CoreWindow",
+];
+
+/// Window classes created by real 3D game engines.
+const GAME_CLASSES: &[&str] =
+    &["UnrealWindow", "UnityWndClass", "Valve001", "Respawn001", "RiotWindowClass", "grcWindow", "Frostbite", "CryENGINE", "CreationEngine", "RE Engine", "W2ViewportClass", "WINDOWSCLIENT"];
+
+/// Engine/middleware files or folders found right next to genuine PC game executables (pure filesystem check, zero OpenProcess).
+const GAME_MARKERS: &[&str] = &[
+    "UnityPlayer.dll",
+    "GameAssembly.dll",
+    "steam_api64.dll",
+    "steam_api.dll",
+    "EOSSDK-Win64-Shipping.dll",
+    "EOSSDK-Win32-Shipping.dll",
+    "nvngx_dlss.dll",
+    "sl.interposer.dll",
+    "bink2w64.dll",
+    "fmodstudio.dll",
+    "fmod.dll",
+    "PhysX_64.dll",
+    "PhysX3_x64.dll",
+    "amd_ags_x64.dll",
+    "EasyAntiCheat",
+    "BattlEye",
+];
+
+/// Common non-game desktop apps that Windows' GameConfigStore often misclassifies (e.g. after Win+G or WebGL).
+const DESKTOP_APPS: &[&str] = &[
+    "brave.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "opera_gx.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "zen.exe",
+    "waterfox.exe",
+    "librewolf.exe",
+    "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "vesktop.exe",
+    "slack.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "spotify.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "code.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "antigravity.exe",
+    "claude.exe",
+    "devenv.exe",
+    "windowsterminal.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "explorer.exe",
+    "javaw.exe",
+    "robloxstudiobeta.exe",
+    "blender.exe",
+    "photoshop.exe",
+    "figma.exe",
+    "notion.exe",
+    "obsidian.exe",
+    "smoove.exe",
 ];
 
 fn file_name_lower(path_or_name: &str) -> String {
     let base = path_or_name.rsplit(['\\', '/']).next().unwrap_or(path_or_name);
     base.trim().to_ascii_lowercase()
+}
+
+/// True for browsers, chat apps, editors, and other everyday desktop programs that must never trigger Game Mode.
+pub fn is_desktop_app(path_or_name: &str) -> bool {
+    let lower = path_or_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.starts_with(r"c:\windows\") || lower.contains(r"\windowsapps\microsoft.") {
+        return true;
+    }
+    let name = file_name_lower(&lower);
+    !name.is_empty() && DESKTOP_APPS.iter().any(|a| name == *a)
+}
+
+pub fn is_desktop_class(class: &str) -> bool {
+    !class.is_empty() && DESKTOP_CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c))
+}
+
+pub fn is_game_class(class: &str) -> bool {
+    !class.is_empty() && GAME_CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c))
+}
+
+/// Pure filesystem check for game-engine DLLs/folders next to `exe` (never opens any process).
+pub fn has_game_markers(exe: &str) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    let name = file_name_lower(exe);
+    if name.ends_with("-win64-shipping.exe") || name.ends_with("-win32-shipping.exe") {
+        return true;
+    }
+    let path = std::path::Path::new(exe);
+    let Some(dir) = path.parent() else { return false };
+    if GAME_MARKERS.iter().any(|m| dir.join(m).exists()) {
+        return true;
+    }
+    // Unreal Engine binaries often live under `<Game>\Binaries\Win64\Foo.exe` with `Content\Paks` two levels up.
+    if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+        if root.join("Content").join("Paks").is_dir() || root.join("EasyAntiCheat").is_dir() || root.join("BattlEye").is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches an entry the user manually added to `games.exes`.
+pub fn is_custom_game(exe: &str, custom: &[String]) -> bool {
+    if exe.is_empty() || custom.is_empty() {
+        return false;
+    }
+    let lower = exe.to_ascii_lowercase();
+    let name = file_name_lower(&lower);
+    custom.iter().any(|e| {
+        let e = e.trim().to_ascii_lowercase();
+        !e.is_empty() && (lower.ends_with(&e) || name == e)
+    })
+}
+
+/// Smart multi-signal game detector: guarantees browsers, Electron apps, editors, terminals, and shell windows
+/// NEVER trigger Game Mode, while catching Steam/Riot/Epic/GOG/EA/Ubisoft/standalone/indie games accurately.
+pub fn classify_game(exe: &str, class: &str, custom: &[String], front_full: bool, store_listed: bool, d3d_fullscreen: bool, has_markers: bool) -> bool {
+    // Explicit user override always wins.
+    if is_custom_game(exe, custom) {
+        return true;
+    }
+    // Hard non-game barrier: Chromium/Electron, browsers, chat apps, IDEs, Windows system apps can NEVER be games.
+    if is_desktop_class(class) || is_desktop_app(exe) {
+        return false;
+    }
+    // Real game engine window class, known game exe/library path, or sibling game-engine DLLs/markers.
+    if is_game_class(class) || is_game_exe(exe, &[]) || has_markers {
+        return true;
+    }
+    // Direct3D exclusive fullscreen or Windows GameConfigStore — only when actually fullscreen and past the non-game barrier.
+    front_full && (d3d_fullscreen || store_listed)
 }
 
 pub fn is_anticheat(path_or_name: &str) -> bool {
@@ -151,6 +344,49 @@ mod tests {
         assert!(is_game_exe(r"D:\SteamLibrary\steamapps\common\CS2\game\bin\win64\cs2.exe", &[]));
         assert!(is_game_exe(r"C:\Games\MyCustomGame.exe", &["MyCustomGame.exe".into()]));
         assert!(!is_game_exe(r"C:\Program Files\Google\Chrome\Application\chrome.exe", &[]));
+    }
+
+    #[test]
+    fn desktop_apps_are_excluded_from_game_store_false_positives() {
+        for app in [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Users\me\AppData\Local\Discord\app-1.0.9271\Discord.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe",
+            "javaw.exe",
+            "RobloxStudioBeta.exe",
+        ] {
+            assert!(is_desktop_app(app), "expected desktop app: {app}");
+        }
+        for game in [
+            r"D:\ELDEN RING\Game\eldenring.exe",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+            r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe",
+        ] {
+            assert!(!is_desktop_app(game), "unexpected desktop app: {game}");
+        }
+    }
+
+    #[test]
+    fn smart_classifier_never_bugs_on_non_games_and_catches_real_games() {
+        // Browsers, Electron apps, Discord, terminals, and fullscreen YouTube NEVER trigger game mode — even if in GameConfigStore or D3D fullscreen.
+        assert!(!classify_game(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "Chrome_WidgetWin_1", &[], true, true, true, false));
+        assert!(!classify_game(r"C:\Users\me\AppData\Local\Discord\app-1.0.9271\Discord.exe", "Chrome_WidgetWin_1", &[], true, true, true, false));
+        assert!(!classify_game(r"C:\Program Files\SomeRandomElectronApp\app.exe", "Chrome_WidgetWin_1", &[], true, true, true, false));
+        assert!(!classify_game(r"C:\Riot Games\League of Legends\LeagueClientUx.exe", "Chrome_WidgetWin_1", &[], false, true, false, false));
+        assert!(!classify_game(r"C:\Windows\System32\notepad.exe", "Notepad", &[], true, true, false, false));
+
+        // Genuine games ALWAYS trigger cleanly (Steam, Riot, Epic, Unity, Unreal, standalone with markers, fullscreen store game).
+        assert!(classify_game(r"C:\Riot Games\League of Legends\Game\League of Legends.exe", "RiotWindowClass", &[], false, false, false, false));
+        assert!(classify_game(r"D:\SteamLibrary\steamapps\common\CS2\game\bin\win64\cs2.exe", "SDL_app", &[], true, false, false, false));
+        assert!(classify_game(r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe", "UnrealWindow", &[], true, false, false, false));
+        assert!(classify_game(r"D:\IndieFolder\MyUnityGame.exe", "UnityWndClass", &[], false, false, false, false));
+        assert!(classify_game(r"D:\PiratedFolder\Game.exe", "CustomClass", &[], false, false, false, true));
+        assert!(classify_game(r"D:\Standalone\SomeGame.exe", "CustomClass", &[], true, true, false, false));
+        assert!(!classify_game(r"D:\Standalone\SomeGame.exe", "CustomClass", &[], false, true, false, false));
+
+        // Custom user override wins even for unusual exes.
+        assert!(classify_game(r"C:\MyApp\custom.exe", "Chrome_WidgetWin_1", &["custom.exe".into()], false, false, false, false));
     }
 
     #[test]

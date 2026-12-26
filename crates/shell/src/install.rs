@@ -22,7 +22,15 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// Windows Explorer's artificial ~10-15s startup delay for Run entries.
+const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smoove";
+
+/// Remove Windows Explorer's artificial logon delay so Smoove appears immediately at boot.
+fn disable_startup_delay() {
+    let _ = util::reg_set_u32(HKEY_CURRENT_USER, SERIALIZE, "StartupDelayInMSec", 0);
+    let _ = util::reg_set_u32(HKEY_CURRENT_USER, SERIALIZE, "WaitForIdleState", 0);
+}
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -38,6 +46,7 @@ pub fn autostart() -> bool {
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
+        disable_startup_delay();
         util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
@@ -96,6 +105,7 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+            disable_startup_delay();
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;

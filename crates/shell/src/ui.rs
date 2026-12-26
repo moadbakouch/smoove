@@ -36,6 +36,7 @@ pub mod g {
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
+    pub const UP: char = '\u{E70E}';
     pub const DOWN: char = '\u{E70D}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
@@ -68,7 +69,6 @@ pub mod g {
     pub const MORE: char = '\u{E712}';
     pub const LEAF: char = '\u{EC0A}';
     pub const SPEED: char = '\u{EC4A}';
-    pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
@@ -82,6 +82,10 @@ pub mod g {
     pub const PICKER: char = '\u{EF3C}';
     pub const ACCESS: char = '\u{E776}';
     pub const EDIT: char = '\u{E70F}';
+    pub const GAME: char = '\u{E7FC}';
+    pub const DOCK: char = '\u{E90E}';
+    pub const SPACES: char = '\u{E7C4}';
+    pub const SAVE: char = '\u{E74E}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -162,6 +166,8 @@ pub struct Out {
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
+    /// The line of apps: where it is, and how wide one of them.
+    pub strip: Option<(Rect, f32)>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
@@ -222,6 +228,8 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Make an area clickable.
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
+        // What is round as a whole stays so, like everything the painter fills.
+        let glow = if glow + 0.5 < r.w.min(r.h) / 2.0 { glow * self.st.cfg.look.corners } else { glow };
         self.out.spots.push(Spot {
             r,
             act,

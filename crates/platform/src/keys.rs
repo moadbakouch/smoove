@@ -29,15 +29,22 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Ctrl+Alt+Win toggled Windows key lock (mimics Fn+Win on gaming keyboards).
+    WinLock(bool),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
+pub static WIN_LOCK_KEY: AtomicBool = AtomicBool::new(false);
+/// When true, plain Windows key presses are swallowed (zero SendInput).
+pub static WIN_LOCKED: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+static STARTING: AtomicBool = AtomicBool::new(false);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -80,6 +87,8 @@ struct On {
     volume: bool,
     clips: bool,
     switching: bool,
+    win_lock_key: bool,
+    win_locked: bool,
 }
 
 /// The modifiers as Windows sees them.
@@ -131,6 +140,15 @@ impl Machine {
         let mut out = Verdict::default();
         match v {
             VK_LWIN | VK_RWIN => {
+                let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+                if on.win_lock_key && ctrl && self.alt && !self.shift {
+                    self.win = false;
+                    return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::WinLock(!on.win_locked)) };
+                }
+                if on.win_locked {
+                    self.win = false;
+                    return Verdict { swallow: true, mask: false, key: None };
+                }
                 if down {
                     if !was {
                         (self.win, self.used, self.kept) = (true, false, false);
@@ -252,7 +270,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                    win_lock_key: WIN_LOCK_KEY.load(Relaxed),
+                    win_locked: WIN_LOCKED.load(Relaxed),
+                };
                 let (v, post) = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -268,6 +294,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                     }
                     let v = m.step(k.vkCode as u16, down, &on);
+                    if let Some(Key::WinLock(locked)) = v.key {
+                        // Flip immediately so any Win press milliseconds later is already blocked/unblocked.
+                        WIN_LOCKED.store(locked, Relaxed);
+                    }
                     if let Some(Key::Switch(_)) = v.key {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         SWITCHING.store(true, Relaxed);
@@ -294,18 +324,17 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// Install the hook. Does nothing if it is already there.
+/// Install the hook asynchronously without blocking startup. Does nothing if already running or starting.
 pub fn start(post: Post<Key>) {
-    if THREAD.load(Relaxed) != 0 {
+    if THREAD.load(Relaxed) != 0 || STARTING.swap(true, Relaxed) {
         return;
     }
-    let (tx, rx) = std::sync::mpsc::channel();
     crate::util::thread("keys", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0);
         THREAD.store(GetCurrentThreadId(), Relaxed);
-        let _ = tx.send(());
+        STARTING.store(false, Relaxed);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {}
         if let Ok(h) = h {
@@ -313,10 +342,15 @@ pub fn start(post: Post<Key>) {
         }
         THREAD.store(0, Relaxed);
     });
-    let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
 }
 /// Remove the hook entirely, for example while a game runs.
 pub fn stop() {
+    for _ in 0..50 {
+        if !STARTING.load(Relaxed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let t = THREAD.load(Relaxed);
     if t != 0 {
         unsafe {
@@ -335,7 +369,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, win_lock_key: false, win_locked: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -419,8 +453,27 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn ctrl_alt_win_toggles_win_lock_and_swallows_win_keys() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        let mut m = Machine::default();
+        let mut on = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: true, win_locked: false };
+        // Hold Ctrl + Alt and tap Win -> toggles Win lock ON without letting Win through.
+        let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, true), (CTRL, false), (ALT, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(true)) });
+        assert_eq!(v[3], Verdict { swallow: true, mask: false, key: None }, "repeats do not re-toggle");
+        assert_eq!(v[6], Verdict { swallow: true, mask: false, key: None }, "release stays swallowed even after Ctrl+Alt are released");
+        // While locked, plain Win presses are completely swallowed (no mask, no Start).
+        on.win_locked = true;
+        let v = run(&mut m, &on, &[(LWIN, true), (LWIN, false)]);
+        assert_eq!(v, [Verdict { swallow: true, mask: false, key: None }, Verdict { swallow: true, mask: false, key: None }]);
+        // Ctrl + Alt + Win again unlocks it.
+        let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, false), (ALT, false), (CTRL, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(false)) });
+        assert!(v[3].swallow);
     }
 }

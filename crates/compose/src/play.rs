@@ -1,6 +1,6 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::glass::{drift, fade, go, scale, single, span, ui_color, Glass};
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -57,6 +57,15 @@ impl Carrier {
         go(&self.visual, h!("Offset.Y"), None, to.y, on, after)?;
         scale(&self.visual, None, to.scale, on, after)?;
         fade(&self.visual, None, 0.0, time, after)
+    }
+    /// Fade away where it is, sinking a little towards the edge.
+    pub fn vanish(&self, down: f32, time: Duration) -> Result<()> {
+        self.gone.set(Some(Instant::now() + time));
+        drift(&self.visual, h!("Opacity"), 0.0, time)?;
+        drift(&self.visual, h!("Offset.X"), 0.0, time)?;
+        drift(&self.visual, h!("Offset.Y"), down, time)?;
+        drift(&self.visual, h!("Scale.X"), 0.98, time)?;
+        drift(&self.visual, h!("Scale.Y"), 0.98, time)
     }
     /// Follow the pointer sideways, in pixels.
     pub fn drag(&self, dx: f32, opacity: f32) -> Result<()> {

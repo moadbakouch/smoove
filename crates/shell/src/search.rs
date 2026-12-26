@@ -144,6 +144,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
+    let spaces = [tr("Workspaces"), "Workspaces"].iter().filter_map(|w| search::score(q, w)).max();
+    if let Some(s) = spaces {
+        v.push(hit(tr("Workspaces"), smooth_core::APP, IconRef::Glyph(g::SPACES), tr("Command"), Act::Open(What::Widget(smooth_core::config::Island::Spaces)), s - 30));
+    }
+    for w in &st.spaces {
+        if let Some(s) = search::score(q, &w.name).or(spaces.map(|s| s - 35)) {
+            v.push(hit(&w.name, "", IconRef::Glyph(g::SPACES), tr("Workspace"), Act::SpaceOpen(w.id), s + 20));
+        }
+    }
     for (name, url, glyph) in PAGES {
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));

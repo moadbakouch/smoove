@@ -3,7 +3,6 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
@@ -15,6 +14,8 @@ pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
 const ICON: f32 = 26.0;
+/// The least that is left of a title.
+const LEAST: f32 = 40.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -62,8 +63,18 @@ struct Flow<'u, 'a, 'p> {
     c: Palette,
     x: f32,
     h: f32,
+    /// In a pill of fixed width: what is left for the part of it that gives way.
+    room: Option<f32>,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
+    /// The width of the part that gives way. `natural`: what it would like; `grows`: takes more too.
+    fn elastic(&self, natural: f32, grows: bool) -> f32 {
+        match self.room {
+            None => natural,
+            Some(r) if grows => r.max(LEAST),
+            Some(r) => r.max(LEAST).min(natural),
+        }
+    }
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
         let r = rect(self.x, 0.0, w, self.h);
         if let Some(ui) = &mut self.ui {
@@ -101,15 +112,31 @@ pub fn inline_pill_width(st: &State, sh: &Shared) -> f32 {
     if !pill_in_apps(st) {
         return 0.0;
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, room: None };
     inline_pill(&mut f, st);
     f.x.ceil()
 }
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
+    if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
+        return (fixed_pill(st, sh).2, h);
+    }
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
+}
+/// A pill as wide as the settings say: where its content starts, what is left for the part that
+/// gives way, and the width. Only what cannot be made shorter makes it wider.
+fn fixed_pill(st: &State, sh: &Shared) -> (f32, f32, f32) {
+    let want = st.cfg.bar.pill_width;
+    let with = |room| {
+        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room) };
+        pill(&mut f, st);
+        f.x.ceil()
+    };
+    let room = (want - (with(0.0) - LEAST)).max(0.0);
+    let w = with(room);
+    (((want - w) / 2.0).max(0.0).floor(), room, w.max(want))
 }
 fn pill_height(st: &State) -> f32 {
     match st.pill() {
@@ -122,14 +149,22 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let round = super::radius(st, &What::Island(i), a.h);
+        let s = ui.spot(a, &whole.0, 0.0, whole.1);
+        s.glow = Some(round);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+    let (x, room) = if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
+        let (x, room, _) = fixed_pill(st, sh);
+        (x, Some(room))
+    } else {
+        (0.0, None)
+    };
+    island(&mut Flow { ui: Some(ui), sh, c, x, h, room }, st, ctx, i);
 }
 
 /// What an island says, in words.
@@ -168,10 +203,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 let t = st.pill_toast()?;
                 (format!("{}: {}. {}", t.note.app, t.note.title, t.note.body), Act::ToastOpen(t.seq))
             }
-            Pill::Agents => match st.busy_agents()[..] {
-                [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
-            },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
@@ -183,8 +214,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
-        Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
+        Island::Spaces => w("Workspaces"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Status | Island::Apps => None,
     }
@@ -432,20 +463,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
             }
         }
-        Island::Github => {
-            let today = st.github.iter().find(|d| d.0 == day).map_or(0, |d| d.2);
-            f.icon(g::CODE, 14.0, c.dim);
-            f.gap(8.0);
-            f.text(&today.to_string(), 13.0, 600, c.text);
-            f.gap(5.0);
-            f.text(tr("today"), 12.5, 400, c.dim);
-            f.gap(9.0);
-            for i in (0..7).rev() {
-                let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
-                f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
-                f.gap(if i > 0 { 3.0 } else { 0.0 });
-            }
-        }
         Island::ScreenTime => {
             for (id, _) in st.screen.top(day, 3) {
                 f.add(20.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
@@ -453,6 +470,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
+        }
+        Island::Spaces => {
+            let name = st.spaces.iter().find(|s| Some(s.id) == st.space_now).map_or(tr("Workspaces"), |s| &s.name);
+            f.icon(g::SPACES, 15.0, c.dim);
+            f.gap(8.0);
+            let w = f.sh.measure(name, 13.0, 600, None).0.min(150.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(name, r, 13.0, 600, c.text));
         }
         Island::Wallpaper => {
             f.x = 5.0;
@@ -474,12 +498,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
 /// Seconds since 1970 in UTC; the state keeps local time.
 pub fn utc(_: &State) -> i64 {
     smooth_platform::util::now()
-}
-pub fn level_color(c: &Palette, level: u8) -> Color {
-    match level {
-        0 => c.track,
-        n => c.accent.alpha([0.35, 0.55, 0.78, 1.0][(n as usize - 1).min(3)]),
-    }
 }
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -658,18 +676,6 @@ fn inline_pill(f: &mut Flow, st: &State) {
                 f.gap(8.0);
             }
         }
-        Pill::Agents => {
-            let list = st.busy_agents();
-            if let Some(a) = list.first() {
-                let waits = a.phase.waits();
-                f.gap(6.0);
-                f.icon(g::CODE, 14.0, if waits { c.warn } else { c.dim });
-                f.gap(6.0);
-                let w = f.sh.measure(&a.title, 12.5, 600, None).0.clamp(50.0, 150.0).ceil() + 2.0;
-                f.add(w, |ui, r| ui.text(&a.title, r, 12.5, 600, if waits { c.warn } else { c.text }));
-                f.gap(8.0);
-            }
-        }
         Pill::Next(i) => {
             let e = &st.events[i];
             let min = (e.start - st.now + 59) / 60;
@@ -692,16 +698,6 @@ fn inline_pill(f: &mut Flow, st: &State) {
     }
 }
 
-/// What an agent is up to.
-pub fn doing(p: Phase) -> &'static str {
-    match p {
-        Phase::Question => tr("Waiting for your answer"),
-        Phase::Approval => tr("Waiting for your permission"),
-        Phase::Failed => tr("Stopped by an error"),
-        Phase::Done => tr("Finished"),
-        Phase::Working | Phase::Idle => tr("At work"),
-    }
-}
 pub fn greeting(st: &State) -> String {
     let hello = match minutes(st.now) / 60 {
         5..=11 => tr("Good morning"),
@@ -733,44 +729,15 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     let s = st.cfg.bar.pill_size;
-    let ws = st.cfg.bar.pill_width;
     match st.pill() {
         Pill::Idle => {
-            let pad = (18.0 * ws).round();
-            f.gap(pad);
+            f.gap(18.0);
             f.add((8.0 * s).round(), |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5 * s, c.accent));
             f.gap((9.0 * s).round());
-            f.text(&greeting(st), 13.5 * s, 600, c.text);
-            f.gap((20.0 * ws).round());
-        }
-        Pill::Agents => {
-            let list = st.busy_agents();
-            let Some(a) = list.first() else { return };
-            let waits = a.phase.waits();
-            let icon = (26.0 * s).round();
-            f.gap((11.0 * s).round());
-            f.add(icon, |ui, r| match st.t3() {
-                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(icon, icon)),
-                None => ui.p.icon(g::CODE, r, 16.0 * s, c.dim),
-            });
-            f.gap((10.0 * s).round());
-            let n = list.len() as u64;
-            let title = match n {
-                1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
-            };
-            let w = f.sh.measure(&title, 13.0 * s, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(60.0 * ws, 230.0 * ws), |ui, r| {
-                if n > 1 {
-                    return ui.text(&title, r, 13.0 * s, 600, if waits { c.warn } else { c.text });
-                }
-                let (th, sh) = (18.0 * s, 16.0 * s);
-                let top = r.cy() - (th + sh) / 2.0;
-                ui.text(&title, rect(r.x, top, r.w, th), 13.0 * s, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, top + th, r.w, sh), 11.5 * s, 400, if waits { c.warn } else { c.dim });
-            });
-            f.gap((18.0 * s).round());
+            let hello = greeting(st);
+            let w = f.elastic(f.sh.measure(&hello, 13.5 * s, 600, None).0.ceil() + 1.0, false);
+            f.add(w, |ui, r| ui.text(&hello, r, 13.5 * s, 600, c.text));
+            f.gap(20.0);
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
@@ -785,7 +752,7 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap((10.0 * s).round());
             let w = f.sh.measure(&t.title, 13.0 * s, 600, None).0.max(f.sh.measure(&t.artist, 11.5 * s, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0 * ws, 210.0 * ws);
+            let shown = f.elastic(w.clamp(60.0, 210.0), true);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0 * s, 600);
                 let (th, sh) = (18.0 * s, 16.0 * s);
@@ -850,7 +817,8 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap((13.0 * s).round());
             let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.5 * s, 600, None).0.max(f.sh.measure(&body, 12.5 * s, 400, None).0).clamp(150.0 * ws, 330.0 * ws).ceil() + 2.0;
+            let w = f.sh.measure(&n.title, 13.5 * s, 600, None).0.max(f.sh.measure(&body, 12.5 * s, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+            let w = f.elastic(w, true);
             f.add(w, |ui, r| {
                 let (th, sh) = (20.0 * s, 18.0 * s);
                 let top = r.cy() - (th + sh) / 2.0;
@@ -905,7 +873,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.icon(volume_glyph(st), 16.0 * s, c.text);
             f.gap((12.0 * s).round());
             let bh = (6.0 * s).round().max(4.0);
-            f.add((130.0 * ws).round(), |ui, r| {
+            f.add(f.elastic(130.0, true), |ui, r| {
                 let b = rect(r.x, r.cy() - bh / 2.0, r.w, bh);
                 ui.p.fill(b, bh / 2.0, c.track);
                 ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { bh } else { 0.0 }), b.h), bh / 2.0, c.accent);
@@ -920,7 +888,8 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap((16.0 * s).round());
             f.icon(g::CALENDAR, 15.0 * s, c.accent);
             f.gap((10.0 * s).round());
-            let w = f.sh.measure(&e.title, 13.0 * s, 600, None).0.min(210.0 * ws).ceil() + 1.0;
+            let w = f.sh.measure(&e.title, 13.0 * s, 600, None).0.ceil() + 1.0;
+            let w = f.elastic(if f.room.is_some() { w } else { w.min(210.0) }, false);
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0 * s, 600, c.text));
             f.gap((8.0 * s).round());
             f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5 * s, 400, c.dim);

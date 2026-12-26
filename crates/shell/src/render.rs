@@ -4,9 +4,8 @@ use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, AlertPlace, Config, Island};
+use smooth_core::config::{AlertPlace, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -40,6 +39,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "icon" {
+            return icon(&gfx, args.get(1).map_or(".", |s| s.as_str()));
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
@@ -78,12 +80,42 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// The icon of the program, one picture for each size Windows asks for.
+fn icon(gfx: &Rc<Gfx>, dir: &str) -> Result<()> {
+    let c = Palette::with_glass(true, rgb(0xf0f0f0), Some(rgb(0x111114)), 1.0);
+    for n in [16u32, 20, 24, 32, 40, 48, 64, 128, 256] {
+        let size = n as f32;
+        let bgra = gfx.offscreen(n, n, 1.0, |p| {
+            let edge = if n < 40 { 0.0 } else { size * 0.04 };
+            let a = p.area().inset(edge, edge);
+            p.fill_gradient(a, a.w * 0.23, &[(0.0, rgb(0x2b2b31)), (1.0, rgb(0x111114))], false);
+            // Small ones need all the room there is.
+            let house = a.center(a.w, a.h * if n < 40 { 1.0 } else { 0.86 });
+            draw_sprite(p, &c, &crate::ui::Drawn::Mark, house.center(house.h, house.h));
+        })?;
+        os::image::save_png(&std::path::Path::new(dir).join(format!("{n}.png")), &Pixels { w: n, h: n, bgra })?;
+    }
+    Ok(())
+}
+
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "home-own" => {
+            use smooth_core::config::Block;
+            (st.cfg.home.apps, st.cfg.home.clips) = (true, true);
+            st.cfg.home.app_pins = vec!["MSEdge".into(), "Microsoft.Windows.Explorer".into()];
+            st.cfg.home.blocks = vec![Block::Music, Block::Timer, Block::Clipboard, Block::Apps, Block::Lists, Block::Calendar];
+            st.cfg.bar.order.retain(|i| *i != Island::Apps);
+            What::Home
+        }
+        "pill-apps" => {
+            st.cfg.home.app_pins = vec!["MSEdge".into(), "Microsoft.Windows.Explorer".into()];
+            What::PillApps
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -218,14 +250,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                             st.push_toast(n, soon, To::Sender);
                         }
                     }
-                    "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
-                    "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
-                st.cfg.alerts.agents = Agents::All;
                 if mode != "code" {
                     st.code = None;
                 }
@@ -354,7 +383,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 sprites.push(serde_json::json!({ "key": s.key, "at": four(s.r), "file": name }));
             }
             let view = serde_json::json!({
-                "file": file(""), "at": four(r), "radius": views::radius(&what, r.h), "sprites": sprites,
+                "file": file(""), "at": four(r), "radius": views::radius(&st, &what, r.h), "sprites": sprites,
                 "ring": out.ring.map(|(r, q)| serde_json::json!([r.x, r.y, r.w, r.h, q])),
                 "wave": out.wave.map(|(r, c)| serde_json::json!({ "at": four(r), "colour": hex(c) })),
                 "caret": out.caret.map(four),
@@ -384,10 +413,6 @@ fn new_version(newer: bool) -> Update {
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
     let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
-}
-
-fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -467,13 +492,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, st, r, views::radius(st, &what, r.h));
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, st, r, views::radius(st, x, r.h));
                 view(p, st, ctx, x, r);
             }
         }
@@ -485,9 +510,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
-    cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
     let day = Date::new(2026, 5, 14);
@@ -497,8 +521,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         Some(f) => os::image::load(f, if accent.is_some() { 4096 } else { 480 }).ok(),
         None => None,
     };
-    if let (None, Some(a)) = (&picture, accent) {
-        st.accent = a;
+    if picture.is_none() {
+        st.accent = accent.unwrap_or(st.accent);
         st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
     }
     if let Some(mut p) = picture {
@@ -521,6 +545,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         false => Palette::with_glass(dark, Color::parse(&look.accent).unwrap_or(st.accent), Color::parse(&look.glass_colour), look.tint),
     };
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
+    let space = |id, name: &str, apps: &[&str]| {
+        let windows = apps.iter().map(|a| smooth_core::spaces::Kept { app: a.to_string(), ..Default::default() }).collect();
+        smooth_core::spaces::Space { id, name: name.into(), windows }
+    };
+    st.spaces = vec![
+        space(1, "Work", &["MSEdge", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "MSEdge"]),
+        space(2, "Drawing", &["Microsoft.Paint_8wekyb3d8bbwe!App", "Microsoft.Windows.Explorer"]),
+    ];
+    st.space_now = Some(1);
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
         app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad", ""),
@@ -666,8 +699,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), own: vec![] };
-    st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
+    st.found = crate::jobs::Found { own: vec![] };
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);

@@ -35,7 +35,6 @@ pub mod topic {
     pub const TIMER: u32 = 1 << 13;
     pub const SEARCH: u32 = 1 << 14;
     pub const LIMITS: u32 = 1 << 15;
-    pub const GITHUB: u32 = 1 << 16;
     pub const SCREEN: u32 = 1 << 17;
     pub const WALL: u32 = 1 << 18;
     pub const EDIT: u32 = 1 << 19;
@@ -51,6 +50,7 @@ pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
         What::Home => tr("Home").into(),
+        What::PillApps => tr("Apps in the pill").into(),
         What::Notifications => tr("Notifications").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
@@ -86,11 +86,13 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS,
         What::Widget(I::Network) => STATS | NET | ICONS,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
-        What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
+        What::Island(I::Spaces) => VIEW | LISTS,
+        What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::PillApps => APPS | ICONS | EDIT | VIEW,
+        What::Home => MEDIA | TIMER | NOTES | ICONS | APPS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Notifications => NOTES | ICONS | CLOCK | VIEW,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
@@ -150,6 +152,7 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        What::PillApps => ("pill-apps".into(), st.draft(Field::PillApps).to_string()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -167,6 +170,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
+        What::PillApps => home::choose_size(ctx),
         What::Notifications => notes::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
@@ -196,8 +200,8 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 }
 
 /// Corner radius of the glass.
-pub fn radius(w: &What, h: f32) -> f32 {
-    match w {
+pub fn radius(st: &State, w: &What, h: f32) -> f32 {
+    let round = match w {
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
@@ -208,13 +212,15 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Start => 26.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
-    }
+    };
+    round * st.cfg.look.corners
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
+        What::PillApps => home::choose(ui),
         What::Notifications => notes::draw(ui),
         What::Start => start::draw(ui),
         What::Code => bar::code(ui),
@@ -244,6 +250,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home => home::body(ui),
+        What::PillApps => home::choose_body(ui),
         What::Notifications => notes::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),

@@ -53,6 +53,70 @@ pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, w
     out
 }
 
+/// An island with a place of its own. `at` is 0 at the left end of the bar, 1 at the right one, and
+/// says which point of it stays where it is when its width changes, so one at an end stays there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pinned<K> {
+    pub kind: K,
+    pub at: f32,
+    pub w: f32,
+    /// Its width while it is no panel: that decides who is left of whom.
+    pub rest: f32,
+}
+
+pub fn pin(x: f32, w: f32, width: f32, margin: f32) -> f32 {
+    let room = width - 2.0 * margin - w;
+    if room < 1.0 {
+        0.5
+    } else {
+        ((x - margin) / room).clamp(0.0, 1.0)
+    }
+}
+fn unpin(at: f32, w: f32, width: f32, margin: f32) -> f32 {
+    margin + at * (width - 2.0 * margin - w).max(0.0)
+}
+
+/// Every island at its own place, moved no further than it takes to keep `gap` between them. `first`
+/// stays and the others step aside. Who does not fit is left out, the furthest from it first.
+pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let centre = |i: &Pinned<K>| unpin(i.at, i.rest, width, margin) + i.rest / 2.0;
+    let mut list = items.to_vec();
+    list.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+    let total = |l: &[Pinned<K>]| l.iter().map(|i| i.w + gap).sum::<f32>() - gap;
+    let room = width - 2.0 * margin;
+    while list.len() > 1 && total(&list) > room {
+        let mid = list.iter().find(|i| Some(i.kind) == first).map_or(width / 2.0, centre);
+        let far = |i: &Pinned<K>| (centre(i) - mid).abs();
+        let out = (0..list.len()).filter(|k| Some(list[*k].kind) != first).max_by(|a, b| far(&list[*a]).total_cmp(&far(&list[*b])));
+        list.remove(out.unwrap_or(0));
+    }
+    // With the widths taken out, "do not overlap" becomes "do not go back", and those that would are
+    // drawn together at their mean.
+    let mut before = 0.0;
+    let mut runs: Vec<(f32, f32, usize)> = vec![];
+    for i in &list {
+        let weight = if Some(i.kind) == first { 1e5 } else { 1.0 };
+        let mut run = (unpin(i.at, i.w, width, margin) - before, weight, 1);
+        while let Some(p) = runs.last().copied().filter(|p| p.0 > run.0) {
+            runs.pop();
+            run = ((p.0 * p.1 + run.0 * run.1) / (p.1 + run.1), p.1 + run.1, p.2 + run.2);
+        }
+        runs.push(run);
+        before += i.w + gap;
+    }
+    let last = (margin + room - total(&list)).max(margin);
+    let starts = runs.iter().flat_map(|r| std::iter::repeat_n(r.0.clamp(margin, last).round(), r.2));
+    let mut before = 0.0;
+    list.iter()
+        .zip(starts)
+        .map(|(i, x)| {
+            let p = Placed { kind: i.kind, x: x + before, w: i.w };
+            before += i.w + gap;
+            p
+        })
+        .collect()
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -134,6 +198,35 @@ mod tests {
         assert_eq!(p[0], Placed { kind: 's', x: 8.0, w: 400.0 });
         assert!(even(&p) && p.last().unwrap().x + p.last().unwrap().w <= 992.0);
         assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "spa", "the outermost gives way");
+    }
+    fn own(kind: char, at: f32, w: f32) -> Pinned<char> {
+        Pinned { kind, at, w, rest: w }
+    }
+    #[test]
+    fn everyone_stays_where_it_was_put() {
+        let p = free(&[own('m', 0.5, 200.0), own('r', 1.0, 100.0), own('l', 0.0, 300.0)], None, 1920.0, 8.0, 8.0);
+        assert_eq!(p.iter().map(|p| (p.kind, p.x)).collect::<Vec<_>>(), [('l', 8.0), ('m', 860.0), ('r', 1812.0)]);
+        // Wider or narrower, the ends stay at the ends and the middle in the middle.
+        let p = free(&[own('l', 0.0, 500.0), own('m', 0.5, 90.0), own('r', 1.0, 260.0)], None, 1920.0, 8.0, 8.0);
+        assert_eq!((p[0].x, p[1].x + 45.0, p[2].x + 260.0), (8.0, 960.0, 1912.0));
+        for (x, w) in [(8.0, 300.0), (700.0, 220.0), (1812.0, 100.0)] {
+            assert!((unpin(pin(x, w, 1920.0, 8.0), w, 1920.0, 8.0) - x).abs() < 0.01);
+        }
+    }
+    #[test]
+    fn they_step_aside_and_never_overlap() {
+        let mut items = [own('a', 0.45, 200.0), own('b', 0.5, 200.0), own('c', 0.55, 200.0)];
+        assert!(even(&free(&items, None, 1920.0, 8.0, 8.0)));
+        let held = free(&items, Some('b'), 1920.0, 8.0, 8.0);
+        assert!(even(&held) && held[1].x == 860.0, "{held:?}");
+        // One that turns into a panel keeps its place in the order.
+        items[0].w = 900.0;
+        let p = free(&items, Some('a'), 1920.0, 8.0, 8.0);
+        assert!(p.iter().map(|p| p.kind).eq("abc".chars()) && even(&p) && p[2].x + p[2].w <= 1912.0, "{p:?}");
+        // What cannot fit at all goes, but not the one it is about.
+        let p = free(&items, Some('a'), 1000.0, 8.0, 8.0);
+        assert!(p.len() == 1 && p[0].kind == 'a');
+        assert_eq!(free::<char>(&[], None, 1000.0, 8.0, 8.0), []);
     }
     #[test]
     fn overflow_keeps_room_for_more() {

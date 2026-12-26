@@ -85,11 +85,9 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: four drops around a point.
+/// The mark of the app: the house of Start, as large as `r`.
 pub fn mark(ui: &Ui, r: Rect) {
-    let c = ui.c;
-    let (s, gap) = (r.w * 0.46, r.w * 0.08);
-    for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {
-        ui.p.fill(rect(r.x + (i % 2) as f32 * (s + gap), r.y + (i / 2) as f32 * (s + gap), s, s), s * 0.38, col);
-    }
+    let whole = r.center(r.w * 1.3, r.h * 1.3);
+    house(ui.p, &ui.c, whole);
+    door(ui.p, &ui.c, doorway(whole));
 }

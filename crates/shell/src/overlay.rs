@@ -56,10 +56,12 @@ pub fn home_island(st: &State) -> Island {
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     let home = home_island(st);
     match w {
-        What::Home | What::Code | What::Shot | What::Update => Some(home),
+        What::Home | What::PillApps | What::Code | What::Shot | What::Update => Some(home),
         What::Start | What::Clips if st.cfg.search.style == StartStyle::Panel => Some(home),
         What::Notifications => Some(Island::Notifications),
         What::Quick(_) | What::Weather => Some(Island::Status),
+        // They can be opened from a menu too, without an island of their own.
+        What::Widget(Island::Spaces) if !st.cfg.bar.order.contains(&Island::Spaces) => None,
         What::Widget(i) if *i != Island::Apps => Some(*i),
         _ => None,
     }
@@ -332,12 +334,12 @@ impl Overlay {
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let home = home_island(st);
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
-        if self.alone {
+        if self.alone && !st.cfg.bar.free {
             if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held {
+        if let Some((i, x)) = shown.held.filter(|_| !st.cfg.bar.free) {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = x - p.1.w / 2.0;
             }
@@ -630,8 +632,8 @@ impl Overlay {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
         if self.side != Side::Here && !self.kept_off {
-            // A thread at the edge brings the bar back.
-            let strip = (2.0 * k).round().max(2.0) as i32;
+            // A 4px edge strip catches fast pointer flicks without intruding into apps.
+            let strip = (4.0 * k).round().max(4.0) as i32;
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
@@ -652,7 +654,7 @@ impl Overlay {
             .chain(tip)
         {
             let r = px(s.rect, k);
-            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+            v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, s.rect.h) * k) as i32));
         }
         if let Some(r) = self.desktop_rect(st) {
             // Square, so that the last pixel of the screen counts too.
@@ -801,8 +803,8 @@ impl Overlay {
     }
 
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
-    /// `from`, a place along the bar, or ends there. Returns how long the last one is on its way.
-    fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) -> Duration {
+    /// `from`, a place along the bar.
+    fn carry(&self, st: &State, motion: Motion, from: Option<f32>, which: impl Fn(Island) -> Option<bool>) {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let x = from.unwrap_or(self.ctx.w / 2.0);
         let dist = (views::bar::pill_h(st) + 36.0).max(76.0);
@@ -810,8 +812,7 @@ impl Overlay {
         // The pill alone comes out from below itself.
         let far = |r: Rect| if self.alone { 0.0 } else { (r.x - x).max(x - r.right()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
-        let (first, last) = list.iter().map(|l| far(l.1.rect)).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
-        let mut longest = Duration::ZERO;
+        let first = list.iter().map(|l| far(l.1.rect)).fold(f32::MAX, f32::min);
         for (i, s, c, on) in list {
             let f = far(s.rect);
             // Gathered under the pointer, from where they spread out.
@@ -825,13 +826,9 @@ impl Overlay {
                 let near = (1.0 - f / 600.0).max(0.0);
                 c.enter(Away { x: pull, y: dy, scale: 0.66 - 0.36 * near }, motion.emerge(near), after, motion.content_out())
             } else {
-                // The furthest go first, the last one is where the pointer was.
-                let after = motion.wave((last - f) * 0.4);
-                longest = longest.max(after);
-                c.leave(Away { x: pull * 0.6, y: dy, scale: 0.72 }, motion.sink(), after, motion.popover())
+                c.vanish(dy * 0.28, motion.vanish())
             };
         }
-        longest + motion.popover()
     }
 
     /// Step aside, or come back. `from`: where along the bar the pointer is, if it is on this screen.
@@ -846,14 +843,15 @@ impl Overlay {
             self.unseen |= !was.shows_for(home, home) && self.alone != alone;
             self.alone = alone;
         }
-        let time = self.carry(st, motion, from, |i| Some(side.shows_for(i, home)).filter(|on| *on != was.shows_for(i, home)));
+        self.carry(st, motion, from, |i| Some(side.shows_for(i, home)).filter(|on| *on != was.shows_for(i, home)));
         if side == Side::Gone {
-            // Gone from the screen altogether, so the system can hand it to the video or the game.
-            self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            // Like Windows' own auto-hide taskbar, keep `self.show` alive with visuals parked off-screen
+            // (never SW_HIDE/SW_SHOW thrashing on desktop; `vanish(true)` handles genuine games).
+            self.hide_at = None;
             if !self.kept_off {
                 win::raise(self.input);
             }
-        } else if was == Side::Gone {
+        } else {
             self.wake();
         }
         self.mask(st);
@@ -878,7 +876,6 @@ impl Overlay {
         }
         if self.side == Side::Gone {
             self.wake();
-            self.hide_at = Some(Instant::now() + time);
         }
         let _ = self.touch.at(x * self.scale, if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
     }
@@ -956,9 +953,14 @@ impl Overlay {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
         }
     }
-    /// For games: not even the thread at the edge stays.
-    pub fn vanish(&self, gone: bool) {
+    /// For genuine games: hide both show and input windows completely so DirectFlip/MPO and mouse input are untouched.
+    pub fn vanish(&mut self, gone: bool) {
+        self.hide_at = None;
+        win::visible(self.show, !gone);
         win::visible(self.input, !gone);
+        if !gone {
+            self.raise();
+        }
     }
 
     /// Finish what was scheduled. Returns when to look again.
@@ -1029,7 +1031,10 @@ impl Overlay {
         soon(self.fading_drags.iter().map(|f| f.1).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
-            win::visible(self.show, false);
+            // Never hide the show window if the bar became visible again while the bloom/hide timer was pending.
+            if self.side == Side::Gone {
+                win::visible(self.show, false);
+            }
         }
         soon(self.hide_at);
         next

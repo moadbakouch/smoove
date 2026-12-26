@@ -76,6 +76,24 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::PillApp(id) => {
+            let pinned = st.cfg.home.app_pins.contains(id);
+            let open = st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty());
+            let [run, _, _] = search::with_app(st, id);
+            let mut v = vec![if open { i(g::ADD, tr("New window"), Act::NewWindow(id.clone())) } else { i(g::WINDOW, tr("Open"), Act::Launch(id.clone())) }];
+            v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            v.push(None);
+            v.push(if pinned { i(g::UNPIN, tr("Unpin from the pill"), Act::PillPin(id.clone())) } else { i(g::PIN, tr("Pin to the pill"), Act::PillPin(id.clone())) });
+            if !pinned {
+                v.push(i(g::HIDE, tr("Do not show here"), Act::PillSkip(id.clone())));
+            }
+            v.push(i(g::ADD, tr("Choose apps"), Act::Open(What::PillApps)));
+            if open {
+                v.push(None);
+                v.push(i(g::CLOSE, tr("Close"), Act::CloseApp(id.clone())));
+            }
+            v
+        }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
@@ -92,6 +110,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::SPACES, tr("Workspaces"), Act::Open(What::Widget(smooth_core::config::Island::Spaces))),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),

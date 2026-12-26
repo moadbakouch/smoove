@@ -31,24 +31,27 @@ Needs Windows 11 on x64.
 
 ## What it does
 
-- **A bar of islands** for apps, clock, weather, network, memory, processor and more. Drag them into any order.
-- **A pill** that shows music, timers and notifications, and opens into a home panel with notes, a stash and a calendar.
+- **A bar of pills** for apps, clock, weather, network, memory, processor and more. In one row, or each one where you drop it.
+- **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
+- **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
 - **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
 - **Clipboard history** with pictures, and screenshots you can drag straight into a chat.
-- **Your own colours** for accent and glass, with a colour picker and an eyedropper.
+- **Your own look**: colours, corners from round to square, spacing, size and motion.
 - **Settings with search** that forgives typos.
 - **Show Desktop** in the bottom right corner, which puts every window back where it was.
+- **Out of the way in games.** No overlays, no keyboard hooks and no handles to anti-cheats while you play.
 
 These are off at first and can be switched on in the settings:
 
+- Pills that stay where you drop them
+- Apps inside the pill, with or without the dock
 - Search and clipboard as a floating field in the middle of the screen
 - Notifications in the top right corner, swiped away to the right
-- A separate island for the notification centre
-- A bar without the pill, or with a smaller or wider one
+- A lock for the Windows key
 
-![Quick settings](docs/images/quick.png)
+<p align="center"><img src="docs/images/pill.png" width="420" alt="Inside the pill"> <img src="docs/images/quick.png" width="380" alt="Quick settings"></p>
 
 ## Keys
 
@@ -76,8 +79,8 @@ The program is then `target\release\smoove.exe`. [docs/DESIGN.md](docs/DESIGN.md
 
 ## Privacy
 
-Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. Weather, calendars and
-GitHub activity use the network only once you set them up. Everything else stays on your computer.
+Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. Weather and calendars use
+the network only once you set them up. Everything else stays on your computer.
 
 ## Licence
 

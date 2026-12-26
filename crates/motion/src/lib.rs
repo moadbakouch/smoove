@@ -190,6 +190,10 @@ impl Motion {
     pub fn sink(&self) -> Option<Spring> {
         self.spring(24.0, 1.0)
     }
+    /// Something that is no longer wanted fades away.
+    pub fn vanish(&self) -> Duration {
+        self.time(210.0)
+    }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
         self.time((far / 8.0).clamp(0.0, 120.0))

@@ -1,5 +1,4 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
-pub mod agents;
 pub mod anticheat;
 pub mod calc;
 pub mod codes;
@@ -14,6 +13,7 @@ pub mod quickadd;
 pub mod release;
 pub mod removal;
 pub mod search;
+pub mod spaces;
 pub mod stash;
 pub mod store;
 pub mod tasks;

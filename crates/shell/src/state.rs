@@ -1,8 +1,7 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AlertPlace, Config, Island};
+use smooth_core::config::{AlertPlace, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -26,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    /// Which apps are in there.
+    PillApps,
     Notifications,
     Start,
     Code,
@@ -66,6 +67,7 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    PillApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -82,16 +84,18 @@ pub enum Page {
     Look,
     Bar,
     Home,
+    Apps,
     Search,
     Alerts,
     Keys,
+    Games,
     Ai,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,7 +114,6 @@ pub enum Field {
     Timer,
     WifiPassword,
     Town,
-    Github,
     Calendar,
     /// A file or address with limits.
     Limits,
@@ -123,6 +126,11 @@ pub enum Field {
     /// The search in what was copied.
     Clips,
     SettingsSearch,
+    /// The name for a new workspace, and another one for an old.
+    SpaceName,
+    /// The search among all apps, for those in the pill.
+    PillApps,
+    SpaceRename,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +156,8 @@ pub enum Slide {
     Seek,
     PillSize,
     PillWidth,
+    Corners,
+    Gap,
     ColorHue(ColorKind),
     ColorSat(ColorKind),
     ColorLit(ColorKind),
@@ -207,8 +217,6 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
-    /// Show a thread of T3 Code.
-    Agent(String),
     NoteDismiss(u32),
     ToastOpen(u64),
     ToastDismiss(u64),
@@ -257,6 +265,17 @@ pub enum Act {
     SettingsQuery(String),
     ChooseMediaBlock,
     ShowDesktop,
+    PillPin(String),
+    PillSkip(String),
+    /// Move the line of apps by that many.
+    Strip(i32),
+    SpaceOpen(u64),
+    /// Save what is open in its place.
+    SpaceUpdate(u64),
+    SpaceRename(Option<u64>),
+    /// And whether the question has been answered.
+    SpaceDelete(u64, bool),
+    SpaceKeep,
     Quit,
     RestartExplorer,
 }
@@ -330,8 +349,6 @@ pub struct Toast {
 pub enum To {
     /// Whoever sent it.
     Sender,
-    /// A thread of T3 Code.
-    Thread(String),
     Update,
 }
 
@@ -384,8 +401,6 @@ pub struct Shot {
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
-    /// Agents that wait or work, when there is nothing else to tell.
-    Agents,
     Volume,
     Toast,
     Shot,
@@ -442,8 +457,6 @@ pub struct State {
     pub notes_denied: bool,
     pub toasts: Vec<Toast>,
     toast_seq: u64,
-    /// The threads of T3 Code, once they are known.
-    pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -451,6 +464,11 @@ pub struct State {
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
+    /// The island on the pointer, for which the others make room.
+    pub lead: Option<Island>,
+    /// The apps used the most, and how far the line of apps in the pill has been scrolled.
+    pub often: Vec<String>,
+    pub strip_at: usize,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -458,11 +476,16 @@ pub struct State {
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
+    pub spaces: Vec<smooth_core::spaces::Space>,
+    /// The workspace that was opened or saved last.
+    pub space_now: Option<u64>,
+    /// The one being renamed, and the one about to be deleted.
+    pub space_edit: Option<u64>,
+    pub space_doomed: Option<u64>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
-    pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
@@ -494,6 +517,7 @@ pub struct State {
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub win_locked: bool,
     pub color_picker: Option<ColorKind>,
     /// `(hue, sat, lit)` of each picker: black and white have no hue to read back.
     pub picker_hsl: [Option<(f32, f32, f32)>; 2],
@@ -516,7 +540,6 @@ impl State {
             names: Default::default(),
             active: 0,
             attention: Default::default(),
-            agents: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -549,17 +572,23 @@ impl State {
             app_mixer_pending: None,
             quick_edit: false,
             quick_drag: None,
+            lead: None,
+            often: vec![],
+            strip_at: 0,
             tray: vec![],
             weather: None,
             towns: vec![],
             events: vec![],
             own: vec![],
             todos: vec![],
+            spaces: vec![],
+            space_now: None,
+            space_edit: None,
+            space_doomed: None,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),
-            github: vec![],
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
@@ -584,6 +613,7 @@ impl State {
             monitor: 0,
             claude_ready: false,
             autostart: false,
+            win_locked: false,
             color_picker: None,
             picker_hsl: [None, None],
         }
@@ -696,31 +726,15 @@ impl State {
             Pill::Media
         } else if let Some(i) = self.next_event() {
             Pill::Next(i)
-        } else if !self.busy_agents().is_empty() {
-            Pill::Agents
         } else if self.track.is_some() {
             Pill::Media
         } else {
             Pill::Idle
         }
     }
-    /// T3 Code, if it is installed.
-    pub fn t3(&self) -> Option<&os::apps::App> {
-        self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
-    }
-    /// The agents that wait for the user, or else those at work, if that is of interest.
-    pub fn busy_agents(&self) -> Vec<&Agent> {
-        let all = || self.agents.iter().flatten();
-        let waiting: Vec<_> = all().filter(|a| a.phase.waits()).collect();
-        if waiting.is_empty() && self.cfg.alerts.agents == Agents::All {
-            all().filter(|a| a.phase == Phase::Working).collect()
-        } else {
-            waiting
-        }
-    }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        t.windows.iter().any(|w| self.attention.contains(w))
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {

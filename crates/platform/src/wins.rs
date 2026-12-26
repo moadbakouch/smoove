@@ -4,8 +4,9 @@ use crate::Post;
 use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -44,12 +45,38 @@ struct Owner {
 #[derive(Default)]
 pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
+    pids: RefCell<HashMap<u32, (String, String)>>,
 }
 
 fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+pub fn window_class(h: isize) -> String {
+    if h == 0 {
+        return String::new();
+    }
+    class(hwnd(h))
+}
+/// Cached pure-filesystem game-engine marker lookup (runs at most once per unique exe path).
+pub fn has_game_files(exe: &str) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    static CACHE: OnceLock<RwLock<HashMap<String, bool>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(&v) = map.read().unwrap_or_else(|e| e.into_inner()).get(exe) {
+        return v;
+    }
+    let yes = smooth_core::anticheat::has_game_markers(exe);
+    if let Ok(mut g) = map.write() {
+        if g.len() > 256 {
+            g.clear();
+        }
+        g.insert(exe.to_string(), yes);
+    }
+    yes
 }
 fn cloaked(h: HWND) -> bool {
     let mut v = 0u32;
@@ -112,7 +139,7 @@ fn process_aumid(pid: u32) -> Option<String> {
         r.is_ok().then(|| text(&b))
     }
 }
-fn owner_of(h: HWND) -> Owner {
+fn owner_of(h: HWND, pids: &mut HashMap<u32, (String, String)>) -> Owner {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
@@ -122,7 +149,11 @@ fn owner_of(h: HWND) -> Owner {
                 GetWindowThreadProcessId(c, Some(&mut pid));
             }
         }
-        Owner { aumid: window_aumid(h).or_else(|| process_aumid(pid)).unwrap_or_default(), exe: process_path(pid).unwrap_or_default(), pid }
+        let (exe, proc_aumid) = pids.entry(pid).or_insert_with(|| (process_path(pid).unwrap_or_default(), process_aumid(pid).unwrap_or_default())).clone();
+        // Hung or still-starting apps can stall COM IPC in SHGetPropertyStoreForWindow.
+        let win_aumid = if IsHungAppWindow(h).as_bool() { None } else { window_aumid(h) };
+        let aumid = win_aumid.unwrap_or(proc_aumid);
+        Owner { aumid, exe, pid }
     }
 }
 
@@ -138,6 +169,7 @@ impl Lister {
             let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
         }
         let mut owners = self.owners.borrow_mut();
+        let mut pids = self.pids.borrow_mut();
         let out: Vec<Win> = all
             .into_iter()
             .filter(|h| on_taskbar(*h))
@@ -146,13 +178,15 @@ impl Lister {
                 if t.is_empty() {
                     return None;
                 }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h, &mut pids)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
                 Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
             .collect();
-        let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
+        let live: HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
         owners.retain(|h, _| live.contains(h));
+        let live_pids: HashSet<u32> = out.iter().map(|w| w.pid).collect();
+        pids.retain(|p, _| live_pids.contains(p));
         out
     }
 }
@@ -286,6 +320,61 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         }
         true
+    }
+}
+/// Where a window is, or would be if it were not maximised, and whether it is.
+pub fn place_of(h: isize) -> Option<(Rect, bool)> {
+    unsafe {
+        let w = hwnd(h);
+        if IsZoomed(w).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(w, &mut p).ok()?;
+            return Some((from(p.rcNormalPosition), true));
+        }
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        (r.right > r.left && r.bottom > r.top).then_some((from(r), false))
+    }
+}
+/// Bring a window to a place, out of the taskbar if it has to be. `false` when Windows does not allow it.
+/// One that is to be maximised only goes to its screen; `settle` does the rest once it is there.
+pub fn put(h: isize, place: Rect, maximized: bool) -> bool {
+    in_place(h, place, maximized) || move_to(h, &Landing { monitor: 0, seen: place, place, maximized: false })
+}
+/// A while after `put`: see that it is where it should be. Both at once would cross on their way, and
+/// leave a window that calls itself maximised and is not.
+pub fn settle(h: isize, place: Rect, maximized: bool) {
+    unsafe {
+        let w = hwnd(h);
+        if in_place(h, place, maximized) {
+            return;
+        }
+        if maximized && !IsZoomed(w).as_bool() && !IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_MAXIMIZE);
+        } else {
+            put(h, place, maximized);
+        }
+    }
+}
+fn in_place(h: isize, place: Rect, maximized: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() != maximized || GetWindowRect(w, &mut r).is_err() {
+            return false;
+        }
+        if !maximized {
+            return from(r) == place;
+        }
+        let there = MonitorFromPoint(POINT { x: place.cx() as i32, y: place.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(there, &mut i).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == there && r.right - r.left >= i.rcWork.right - i.rcWork.left
+    }
+}
+/// Above the other windows, without the keyboard.
+pub fn raise(h: isize) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
 }
 fn id_of(m: HMONITOR) -> isize {
@@ -447,7 +536,21 @@ pub fn elevated(pid: u32) -> bool {
 }
 
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT) -> bool {
-    if matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow" | "IslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame") {
+    if matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "TaskListThumbnailWnd"
+            | "XamlExplorerHostIslandWindow"
+            | "IslandWindow"
+            | "Windows.UI.Core.CoreWindow"
+            | "ForegroundStaging"
+            | "MultitaskingViewFrame"
+    ) {
         return false;
     }
     // Programs that draw their own title bar clear `WS_CAPTION`, or resize to `rcWork` without
@@ -511,21 +614,43 @@ pub fn game_running() -> bool {
 }
 /// Windows keeps a list of the games it has seen, for its Game Bar and Game Mode. It knows those that come from no shop
 /// and those that fill the screen with an ordinary window. `exe` is a full path in small letters.
+/// Cached in memory and refreshed asynchronously so app switches never do registry I/O on the UI thread.
 pub fn listed_game(exe: &str) -> bool {
     const LIST: &str = r"System\GameConfigStore\Children";
-    /// A game started for the first time may join the list a moment later, so a no is asked about again.
-    const AGAIN: Duration = Duration::from_secs(5);
-    thread_local!(static LAST: RefCell<(String, bool, Option<Instant>)> = const { RefCell::new((String::new(), false, None)) });
+    const REFRESH: Duration = Duration::from_secs(60);
+    struct Cache {
+        set: RwLock<(HashSet<String>, Option<Instant>)>,
+        loading: AtomicBool,
+    }
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     if exe.is_empty() {
         return false;
     }
-    LAST.with_borrow_mut(|last| {
-        if last.0 != exe || !last.1 && last.2.is_none_or(|t| t.elapsed() > AGAIN) {
-            let yes = reg_keys(HKEY_CURRENT_USER, LIST).iter().any(|k| reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath").is_some_and(|p| p.to_lowercase() == exe));
-            *last = (exe.into(), yes, Some(Instant::now()));
-        }
-        last.1
-    })
+    let cache = CACHE.get_or_init(|| Cache { set: RwLock::new((HashSet::new(), None)), loading: AtomicBool::new(false) });
+    let (hit, stale) = {
+        let g = cache.set.read().unwrap_or_else(|e| e.into_inner());
+        (g.0.contains(exe), g.1.is_none_or(|t| t.elapsed() > REFRESH))
+    };
+    if stale && !cache.loading.swap(true, Relaxed) {
+        crate::util::thread("game-store", move || {
+            let mut set = HashSet::new();
+            for k in reg_keys(HKEY_CURRENT_USER, LIST) {
+                if let Some(p) = reg_text(HKEY_CURRENT_USER, &format!("{LIST}\\{k}"), "MatchedExeFullPath") {
+                    set.insert(p.to_lowercase());
+                }
+            }
+            if let Ok(mut g) = cache.set.write() {
+                *g = (set, Some(Instant::now()));
+            }
+            cache.loading.store(false, Relaxed);
+        });
+    }
+    hit
+}
+
+/// Pre-warm the GameConfigStore cache off the UI thread at startup.
+pub fn warm_game_store() {
+    let _ = listed_game("_");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -548,12 +673,32 @@ const MOVES: Duration = Duration::from_millis(50);
 thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+    static BAR_THREADS: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
+/// Watch for what the shell hook does not report. Runs on its own high-priority thread; costs nothing while nothing happens.
 pub fn watch(post: Post<Change>) {
+    fn is_bar_class(h: HWND) -> bool {
+        matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+    fn notify_taskbar() -> Option<Change> {
+        let now = Instant::now();
+        if SHOWN.get().is_some_and(|t| now - t < MOVES) {
+            return None;
+        }
+        SHOWN.set(Some(now));
+        Some(Change::Taskbar)
+    }
+    fn watch_bar_thread(h: HWND) {
+        unsafe {
+            let tid = GetWindowThreadProcessId(h, None);
+            if tid != 0 && BAR_THREADS.with_borrow_mut(|s| s.insert(tid)) {
+                SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(hook), 0, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            }
+        }
+    }
     unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
         if obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
             return;
@@ -561,7 +706,9 @@ pub fn watch(post: Post<Change>) {
         let what = match ev {
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
-                if matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                if is_bar_class(h) {
+                    watch_bar_thread(h);
+                    crate::taskbar::suppress_now(h);
                     Change::Taskbar
                 } else {
                     Change::Foreground
@@ -570,24 +717,35 @@ pub fn watch(post: Post<Change>) {
             EVENT_SYSTEM_MOVESIZEEND if !FOLLOW.load(Relaxed) => return,
             EVENT_SYSTEM_MOVESIZEEND => Change::Moved,
             EVENT_OBJECT_LOCATIONCHANGE => {
-                let now = Instant::now();
-                if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
-                    return;
+                if is_bar_class(h) {
+                    // Explorer slides the auto-hidden taskbar into view without always firing EVENT_OBJECT_SHOW.
+                    crate::taskbar::suppress_now(h);
+                    let Some(c) = notify_taskbar() else { return };
+                    c
+                } else {
+                    if !FOLLOW.load(Relaxed) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
+                        return;
+                    }
+                    MOVED.set(Some(now));
+                    Change::Moved
                 }
-                MOVED.set(Some(now));
-                Change::Moved
             }
-            EVENT_OBJECT_SHOW => {
-                if !matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
+                if is_bar_class(h) {
+                    // Suppress immediately on this high-priority thread before the UI thread even wakes up.
+                    watch_bar_thread(h);
+                    crate::taskbar::suppress_now(h);
+                    let Some(c) = notify_taskbar() else { return };
+                    c
+                } else if ev == EVENT_OBJECT_UNCLOAKED {
+                    Change::List
+                } else {
                     return;
                 }
-                // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.
-                let now = Instant::now();
-                if SHOWN.get().is_some_and(|t| now - t < MOVES) {
-                    return;
-                }
-                SHOWN.set(Some(now));
-                Change::Taskbar
             }
             _ => Change::List,
         };
@@ -613,6 +771,7 @@ pub fn watch(post: Post<Change>) {
         }
     }
     crate::util::thread("windows", move || unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         POST.set(Some(post));
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -622,6 +781,10 @@ pub fn watch(post: Post<Change>) {
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+        // Watch Explorer's taskbar threads directly for slide-in location changes (zero overhead on other apps).
+        for bar in crate::taskbar::explorer_bars() {
+            watch_bar_thread(bar);
         }
         follow(GetForegroundWindow());
         let mut m = MSG::default();

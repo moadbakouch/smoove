@@ -390,8 +390,8 @@ impl Glass {
         }
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        drift(&self.root, h!("Opacity"), 0.0, time)?;
+        SIDES.iter().try_for_each(|n| drift(&self.root, n, 0.97, time))
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
@@ -498,6 +498,20 @@ pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Op
 }
 pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
     SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
+}
+
+/// Bring one number to a value evenly: no sudden start, as `ease` has. For what disappears, or most of
+/// it would be gone in the first few pictures.
+pub fn drift(o: &impl Interface, name: &HSTRING, to: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return put(o, name, to);
+    }
+    let o: CompositionObject = o.cast()?;
+    let c = o.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrameWithEasingFunction(1.0, to, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.35, Y: 0.0 }, Vector2 { X: 0.65, Y: 1.0 })?)?;
+    a.SetDuration(span(time))?;
+    o.StartAnimation(name, &a)
 }
 
 /// Quick start, long soft landing.

@@ -3,23 +3,33 @@ use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
-use smooth_core::config::NotesPlace;
+use smooth_core::config::{Block, Island, NotesPlace};
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
-use smooth_core::stash::StashKind;
+use smooth_core::stash::{StashItem, StashKind};
 use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// The least height of a list that is still of use.
+const SHORT: f32 = 96.0;
+/// The line of apps, and the least one of them needs.
+const STRIP: f32 = 62.0;
+const CELL: f32 = 50.0;
+/// The key of their pictures, so that those can be dragged.
+pub const PILL_APP: &str = "pa:";
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
     let notes = h.notifications && st.cfg.alerts.center == NotesPlace::Home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (notes, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash && !h.clips, Tab::Stash), (h.todo, Tab::Todo), (notes, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
+    if !st.cfg.home.lists {
+        return None;
+    }
     let t = tabs(st);
     t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
 }
@@ -31,39 +41,68 @@ fn weeks(st: &State) -> usize {
     let start = first.week_start(st.cfg.general.week_starts_monday);
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
-fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
+
+/// How much of everything there is room for.
+#[derive(Debug, PartialEq)]
+struct Plan {
+    blocks: Vec<Block>,
+    list: f32,
+    clips: usize,
+    agenda: usize,
+}
+impl Plan {
+    fn new(st: &State, ctx: Ctx) -> Plan {
+        let h = &st.cfg.home;
+        let wanted = |b: &Block| match b {
+            Block::Music => h.media && st.track.is_some(),
+            Block::Timer => h.timer,
+            Block::Apps => h.apps,
+            Block::Clipboard => h.clips,
+            Block::Lists => tab(st).is_some(),
+            Block::Calendar => h.calendar,
+        };
+        let mut p = Plan { blocks: h.blocks.iter().copied().filter(wanted).collect(), list: LIST, clips: st.stash.items.len().clamp(1, h.clips_rows as usize), agenda: st.agenda(st.day).len().min(4) };
+        // On a small screen first the lists get shorter, then what is at the bottom has to go.
+        while p.height(st) > ctx.h - 24.0 {
+            let has = |b| p.blocks.contains(&b);
+            if has(Block::Lists) && p.list > SHORT {
+                p.list = (p.list - (p.height(st) - ctx.h + 24.0)).max(SHORT);
+            } else if has(Block::Calendar) && p.agenda > 1 {
+                p.agenda -= 1;
+            } else if has(Block::Clipboard) && p.clips > 1 {
+                p.clips -= 1;
+            } else if p.blocks.len() > 1 {
+                p.blocks.pop();
+            } else {
+                break;
+            }
+        }
+        p
+    }
+    fn of(&self, st: &State, b: Block) -> f32 {
+        match b {
+            Block::Music => 116.0,
+            Block::Timer => 52.0,
+            Block::Apps => STRIP,
+            Block::Clipboard => 34.0 + self.clips as f32 * 42.0 + 6.0,
+            Block::Lists => 46.0 + self.list,
+            Block::Calendar => 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + self.agenda.max(1) as f32 * 40.0 + 8.0 + 40.0,
+        }
+    }
+    fn height(&self, st: &State) -> f32 {
+        PAD * 2.0 + 50.0 + self.blocks.iter().map(|b| self.of(st, *b) + 10.0).sum::<f32>()
     }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
-    }
-    if h.timer {
-        y += 52.0 + 10.0;
-    }
-    if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
-    }
-    if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
-    }
-    (W, y.min(ctx.h - 24.0))
+    (W, Plan::new(st, ctx).height(st).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let h = &st.cfg.home;
+    let plan = Plan::new(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
-    a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Home)));
     if let Some(r) = st.update.newer() {
@@ -80,53 +119,254 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
+    for b in &plan.blocks {
         a.cut_top(10.0);
-    }
-    if h.timer {
-        timer(ui, a.cut_top(52.0));
-        a.cut_top(10.0);
-    }
-    if let Some(on) = tab(st) {
-        let items: Vec<_> = tabs(st)
-            .into_iter()
-            .map(|t| {
-                let (name, n) = match t {
-                    Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
-                    Tab::Notes => (tr("Notifications"), st.unread()),
-                };
-                (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
-            })
-            .collect();
-        ui.segments(a.cut_top(36.0), &items);
-        a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
-        a.cut_top(10.0);
-        if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
-            list.cut_bottom(6.0);
+        let r = a.cut_top(plan.of(st, *b));
+        match b {
+            Block::Music => media(ui, r),
+            Block::Timer => timer(ui, r),
+            Block::Apps => apps(ui, r),
+            Block::Clipboard => clipboard(ui, r, plan.clips),
+            Block::Lists => lists(ui, r),
+            Block::Calendar => calendar(ui, r, plan.agenda),
         }
-        let rows = rows(st, on);
-        if rows == 0 {
-            match on {
-                Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
-                Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
-                    let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
-                }
-                Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+    }
+}
+
+fn lists(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    let Some(on) = tab(st) else { return };
+    let items: Vec<_> = tabs(st)
+        .into_iter()
+        .map(|t| {
+            let (name, n) = match t {
+                Tab::Stash => (tr("Clipboard"), 0),
+                Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                Tab::Notes => (tr("Notifications"), st.unread()),
+            };
+            (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
+        })
+        .collect();
+    ui.segments(a.cut_top(36.0), &items);
+    a.cut_top(10.0);
+    let mut list = a;
+    if on == Tab::Todo {
+        ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+        list.cut_bottom(6.0);
+    }
+    let rows = rows(st, on);
+    if rows == 0 {
+        match on {
+            Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
+            Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
+            Tab::Notes if st.notes_denied => {
+                ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+                let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
+                ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
             }
-        } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+        }
+    } else {
+        let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
+        ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+    }
+}
+
+/// Without the dock Start has to be somewhere too.
+fn house_inside(st: &State) -> bool {
+    !st.cfg.bar.order.contains(&Island::Apps)
+}
+/// The apps of the line, and whether they were pinned to it.
+pub fn strip(st: &State) -> Vec<(String, bool)> {
+    let h = &st.cfg.home;
+    let mut out: Vec<(String, bool)> = h.app_pins.iter().map(|id| (id.clone(), true)).collect();
+    if h.app_often {
+        for id in st.often.iter().chain(st.tasks.iter().map(|t| &t.id)) {
+            if !h.app_skip.contains(id) && !out.iter().any(|o| o.0 == *id) {
+                out.push((id.clone(), false));
+            }
         }
     }
-    if h.calendar {
-        calendar(ui, a);
+    out.truncate(40);
+    out
+}
+/// Where the line is within its card, and how many apps are seen of it at once.
+fn strip_place(st: &State, r: Rect) -> (Rect, usize) {
+    let mut a = r.inset(8.0, 0.0);
+    if house_inside(st) {
+        a.cut_left(CELL);
+    }
+    a.cut_right(36.0);
+    if strip(st).len() as f32 * CELL > a.w {
+        a = a.inset(16.0, 0.0);
+    }
+    (a, (a.w / CELL).floor().max(1.0) as usize)
+}
+/// How far the line can be scrolled.
+pub fn strip_end(st: &State) -> usize {
+    strip(st).len().saturating_sub(strip_place(st, rect(0.0, 0.0, W - 2.0 * PAD, STRIP)).1)
+}
+
+fn apps(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let all = strip(st);
+    let (line, n) = strip_place(st, r);
+    let (at, end) = (st.strip_at.min(strip_end(st)), strip_end(st));
+    if house_inside(st) {
+        let q = rect(r.x + 8.0, r.y, CELL, r.h).center(44.0, 44.0);
+        ui.out.sprites.push(Sprite { key: "start:".into(), r: q.center(34.0, 34.0), draw: Drawn::Mark, magnify: false });
+        let s = ui.spot(q, tr("Start"), 11.0, Act::Open(What::Start));
+        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.tip = Some(tr("Start").into());
+        s.pic = Some("start:".into());
+    }
+    let add = rect(r.right() - 42.0, r.y, 34.0, r.h).center(32.0, 32.0);
+    ui.icon_button(add, g::ADD, tr("Choose apps"), Act::Open(What::PillApps)).tip = Some(tr("Choose apps").into());
+    if all.is_empty() {
+        return ui.text(tr("Add the apps you want here"), line.inset(8.0, 0.0), 13.0, 400, c.faint);
+    }
+    for (x, glyph, label, by, can) in [(line.x - 16.0, g::LEFT, tr("Earlier"), -(n as i32), at > 0), (line.right(), g::RIGHT, tr("Later"), n as i32, at < end)] {
+        if can {
+            let q = rect(x, r.y, 16.0, r.h);
+            ui.p.icon(glyph, q, 9.0, c.dim);
+            ui.spot(q.center(16.0, 40.0), label, 7.0, Act::Strip(by));
+        }
+    }
+    let wide = line.w / n as f32;
+    ui.out.strip = Some((line, wide));
+    for (k, (id, pinned)) in all.iter().enumerate().skip(at).take(n) {
+        let cell = rect(line.x + (k - at) as f32 * wide, line.y, wide, line.h);
+        if k > at && !pinned && all[k - 1].1 {
+            // Here end those that were pinned.
+            ui.p.fill(rect(cell.x - 0.5, cell.cy() - 11.0, 1.0, 22.0), 0.5, c.line);
+        }
+        let q = cell.center(44.0, 48.0);
+        let (key, name) = (format!("{PILL_APP}{id}"), st.app_name(id));
+        let s = ui.spot(q, &name, 11.0, Act::App(id.clone()));
+        s.alt = Act::Open(What::Menu(Menu::PillApp(id.clone())));
+        s.tip = Some(name.clone());
+        s.drag = Some(key.clone());
+        s.pic = s.drag.clone();
+        let draw = match st.icon(st.cfg.bar.icons.get(id).unwrap_or(id)) {
+            Some(b) => Drawn::Icon(b, 1.0),
+            None => Drawn::Letter(name),
+        };
+        ui.out.sprites.push(Sprite { key, r: q.center(30.0, 30.0).offset(0.0, -2.0), draw, magnify: false });
+        if let Some(t) = st.tasks.iter().find(|t| t.id == *id && !t.windows.is_empty()) {
+            let on = t.windows.contains(&st.active);
+            let w = if on { 14.0 } else { 4.0 };
+            let col = if st.alert(t) {
+                c.warn
+            } else if on {
+                c.accent
+            } else {
+                c.faint
+            };
+            ui.out.sprites.push(Sprite { key: format!("dot:{id}"), r: rect(q.cx() - w / 2.0, q.bottom() - 7.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+        }
+    }
+}
+
+pub fn choose_size(ctx: Ctx) -> (f32, f32) {
+    (W, 600.0f32.min(ctx.h - 24.0))
+}
+/// All apps to choose from: the chosen ones first, in their order.
+pub fn choices(st: &State) -> Vec<(&str, &str, bool)> {
+    let q = st.draft(Field::PillApps).trim();
+    let pins = &st.cfg.home.app_pins;
+    let mut rest: Vec<_> = st.apps.iter().filter(|a| !pins.contains(&a.id)).map(|a| (a.id.as_str(), a.name.as_str())).collect();
+    rest.sort_by_key(|a| a.1.to_lowercase());
+    let name = |id: &str| st.app(id).map(|a| a.name.as_str());
+    let chosen = pins.iter().map(|id| (id.as_str(), name(id).or(st.names.get(id).map(|n| n.as_str())).unwrap_or(id), true));
+    let all = chosen.chain(rest.into_iter().map(|a| (a.0, a.1, false)));
+    if q.is_empty() {
+        return all.collect();
+    }
+    let mut hits: Vec<_> = all.filter_map(|a| Some((smooth_core::search::score(q, a.1)?, a))).collect();
+    hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    hits.into_iter().map(|h| h.1).collect()
+}
+pub fn choose(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let mut head = a.cut_top(36.0);
+    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Home));
+    head.cut_left(8.0);
+    ui.text(tr("Apps in the pill"), head, 15.0, 600, c.text);
+    a.cut_top(10.0);
+    ui.field(a.cut_top(38.0), Field::PillApps, tr("Search for an app"), Some(g::SEARCH), 13.5);
+    a.cut_top(10.0);
+    let n = choices(st).len();
+    if n == 0 {
+        ui.empty(a, g::SEARCH, tr("Nothing matches"), "");
+    } else {
+        ui.out.body = Some((a, n as f32 * 46.0));
+    }
+}
+pub fn choose_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    for (id, name, on) in choices(st) {
+        let mut r = a.cut_top(46.0);
+        ui.spot(r.inset(0.0, 1.0), name, 12.0, Act::PillPin(id.to_string())).role = Role::Toggle(on);
+        r.cut_left(8.0);
+        ui.picture(&IconRef::App(st.cfg.bar.icons.get(id).cloned().unwrap_or(id.to_string())), r.cut_left(30.0).center(28.0, 28.0));
+        r.cut_left(12.0);
+        let b = r.cut_right(36.0).center(22.0, 22.0);
+        if on {
+            ui.p.circle(b.cx(), b.cy(), 11.0, c.accent);
+            ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+        } else {
+            ui.p.ring(b.cx(), b.cy(), 10.0, 1.5, 1.0, c.faint, c.faint);
+        }
+        ui.text(name, r, 13.5, if on { 600 } else { 400 }, c.text);
+    }
+}
+
+/// The last things that were copied, without the scrolling of the whole list.
+fn clipboard(ui: &mut Ui, r: Rect, rows: usize) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut a = r.inset(6.0, 0.0);
+    let mut head = a.cut_top(34.0);
+    let w = ui.p.measure(tr("Show everything"), 12.0, 600) + 20.0;
+    let more = head.cut_right(w).center(w, 24.0);
+    ui.center(tr("Show everything"), more, 12.0, 600, c.dim);
+    ui.spot(more, tr("Show everything"), 8.0, Act::Open(What::Clips));
+    head.cut_left(8.0);
+    ui.text(tr("Clipboard"), head, 12.5, 600, c.dim);
+    if st.stash.items.is_empty() {
+        return ui.text(tr("What you copy waits here for you"), a.cut_top(42.0).inset(8.0, 0.0), 13.0, 400, c.faint);
+    }
+    for i in st.stash.items.iter().take(rows) {
+        copied(ui, a.cut_top(42.0), i);
+    }
+}
+
+/// One thing that was copied: a click copies it again, and it can be dragged out.
+fn copied(ui: &mut Ui, mut r: Rect, i: &StashItem) {
+    let (st, c) = (ui.st, ui.c);
+    let hit = r.inset(0.0, 1.0);
+    let title = super::clips::title(i);
+    let sub = if matches!(i.kind, StashKind::Code { .. }) { super::clips::about(i) } else { String::new() };
+    let s = ui.spot(hit, &format!("{}: {title}", tr("Copy")), 12.0, Act::StashCopy(i.id));
+    s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
+    s.take = Some(i.id);
+    r.cut_left(6.0);
+    super::clips::tile(ui, i, r.cut_left(34.0).center(34.0, 34.0), 9.0);
+    r.cut_left(10.0);
+    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
+    if i.pinned {
+        ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
+    }
+    ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
+    r.cut_right(8.0);
+    if sub.is_empty() {
+        ui.text(&title, r, 13.0, 400, c.text);
+    } else {
+        ui.text(&title, rect(r.x, r.cy() - 18.0, r.w, 20.0), 14.0, 600, c.text);
+        ui.text(&sub, rect(r.x, r.cy() + 1.0, r.w, 16.0), 11.5, 400, c.dim);
     }
 }
 
@@ -249,28 +489,7 @@ pub fn body(ui: &mut Ui) {
     match t {
         Tab::Stash => {
             for i in &st.stash.items {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let title = super::clips::title(i);
-                let sub = if matches!(i.kind, StashKind::Code { .. }) { super::clips::about(i) } else { String::new() };
-                let s = ui.spot(hit, &format!("{}: {title}", tr("Copy")), 12.0, Act::StashCopy(i.id));
-                s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
-                s.take = Some(i.id);
-                r.cut_left(6.0);
-                super::clips::tile(ui, i, r.cut_left(34.0).center(34.0, 34.0), 9.0);
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
-                if i.pinned {
-                    ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
-                }
-                ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
-                r.cut_right(8.0);
-                if sub.is_empty() {
-                    ui.text(&title, r, 13.0, 400, c.text);
-                } else {
-                    ui.text(&title, rect(r.x, r.y + 5.0, r.w, 20.0), 14.0, 600, c.text);
-                    ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
-                }
+                copied(ui, a.cut_top(h), i);
             }
             let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
             ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
@@ -314,7 +533,7 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+fn calendar(ui: &mut Ui, mut a: Rect, most: usize) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
@@ -367,7 +586,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (i, (start, end, title, place, own)) in list.iter().take(most).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
@@ -379,8 +598,8 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
+        if i + 1 == most && list.len() > most {
+            ui.right(&format!("+{}", list.len() - most), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
         }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
@@ -391,4 +610,24 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn whatever_is_in_it_fits_the_screen() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Default::default(), look);
+        let ctx = |h| Ctx { apps: 0, monitor: 0, w: 1920.0, h };
+        assert_eq!(Plan::new(&st, ctx(1080.0)).blocks, [Block::Timer, Block::Lists, Block::Calendar]);
+        (st.cfg.home.apps, st.cfg.home.clips, st.cfg.home.blocks) = (true, true, vec![Block::Timer, Block::Clipboard, Block::Apps, Block::Lists, Block::Calendar, Block::Music]);
+        st.month = true;
+        assert_eq!(Plan::new(&st, ctx(1440.0)).blocks, [Block::Timer, Block::Clipboard, Block::Apps, Block::Lists, Block::Calendar]);
+        assert!(!tabs(&st).contains(&Tab::Stash), "not twice");
+        for h in [1440.0, 947.0, 720.0, 500.0, 300.0] {
+            let p = Plan::new(&st, ctx(h));
+            assert!(p.height(&st) <= h - 24.0 && p.blocks[0] == Block::Timer, "{h}: {p:?}");
+        }
+    }
 }

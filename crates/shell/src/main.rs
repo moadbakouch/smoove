@@ -13,6 +13,7 @@ mod overlay;
 mod pick;
 mod render;
 mod search;
+mod spaces;
 mod state;
 mod surface;
 mod take;
@@ -25,6 +26,7 @@ mod win;
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS};
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smoove [option]
@@ -97,12 +99,16 @@ fn run(trial: bool) {
         }
     }
     util::migrate_legacy_data();
+    // Stay responsive under 100% CPU load so edge-reveal, animations, and taskbar suppression never stall.
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOVE_SCREEN").or_else(|| var("SMOOTH_SCREEN")).map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
     let how = app::Run { trial, hands_off: var("SMOOVE_TEST").or_else(|| var("SMOOTH_TEST")).is_some(), screens };
     if !trial {
-        // A copy that did not end properly may have left the taskbar hidden.
-        taskbar::give_back(PATIENCE);
+        // Do NOT restore-then-rehide the taskbar on boot (that used to stall startup for up to 2 seconds).
+        // `taskbar.txt` keeps the original pre-Smoove state intact while the guard guarantees restoration on exit/crash.
         guard::start();
     }
     let before = std::panic::take_hook();

@@ -13,12 +13,32 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Threading::{GetCurrentProcessId, CREATE_NO_WINDOW};
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThread, SetThreadPriority, CREATE_NO_WINDOW, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn note() -> PathBuf {
     data_dir().join("taskbar.txt")
+}
+
+/// Fast check without `OpenProcess`: `GetShellWindow()` belongs to Explorer, so comparing PIDs is a single kernel read.
+fn is_explorer_bar(h: HWND) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        let shell = GetShellWindow();
+        if !shell.is_invalid() {
+            let mut shell_pid = 0;
+            GetWindowThreadProcessId(shell, Some(&mut shell_pid));
+            if shell_pid != 0 {
+                return pid == shell_pid;
+            }
+        }
+        crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe"))
+    }
 }
 
 /// Explorer's taskbars. The tray host of this app has the same class name and must not be touched.
@@ -28,9 +48,7 @@ pub fn explorer_bars() -> Vec<HWND> {
         for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
             let mut after = None;
             while let Ok(h) = FindWindowExW(None, after, class, None) {
-                let mut pid = 0;
-                GetWindowThreadProcessId(h, Some(&mut pid));
-                if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
+                if is_explorer_bar(h) {
                     out.push(h);
                 }
                 after = Some(h);
@@ -58,7 +76,12 @@ fn ask(what: impl FnOnce() + Send + 'static) {
     static ASKER: OnceLock<Sender<Job>> = OnceLock::new();
     let asker = ASKER.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
-        crate::util::thread("taskbar", move || rx.into_iter().for_each(|job| job()));
+        crate::util::thread("taskbar", move || {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
+            rx.into_iter().for_each(|job| job());
+        });
         tx
     });
     let _ = asker.send(Box::new(what));
@@ -84,18 +107,42 @@ pub fn finish(time: Duration) -> bool {
 
 /// It is being given back, so nobody may hide it again.
 static RETURNED: AtomicBool = AtomicBool::new(false);
+/// True while this process is actively replacing the Windows taskbar (checked lock-free on the WinEvent hook thread).
+static ENFORCING: AtomicBool = AtomicBool::new(false);
 
 pub fn hidden() -> bool {
     note().exists()
 }
+pub fn enforcing() -> bool {
+    ENFORCING.load(SeqCst) && !RETURNED.load(SeqCst)
+}
+pub fn set_enforcing(on: bool) {
+    ENFORCING.store(on, SeqCst);
+}
+/// Hide a single Explorer taskbar HWND immediately, without waiting on the UI thread or Explorer.
+pub fn suppress_now(h: HWND) {
+    if !enforcing() || !is_explorer_bar(h) {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindowAsync(h, SW_HIDE);
+        let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
+    }
+}
 pub fn hide() {
+    RETURNED.store(false, SeqCst);
+    ENFORCING.store(true, SeqCst);
+    // Out of sight immediately on the caller thread: zero IPC wait, no flash on boot.
+    cover();
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
             return;
         }
-        RETURNED.store(false, SeqCst);
-        // Out of sight first: that needs no answer.
+        if RETURNED.load(SeqCst) {
+            return;
+        }
+        ENFORCING.store(true, SeqCst);
         cover();
         if state.is_some() {
             set_state(ABS_AUTOHIDE);
@@ -103,22 +150,23 @@ pub fn hide() {
         }
     });
 }
+/// Run a callback on the taskbar worker once all queued hide/state requests have completed, without blocking the UI thread.
+pub fn after_hide(f: impl FnOnce() + Send + 'static) {
+    ask(f);
+}
 /// Hide what Explorer has shown again.
 pub fn cover() {
-    if RETURNED.load(SeqCst) || !hidden() {
+    if RETURNED.load(SeqCst) || (!ENFORCING.load(SeqCst) && !hidden()) {
         return;
     }
     unsafe {
         for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
             let mut after = None;
             while let Ok(h) = FindWindowExW(None, after, class, None) {
-                if IsWindowVisible(h).as_bool() {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(h, Some(&mut pid));
-                    if pid != GetCurrentProcessId() && crate::util::process_path(pid).is_some_and(|p| p.to_lowercase().ends_with("\\explorer.exe")) {
-                        // Not waiting: if Explorer hangs, the bar must not hang with it.
-                        let _ = ShowWindowAsync(h, SW_HIDE);
-                    }
+                if IsWindowVisible(h).as_bool() && is_explorer_bar(h) {
+                    // Not waiting: if Explorer hangs, the bar must not hang with it.
+                    let _ = ShowWindowAsync(h, SW_HIDE);
+                    let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS);
                 }
                 after = Some(h);
             }
@@ -129,7 +177,7 @@ pub fn cover() {
 pub fn cover_again() {
     cover();
     ask(|| {
-        if !RETURNED.load(SeqCst) && hidden() {
+        if !RETURNED.load(SeqCst) && (ENFORCING.load(SeqCst) || hidden()) {
             set_state(ABS_AUTOHIDE);
             cover();
         }
@@ -137,6 +185,8 @@ pub fn cover_again() {
 }
 /// Put everything back, without waiting for Explorer longer than that. The guard does what is not done by then.
 pub fn give_back(time: Duration) {
+    ENFORCING.store(false, SeqCst);
+    RETURNED.store(true, SeqCst);
     ask(restore);
     if !time.is_zero() {
         finish(time);
@@ -144,6 +194,7 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    ENFORCING.store(false, SeqCst);
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
@@ -155,6 +206,7 @@ pub fn restore() {
         for h in &bars {
             unsafe {
                 let _ = ShowWindowAsync(*h, SW_SHOWNA);
+                let _ = SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
             }
         }
     };

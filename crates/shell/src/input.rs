@@ -2,7 +2,7 @@
 use crate::acts::At;
 use crate::app::{App, Tick};
 use crate::layout::MARGIN;
-use crate::overlay::{Cargo, Panel, Side, Slot};
+use crate::overlay::{Cargo, Panel, Side, Slot, DESK};
 use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
@@ -80,7 +80,7 @@ fn near(left: f32, w: f32, width: f32) -> Option<f32> {
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
-        self.screens.iter().position(|s| s.input == win)
+        self.screens.number(win)
     }
 
     pub fn input(&mut self, e: Ev) {
@@ -112,7 +112,7 @@ impl App {
 
     /// The pointer moved on screen `n`; if the bar is away, see whether it is being called.
     fn at_the_edge(&mut self, n: usize, dragging_file: bool) {
-        if self.game || self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) {
+        if n == DESK || self.game || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
             return;
         }
         // Like Windows' native auto-hide, don't pop up while dragging a scrollbar/selection in another app.
@@ -130,9 +130,14 @@ impl App {
         let delay = if self.covered.contains(&self.screens[n].m.id) { 60 } else { 15 };
         self.after(Tick::Reveal, delay);
     }
-    fn moved(&mut self, h: isize, x: i32, y: i32) {
+    fn moved(&mut self, h: isize, sx: i32, sy: i32) {
+        // Windows tells a window about the pointer when something under it changes, also in the middle of a drag that
+        // belongs to another one.
+        if !matches!(self.grab, Grab::None) && ![0, h].contains(&win::holder()) {
+            return;
+        }
         let Some(n) = self.index(h) else { return };
-        let pos = (self.screens[n].m.x + x, self.screens[n].m.y + y);
+        let pos = (sx, sy);
         self.last = pos;
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
             // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
@@ -142,7 +147,7 @@ impl App {
             return self.haul();
         }
         self.at_the_edge(n, false);
-        let (x, y) = self.screens[n].point(x, y);
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
         match &self.grab {
             Grab::None => {
                 self.point(n, Some((x, y)));
@@ -307,7 +312,7 @@ impl App {
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
-        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
+        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
@@ -431,14 +436,21 @@ impl App {
         }
     }
 
-    fn press(&mut self, h: isize, button: Button, x: i32, y: i32) {
+    fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        if n == DESK {
+            // What is open on the bar closes when somebody clicks elsewhere, and this is elsewhere.
+            if self.shown.panel.is_some() {
+                self.close(false);
+            }
+            self.desk_active = true;
+        }
         if matches!(self.grab, Grab::Window) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
         }
-        let (x, y) = self.screens[n].point(x, y);
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
         self.point(n, Some((x, y)));
         self.hide_tip();
         self.show_focus(None);
@@ -539,12 +551,12 @@ impl App {
         }
     }
 
-    fn release(&mut self, h: isize, button: Button, x: i32, y: i32) {
+    fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         if matches!(self.grab, Grab::Window) {
-            self.moved(h, x, y);
+            self.moved(h, sx, sy);
         }
-        let (x, y) = self.screens[n].point(x, y);
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
         let monitor = self.screens[n].m.id;
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
@@ -615,7 +627,7 @@ impl App {
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
-        if let Some(n) = self.screens.iter().position(|s| s.m.id == monitor) {
+        if let Some(n) = self.screens.number_of(monitor) {
             self.point(n, Some((x, y)));
         }
     }
@@ -882,9 +894,9 @@ impl App {
         }
     }
 
-    fn wheel(&mut self, h: isize, delta: i32, x: i32, y: i32) {
+    fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        let (x, y) = self.screens[n].point(x, y);
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
         if slot == Slot::Tip {
             if let Some(m) = self.st.app_mixer.clone() {
@@ -996,10 +1008,12 @@ impl App {
 
     /// The field that has the caret when nothing else does.
     fn home_field(&self) -> Option<Field> {
+        if self.at_desk() {
+            return Some(Field::SettingsSearch);
+        }
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
-            What::Settings(_) => Some(Field::SettingsSearch),
             _ => None,
         }
     }
@@ -1110,7 +1124,8 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
-        if self.shown.panel.is_none() && self.shown.menu.is_none() {
+        let desk = self.at_desk();
+        if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk {
             return;
         }
         let menu = self.shown.menu.is_some();
@@ -1129,11 +1144,16 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    // A window is closed by its own button, or with Alt+F4.
+                    _ if desk => {
+                        self.set_field(None);
+                        self.show_focus(None);
+                    }
                     _ => self.close(true),
                 }
                 return;
             }
-            VK_F if ctrl && matches!(self.panel(), Some(What::Settings(_))) => {
+            VK_F if ctrl && desk => {
                 self.show_focus(None);
                 self.set_field(Some(Field::SettingsSearch));
                 if let Some(t) = self.st.drafts.get_mut(&Field::SettingsSearch) {
@@ -1198,8 +1218,11 @@ impl App {
     }
     /// The surface that has the keyboard.
     pub fn front(&self) -> Option<(usize, Slot)> {
+        if self.at_desk() {
+            return Some((DESK, Slot::Sheet));
+        }
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
-        let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
+        let n = self.screens.number_of(p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
@@ -1300,7 +1323,7 @@ impl App {
     /// After repainting: places have new numbers or are gone, and pages may be new.
     pub fn check_focus(&mut self) {
         // A list changed under its chrome: a place kept by number would be another control.
-        let swapped: Vec<(isize, Slot)> = self.screens.iter_mut().flat_map(|s| s.swapped().into_iter().map(move |slot| (s.input, slot))).collect();
+        let swapped: Vec<(isize, Slot)> = self.screens.every_mut().flat_map(|s| s.swapped().into_iter().map(move |slot| (s.input, slot))).collect();
         if let Some((w, slot, p)) = self.focus.filter(|f| swapped.contains(&(f.0, f.1))) {
             // The tab that was pressed is still there, and the keyboard goes on from it.
             let name = self.index(w).and_then(|n| self.screens[n].spot(slot, p)).map(|s| s.0.label.as_str());
@@ -1340,7 +1363,7 @@ impl App {
                 let s = &self.screens[n];
                 if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
                     let r = crate::surface::px(r, s.scale);
-                    win::caret(s.input, r.x as i32, r.y as i32, r.h as i32);
+                    win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }
             }
         }
@@ -1350,24 +1373,29 @@ impl App {
 
     pub fn key(&mut self, k: keys::Key) {
         use keys::Key;
-        let toggle = |a: &mut App, w: What| {
-            if a.panel() == Some(&w) && !a.soft {
-                a.close(true)
-            } else {
-                a.open(w, Some(a.here()), None)
+        let toggle = |a: &mut App, w: What, any: bool| {
+            let here = a.here();
+            let open = a.shown.panel.as_ref().filter(|_| !a.soft).map(|p| (&p.what, p.monitor));
+            match answer(open, &w, here, any) {
+                Answer::Close => a.close(true),
+                Answer::Open => a.open(w, Some(here), None),
+                Answer::Move => {
+                    // The keyboard goes back to the same window as before.
+                    let before = a.before;
+                    a.close(false);
+                    a.before = before;
+                    a.open(w, Some(here), None)
+                }
             }
         };
         match k {
             Key::Win => {
-                if self.shown.panel.is_some() && !self.soft && self.panel() != Some(&What::Start) {
-                    self.close(true)
-                } else {
-                    toggle(self, What::Start)
-                }
+                self.called_in_game();
+                toggle(self, What::Start, true)
             }
-            Key::Search => toggle(self, What::Start),
-            Key::Clips => toggle(self, What::Clips),
-            Key::Quick => toggle(self, What::Quick(Quick::Main)),
+            Key::Search => toggle(self, What::Start, false),
+            Key::Clips => toggle(self, What::Clips, false),
+            Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);
                 // The icons only have places once Quick settings has been painted.
@@ -1524,9 +1552,10 @@ impl App {
     pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
         let Some(n) = self.index(h) else { return };
         match at {
-            Some((x, y)) => {
+            Some((sx, sy)) => {
+                self.last = (sx, sy);
                 self.at_the_edge(n, true);
-                let (x, y) = self.screens[n].point(x, y);
+                let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let home = crate::overlay::home_island(&self.st);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(i), _)) if i == home);
                 if on_pill && self.shown.panel.is_none() && (self.st.cfg.home.stash || self.st.cfg.home.clips) {
@@ -1585,6 +1614,24 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
 
+/// What a key for a panel does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Open,
+    Close,
+    /// What is open is on another screen than the pointer.
+    Move,
+}
+/// `open`: the panel that is open and its screen. `any`: the key closes every panel, not only its own.
+fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> Answer {
+    match open {
+        Some((w, _)) if !any && w != key => Answer::Open,
+        Some((_, screen)) if screen == here => Answer::Close,
+        Some(_) => Answer::Move,
+        None => Answer::Open,
+    }
+}
+
 fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     match *origin {
         Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
@@ -1606,6 +1653,19 @@ mod tests {
         assert_eq!(first_tray(controls.into_iter()), None);
         let icons = [(Place::Chrome(1), &Act::Tray(3)), (Place::Chrome(2), &Act::Tray(6))];
         assert_eq!(first_tray(controls.into_iter().chain(icons)), Some(Place::Chrome(1)));
+    }
+
+    #[test]
+    fn a_key_opens_its_panel_where_the_pointer_is() {
+        let (start, home, clips) = (What::Start, What::Home, What::Clips);
+        assert_eq!(answer(None, &start, 1, true), Answer::Open);
+        assert_eq!(answer(Some((&start, 1)), &start, 1, true), Answer::Close);
+        assert_eq!(answer(Some((&start, 1)), &start, 2, true), Answer::Move);
+        // The Windows key closes whatever is open, but only on its own screen.
+        assert_eq!(answer(Some((&home, 1)), &start, 1, true), Answer::Close);
+        assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);
+        assert_eq!(answer(Some((&start, 1)), &clips, 1, false), Answer::Open);
+        assert_eq!(answer(Some((&clips, 1)), &clips, 2, false), Answer::Move);
     }
 
     #[test]

@@ -11,6 +11,8 @@ const W: f32 = 384.0;
 const PAD: f32 = 18.0;
 const ROW: f32 = 76.0;
 const HEAD: f32 = 38.0;
+/// The button below the list, which does not scroll with it.
+const FOOT: f32 = 40.0;
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let body = if st.notes.is_empty() {
@@ -20,7 +22,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
             132.0
         }
     } else {
-        (st.notes.len() as f32 * ROW + 40.0).min(460.0)
+        (st.notes.len() as f32 * ROW + FOOT).min(460.0)
     };
     (W, (PAD + HEAD + 12.0 + body + PAD).min(ctx.h - 80.0))
 }
@@ -70,7 +72,9 @@ pub fn draw(ui: &mut Ui) {
         return;
     }
 
-    ui.out.body = Some((a, st.notes.len() as f32 * ROW + 40.0));
+    let foot = a.cut_bottom(FOOT);
+    ui.button(rect(foot.x, foot.y + 8.0, foot.w, 32.0), Some(g::DELETE), tr("Clear all notifications"), Kind::Normal, Act::NotesClear);
+    ui.out.body = Some((a, st.notes.len() as f32 * ROW));
 }
 
 pub fn body(ui: &mut Ui) {
@@ -97,6 +101,4 @@ pub fn body(ui: &mut Ui) {
         let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
         ui.p.text(&body, rect(r.x, r.y + 19.0, r.w, 35.0), TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
     }
-    a.cut_top(6.0);
-    ui.button(a.center(170.0, 30.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
 }

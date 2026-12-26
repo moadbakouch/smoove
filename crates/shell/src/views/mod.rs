@@ -207,6 +207,10 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 
 /// Corner radius of the glass.
 pub fn radius(st: &State, w: &What, h: f32) -> f32 {
+    // A window has the corners Windows gives it.
+    if st.desk != 0 && matches!(w, What::Settings(_)) {
+        return if smooth_platform::util::win11() { 8.0 } else { 0.0 };
+    }
     let round = match w {
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,

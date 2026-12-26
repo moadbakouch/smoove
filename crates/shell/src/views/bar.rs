@@ -236,6 +236,19 @@ pub fn load_color(c: &Palette, v: f32) -> Color {
         c.accent
     }
 }
+/// A disk is there to be filled: only little room that is left is worth a warning, and a tenth of a large
+/// one is not little.
+pub fn disk_color(c: &Palette, d: &smooth_platform::stats::Disk) -> Color {
+    const GB: u64 = 1 << 30;
+    let left = d.free as f64 / d.total.max(1) as f64;
+    if left < 0.10 && d.free < 10 * GB {
+        c.bad
+    } else if left < 0.15 && d.free < 30 * GB {
+        c.warn
+    } else {
+        c.accent
+    }
+}
 /// The empty part next to it. That is all there is to see of a limit with nothing left, so it has to say so.
 pub fn load_track(c: &Palette, v: f32) -> Color {
     if v > 0.8 {
@@ -256,10 +269,10 @@ pub fn speed(v: f64) -> String {
     format!("{}/s", bytes(v as u64))
 }
 
-fn gauge(f: &mut Flow, v: f32, glyph: char) {
+fn gauge(f: &mut Flow, v: f32, col: Color, glyph: char) {
     let c = f.c;
     f.add(24.0, |ui, r| {
-        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
+        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, col, c.track);
         ui.p.icon(glyph, r, 10.0, c.dim);
     });
 }
@@ -389,7 +402,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            gauge(f, v, g::MEMORY);
+            gauge(f, v, load_color(&c, v), g::MEMORY);
             f.gap(8.0);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
             f.gap(6.0);
@@ -412,7 +425,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
             let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
-            gauge(f, v, g::DISK);
+            gauge(f, v, disk_color(&c, &d), g::DISK);
             f.gap(8.0);
             f.text(&bytes(d.free), 13.0, 600, c.text);
             f.gap(5.0);
@@ -952,6 +965,13 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_large_disk_may_be_nearly_full() {
+        let c = smooth_core::color::Palette::new(true, smooth_core::color::rgb(0x336699), 0.7);
+        let of = |free: u64, total: u64| super::disk_color(&c, &smooth_platform::stats::Disk { letter: 'C', label: String::new(), free: free << 30, total: total << 30 });
+        assert_eq!((of(116, 931), of(120, 1862), of(200, 477)), (c.accent, c.accent, c.accent));
+        assert_eq!((of(25, 238), of(6, 238), of(6, 32)), (c.warn, c.bad, c.accent));
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

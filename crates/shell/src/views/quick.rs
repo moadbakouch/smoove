@@ -286,7 +286,7 @@ fn main_chrome(ui: &mut Ui) {
     let mut full = ui.p.area();
     let mut foot = full.cut_bottom(FOOT_H + PAD).inset(PAD, 0.0);
     foot.cut_bottom(PAD);
-    ui.p.fill(rect(foot.x, foot.y, foot.w, 1.0), 0.0, c.line.alpha(0.45));
+    ui.p.fill(rect(foot.x, foot.y, foot.w, 1.0), 0.0, c.line);
     foot.cut_top(6.0);
 
     if edit {

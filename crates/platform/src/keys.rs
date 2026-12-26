@@ -34,6 +34,8 @@ pub enum Key {
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
+/// Only the Windows key on its own, and none of its shortcuts: for games.
+pub static START: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
@@ -58,6 +60,12 @@ pub fn since_snip() -> Option<u64> {
 #[derive(Debug)]
 struct Machine {
     win: bool,
+    /// By a finger, not by a program.
+    by_hand: bool,
+    /// Windows itself has seen a Win key held during this press.
+    win_async: bool,
+    /// When `win` became true, as the keyboard has it.
+    win_at: u32,
     /// Something else was pressed while Win was down, and Windows saw it.
     used: bool,
     /// Something was pressed and we kept it, so Windows thinks Win was pressed alone.
@@ -71,7 +79,7 @@ struct Machine {
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, by_hand: false, win_async: false, win_at: 0, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -83,6 +91,7 @@ struct Verdict {
 }
 struct On {
     win: bool,
+    start: bool,
     alt_tab: bool,
     volume: bool,
     clips: bool,
@@ -92,6 +101,7 @@ struct On {
 }
 
 /// The modifiers as Windows sees them.
+#[derive(Clone, Copy)]
 struct Held {
     win: bool,
     alt: bool,
@@ -103,29 +113,47 @@ impl Machine {
     /// Some releases never arrive: after Win+L they go to the lock screen, and a program
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
-    fn agree(&mut self, vk: u16, h: Held) {
+    fn agree(&mut self, vk: u16, h: Held, now: u32) {
         if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL) {
             // These change with this very event.
             return;
         }
-        self.win &= h.win;
+        // PowerToys and others keep Win to themselves at first and send it again later, so for a while it is no
+        // surprise that Windows has not seen it.
+        if self.win {
+            if h.win {
+                self.win_async = true;
+            } else if self.win_async || self.used || now.wrapping_sub(self.win_at) >= 2000 {
+                self.used = true;
+                self.win = false;
+                self.win_async = false;
+                self.down[VK_LWIN.0 as usize] = false;
+                self.down[VK_RWIN.0 as usize] = false;
+            }
+        }
         self.alt &= h.alt;
         self.shift &= h.shift;
         if !h.ctrl {
             self.down[VK_LCONTROL.0 as usize] = false;
             self.down[VK_RCONTROL.0 as usize] = false;
         }
-        if !h.win {
-            self.down[VK_LWIN.0 as usize] = false;
-            self.down[VK_RWIN.0 as usize] = false;
-        }
     }
     /// A release has to go where the press went. If Windows saw one and not the other, the key
     /// would stay down for every program.
-    fn step(&mut self, vk: u16, down: bool, on: &On) -> Verdict {
+    fn step(&mut self, vk: u16, down: bool, on: &On, now: u32, injected: bool) -> Verdict {
         let i = vk as usize & 255;
+        if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN) && !on.win_locked {
+            // Whoever keeps Win back for a moment sends it again while the finger is still on it. Without a finger on it,
+            // it is a press like any other: from a remote desktop, or the button of a mouse.
+            if injected && (self.win && self.by_hand || !down && !self.down[i]) {
+                return Verdict::default();
+            }
+            if down && !self.win {
+                self.by_hand = !injected;
+            }
+        }
         let was = std::mem::replace(&mut self.down[i], down);
-        let mut out = self.decide(vk, down, was, on);
+        let mut out = self.decide(vk, down, was, on, now);
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
@@ -135,7 +163,7 @@ impl Machine {
         }
         out
     }
-    fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On) -> Verdict {
+    fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On, now: u32) -> Verdict {
         let v = VIRTUAL_KEY(vk);
         let mut out = Verdict::default();
         match v {
@@ -150,12 +178,13 @@ impl Machine {
                     return Verdict { swallow: true, mask: false, key: None };
                 }
                 if down {
-                    if !was {
-                        (self.win, self.used, self.kept) = (true, false, false);
+                    if !was && !self.win {
+                        (self.win, self.win_async, self.used, self.kept, self.win_at) = (true, false, false, false, now);
                     }
-                } else {
-                    self.win = false;
-                    if !self.used && (on.win || self.kept) {
+                } else if !self.down[VK_LWIN.0 as usize] && !self.down[VK_RWIN.0 as usize] {
+                    self.win_async = false;
+                    let active = std::mem::replace(&mut self.win, false);
+                    if active && !self.used && (on.win || on.start || self.kept) {
                         out.mask = true;
                         if !self.kept {
                             out.key = Some(Key::Win);
@@ -266,12 +295,15 @@ pub fn busy() -> bool {
 
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 {
+        // One that is on its way out leaves the keys to the next one.
+        if code == HC_ACTION as i32 && THREAD.load(Relaxed) == GetCurrentThreadId() {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                let injected = k.flags.contains(LLKHF_INJECTED);
                 let on = On {
                     win: WIN.load(Relaxed),
+                    start: START.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
@@ -285,7 +317,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
-                    m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) });
+                    m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
                     if on.switching && !m.alt && !held(VK_MENU) {
                         // Alt was released where we could not see it.
                         SWITCHING.store(false, Relaxed);
@@ -293,7 +325,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
-                    let v = m.step(k.vkCode as u16, down, &on);
+                    let v = m.step(k.vkCode as u16, down, &on, k.time, injected);
                     if let Some(Key::WinLock(locked)) = v.key {
                         // Flip immediately so any Win press milliseconds later is already blocked/unblocked.
                         WIN_LOCKED.store(locked, Relaxed);
@@ -333,14 +365,17 @@ pub fn start(post: Post<Key>) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0);
+        // From here on it can be told to end.
+        let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
         THREAD.store(GetCurrentThreadId(), Relaxed);
         STARTING.store(false, Relaxed);
-        let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {}
         if let Ok(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
-        THREAD.store(0, Relaxed);
+        // Unless there is a new one by now.
+        let _ = THREAD.compare_exchange(GetCurrentThreadId(), 0, Relaxed, Relaxed);
     });
 }
 /// Remove the hook entirely, for example while a game runs.
@@ -351,16 +386,11 @@ pub fn stop() {
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    let t = THREAD.load(Relaxed);
+    // Forgotten at once: a busy computer may take its time to end it, and `start` must not take it for a living one.
+    let t = THREAD.swap(0, Relaxed);
     if t != 0 {
         unsafe {
             let _ = PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        for _ in 0..50 {
-            if THREAD.load(Relaxed) == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         SWITCHING.store(false, Relaxed);
     }
@@ -369,9 +399,9 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, win_lock_key: false, win_locked: false };
+    const ALL: On = On { win: true, start: false, alt_tab: true, volume: true, clips: true, switching: false, win_lock_key: false, win_locked: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
-        keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
+        keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
     const LWIN: u16 = VK_LWIN.0;
     const ALT: u16 = VK_LMENU.0;
@@ -448,12 +478,113 @@ mod tests {
         let mut m = Machine::default();
         // Win+L; Win is let go on the lock screen.
         run(&mut m, &ALL, &[(LWIN, true), (0x4C, true)]);
-        m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false });
-        assert_eq!(m.step(0x41, true, &ALL), Verdict::default(), "just the letter a");
+        m.agree(0x41, Held { win: false, alt: false, shift: false, ctrl: false }, 100);
+        assert_eq!(m.step(0x41, true, &ALL, 100, false), Verdict::default(), "just the letter a");
+    }
+    #[test]
+    fn deferred_win_and_injected_replay_for_win_space() {
+        let no_win = Held { win: false, alt: false, shift: false, ctrl: false };
+        let mut m = Machine::default();
+        assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
+        m.agree(VK_SPACE.0, no_win, 110);
+        assert_eq!(m.step(VK_SPACE.0, true, &ALL, 110, false), Verdict::default());
+        // A downstream hook (e.g. PowerToys) re-injects Win down.
+        assert_eq!(m.step(LWIN, true, &ALL, 110, true), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &ALL, 220, false), Verdict::default());
+        m.agree(VK_SPACE.0, no_win, 236);
+        assert_eq!(m.step(VK_SPACE.0, false, &ALL, 236, false), Verdict::default());
+    }
+    #[test]
+    fn deferred_win_and_injected_replay_for_win_v_passthrough_and_kept() {
+        const V: u16 = 0x56;
+        let no_win = Held { win: false, alt: false, shift: false, ctrl: false };
+
+        // Passthrough (clips: false): system Win+V opens and releasing Win neither masks nor opens Start.
+        let mut m = Machine::default();
+        let off = On { clips: false, ..ALL };
+        assert_eq!(m.step(LWIN, true, &off, 0, false), Verdict::default());
+        m.agree(V, no_win, 200);
+        assert_eq!(m.step(V, true, &off, 200, false), Verdict::default());
+        assert_eq!(m.step(LWIN, true, &off, 200, true), Verdict::default());
+        assert_eq!(m.step(V, false, &off, 300, false), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &off, 360, false), Verdict::default());
+
+        // Kept (clips: true): Win+V is swallowed and emits Key::Clips; releasing Win only masks.
+        let mut m = Machine::default();
+        assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
+        m.agree(V, no_win, 200);
+        assert_eq!(m.step(V, true, &ALL, 200, false), Verdict { swallow: true, mask: false, key: Some(Key::Clips) });
+        assert_eq!(m.step(LWIN, true, &ALL, 200, true), Verdict::default());
+        assert_eq!(m.step(V, false, &ALL, 300, false), Verdict { swallow: true, mask: false, key: None });
+        assert_eq!(m.step(LWIN, false, &ALL, 360, false), Verdict { swallow: false, mask: true, key: None });
+    }
+    #[test]
+    fn stray_win_release_does_not_open_start() {
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, false)]);
+        assert_eq!(v[0], Verdict::default());
+    }
+    #[test]
+    fn agree_clearing_win_suppresses_start_on_release() {
+        let mut m = Machine::default();
+        assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
+        // After 2s without Windows reporting Win held, agree() clears win and marks used.
+        m.agree(VK_SPACE.0, Held { win: false, alt: false, shift: false, ctrl: false }, 2500);
+        assert_eq!(m.step(VK_SPACE.0, true, &ALL, 2500, false), Verdict::default());
+        assert_eq!(m.step(VK_SPACE.0, false, &ALL, 2510, false), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &ALL, 2520, false), Verdict::default());
+    }
+    #[test]
+    fn both_win_keys_held() {
+        let mut m = Machine::default();
+        let v = run(&mut m, &ALL, &[(LWIN, true), (VK_RWIN.0, true), (0x33, true), (VK_RWIN.0, false), (LWIN, false)]);
+        assert_eq!(v[0], Verdict::default());
+        assert_eq!(v[1], Verdict::default());
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::App(2, false)) });
+        assert_eq!(v[3], Verdict::default());
+        assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None });
+    }
+    #[test]
+    fn a_win_key_sent_by_a_program() {
+        let mut m = Machine::default();
+        let mut sent = |vk, down| m.step(vk, down, &ALL, 0, true);
+        assert_eq!(sent(LWIN, true), Verdict::default());
+        assert_eq!(sent(LWIN, false), Verdict { swallow: false, mask: true, key: Some(Key::Win) });
+        sent(LWIN, true);
+        assert_eq!(sent(0x56, true), Verdict { swallow: true, mask: false, key: Some(Key::Clips) });
+        sent(0x56, false);
+        assert_eq!(sent(LWIN, false), Verdict { swallow: false, mask: true, key: None });
+        // The next one is by hand again, and only the finger ends it.
+        assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &ALL, 0, true), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &ALL, 0, false).key, Some(Key::Win));
+    }
+    #[test]
+    fn a_locked_win_key_stays_locked_for_programs_too() {
+        let mut m = Machine::default();
+        let on = On { win_lock_key: true, win_locked: true, ..ALL };
+        for injected in [false, true] {
+            for down in [true, false] {
+                assert_eq!(m.step(LWIN, down, &on, 0, injected), Verdict { swallow: true, mask: false, key: None });
+            }
+        }
+    }
+    #[test]
+    fn in_a_game_only_the_windows_key_alone_is_ours() {
+        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        let mut m = Machine::default();
+        assert_eq!(run(&mut m, &GAME, &[(LWIN, true), (LWIN, false)])[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
+        // Win+1, Win+A, Win+G and Win+V, Alt+Tab, the volume and the keys of the game itself.
+        for k in [0x31, 0x41, 0x47, 0x56] {
+            assert!(run(&mut m, &GAME, &[(LWIN, true), (k, true), (k, false), (LWIN, false)]).iter().all(|v| *v == Verdict::default()), "{k:x}");
+        }
+        assert!(run(&mut m, &GAME, &[(ALT, true), (TAB, true), (TAB, false), (ALT, false), (VK_VOLUME_UP.0, true), (0x57, true), (0x57, false)]).iter().all(|v| *v == Verdict::default()));
+        // A locked key stays locked.
+        let locked = On { win_locked: true, ..GAME };
+        assert!(run(&mut m, &locked, &[(LWIN, true), (LWIN, false)]).iter().all(|v| v.swallow && v.key.is_none()));
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        let off = On { win: false, start: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
@@ -461,7 +592,7 @@ mod tests {
     fn ctrl_alt_win_toggles_win_lock_and_swallows_win_keys() {
         const CTRL: u16 = VK_LCONTROL.0;
         let mut m = Machine::default();
-        let mut on = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: true, win_locked: false };
+        let mut on = On { win: false, start: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: true, win_locked: false };
         // Hold Ctrl + Alt and tap Win -> toggles Win lock ON without letting Win through.
         let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, true), (CTRL, false), (ALT, false), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(true)) });

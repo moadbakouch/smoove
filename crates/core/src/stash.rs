@@ -185,6 +185,19 @@ pub struct Stash {
 }
 
 impl Stash {
+    /// Login codes are good for a few minutes and nobody else's business, so they are never written down, unless
+    /// somebody pinned one. Says whether there were any.
+    pub fn forget_codes(&mut self) -> bool {
+        let n = self.items.len();
+        self.items.retain(|i| i.pinned || !matches!(i.kind, StashKind::Code { .. }));
+        self.items.len() < n
+    }
+    /// What goes into the file.
+    pub fn lasting(&self) -> Stash {
+        let mut s = self.clone();
+        s.forget_codes();
+        s
+    }
     /// How many are kept, not counting pinned ones: pictures, and everything else.
     pub const PICTURES: usize = 60;
     pub const OTHERS: usize = 150;
@@ -221,6 +234,10 @@ impl Stash {
                 _ => return images(&gone),
             }
         }
+    }
+    /// Whether a text is one of the login codes in here: copying one must not make an ordinary text of it.
+    pub fn is_code(&self, text: &str) -> bool {
+        self.items.iter().any(|i| matches!(&i.kind, StashKind::Code { code, .. } if code == text.trim()))
     }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
@@ -263,6 +280,20 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_codes_are_never_written_down() {
+        let mut s = Stash::default();
+        let code = |c: &str| StashKind::Code { code: c.into(), from: "Bank".into() };
+        for k in [StashKind::Text("a note".into()), code("482913"), code("771204")] {
+            s.push(k, 1, None);
+        }
+        s.items[0].pinned = true;
+        assert!(s.is_code("482913 ") && !s.is_code("a note"));
+        let kept = serde_json::to_string(&s.lasting()).unwrap();
+        assert!(!kept.contains("482913") && kept.contains("a note") && kept.contains("771204"), "only the one somebody pinned");
+        assert_eq!(s.items.len(), 3, "in memory they stay");
+        assert!(s.forget_codes() && !s.forget_codes());
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();

@@ -41,7 +41,7 @@ Needs Windows 11 on x64.
 - **Your own look**: colours, corners from round to square, spacing, size and motion.
 - **Settings with search** that forgives typos.
 - **Show Desktop** in the bottom right corner, which puts every window back where it was.
-- **Out of the way in games.** No overlays, no keyboard hooks and no handles to anti-cheats while you play.
+- **Out of the way in games.** No overlays, no shortcuts and no handles to anti-cheats while you play. Only the Windows key still opens Start; switch that off under *Settings → Games* and there is no keyboard hook either.
 
 These are off at first and can be switched on in the settings:
 

@@ -107,6 +107,9 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smoove"), Act::Open(What::Update)), None];
             }
+            if st.unread() > 0 {
+                v.extend([i(g::DELETE, tr("Clear all notifications"), Act::NotesClear), None]);
+            }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),

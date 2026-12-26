@@ -110,6 +110,10 @@ pub struct Glass {
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
 
+/// How large glass is when it starts to come, and when it is gone.
+pub const POP: f32 = 0.93;
+pub const POP_OUT: f32 = 0.97;
+
 impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
         let c = &gfx.compositor;
@@ -364,13 +368,17 @@ impl Glass {
     }
     /// Fade and scale in from the point nearest its owner.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
+        self.grow_in(from, POP, time)
+    }
+    /// The same from a size of `size`: large things need less of it.
+    pub fn grow_in(&self, from: (f32, f32), size: f32, time: Duration) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        zoom(&self.root, Some(size), 1.0, time)
     }
     pub fn spring_in(&self, from: (f32, f32), on: Option<Spring>, time: Duration) -> Result<()> {
         self.show()?;
@@ -391,7 +399,7 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         drift(&self.root, h!("Opacity"), 0.0, time)?;
-        SIDES.iter().try_for_each(|n| drift(&self.root, n, 0.97, time))
+        SIDES.iter().try_for_each(|n| drift(&self.root, n, POP_OUT, time))
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {

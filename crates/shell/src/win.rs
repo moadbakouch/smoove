@@ -20,7 +20,7 @@ pub enum Button {
     Middle,
 }
 
-/// What happened, in the order it happened. The first number is the window, points are its pixels.
+/// What happened, in the order it happened. The first number is the window, points are desktop pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
     Move(isize, i32, i32),
@@ -33,6 +33,9 @@ pub enum Ev {
     Key(u16),
     Char(char),
     Active(isize, bool),
+    /// The window of the settings was moved, or is on a screen with another scale.
+    Moved(isize),
+    Close(isize),
     /// The shell hook: code and window.
     Shell(u32, isize),
     Clipboard,
@@ -44,6 +47,8 @@ pub enum Ev {
     Visible(bool),
     Power,
     Explorer,
+    /// Explorer reported that appbar positions changed (`ABN_POSCHANGED`).
+    Strip,
     /// The session ends; keep what must be kept.
     Ending,
     /// Another instance was started with this request.
@@ -68,6 +73,8 @@ thread_local! {
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
+    /// How tall the part is by which the window of the settings can be moved, and what in it is not.
+    static TITLE: RefCell<(i32, Vec<RECT>)> = const { RefCell::new((0, Vec::new())) };
 }
 
 pub const WAKE: u32 = WM_APP + 1;
@@ -117,6 +124,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         let me = id(h);
         let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
+        let screen = |x: i32, y: i32| {
+            let mut p = POINT { x, y };
+            let _ = ClientToScreen(h, &mut p);
+            (p.x, p.y)
+        };
         let [shell, explorer, call] = IDS.get();
         match m {
             WM_MOUSEMOVE => {
@@ -124,24 +136,41 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut t);
                 }
-                push(Ev::Move(me, x, y));
+                let (sx, sy) = screen(x, y);
+                push(Ev::Move(me, sx, sy));
             }
             // WM_MOUSELEAVE
             0x02A3 => {
                 WATCHED.set(0);
                 push(Ev::Leave(me));
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => push(Ev::Press(me, Button::Left, x, y)),
-            WM_RBUTTONDOWN => push(Ev::Press(me, Button::Right, x, y)),
-            WM_MBUTTONDOWN => push(Ev::Press(me, Button::Middle, x, y)),
-            WM_LBUTTONUP => push(Ev::Release(me, Button::Left, x, y)),
-            WM_RBUTTONUP => push(Ev::Release(me, Button::Right, x, y)),
-            WM_MBUTTONUP => push(Ev::Release(me, Button::Middle, x, y)),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Press(me, Button::Left, sx, sy));
+            }
+            WM_RBUTTONDOWN => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Press(me, Button::Right, sx, sy));
+            }
+            WM_MBUTTONDOWN => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Press(me, Button::Middle, sx, sy));
+            }
+            WM_LBUTTONUP => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Release(me, Button::Left, sx, sy));
+            }
+            WM_RBUTTONUP => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Release(me, Button::Right, sx, sy));
+            }
+            WM_MBUTTONUP => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Release(me, Button::Middle, sx, sy));
+            }
             WM_CAPTURECHANGED => push(Ev::Lost),
             WM_MOUSEWHEEL => {
-                let mut p = POINT { x, y };
-                let _ = ScreenToClient(h, &mut p);
-                push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
+                push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, x, y));
             }
             WM_SETCURSOR => {
                 if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
@@ -204,7 +233,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 return DefWindowProcW(h, m, w, l);
             }
-            // ABN_FULLSCREENAPP and friends: look at the windows again.
+            // ABN_POSCHANGED (1): Explorer recalculated the work area; check our strip.
+            // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
+            STRIP if w.0 == 1 => push(Ev::Strip),
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
@@ -215,7 +246,88 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
+/// The settings are a window like any other: it can be moved, minimised, covered and left open. Only its
+/// frame is ours, because the whole of it is painted.
+unsafe extern "system" fn desk_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let me = id(h);
+        match m {
+            WM_NCCALCSIZE => LRESULT(0),
+            WM_NCHITTEST => {
+                let mut p = POINT { x: (l.0 & 0xffff) as i16 as i32, y: (l.0 >> 16 & 0xffff) as i16 as i32 };
+                let _ = ScreenToClient(h, &mut p);
+                let bar = TITLE.with_borrow(|(tall, holes)| p.y < *tall && !holes.iter().any(|r| (r.left..r.right).contains(&p.x) && (r.top..r.bottom).contains(&p.y)));
+                LRESULT(if bar { HTCAPTION } else { HTCLIENT } as isize)
+            }
+            // Without this Windows paints its own title over ours.
+            WM_NCACTIVATE => DefWindowProcW(h, m, w, LPARAM(-1)),
+            WM_MOUSEACTIVATE => LRESULT(MA_ACTIVATE as isize),
+            WM_CLOSE => {
+                push(Ev::Close(me));
+                LRESULT(0)
+            }
+            // Alt alone would open a menu that is not there.
+            WM_SYSCOMMAND if w.0 & 0xfff0 == SC_KEYMENU as usize => LRESULT(0),
+            WM_SYSCOMMAND | WM_SYSKEYDOWN => DefWindowProcW(h, m, w, l),
+            WM_MOVE | WM_SIZE | WM_DPICHANGED => {
+                push(Ev::Moved(me));
+                LRESULT(0)
+            }
+            _ => proc(h, m, w, l),
+        }
+    }
+}
+/// `tall`: from the top of the window; `holes`: what can be clicked there.
+pub fn title_bar(tall: i32, holes: Vec<RECT>) {
+    TITLE.set((tall, holes));
+}
+/// Not shown yet, so that nobody sees it empty.
+pub fn desk(name: &str, x: i32, y: i32, w: i32, h: i32, dark: bool) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let win = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
+            DESK,
+            &HSTRING::from(name),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hi.into()),
+            None,
+        )?;
+        use windows::Win32::Graphics::Dwm::*;
+        let set = |what, v: u32| {
+            let _ = DwmSetWindowAttribute(win, what, &v as *const _ as _, 4);
+        };
+        set(DWMWA_USE_HOSTBACKDROPBRUSH, 1);
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
+        // Ours is part of the picture.
+        set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        let _ = SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        Ok(id(win))
+    }
+}
+/// `None` while it is minimised.
+pub fn bounds(h: isize) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(hwnd(h), &mut r).ok()?;
+        (!IsIconic(hwnd(h)).as_bool()).then_some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
+pub fn minimize(h: isize) {
+    unsafe {
+        let _ = ShowWindow(hwnd(h), SW_MINIMIZE);
+    }
+}
+
 pub const CLASS: PCWSTR = w!("SmooveShell");
+const DESK: PCWSTR = w!("SmooveWindow");
 const HOST: PCWSTR = w!("SmooveShellHost");
 
 pub fn register() -> Result<()> {
@@ -227,6 +339,11 @@ pub fn register() -> Result<()> {
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
             }
+        }
+        let icon = LoadIconW(Some(hi.into()), PCWSTR(1 as _)).unwrap_or_default();
+        let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desk_proc), hInstance: hi.into(), lpszClassName: DESK, hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: icon, ..Default::default() };
+        if RegisterClassW(&wc) == 0 {
+            return Err(Error::from_thread());
         }
         Ok(())
     }
@@ -251,17 +368,21 @@ pub fn host() -> Result<isize> {
     }
 }
 
-/// A pair of windows covering one screen: one that shows things and lets every click through,
-/// and one that is invisible and takes the clicks, but only where something is shown.
+/// A pair of windows for one screen: one covering it that shows things and lets every click through,
+/// and one invisible window sized tightly to its active region so fullscreen detectors (such as live
+/// wallpaper engines and Windows itself) do not mistake a focused panel for a fullscreen app.
 pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
         let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
-        let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
+        let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, 1, 1, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
         SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
         for h in [show, input] {
+            // They cover the whole screen, but are not a program in full screen. Without this mark Windows takes them for one,
+            // turns on "do not disturb" by itself, and notifications arrive without a sound.
+            let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
@@ -271,12 +392,19 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         Ok((id(show), id(input)))
     }
 }
+/// Move and resize a window without activating or redrawing it.
+pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), None, x, y, w, h_px, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER);
+    }
+}
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
-pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
+pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+    let (ox, oy) = origin;
     unsafe {
         let all = CreateRectRgn(0, 0, 0, 0);
         for (l, t, r, b, q) in boxes {
-            let one = CreateRoundRectRgn(*l, *t, *r + 1, *b + 1, *q * 2, *q * 2);
+            let one = CreateRoundRectRgn(*l - ox, *t - oy, *r - ox + 1, *b - oy + 1, *q * 2, *q * 2);
             CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
             let _ = DeleteObject(one.into());
         }
@@ -306,7 +434,11 @@ pub fn nudge(h: isize) {
 }
 /// Does one of our windows hold the mouse?
 pub fn captured() -> bool {
-    unsafe { !GetCapture().is_invalid() }
+    holder() != 0
+}
+/// Which one, or 0.
+pub fn holder() -> isize {
+    id(unsafe { GetCapture() })
 }
 pub fn capture(h: Option<isize>) {
     unsafe {

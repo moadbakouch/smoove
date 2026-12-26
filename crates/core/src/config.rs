@@ -45,6 +45,10 @@ choice!(
     /// Start as a search field in the middle of the screen, or as the full panel.
     StartStyle { Pill, Panel }
 );
+choice!(
+    /// Over the apps, which stay on the bar, or out of the pill.
+    StartFrom { Apps, Pill }
+);
 choice!(ControlSize { Normal, Wide, Compact });
 
 choice!(
@@ -366,6 +370,8 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub style: StartStyle,
+    /// Where the full Start menu opens while both are on the bar.
+    pub from: StartFrom,
     pub engine: Engine,
     pub files: bool,
     pub recent: bool,
@@ -391,6 +397,8 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    /// The Windows key brings the bar and Start over a game all the same.
+    pub start_key: bool,
     /// Press Ctrl+Alt+Win to lock/unlock the Windows key (mimics Fn+Win on gaming keyboards).
     pub win_lock_key: bool,
     /// Automatically lock the Windows key while a genuine game is focused.
@@ -518,7 +526,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -528,7 +536,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, win_lock_key: false, auto_win_lock: false, exes: vec![] }
+        Self { step_aside: true, start_key: true, win_lock_key: false, auto_win_lock: false, exes: vec![] }
     }
 }
 impl Default for Feeds {

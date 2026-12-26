@@ -115,6 +115,8 @@ The low-level keyboard hook has a thread to itself and only runs a small state m
 not return within the time Windows allows, it would be removed without notice, so nothing else may happen there. The machine also compares
 its idea of the held keys with the real one, since key releases disappear behind the lock screen and administrator prompts. And a release always
 goes where its press went: if Windows saw Ctrl go down and not come up, it would stay down for every program.
+In a game only the Windows key on its own is answered (`keys::START`). The shell comes back first and opens Start then; with `games.start_key`
+off there is no hook at all.
 
 ## Handing on the keyboard
 

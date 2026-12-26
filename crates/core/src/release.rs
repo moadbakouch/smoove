@@ -111,7 +111,7 @@ fn plain(s: &str) -> String {
         rest = &rest[c + 1..];
     }
     out += rest;
-    out.replace("**", "").replace('`', "").trim().chars().take(400).collect()
+    out.replace(['*', '`'], "").trim().chars().take(400).collect()
 }
 
 /// The page on GitHub where a mistake can be reported, with the form filled in as far as we can.

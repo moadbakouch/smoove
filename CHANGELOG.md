@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.3.2
+
+### Fixed
+
+- The selection border in Alt+Tab now moves right away instead of sliding between windows.
+- Memory per app matches Windows Task Manager (private working set instead of commit size).
+- Processor and network readings reset stale baselines after idle stretches or adapter switches, and top-CPU apps show live numbers instead of starting at 0%.
+- Byte sizes use exact binary units so values like 954 MB no longer display as 0.9 GB.
+
 ## 0.3.1
 
 ### New

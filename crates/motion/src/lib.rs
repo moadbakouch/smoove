@@ -168,7 +168,7 @@ impl Motion {
     pub fn retreat(&self) -> Option<Spring> {
         self.spring(19.0, 1.0)
     }
-    /// Selection rings, dragged things finding their place, icon magnification.
+    /// Dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
     }
@@ -230,6 +230,22 @@ impl Motion {
             self.time(560.0)
         }
     }
+    /// The highlight under the pointer, and the frame around what is chosen. It has to be there when the pointer is, so it is never slower than this, however
+    /// relaxed the rest may be.
+    pub fn pointer(&self) -> Option<Spring> {
+        Motion { speed: self.at_least_normal(), ..*self }.spring(100.0, 1.0)
+    }
+    /// The highlight coming where there was none. It goes in twice that.
+    pub fn light(&self) -> Duration {
+        Motion { speed: self.at_least_normal(), ..*self }.time(35.0)
+    }
+    fn at_least_normal(&self) -> Speed {
+        if self.speed == Speed::Snappy {
+            Speed::Snappy
+        } else {
+            Speed::Normal
+        }
+    }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
         self.spring(32.0, 1.0)
@@ -287,6 +303,18 @@ mod tests {
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
         assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
+    }
+
+    #[test]
+    fn the_highlight_keeps_up_with_the_pointer() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            for style in [Style::Springy, Style::Calm] {
+                let m = Motion { style, speed, reduced: false };
+                let there = m.pointer().unwrap().sample(0.0, 0.0, 1.0, 0.05).0;
+                assert!(there > 0.9 && m.light() <= Duration::from_millis(35), "{style:?} {speed:?}: {there}");
+            }
+        }
+        assert!(Motion { reduced: true, ..Default::default() }.pointer().is_none());
     }
 
     #[test]

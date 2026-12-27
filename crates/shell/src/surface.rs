@@ -219,7 +219,7 @@ impl Body {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.follow(), Duration::ZERO)?;
+                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.pointer(), Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -576,7 +576,7 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.follow(), Duration::ZERO)?;
+                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.pointer(), Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -908,7 +908,7 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         self.over = p;
-        self.light(cx, p, cx.motion.content_in().mul_f32(0.6))
+        self.light(cx, p, cx.motion.light())
     }
     /// Light up a place, or nothing. The highlight glides from place to place, also over the gaps between them.
     fn light(&mut self, cx: &Cx, p: Option<Place>, time: Duration) -> Result<()> {
@@ -916,9 +916,9 @@ impl Page {
         self.visit(cx, Visit { near, ..self.visit })?;
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
-        let spring = cx.motion.follow();
+        let spring = cx.motion.pointer();
         // Between two places the pointer is on nothing for a moment.
-        let wait = if glow.is_none() { time.mul_f32(0.7) } else { Duration::ZERO };
+        let (wait, out) = (if glow.is_none() { time } else { Duration::ZERO }, time * 2);
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -940,10 +940,10 @@ impl Page {
             None => {}
         }
         if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
-            f.hide(time, wait)?;
+            f.hide(out, wait)?;
         }
         if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {
-            b.hover.hide(time, wait)?;
+            b.hover.hide(out, wait)?;
         }
         Ok(())
     }
@@ -958,7 +958,7 @@ impl Page {
             f.hide(Duration::ZERO, Duration::ZERO)?;
         }
         let Some((p, r, q)) = to else { return Ok(()) };
-        let spring = cx.motion.follow();
+        let spring = cx.motion.pointer();
         let k = cx.scale;
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {

@@ -489,7 +489,7 @@ impl Default for Bar {
             icon_hover: true,
             labels: true,
             show_desktop: true,
-            space_hide_others: false,
+            space_hide_others: true,
             app_scroll_volume: true,
             pill_size: 1.0,
             pill_width: 0.0,

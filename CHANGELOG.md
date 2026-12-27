@@ -11,7 +11,7 @@ those who use Smoove: what they will notice, in plain words.
 - Smart search in App Folders: Flow-Launcher-style indexed search finds installed apps, games, `.exe` programs, and shortcuts across your folders and drives first — matching folder names, abbreviations, and typos — with a one-click switch to search all files when needed.
 - Overhauled Notification Center: persistent notification history, app grouping, snooze, and native inline replies and actions.
 - Interactive 0.4.0 feature tour: after updating, a short skippable walkthrough introduces App Folders, Smart Search, and Workspaces (also replayable anytime from *Settings → About*).
-- Optional *Minimize other windows when switching* toggle inside Workspaces to keep your screen tidy when jumping between setups.
+- *Minimize other windows when switching* in Workspaces (enabled by default, toggleable anytime) to keep your screen tidy when jumping between setups.
 
 ### Better
 

@@ -3,9 +3,11 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::config::Island;
+use smooth_core::folder_search::{self, EntryKind, SearchHit, SearchMode};
 use smooth_core::folders::{Folder, FolderItem, FolderView};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{rect, Rect};
+use std::collections::HashSet;
 
 const MENU_PAD: f32 = 8.0;
 const ROW_H: f32 = 42.0;
@@ -239,18 +241,29 @@ pub fn manage_body(ui: &mut Ui) {
     render_manage_content(ui, &folder, a, false);
 }
 
-fn filtered_apps(st: &State) -> Vec<&smooth_platform::apps::App> {
+pub const MAX_SEARCH_ROWS: usize = 8;
+
+/// Ranked smart search hits for the currently selected folder's Add Item panel.
+pub fn search_hits(st: &State, folder: &Folder) -> Vec<SearchHit> {
     let q = st.draft(Field::FolderAppSearch).trim();
-    if q.is_empty() {
-        let mut all: Vec<_> = st.apps.iter().collect();
-        all.sort_by_key(|a| a.name.to_lowercase());
-        all.truncate(60);
-        return all;
+    let existing: HashSet<String> = folder.items.iter().map(|it| it.target.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase()).collect();
+    let extra = if st.folder_search_query == q { st.folder_search_extra.as_slice() } else { &[] };
+    match st.folder_search_mode {
+        SearchMode::ProgramsOnly => {
+            let apps: Vec<(&str, &str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.name.as_str(), a.target.as_str())).collect();
+            folder_search::search_programs(q, &apps, &st.folder_index, extra, &existing, 32)
+        }
+        SearchMode::AllFiles => folder_search::search_files(q, extra, &existing, 32),
     }
-    let mut hits: Vec<_> = st.apps.iter().filter_map(|a| Some((smooth_core::search::score(q, &a.name)?, a))).collect();
-    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
-    hits.truncate(60);
-    hits.into_iter().map(|(_, a)| a).collect()
+}
+
+fn kind_badge(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::App => tr("App"),
+        EntryKind::Executable => "EXE",
+        EntryKind::Shortcut => tr("Shortcut"),
+        EntryKind::File => tr("File"),
+    }
 }
 
 fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -> f32 {
@@ -345,87 +358,197 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
     // 3. Add / Edit item panel
     if st.folder_adding_item || st.folder_item_edit.is_some() {
         let editing = st.folder_item_edit.is_some();
-        let apps = if st.folder_adding_item { filtered_apps(st) } else { vec![] };
-        let shown_apps = apps.len().min(8);
-        let picker_h = if st.folder_adding_item { 84.0 + shown_apps.max(1) as f32 * 38.0 } else { 0.0 };
-        let form_h = 202.0 + picker_h;
-        let panel_r = a.cut_top(form_h);
-        if !dry {
-            ui.card(panel_r);
-            let mut f = panel_r.inset(14.0, 12.0);
-            ui.text(if editing { tr("Edit item") } else { tr("Add item") }, f.cut_top(22.0), 13.5, 600, c.text);
-            f.cut_top(6.0);
-
-            let mut row = f.cut_top(34.0);
-            ui.text(tr("Name"), row.cut_left(82.0), 12.5, 400, c.dim);
-            ui.field(row, Field::FolderItemName, tr("Display name"), None, 13.0);
-            f.cut_top(4.0);
-
-            let mut row = f.cut_top(34.0);
-            ui.text(tr("Target"), row.cut_left(82.0), 12.5, 400, c.dim);
-            let bw = ui.p.measure(tr("Browse…"), 12.0, 600) + 34.0;
-            ui.button(row.cut_right(bw), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
-            row.cut_right(6.0);
-            ui.field(row, Field::FolderItemTarget, tr("Path, app ID, or https://…"), None, 13.0);
-            f.cut_top(4.0);
-
-            let mut row = f.cut_top(34.0);
-            ui.text(tr("Arguments"), row.cut_left(82.0), 12.5, 400, c.dim);
-            ui.field(row, Field::FolderItemArgs, tr("Optional arguments"), None, 13.0);
-            f.cut_top(8.0);
-
-            let mut btns = f.cut_top(32.0);
-            let sw = ui.p.measure(tr("Save"), 13.0, 600) + 38.0;
-            ui.button(btns.cut_right(sw), Some(g::SAVE), tr("Save"), Kind::Primary, Act::FolderItemSave(fid));
-            btns.cut_right(8.0);
-            let cancel_act = if editing { Act::FolderItemEdit(fid, None) } else { Act::FolderItemStartAdd(false) };
-            let cw = ui.p.measure(tr("Cancel"), 13.0, 600) + 26.0;
-            ui.button(btns.cut_right(cw), None, tr("Cancel"), Kind::Normal, cancel_act);
-
-            if let Some(iid) = st.folder_item_edit {
-                let iw = ui.p.measure(tr("Change icon…"), 12.5, 600) + 36.0;
-                ui.button(btns.cut_left(iw), Some(g::PICTURE), tr("Change icon…"), Kind::Normal, Act::FolderItemChooseIcon(fid, iid));
-                if folder.items.iter().find(|it| it.id == iid).is_some_and(|it| !it.icon.is_empty()) {
-                    btns.cut_left(6.0);
-                    let rw = ui.p.measure(tr("Reset icon"), 12.5, 600) + 22.0;
-                    ui.button(btns.cut_left(rw), None, tr("Reset icon"), Kind::Quiet, Act::FolderItemResetIcon(fid, iid));
-                }
-            }
-
-            if st.folder_adding_item {
-                f.cut_top(10.0);
-                ui.p.fill(rect(f.x, f.y, f.w, 1.0), 0.0, c.line);
-                f.cut_top(10.0);
-                ui.text(tr("Or pick an installed app"), f.cut_top(18.0), 12.5, 600, c.dim);
+        if editing {
+            let form_h = 202.0;
+            let panel_r = a.cut_top(form_h);
+            if !dry {
+                ui.card(panel_r);
+                let mut f = panel_r.inset(14.0, 12.0);
+                ui.text(tr("Edit item"), f.cut_top(22.0), 13.5, 600, c.text);
                 f.cut_top(6.0);
-                ui.field(f.cut_top(34.0), Field::FolderAppSearch, tr("Search installed apps"), Some(g::SEARCH), 13.0);
-                f.cut_top(6.0);
-                if apps.is_empty() {
-                    ui.center(tr("Nothing matches"), f.cut_top(38.0), 12.5, 400, c.faint);
-                } else {
-                    for app in apps.iter().take(shown_apps) {
-                        if f.h < 38.0 {
-                            break;
-                        }
-                        let row_r = f.cut_top(38.0).inset(0.0, 1.0);
-                        let added = folder.items.iter().any(|it| it.target.eq_ignore_ascii_case(&app.id));
-                        let s = ui.spot(row_r, &app.name, 10.0, if added { Act::None } else { Act::FolderItemAddApp(fid, app.id.clone()) });
-                        if added {
-                            s.glow = None;
-                        }
-                        let mut q = row_r.inset(8.0, 0.0);
-                        let key = st.cfg.bar.icons.get(&app.id).cloned().unwrap_or_else(|| app.id.clone());
-                        ui.picture(&IconRef::App(key), q.cut_left(24.0).center(24.0, 24.0));
-                        q.cut_left(10.0);
-                        let tag = if added { tr("Added") } else { tr("Add") };
-                        let tw = ui.p.measure(tag, 12.0, 600) + 12.0;
-                        ui.right(tag, q.cut_right(tw), 12.0, 600, if added { c.dim } else { c.accent });
-                        ui.text(&app.name, q, 13.0, 400, c.text);
+
+                let mut row = f.cut_top(34.0);
+                ui.text(tr("Name"), row.cut_left(82.0), 12.5, 400, c.dim);
+                ui.field(row, Field::FolderItemName, tr("Display name"), None, 13.0);
+                f.cut_top(4.0);
+
+                let mut row = f.cut_top(34.0);
+                ui.text(tr("Target"), row.cut_left(82.0), 12.5, 400, c.dim);
+                let bw = ui.p.measure(tr("Browse…"), 12.0, 600) + 34.0;
+                ui.button(row.cut_right(bw), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
+                row.cut_right(6.0);
+                ui.field(row, Field::FolderItemTarget, tr("Path, app ID, or https://…"), None, 13.0);
+                f.cut_top(4.0);
+
+                let mut row = f.cut_top(34.0);
+                ui.text(tr("Arguments"), row.cut_left(82.0), 12.5, 400, c.dim);
+                ui.field(row, Field::FolderItemArgs, tr("Optional arguments"), None, 13.0);
+                f.cut_top(8.0);
+
+                let mut btns = f.cut_top(32.0);
+                let sw = ui.p.measure(tr("Save"), 13.0, 600) + 38.0;
+                ui.button(btns.cut_right(sw), Some(g::SAVE), tr("Save"), Kind::Primary, Act::FolderItemSave(fid));
+                btns.cut_right(8.0);
+                let cw = ui.p.measure(tr("Cancel"), 13.0, 600) + 26.0;
+                ui.button(btns.cut_right(cw), None, tr("Cancel"), Kind::Normal, Act::FolderItemEdit(fid, None));
+
+                if let Some(iid) = st.folder_item_edit {
+                    let iw = ui.p.measure(tr("Change icon…"), 12.5, 600) + 36.0;
+                    ui.button(btns.cut_left(iw), Some(g::PICTURE), tr("Change icon…"), Kind::Normal, Act::FolderItemChooseIcon(fid, iid));
+                    if folder.items.iter().find(|it| it.id == iid).is_some_and(|it| !it.icon.is_empty()) {
+                        btns.cut_left(6.0);
+                        let rw = ui.p.measure(tr("Reset icon"), 12.5, 600) + 22.0;
+                        ui.button(btns.cut_left(rw), None, tr("Reset icon"), Kind::Quiet, Act::FolderItemResetIcon(fid, iid));
                     }
                 }
             }
+            a.cut_top(10.0);
+        } else {
+            let hits = search_hits(st, folder);
+            let shown = hits.len().min(MAX_SEARCH_ROWS);
+            let rows_h = if shown == 0 { 44.0 } else { shown as f32 * 44.0 };
+            let manual_h = if st.folder_manual_form { 174.0 } else { 0.0 };
+            // 24 (pad) + 30 (head) + 8 + 34 (search) + 4 + 18 (status) + 6 + rows_h + 8 + 32 (footer) + manual_h
+            let panel_h = 164.0 + rows_h + manual_h;
+            let panel_r = a.cut_top(panel_h);
+            if !dry {
+                ui.card(panel_r);
+                let mut f = panel_r.inset(14.0, 12.0);
+                let mut head = f.cut_top(30.0);
+                let mode = st.folder_search_mode;
+                if mode == SearchMode::ProgramsOnly {
+                    let ref_r = head.cut_right(28.0).center(26.0, 26.0);
+                    ui.icon_button(ref_r, g::RESTART, tr("Refresh index"), Act::FolderIndexRefresh).tip = Some(tr("Refresh index").into());
+                    head.cut_right(6.0);
+                }
+                let seg_w = 210.0f32.min(head.w * 0.55);
+                ui.segments(
+                    head.cut_right(seg_w),
+                    &[
+                        (tr("Apps & EXEs").to_string(), mode == SearchMode::ProgramsOnly, Act::FolderSearchMode(SearchMode::ProgramsOnly)),
+                        (tr("All files").to_string(), mode == SearchMode::AllFiles, Act::FolderSearchMode(SearchMode::AllFiles)),
+                    ],
+                );
+                ui.text(tr("Smart search"), head, 13.5, 600, c.text);
+                f.cut_top(8.0);
+
+                let placeholder = match mode {
+                    SearchMode::ProgramsOnly => tr("Search apps, games, EXEs, or shortcuts…"),
+                    SearchMode::AllFiles => tr("Search all files and folders…"),
+                };
+                ui.field(f.cut_top(34.0), Field::FolderAppSearch, placeholder, Some(g::SEARCH), 13.0);
+                f.cut_top(4.0);
+
+                let status = match mode {
+                    SearchMode::ProgramsOnly if st.folder_indexing => tr("Indexing apps, games, and shortcuts…").to_string(),
+                    SearchMode::ProgramsOnly => {
+                        let total = (st.apps.len() + st.folder_index.len()) as u64;
+                        let count = plural(total, "program", "programs", ["program", "programy", "programów"]);
+                        format!("{} · {count}", tr("Apps, EXEs & shortcuts first"))
+                    }
+                    SearchMode::AllFiles => tr("Searching all files and folders").to_string(),
+                };
+                ui.text(&status, f.cut_top(18.0), 11.0, 400, c.faint);
+                f.cut_top(6.0);
+
+                if shown == 0 {
+                    let q = st.draft(Field::FolderAppSearch).trim();
+                    let msg = match mode {
+                        SearchMode::ProgramsOnly => tr("No matching app, EXE, or shortcut"),
+                        SearchMode::AllFiles if q.chars().count() < 2 => tr("Type at least 2 characters to search files"),
+                        SearchMode::AllFiles => tr("Nothing matches"),
+                    };
+                    ui.center(msg, f.cut_top(44.0), 12.5, 400, c.faint);
+                } else {
+                    let sel = st.folder_search_selected.min(shown - 1);
+                    let kb_active = st.field == Some(Field::FolderAppSearch);
+                    for (idx, hit) in hits.iter().take(shown).enumerate() {
+                        let row_r = f.cut_top(44.0).inset(0.0, 1.5);
+                        let highlighted = kb_active && idx == sel;
+                        if highlighted {
+                            ui.p.fill(row_r, 10.0, c.raised);
+                            ui.p.stroke(row_r, 10.0, 1.0, c.accent.alpha(0.55));
+                        }
+                        let act = if hit.added { Act::None } else { Act::FolderItemAddTarget(fid, hit.name.clone(), hit.target.clone()) };
+                        let s = ui.spot(row_r, &hit.name, 10.0, act);
+                        if hit.added {
+                            s.glow = None;
+                        }
+                        let mut q = row_r.inset(8.0, 0.0);
+                        let icon = match hit.kind {
+                            EntryKind::App => {
+                                let key = st.cfg.bar.icons.get(&hit.target).cloned().unwrap_or_else(|| hit.target.clone());
+                                IconRef::App(key)
+                            }
+                            EntryKind::Executable | EntryKind::Shortcut | EntryKind::File => IconRef::File(hit.target.clone()),
+                        };
+                        ui.picture(&icon, q.cut_left(26.0).center(24.0, 24.0));
+                        q.cut_left(10.0);
+
+                        let tag = if hit.added { tr("Added") } else { tr("Add") };
+                        let tw = ui.p.measure(tag, 12.0, 600) + 10.0;
+                        ui.right(tag, q.cut_right(tw), 12.0, 600, if hit.added { c.dim } else { c.accent });
+                        q.cut_right(6.0);
+
+                        let badge = kind_badge(hit.kind);
+                        let bw = ui.p.measure(badge, 10.5, 600) + 12.0;
+                        let badge_r = q.cut_right(bw).center(bw, 19.0);
+                        ui.p.fill(badge_r, 6.0, c.track);
+                        ui.center(badge, badge_r, 10.5, 600, c.dim);
+                        q.cut_right(8.0);
+
+                        if hit.sub.is_empty() {
+                            ui.text(&hit.name, q, 13.0, if highlighted { 600 } else { 400 }, c.text);
+                        } else {
+                            ui.text(&hit.name, rect(q.x, q.y + 4.0, q.w, 18.0), 13.0, if highlighted { 600 } else { 400 }, c.text);
+                            ui.text(&hit.sub, rect(q.x, q.y + 22.0, q.w, 15.0), 11.0, 400, c.faint);
+                        }
+                    }
+                }
+
+                f.cut_top(8.0);
+                let mut foot = f.cut_top(32.0);
+                let (alt_label, alt_act) = match mode {
+                    SearchMode::ProgramsOnly => (tr("Search in files"), Act::FolderSearchMode(SearchMode::AllFiles)),
+                    SearchMode::AllFiles => (tr("Back to apps & EXEs"), Act::FolderSearchMode(SearchMode::ProgramsOnly)),
+                };
+                let alt_w = ui.p.measure(alt_label, 13.0, 600) + 30.0;
+                ui.button(foot.cut_left(alt_w), None, alt_label, Kind::Normal, alt_act);
+                foot.cut_left(6.0);
+                let br_w = ui.p.measure(tr("Browse…"), 13.0, 600) + 52.0;
+                ui.button(foot.cut_left(br_w), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
+
+                let man_lbl = tr("Custom path or URL");
+                let man_w = (ui.p.measure(man_lbl, 13.0, 600) + 52.0).min(foot.w);
+                ui.button(foot.cut_right(man_w), Some(if st.folder_manual_form { g::UP } else { g::DOWN }), man_lbl, Kind::Quiet, Act::FolderItemToggleManual);
+
+                if st.folder_manual_form {
+                    f.cut_top(10.0);
+                    ui.p.fill(rect(f.x, f.y, f.w, 1.0), 0.0, c.line);
+                    f.cut_top(10.0);
+
+                    let mut row = f.cut_top(34.0);
+                    ui.text(tr("Name"), row.cut_left(82.0), 12.5, 400, c.dim);
+                    ui.field(row, Field::FolderItemName, tr("Display name"), None, 13.0);
+                    f.cut_top(4.0);
+
+                    let mut row = f.cut_top(34.0);
+                    ui.text(tr("Target"), row.cut_left(82.0), 12.5, 400, c.dim);
+                    ui.field(row, Field::FolderItemTarget, tr("Path, app ID, or https://…"), None, 13.0);
+                    f.cut_top(4.0);
+
+                    let mut row = f.cut_top(34.0);
+                    ui.text(tr("Arguments"), row.cut_left(82.0), 12.5, 400, c.dim);
+                    ui.field(row, Field::FolderItemArgs, tr("Optional arguments"), None, 13.0);
+                    f.cut_top(8.0);
+
+                    let mut btns = f.cut_top(32.0);
+                    let sw = ui.p.measure(tr("Save"), 13.0, 600) + 38.0;
+                    ui.button(btns.cut_right(sw), Some(g::SAVE), tr("Save"), Kind::Primary, Act::FolderItemSave(fid));
+                }
+            }
+            a.cut_top(10.0);
         }
-        a.cut_top(10.0);
     }
 
     // 4. Contained items list

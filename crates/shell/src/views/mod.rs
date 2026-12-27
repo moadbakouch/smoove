@@ -10,6 +10,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod tour;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -67,6 +68,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
+        What::Tour(_) => tr("What's new in 0.4").into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
@@ -114,7 +116,7 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
         What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Settings(_) | What::Welcome(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -199,6 +201,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Banner(seq) => banner::size(st, sh, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
+        What::Tour(_) => tour::SIZE,
     }
 }
 
@@ -267,6 +270,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Banner(seq) => banner::draw(ui, *seq),
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Tour(n) => tour::draw(ui, *n),
     }
 }
 

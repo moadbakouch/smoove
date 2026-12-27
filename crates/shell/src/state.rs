@@ -58,6 +58,8 @@ pub enum What {
     Banner(u64),
     Settings(Page),
     Welcome(u8),
+    /// Interactive post-update feature tour (`0..tour::STEPS`).
+    Tour(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +123,7 @@ impl Page {
                 // Where the apps are is asked on their own page.
                 let apps = to.bar.order.contains(&Island::Apps);
                 (to.bar.order, to.bar.spots, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.free, c.bar.gap);
-                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
+                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop, to.bar.space_hide_others) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop, c.bar.space_hide_others);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 if !apps {
                     to.bar.order.retain(|i| *i != Island::Apps);
@@ -387,6 +389,8 @@ pub enum Act {
     /// And whether the question has been answered.
     SpaceDelete(u64, bool),
     SpaceKeep,
+    SpaceCancel,
+    SpacesShowOnBar,
     FolderPage(usize),
     FolderLaunch(u64, u64, bool),
     FolderCreate,
@@ -399,6 +403,10 @@ pub enum Act {
     FolderChooseIcon(u64),
     FolderItemStartAdd(bool),
     FolderItemAddApp(u64, String),
+    FolderItemAddTarget(u64, String, String),
+    FolderItemToggleManual,
+    FolderSearchMode(smooth_core::folder_search::SearchMode),
+    FolderIndexRefresh,
     FolderItemBrowse(u64),
     FolderItemEdit(u64, Option<u64>),
     FolderItemSave(u64),
@@ -406,6 +414,11 @@ pub enum Act {
     FolderItemRemove(u64, u64),
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
+    TourSkip,
+    /// Open Folders from the tour (`true` opens Add Item smart search directly).
+    TourTryFolders(bool),
+    /// Open Workspaces from the tour.
+    TourTrySpaces,
     Quit,
     RestartExplorer,
 }
@@ -625,6 +638,8 @@ pub struct State {
     pub spaces: Vec<smooth_core::spaces::Space>,
     /// The workspace that was opened or saved last.
     pub space_now: Option<u64>,
+    /// Live workspace restore progress: `(space_id, placed, total)`.
+    pub space_bringing: Option<(u64, usize, usize)>,
     /// The one being renamed, and the one about to be deleted.
     pub space_edit: Option<u64>,
     pub space_doomed: Option<u64>,
@@ -635,6 +650,14 @@ pub struct State {
     pub folder_edit: Option<u64>,
     pub folder_item_edit: Option<u64>,
     pub folder_adding_item: bool,
+    pub folder_manual_form: bool,
+    pub folder_search_mode: smooth_core::folder_search::SearchMode,
+    pub folder_index: Vec<smooth_core::folder_search::IndexedEntry>,
+    pub folder_index_at: i64,
+    pub folder_indexing: bool,
+    pub folder_search_extra: Vec<smooth_core::folder_search::IndexedEntry>,
+    pub folder_search_query: String,
+    pub folder_search_selected: usize,
     /// The settings from before a part of them went back to default, the last ones at the end.
     pub before_reset: HashMap<Part, Vec<Config>>,
     /// Since when it is being asked whether to reset everything.
@@ -746,6 +769,7 @@ impl State {
             todos: vec![],
             spaces: vec![],
             space_now: None,
+            space_bringing: None,
             space_edit: None,
             space_doomed: None,
             folders: vec![],
@@ -755,6 +779,14 @@ impl State {
             folder_edit: None,
             folder_item_edit: None,
             folder_adding_item: false,
+            folder_manual_form: false,
+            folder_search_mode: smooth_core::folder_search::SearchMode::ProgramsOnly,
+            folder_index: vec![],
+            folder_index_at: 0,
+            folder_indexing: false,
+            folder_search_extra: vec![],
+            folder_search_query: String::new(),
+            folder_search_selected: 0,
             before_reset: HashMap::new(),
             reset_ask: None,
             stash: Default::default(),
@@ -1022,6 +1054,7 @@ magnify_style = "focused"
 icon_hover = false
 labels = false
 show_desktop = false
+space_hide_others = true
 app_scroll_volume = false
 pill_size = 1.2
 pill_width = 300.0

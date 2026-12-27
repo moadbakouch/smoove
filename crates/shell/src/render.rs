@@ -228,6 +228,35 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
         }
         "folders" => What::Folders,
+        "folders-search" => {
+            st.folder_edit = Some(1);
+            st.folder_adding_item = true;
+            st.field = Some(Field::FolderAppSearch);
+            st.drafts.insert(Field::FolderAppSearch, TextBox::new("elden"));
+            st.folder_index = vec![
+                smooth_core::folder_search::entry_from_path(r"D:\Games\Elden Ring\Game\eldenring.exe", smooth_core::folder_search::EntryKind::Executable),
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Desktop\Elden Ring.lnk", smooth_core::folder_search::EntryKind::Shortcut),
+                smooth_core::folder_search::entry_from_path(r"D:\Games\Hollow Knight\hollow_knight.exe", smooth_core::folder_search::EntryKind::Executable),
+            ];
+            What::Folders
+        }
+        "folders-search-files" => {
+            st.folder_edit = Some(1);
+            st.folder_adding_item = true;
+            st.folder_search_mode = smooth_core::folder_search::SearchMode::AllFiles;
+            st.field = Some(Field::FolderAppSearch);
+            st.drafts.insert(Field::FolderAppSearch, TextBox::new("guide"));
+            st.folder_search_query = "guide".into();
+            st.folder_search_extra = vec![
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Documents\Elden Ring Guide.pdf", smooth_core::folder_search::EntryKind::File),
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Documents\Workspace Setup.md", smooth_core::folder_search::EntryKind::File),
+            ];
+            What::Folders
+        }
+        "widget-spaces-bringing" => {
+            st.space_bringing = Some((1, 2, 4));
+            What::Widget(Island::Spaces)
+        }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
         "wifi" => What::Quick(Quick::Wifi),
@@ -262,6 +291,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
+        "tour0" => What::Tour(0),
+        "tour1" => What::Tour(1),
+        "tour2" => What::Tour(2),
+        "tour3" => What::Tour(3),
+        "tour4" => What::Tour(4),
         "settings-search" => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);

@@ -67,6 +67,8 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
+    /// Debounced live folder smart search (Windows Search supplement / AllFiles fallback).
+    FolderSearch,
     Towns,
     Rescan,
     Weather,
@@ -302,6 +304,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.spaces = store::load(&file("spaces.json"));
+        smooth_core::spaces::repair(&mut st.spaces);
         st.folders = smooth_core::folders::load(&file("folders.json"));
         st.note_store = store::load(&file("notes.json"));
         st.note_store.repair();
@@ -786,6 +789,12 @@ impl App {
                     jobs::files(&self.link, q);
                 }
             }
+            Tick::FolderSearch => {
+                let q = self.st.draft(Field::FolderAppSearch).trim().to_string();
+                if self.panel() == Some(&What::Folders) && self.st.folder_adding_item && q.chars().count() >= 2 {
+                    jobs::folder_search(&self.link, q, self.st.folder_search_mode);
+                }
+            }
             Tick::Towns => {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
@@ -910,7 +919,7 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                if !on && !self.soft && here(&self.shown.panel) && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
+                if !on && !self.soft && here(&self.shown.panel) && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Tour(_))) {
                     self.close(false);
                 } else if !on && here(&self.shown.menu) {
                     self.close_menu();
@@ -1252,6 +1261,21 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
+            Msg::FolderIndex(entries, at) => {
+                st.folder_index = entries;
+                st.folder_index_at = at;
+                st.folder_indexing = false;
+                self.dirty |= topic::VIEW;
+            }
+            Msg::FolderSearchHits(q, mode, hits) => {
+                if st.folder_search_mode == mode && st.draft(Field::FolderAppSearch).trim() == q {
+                    st.folder_search_query = q;
+                    st.folder_search_extra = hits;
+                    st.folder_search_selected = 0;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::SpaceLaunchFailed(space_id, key) => self.space_launch_failed(space_id, key),
             Msg::Weather(w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
@@ -1496,14 +1520,14 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
-        // Stay in the welcome while trying things out. Anything else is closed in an orderly way.
-        if !matches!(self.panel(), Some(What::Welcome(_) | What::Start)) {
+        // Stay in the welcome or feature tour while trying things out. Anything else is closed in an orderly way.
+        if !matches!(self.panel(), Some(What::Welcome(_) | What::Tour(_) | What::Start)) {
             self.close(false);
         }
         let open = self.shown.panel.take();
         // A game that had another resolution gives it back when Start opens over it.
         let start = open.as_ref().filter(|p| p.what == What::Start).map(|p| (p.monitor, self.before));
-        let open = open.filter(|p| matches!(p.what, What::Welcome(_)));
+        let open = open.filter(|p| matches!(p.what, What::Welcome(_) | What::Tour(_)));
         let desk = self.shown.desk;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.shown.desk = desk;
@@ -2201,11 +2225,13 @@ impl App {
                     self.st.drafts.remove(&Field::FolderName);
                 }
                 self.refresh_apps();
+                self.ensure_folder_index(false);
             }
             What::PillApps | What::BarApps => {
                 self.st.drafts.insert(Field::PillApps, TextBox::default());
                 self.set_field(Some(Field::PillApps));
                 self.refresh_apps();
+                self.ensure_folder_index(false);
             }
             What::Home => {
                 self.st.strip_at = 0;
@@ -2264,6 +2290,9 @@ impl App {
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
+        }
+        if matches!(p.what, What::Tour(_)) {
+            self.mark_toured();
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
@@ -2574,11 +2603,33 @@ impl App {
         self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
+        let own_ver = own;
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8),
+            Some(News::Updated) => {
+                self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8);
+                if self.st.cfg.general.welcomed && !self.run.hands_off && self.memory.needs_tour(own_ver) {
+                    self.open(What::Tour(0), None, None);
+                }
+            }
             Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
             None => self.after_a_crash(),
+        }
+    }
+    /// Record that the current version's feature tour has been seen or skipped.
+    pub fn mark_toured(&mut self) {
+        if self.memory.mark_toured(Version::own()) {
+            let _ = store::save(&crate::update::memory_file(), &self.memory);
+        }
+    }
+    /// Ensure the on-demand executable & shortcut index for App Folders is loaded and reasonably fresh.
+    pub fn ensure_folder_index(&mut self, force: bool) {
+        let now = util::now();
+        let stale = force || self.st.folder_index.is_empty() || now.saturating_sub(self.st.folder_index_at) > 15 * 60;
+        if stale && !self.st.folder_indexing {
+            self.st.folder_indexing = true;
+            self.dirty |= topic::VIEW;
+            jobs::index_folder_programs(&self.link, force);
         }
     }
     /// It has come back by itself, but whoever was using it may wonder.

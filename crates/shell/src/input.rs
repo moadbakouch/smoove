@@ -1173,7 +1173,18 @@ impl App {
             }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
-            Field::SettingsSearch | Field::FolderAppSearch => self.dirty |= topic::VIEW,
+            Field::SettingsSearch => self.dirty |= topic::VIEW,
+            Field::FolderAppSearch => {
+                self.st.folder_search_selected = 0;
+                if self.st.draft(f).trim().chars().count() < 2 {
+                    self.st.folder_search_extra.clear();
+                    self.st.folder_search_query.clear();
+                    self.cancel(Tick::FolderSearch);
+                } else {
+                    self.later(Tick::FolderSearch, 140);
+                }
+                self.dirty |= topic::VIEW;
+            }
             _ => {}
         }
     }
@@ -1198,6 +1209,9 @@ impl App {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
+                    }
+                    Some(Field::SpaceRename) => {
+                        self.space_rename(None);
                     }
                     Some(Field::WifiPassword) => {
                         self.set_field(None);
@@ -1237,6 +1251,27 @@ impl App {
                 }
                 return;
             }
+            VK_UP | VK_DOWN if self.focus.is_none() && self.st.field == Some(Field::FolderAppSearch) && self.panel() == Some(&What::Folders) && self.st.folder_adding_item => {
+                let fid = self.st.folder_edit.or_else(|| self.st.folders.first().map(|f| f.id));
+                if let Some(folder) = fid.and_then(|id| self.st.folder(id)) {
+                    let n = crate::views::folders::search_hits(&self.st, folder).len().min(crate::views::folders::MAX_SEARCH_ROWS);
+                    if n > 0 {
+                        self.st.folder_search_selected = (self.st.folder_search_selected.min(n - 1) + if k == VK_UP { n - 1 } else { 1 }) % n;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+                return;
+            }
+            VK_LEFT | VK_RIGHT if self.focus.is_none() && matches!(self.panel(), Some(What::Tour(_))) => {
+                if let Some(&What::Tour(n)) = self.panel() {
+                    if k == VK_LEFT && n > 0 {
+                        self.act(Act::Open(What::Tour(n - 1)), self.keyboard());
+                    } else if k == VK_RIGHT && n + 1 < crate::views::tour::STEPS {
+                        self.act(Act::Open(What::Tour(n + 1)), self.keyboard());
+                    }
+                }
+                return;
+            }
             VK_RETURN if self.focus.is_none() => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
@@ -1244,10 +1279,29 @@ impl App {
                         let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
                         self.act(admin.unwrap_or(h.act), self.keyboard());
                     }
+                } else if self.st.field == Some(Field::FolderAppSearch) && self.panel() == Some(&What::Folders) && self.st.folder_adding_item {
+                    let fid = self.st.folder_edit.or_else(|| self.st.folders.first().map(|f| f.id));
+                    if let Some((fid, hit)) = fid.and_then(|id| {
+                        let folder = self.st.folder(id)?;
+                        let hits = crate::views::folders::search_hits(&self.st, folder);
+                        let shown = hits.len().min(crate::views::folders::MAX_SEARCH_ROWS);
+                        if shown == 0 {
+                            return None;
+                        }
+                        let sel = self.st.folder_search_selected.min(shown - 1);
+                        Some((id, hits[sel].clone()))
+                    }) {
+                        if !hit.added {
+                            self.act(Act::FolderItemAddTarget(fid, hit.name, hit.target), self.keyboard());
+                        }
+                    }
                 } else if let Some(f) = self.st.field {
                     self.submit(f);
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
+                    self.act(next, self.keyboard());
+                } else if let Some(What::Tour(n)) = self.panel() {
+                    let next = if *n + 1 < crate::views::tour::STEPS { Act::Open(What::Tour(n + 1)) } else { Act::TourSkip };
                     self.act(next, self.keyboard());
                 }
                 return;

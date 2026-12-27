@@ -311,6 +311,8 @@ pub struct Bar {
     pub icon_hover: bool,
     pub labels: bool,
     pub show_desktop: bool,
+    /// When opening a workspace, minimize windows that are not part of it.
+    pub space_hide_others: bool,
     /// The wheel over a running app changes its volume.
     pub app_scroll_volume: bool,
     /// 0.8 – 1.35.
@@ -487,6 +489,7 @@ impl Default for Bar {
             icon_hover: true,
             labels: true,
             show_desktop: true,
+            space_hide_others: false,
             app_scroll_volume: true,
             pill_size: 1.0,
             pill_width: 0.0,

@@ -768,6 +768,12 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.show_desktop,
                     |c| c.bar.show_desktop ^= true,
                 );
+                l.tags("workspaces minimize hide other windows switch clean").toggle(
+                    tr("Minimize other windows when switching"),
+                    tr("Keep your screen clean when opening a saved workspace"),
+                    cfg.bar.space_hide_others,
+                    |c| c.bar.space_hide_others ^= true,
+                );
             });
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
@@ -1284,6 +1290,12 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Help"), |l| {
+                l.tags("tour tutorial guide introduction whats new folders workspaces 0.4").button(
+                    tr("Feature tour"),
+                    tr("Replay the interactive introduction to App Folders and Workspaces"),
+                    tr("Start tour"),
+                    Act::Open(What::Tour(0)),
+                );
                 l.tags("soft patch patches softpatch list changes fixes history github").button(
                     tr("Soft patches"),
                     tr("Every small fix that came by itself is listed on GitHub"),

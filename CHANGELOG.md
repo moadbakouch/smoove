@@ -3,6 +3,28 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.4.0
+
+### New
+
+- App Folders: group apps, games, shortcuts, and web links into custom menus on the bar, with icon/label display options, custom glyphs or pictures, and paged scrolling.
+- Smart search in App Folders: Flow-Launcher-style indexed search finds installed apps, games, `.exe` programs, and shortcuts across your folders and drives first — matching folder names, abbreviations, and typos — with a one-click switch to search all files when needed.
+- Overhauled Notification Center: persistent notification history, app grouping, snooze, and native inline replies and actions.
+- Interactive 0.4.0 feature tour: after updating, a short skippable walkthrough introduces App Folders, Smart Search, and Workspaces (also replayable anytime from *Settings → About*).
+- Optional *Minimize other windows when switching* toggle inside Workspaces to keep your screen tidy when jumping between setups.
+
+### Better
+
+- Workspaces now show live restore progress with a Cancel button, a *Show on bar* button in the panel, and cleaner focus handoff to the saved front window.
+- Hardened URI, HTTP, IPC, image, clipboard, updater, and shell launch paths.
+
+### Fixed
+
+- Workspaces no longer lose maximized windows across monitors or drift when the bar is at the top of the screen.
+- Hidden splash screens no longer block workspace restoration from claiming the real app window.
+- Case-insensitive app and executable fallback matching fixes workspaces failing to recognize already-open apps, and failed app launches report right away instead of waiting 40 seconds.
+- Pressing Escape while renaming a workspace cancels the rename instead of closing the panel.
+
 ## 0.3.3
 
 ### Better

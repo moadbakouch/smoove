@@ -177,6 +177,9 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+pub fn steam_library_paths() -> Vec<PathBuf> {
+    steam_libs()
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -351,10 +354,14 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = id.contains(":\\") || id.starts_with("\\\\");
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);

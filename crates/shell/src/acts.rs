@@ -542,6 +542,14 @@ impl App {
                 self.st.space_doomed = None;
                 self.dirty |= topic::VIEW;
             }
+            Act::SpaceCancel => self.space_cancel(),
+            Act::SpacesShowOnBar => {
+                self.set(|c| {
+                    if !c.bar.order.contains(&smooth_core::config::Island::Spaces) {
+                        c.bar.order.push(smooth_core::config::Island::Spaces);
+                    }
+                });
+            }
             Act::FolderPage(page) => {
                 self.st.folder_page = page;
                 self.st.folder_selected = None;
@@ -662,12 +670,18 @@ impl App {
             Act::FolderItemStartAdd(on) => {
                 self.st.folder_adding_item = on;
                 self.st.folder_item_edit = None;
+                self.st.folder_manual_form = false;
+                self.st.folder_search_selected = 0;
+                self.st.folder_search_extra.clear();
+                self.st.folder_search_query.clear();
                 if on {
+                    self.st.folder_search_mode = smooth_core::folder_search::SearchMode::ProgramsOnly;
                     self.st.drafts.insert(Field::FolderAppSearch, TextBox::default());
                     self.st.drafts.insert(Field::FolderItemName, TextBox::default());
                     self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
                     self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
                     self.refresh_apps();
+                    self.ensure_folder_index(false);
                     self.set_field(Some(Field::FolderAppSearch));
                 } else if matches!(self.st.field, Some(Field::FolderAppSearch | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
                     self.set_field(None);
@@ -680,6 +694,39 @@ impl App {
                 if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
                     self.folders_changed();
                 }
+            }
+            Act::FolderItemAddTarget(fid, name, target) => {
+                let item = smooth_core::folders::FolderItem { id: 0, name, target, args: String::new(), icon: String::new() };
+                if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemToggleManual => {
+                self.st.folder_manual_form ^= true;
+                if self.st.folder_manual_form {
+                    self.set_field(Some(Field::FolderItemTarget));
+                } else {
+                    self.set_field(Some(Field::FolderAppSearch));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderSearchMode(mode) => {
+                if self.st.folder_search_mode != mode {
+                    self.st.folder_search_mode = mode;
+                    self.st.folder_search_selected = 0;
+                    self.st.folder_search_extra.clear();
+                    self.st.folder_search_query.clear();
+                    let q = self.st.draft(Field::FolderAppSearch).trim().to_string();
+                    if q.chars().count() >= 2 {
+                        jobs::folder_search(&self.link, q, mode);
+                    }
+                    self.set_field(Some(Field::FolderAppSearch));
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::FolderIndexRefresh => {
+                self.st.folder_indexing = false;
+                self.ensure_folder_index(true);
             }
             Act::FolderItemBrowse(fid) => {
                 self.reopen_folders = self.panel() == Some(&What::Folders);
@@ -754,6 +801,26 @@ impl App {
                 if smooth_core::folders::set_item_icon(&mut self.st.folders, fid, iid, "") {
                     self.folders_changed();
                 }
+            }
+            Act::TourSkip => {
+                self.mark_toured();
+                self.close(true);
+            }
+            Act::TourTryFolders(start_search) => {
+                self.mark_toured();
+                if self.st.folders.is_empty() {
+                    let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
+                    self.st.folder_edit = Some(id);
+                    self.folders_changed();
+                }
+                self.open(What::Folders, Some(at.monitor), None);
+                if start_search {
+                    self.act(Act::FolderItemStartAdd(true), at);
+                }
+            }
+            Act::TourTrySpaces => {
+                self.mark_toured();
+                self.open(What::Widget(smooth_core::config::Island::Spaces), Some(at.monitor), None);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

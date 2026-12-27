@@ -1,6 +1,7 @@
 //! Saving a workspace, and bringing one back: what is open moves to its place, what is not is started
 //! and goes there once its window has come.
 use crate::app::{App, Tick};
+use crate::jobs::Msg;
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::edit::TextBox;
@@ -8,11 +9,11 @@ use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::spaces::{assign, fresh_name, Kept, Screen, Space};
 use smooth_platform::{apps, util, wins};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long to wait for windows that do not come.
-const PATIENCE: Duration = Duration::from_secs(40);
+const PATIENCE: Duration = Duration::from_secs(35);
 /// Programs that had several windows often open them all by themselves, so the next is asked for late.
 const AGAIN: Duration = Duration::from_secs(4);
 const LOOK: u64 = 350;
@@ -25,6 +26,8 @@ pub struct Bringing {
     asked: HashMap<String, (usize, Instant)>,
     settling: HashMap<isize, u8>,
     refused: Vec<String>,
+    failed_launch: HashSet<String>,
+    hid_others: bool,
     until: Instant,
 }
 
@@ -41,10 +44,16 @@ impl App {
             if w.hwnd == self.st.desk || w.minimized || wins::fullscreen(w.hwnd).is_some() {
                 return None;
             }
+            let app = self.st.owner.get(&w.hwnd).map(|s| s.trim()).unwrap_or("");
+            let exe = w.exe.trim();
+            if app.is_empty() && exe.is_empty() {
+                return None;
+            }
             let m = monitors.iter().find(|m| m.id == w.monitor)?;
             let on = Screen { name: m.name.clone(), at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), primary: m.primary };
             let (place, maximized) = wins::place_of(w.hwnd)?;
-            Some(Kept::new(self.st.owner.get(&w.hwnd)?, &w.title, place, maximized, &on))
+            let primary_id = if !app.is_empty() { app } else { exe };
+            Some(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe))
         };
         self.st.wins.iter().filter_map(kept).collect()
     }
@@ -59,8 +68,9 @@ impl App {
         if windows.is_empty() {
             return self.say(tr("There is no window to save"), tr("Open and arrange your apps first."));
         }
-        let name = if name.is_empty() { fresh_name(tr("Workspace"), &self.st.spaces) } else { name.to_string() };
-        let id = self.st.spaces.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let clean = name.trim();
+        let name = if clean.is_empty() { fresh_name(tr("Workspace"), &self.st.spaces) } else { clean.to_string() };
+        let id = self.st.spaces.iter().map(|s| s.id).max().unwrap_or(0).wrapping_add(1).max(1);
         self.st.spaces.push(Space { id, name, windows });
         self.st.space_now = Some(id);
         self.spaces_changed();
@@ -84,16 +94,21 @@ impl App {
         if let Some(s) = id.and_then(|id| self.st.spaces.iter().find(|s| s.id == id)) {
             self.st.drafts.insert(Field::SpaceRename, TextBox::new(&s.name));
             self.set_field(Some(Field::SpaceRename));
+        } else if self.st.field == Some(Field::SpaceRename) {
+            self.set_field(None);
         }
         self.dirty |= topic::VIEW;
     }
     pub fn space_renamed(&mut self, name: &str) {
         let id = self.st.space_edit.take();
         self.set_field(None);
-        if let Some(s) = self.st.spaces.iter_mut().find(|s| Some(s.id) == id && !name.is_empty()) {
-            s.name = name.into();
+        let clean = name.trim();
+        if let Some(s) = self.st.spaces.iter_mut().find(|s| Some(s.id) == id && !clean.is_empty()) {
+            s.name = clean.into();
+            self.spaces_changed();
+        } else {
+            self.dirty |= topic::VIEW;
         }
-        self.spaces_changed();
     }
     /// The first time it only asks.
     pub fn space_delete(&mut self, id: u64, sure: bool) {
@@ -101,35 +116,73 @@ impl App {
         self.st.space_doomed = (!sure).then_some(id);
         self.dirty |= topic::VIEW;
         if sure {
+            if self.bringing.as_ref().is_some_and(|b| b.space.id == id) {
+                self.space_cancel();
+            }
             self.st.spaces.retain(|s| s.id != id);
             self.st.space_now = self.st.space_now.filter(|n| *n != id);
             self.spaces_changed();
         }
     }
+    /// Cancel an in-progress workspace restore immediately.
+    pub fn space_cancel(&mut self) {
+        self.bringing = None;
+        self.st.space_bringing = None;
+        self.cancel(Tick::Spaces);
+        self.dirty |= topic::VIEW | topic::LISTS;
+    }
+    /// Called when a background launch thread reports an app failed to start.
+    pub fn space_launch_failed(&mut self, space_id: u64, key: String) {
+        if let Some(b) = &mut self.bringing {
+            if b.space.id == space_id {
+                b.failed_launch.insert(key.to_ascii_lowercase());
+                self.later(Tick::Spaces, 10);
+            }
+        }
+    }
 
     pub fn space_open(&mut self, id: u64) {
         let Some(space) = self.st.spaces.iter().find(|s| s.id == id).cloned() else { return };
+        if space.windows.is_empty() {
+            return self.say(&space.name, tr("This workspace has no saved windows"));
+        }
         self.close(false);
         self.windows();
         self.st.space_now = Some(id);
+        let total = space.windows.len();
+        self.st.space_bringing = Some((id, 0, total));
         self.dirty |= topic::VIEW | topic::LISTS;
-        let got = vec![None; space.windows.len()];
-        self.bringing = Some(Bringing { space, got, asked: HashMap::new(), settling: HashMap::new(), refused: vec![], until: Instant::now() + PATIENCE });
+        let got = vec![None; total];
+        self.bringing =
+            Some(Bringing { space, got, asked: HashMap::new(), settling: HashMap::new(), refused: vec![], failed_launch: HashSet::new(), hid_others: false, until: Instant::now() + PATIENCE });
         self.bring();
     }
     /// Another look: place what has come, start what is missing.
     pub fn bring(&mut self) {
-        let Some(mut b) = self.bringing.take() else { return };
+        let Some(mut b) = self.bringing.take() else {
+            self.st.space_bringing = None;
+            return;
+        };
         let first = b.asked.is_empty() && b.got.iter().all(|g| g.is_none());
         self.windows();
-        // A splash screen is gone by now, and its place is free again.
-        b.got.iter_mut().for_each(|g| *g = g.filter(|h| wins::exists(*h)));
+        // A splash screen or hidden helper window leaves `st.wins` even while its HWND still exists.
+        // Release any slot whose window is no longer a live taskbar window.
+        let live_wins: HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+        b.got.iter_mut().for_each(|g| *g = g.filter(|h| live_wins.contains(h)));
         b.settling.retain(|h, _| b.got.contains(&Some(*h)));
 
         let missing: Vec<usize> = (0..b.got.len()).filter(|i| b.got[*i].is_none()).collect();
         let wanted: Vec<Kept> = missing.iter().map(|i| b.space.windows[*i].clone()).collect();
         let st = &self.st;
-        let open: Vec<_> = st.wins.iter().filter(|w| !b.got.contains(&Some(w.hwnd))).filter_map(|w| Some((w.hwnd, st.owner.get(&w.hwnd)?.as_str(), w.title.as_str()))).collect();
+        let open: Vec<_> = st
+            .wins
+            .iter()
+            .filter(|w| w.hwnd != st.desk && !b.got.contains(&Some(w.hwnd)))
+            .map(|w| {
+                let owner = st.owner.get(&w.hwnd).map(|s| s.as_str()).unwrap_or("");
+                (w.hwnd, owner, w.exe.as_str(), w.title.as_str())
+            })
+            .collect();
         let screens = screens();
         let mut fresh = vec![];
         // From the back, so that the first one ends up on top.
@@ -142,7 +195,20 @@ impl App {
                 fresh.push(h);
                 wins::raise(h);
             } else {
-                b.refused.push(k.app.clone());
+                let id = k.identity().to_string();
+                if !b.refused.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                    b.refused.push(id);
+                }
+            }
+        }
+        // Optionally minimize unrelated windows once the workspace's already-open windows have been claimed.
+        if !b.hid_others && self.st.cfg.bar.space_hide_others && !self.run.hands_off {
+            b.hid_others = true;
+            let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
+            for w in &self.st.wins {
+                if !w.minimized && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() {
+                    wins::minimize_quiet(w.hwnd);
+                }
             }
         }
         for (i, h) in b.got.iter().enumerate().filter_map(|(i, g)| Some((i, (*g)?))) {
@@ -161,36 +227,67 @@ impl App {
             }
         }
 
-        let mut short: Vec<String> = vec![];
+        // Collect unique missing apps `(identity_key, app, exe)`.
+        let mut short: Vec<(String, String, String)> = vec![];
         for (k, _) in b.space.windows.iter().zip(&b.got).filter(|(_, g)| g.is_none()) {
-            if !short.contains(&k.app) {
-                short.push(k.app.clone());
+            let key = k.identity().to_ascii_lowercase();
+            if !key.is_empty() && !short.iter().any(|x| x.0 == key) {
+                short.push((key, k.app.clone(), k.exe.clone()));
             }
         }
-        for app in &short {
-            let need = b.space.windows.iter().zip(&b.got).filter(|(k, g)| k.app == *app && g.is_none()).count();
-            let had = b.space.windows.iter().filter(|k| k.app == *app).count();
-            let (times, last) = b.asked.get(app).copied().unwrap_or((had - need, Instant::now() - AGAIN));
+        let mut waiting_on_launch = false;
+        for (key, app, exe) in &short {
+            if b.failed_launch.contains(key) {
+                continue;
+            }
+            waiting_on_launch = true;
+            let need = b.space.windows.iter().zip(&b.got).filter(|(k, g)| k.identity().eq_ignore_ascii_case(key) && g.is_none()).count();
+            let had = b.space.windows.iter().filter(|k| k.identity().eq_ignore_ascii_case(key)).count();
+            let (times, last) = b.asked.get(key).copied().unwrap_or((had - need, Instant::now() - AGAIN));
             if times < had && last.elapsed() >= AGAIN {
-                b.asked.insert(app.clone(), (times + 1, Instant::now()));
-                self.starts(app);
-                let id = app.clone();
+                b.asked.insert(key.clone(), (times + 1, Instant::now()));
+                let primary = if !app.is_empty() { app.clone() } else { exe.clone() };
+                self.starts(&primary);
+                let (link, space_id, key_c, app_c, exe_c) = (self.link.clone(), b.space.id, key.clone(), app.clone(), exe.clone());
                 util::thread("launch", move || {
-                    apps::launch(&id, false);
+                    let ok = (!app_c.is_empty() && apps::launch(&app_c, false)) || (!exe_c.is_empty() && !exe_c.eq_ignore_ascii_case(&app_c) && apps::launch(&exe_c, false));
+                    if !ok {
+                        link.send(Msg::SpaceLaunchFailed(space_id, key_c));
+                    }
                 });
             }
         }
 
-        if short.is_empty() && b.settling.is_empty() || Instant::now() > b.until {
+        let placed = b.got.iter().filter(|g| g.is_some()).count();
+        let total = b.got.len();
+        let done = (!waiting_on_launch && b.settling.is_empty()) || Instant::now() > b.until;
+        if done {
+            self.st.space_bringing = None;
+            self.dirty |= topic::VIEW | topic::LISTS;
+            if !self.run.hands_off {
+                // Re-raise in saved order so the intended front window ends up on top.
+                for &h in b.got.iter().flatten().rev() {
+                    wins::raise(h);
+                }
+                if let Some(h) = b.got.iter().flatten().next() {
+                    wins::front(*h);
+                }
+            }
             let names = |ids: &[String]| ids.iter().map(|a| self.st.app_name(a)).collect::<Vec<_>>().join(", ");
             if !short.is_empty() {
-                let who = names(&short);
+                let missing_ids: Vec<String> = short.iter().map(|(_, a, e)| if !a.is_empty() { a.clone() } else { e.clone() }).collect();
+                let who = names(&missing_ids);
                 self.say(tr("Some windows did not come"), &who);
             } else if !b.refused.is_empty() {
                 let who = names(&b.refused);
                 self.say(tr("Windows did not allow it"), &who);
             }
             return;
+        }
+        let progress = Some((b.space.id, placed, total));
+        if self.st.space_bringing != progress {
+            self.st.space_bringing = progress;
+            self.dirty |= topic::VIEW | topic::LISTS;
         }
         self.bringing = Some(b);
         self.later(Tick::Spaces, LOOK);
@@ -201,8 +298,9 @@ impl App {
 pub fn apps_of(s: &Space) -> Vec<&str> {
     let mut out: Vec<&str> = vec![];
     for k in &s.windows {
-        if !out.contains(&k.app.as_str()) {
-            out.push(&k.app);
+        let id = k.identity();
+        if !id.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(id)) {
+            out.push(id);
         }
     }
     out

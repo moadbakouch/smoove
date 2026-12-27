@@ -49,6 +49,12 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
+    /// Local executable & shortcut index for App Folders (`entries`, `updated_at` unix secs).
+    FolderIndex(Vec<smooth_core::folder_search::IndexedEntry>, i64),
+    /// Live supplemental program or all-files search hits for App Folders.
+    FolderSearchHits(String, smooth_core::folder_search::SearchMode, Vec<smooth_core::folder_search::IndexedEntry>),
+    /// A workspace app launch returned failure immediately.
+    SpaceLaunchFailed(u64, String),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -313,6 +319,55 @@ pub fn files(link: &Link, query: String) {
                 hits.extend(more);
                 link.send(Msg::Files(query, hits));
             }
+        }
+    });
+}
+
+static FOLDER_INDEX: AtomicU64 = AtomicU64::new(0);
+/// Load cached executable/shortcut index and refresh in the background when missing, stale, or forced.
+pub fn index_folder_programs(link: &Link, force: bool) {
+    let link = link.clone();
+    let turn = FOLDER_INDEX.fetch_add(1, SeqCst) + 1;
+    thread("folder-index", move || {
+        let cache_path = data_dir().join("folder_index.json");
+        let now = os::util::now();
+        let mut stale = force;
+        if !force {
+            let cached: smooth_core::folder_search::IndexCache = smooth_core::store::load(&cache_path);
+            if !cached.entries.is_empty() {
+                let age = now.saturating_sub(cached.updated_at);
+                if FOLDER_INDEX.load(SeqCst) == turn {
+                    link.send(Msg::FolderIndex(cached.entries, cached.updated_at));
+                }
+                stale = age > 15 * 60;
+            } else {
+                stale = true;
+            }
+        }
+        if stale && FOLDER_INDEX.load(SeqCst) == turn {
+            let entries = os::files::index_programs();
+            let updated_at = os::util::now();
+            let cache = smooth_core::folder_search::IndexCache { updated_at, entries: entries.clone() };
+            let _ = smooth_core::store::save(&cache_path, &cache);
+            if FOLDER_INDEX.load(SeqCst) == turn {
+                link.send(Msg::FolderIndex(entries, updated_at));
+            }
+        }
+    });
+}
+
+static FOLDER_QUERY: AtomicU64 = AtomicU64::new(0);
+/// Live Windows Search query for App Folders (supplemental programs in ProgramsOnly mode, or all files in AllFiles mode).
+pub fn folder_search(link: &Link, query: String, mode: smooth_core::folder_search::SearchMode) {
+    let link = link.clone();
+    let turn = FOLDER_QUERY.fetch_add(1, SeqCst) + 1;
+    thread("folder-search", move || {
+        let hits = match mode {
+            smooth_core::folder_search::SearchMode::ProgramsOnly => os::files::search_indexed_programs(&query, 16),
+            smooth_core::folder_search::SearchMode::AllFiles => os::files::search_all_files(&query, 24),
+        };
+        if FOLDER_QUERY.load(SeqCst) == turn {
+            link.send(Msg::FolderSearchHits(query, mode, hits));
         }
     });
 }

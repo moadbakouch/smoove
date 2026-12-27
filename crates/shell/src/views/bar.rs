@@ -483,11 +483,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Spaces => {
-            let name = st.spaces.iter().find(|s| Some(s.id) == st.space_now).map_or(tr("Workspaces"), |s| &s.name);
-            f.icon(g::SPACES, 15.0, c.dim);
+            let label = if let Some((bid, done, total)) = st.space_bringing {
+                let name = st.spaces.iter().find(|s| s.id == bid).map_or(tr("Workspaces"), |s| &s.name);
+                format!("{name} {done}/{total}")
+            } else {
+                st.spaces.iter().find(|s| Some(s.id) == st.space_now).map_or(tr("Workspaces"), |s| &s.name).to_string()
+            };
+            f.icon(g::SPACES, 15.0, if st.space_bringing.is_some() { c.accent } else { c.dim });
             f.gap(8.0);
-            let w = f.sh.measure(name, 13.0, 600, None).0.min(150.0).ceil() + 1.0;
-            f.add(w, |ui, r| ui.text(name, r, 13.0, 600, c.text));
+            let w = f.sh.measure(&label, 13.0, 600, None).0.min(160.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&label, r, 13.0, 600, c.text));
         }
         Island::Wallpaper => {
             f.x = 5.0;

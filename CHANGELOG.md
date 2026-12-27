@@ -8,6 +8,12 @@ those who use Smoove: what they will notice, in plain words.
 ### New
 
 - Controls on hover: point at a running app on the bar to play, pause or skip what it plays, mute it, or close it, right above its windows. Made by T3NSHO.
+- Buttons that programs bring themselves are there too, under the picture of their window: mute, deafen and hang up in Discord, for example.
+
+### Fixed
+
+- The Windows key opens Start of Smoove also while a program that runs as administrator is in front, many games among them. Windows kept the key from Smoove there and opened its own Start menu.
+- The Windows key no longer stops working in a game after the computer was very busy.
 
 ## 0.4.0
 

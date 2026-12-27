@@ -118,6 +118,13 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 In a game only the Windows key on its own is answered (`keys::START`). The shell comes back first and opens Start then; with `games.start_key`
 off there is no hook at all.
 
+The hook does not get to see everything. While a program that runs as administrator is in front, Windows keeps the keys from everybody below it, and
+a hook that was too slow is dropped without a word. So the Win key is also a hotkey (`platform/winkey.rs`), which comes from Windows itself. If the
+hook saw the press as well, a meaningless key follows at once, and Windows does not take Win for pressed alone. If it did not, a window of ours nobody
+sees takes the front, which is allowed to whoever just got a hotkey. From then on keys come to us again: the meaningless key gets through, and the hook
+adopts the press and hears its release. `wins::foreground` goes on naming the window that was there before. `winkey.txt` has a line for each
+press in a game, and never any other key.
+
 ## Handing on the keyboard
 
 Start needs the keyboard, so its window is the one in front when something is launched from it. Windows lets a program we start take over from there,
@@ -161,6 +168,10 @@ request there and goes on, even if Explorer never answers. On the way out it wai
 The bar reserves its strip as an ordinary app bar, so maximised windows end above it. A bar that hides by itself reserves nothing.
 A second copy of the program (`--strip`, gone at once) says where the strip is: Windows hands the rectangle over in shared memory, but only
 between two processes, and the first `Shell_TrayWnd` it finds is our own.
+
+`ITaskbarList` sends what programs want on their taskbar button to the window named in the property `TaskbandHWND` of the first `Shell_TrayWnd`. That
+is ours (`platform/buttons.rs`). It keeps the buttons for the preview and passes every message on. Some come with memory that only the
+receiver can open, so Explorer gets a copy of its own.
 
 ## Hiding
 

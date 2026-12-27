@@ -24,7 +24,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let n = windows(st, id).len().max(1);
             let cols = n.min(4) as f32;
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 56.0).min(max))
+            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * (176.0 + buttons_height(st, id)) + 56.0).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -530,11 +530,26 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+/// The buttons that a window brings itself, such as mute and deafen in a call.
+fn own_buttons(st: &State, w: isize) -> impl Iterator<Item = &smooth_platform::buttons::Button> {
+    st.app_buttons.get(&w).into_iter().flatten().filter(|b| b.visible())
+}
+/// The room for them below the pictures. All windows of an app get the same, so the pictures stay in line.
+fn buttons_height(st: &State, id: &str) -> f32 {
+    if windows(st, id).iter().any(|w| own_buttons(st, w.hwnd).next().is_some()) {
+        34.0
+    } else {
+        0.0
+    }
+}
+
 /// All windows of one app, as live pictures.
 fn app_windows(ui: &mut Ui, id: &str) {
     let (st, c) = (ui.st, ui.c);
     let list = windows(st, id);
-    let media = st.media_controls.iter().find(|m| (m.can_toggle || m.can_prev || m.can_next) && media_source_matches(st, id, &list, &m.app));
+    let below = buttons_height(st, id);
+    // A player that brings its own buttons does not need ours as well.
+    let media = st.media_controls.iter().filter(|_| below == 0.0).find(|m| (m.can_toggle || m.can_prev || m.can_next) && media_source_matches(st, id, &list, &m.app));
     let audio = app_audio_session(st, id, &list);
     let mut controls = Vec::new();
     if let Some(m) = media {
@@ -564,13 +579,25 @@ fn app_windows(ui: &mut Ui, id: &str) {
         x += 28.0;
     }
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 42.0 + (n / 4) as f32 * 176.0, PREVIEW.0, PREVIEW.1);
+        let r = rect(13.0 + (n % 4) as f32 * 236.0, 42.0 + (n / 4) as f32 * (176.0 + below), PREVIEW.0, PREVIEW.1);
         let on = w.hwnd == st.active;
         if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+            ui.p.fill(rect(r.x, r.y, r.w, r.h + below), 15.0, c.accent.alpha(0.18));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true);
+        let own: Vec<_> = own_buttons(st, w.hwnd).collect();
+        let row = rect(r.x, r.bottom(), r.w, below).center(own.len() as f32 * 32.0, 28.0);
+        for (b, q) in own.iter().zip(row.columns(own.len().max(1), 0.0)) {
+            let q = q.center(30.0, 28.0);
+            if b.enabled() {
+                let s = ui.spot(q, &b.tip, 11.0, Act::AppButton(w.hwnd, b.id));
+                s.tip = Some(b.tip.clone()).filter(|t| !t.is_empty());
+            }
+            if let Some(i) = st.icon(&format!("button:{}:{}", w.hwnd, b.id)) {
+                ui.p.image_fit(&i, q.center(16.0, 16.0), if b.enabled() { 1.0 } else { 0.4 });
+            }
+        }
     }
 }
 

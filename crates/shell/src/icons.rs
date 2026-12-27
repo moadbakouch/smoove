@@ -31,7 +31,7 @@ pub fn load(key: &str) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(HERO) {
         return image::load(p, 360).ok();
     }
-    if key.starts_with("tray:") || key.is_empty() {
+    if key.starts_with("tray:") || key.starts_with("button:") || key.is_empty() {
         return None;
     }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();

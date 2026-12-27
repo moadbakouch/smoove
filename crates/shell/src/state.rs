@@ -305,6 +305,8 @@ pub enum Act {
     CloseWindow(isize),
     Media(os::media::Cmd),
     MediaFor(String, os::media::Transport),
+    /// A button that a window has under its picture on the taskbar.
+    AppButton(isize, u32),
     Timer(i64),
     Focus,
     TimerPause,
@@ -664,6 +666,8 @@ pub struct State {
     pub often: Vec<String>,
     pub strip_at: usize,
     pub tray: Vec<os::tray::Icon>,
+    /// What windows offer under their picture, such as mute and deafen in a call.
+    pub app_buttons: HashMap<isize, Vec<os::buttons::Button>>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -807,6 +811,7 @@ impl State {
             often: vec![],
             strip_at: 0,
             tray: vec![],
+            app_buttons: Default::default(),
             weather: None,
             towns: vec![],
             events: vec![],

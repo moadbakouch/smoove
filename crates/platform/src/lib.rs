@@ -4,6 +4,7 @@
 //! Nothing here knows about the interface.
 pub mod apps;
 pub mod audio;
+pub mod buttons;
 pub mod child;
 pub mod clipboard;
 pub mod files;
@@ -22,6 +23,7 @@ pub mod tray;
 pub mod util;
 pub mod wallpaper;
 pub mod web;
+pub mod winkey;
 pub mod wins;
 
 use std::sync::Arc;

@@ -144,6 +144,13 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::AppButton(h, id) => {
+                let leaves = self.st.app_buttons.get(&h).is_some_and(|v| v.iter().any(|b| b.id == id && b.dismisses()));
+                smooth_platform::buttons::press(h, id);
+                if leaves {
+                    self.close(false);
+                }
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.after(Tick::Windows, 200);

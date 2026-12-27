@@ -108,6 +108,10 @@ pub enum Page {
     Feeds,
     Privacy,
     About,
+    /// Writing about a bug. It belongs to the page before.
+    Report,
+    /// What others wrote. Only with the key.
+    Users,
 }
 impl Page {
     pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
@@ -155,6 +159,7 @@ impl Page {
             Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
             Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
             Page::About => (to.general.updates, to.general.auto_update, to.general.soft_patches) = (c.general.updates, c.general.auto_update, c.general.soft_patches),
+            Page::Report | Page::Users => {}
         }
         to.repair();
     }
@@ -235,6 +240,14 @@ pub enum Field {
     FolderAppSearch,
     /// Inline text reply box inside a notification (`note.uid`, input index).
     NoteReply(u64, u8),
+    ReportName,
+    ReportText,
+}
+impl Field {
+    /// Room for more than one line, and Enter begins the next.
+    pub fn lines(self) -> Option<usize> {
+        (self == Field::ReportText).then_some(smooth_core::reports::TEXT)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,6 +395,16 @@ pub enum Act {
     /// Ask for a new version now.
     LookForUpdate,
     ReportBug,
+    ReportAttach,
+    ReportDetach(usize),
+    ReportSend,
+    /// Look what has come in; `true`: older ones as well.
+    Inbox(bool),
+    InboxOpen(String),
+    InboxSave(String, usize),
+    InboxAsk(Option<String>),
+    InboxDelete(String),
+    CopyText(String),
     /// The window of the settings.
     Minimize,
     Update,
@@ -536,6 +559,8 @@ pub enum To {
     Update,
     /// Nowhere: it was about a crash.
     Crash,
+    /// Somebody wrote about a bug.
+    Users,
 }
 
 /// What is known about new versions.
@@ -667,6 +692,10 @@ pub struct State {
     /// The apps used the most, and how far the line of apps in the pill has been scrolled.
     pub often: Vec<String>,
     pub strip_at: usize,
+    pub report: crate::mail::Draft,
+    pub inbox: crate::mail::Inbox,
+    /// What a report says about this copy.
+    pub about: Vec<String>,
     pub tray: Vec<os::tray::Icon>,
     /// What windows offer under their picture, such as mute and deafen in a call.
     pub app_buttons: HashMap<isize, Vec<os::buttons::Button>>,
@@ -812,6 +841,9 @@ impl State {
             lead: None,
             often: vec![],
             strip_at: 0,
+            report: Default::default(),
+            inbox: Default::default(),
+            about: vec![],
             tray: vec![],
             app_buttons: Default::default(),
             weather: None,
@@ -1013,6 +1045,7 @@ impl State {
             To::Offer => vec![(tr("Update now"), Act::Update), (tr("What is new"), Act::ToastOpen(t.seq))],
             To::Update => vec![(tr("What is new"), Act::ToastOpen(t.seq)), (tr("Report a bug"), Act::ReportBug)],
             To::Crash => vec![(tr("Report a bug"), Act::ReportBug)],
+            To::Users => vec![(tr("Read"), Act::ToastOpen(t.seq))],
         }
     }
     /// How far the version it is about has come, and what is being done.

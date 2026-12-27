@@ -11,6 +11,8 @@ those who use Smoove: what they will notice, in plain words.
 - Buttons that programs bring themselves are there too, under the picture of their window: mute, deafen and hang up in Discord, for example. A program that was running before Smoove has to be started again once.
 - The cover in the pill leads to the app that plays: Spotify, or the browser window with the video. The names next to it do the same once the pill is open.
 
+- Report a bug without leaving Smoove, under *Settings → About*: write what happened, add up to three pictures, videos or logs, and send it. No account is needed, your name can stay empty, and you see everything that goes along. Only the maker of Smoove can read it.
+
 ### Better
 
 - A single folder on the bar is a pill like all the others. It rises to the pointer, opens out of itself, and no longer shows its name in a bubble.

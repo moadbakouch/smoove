@@ -87,6 +87,8 @@ pub enum Tick {
     Desk,
     Display,
     Trim,
+    /// Has anybody written?
+    Inbox,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -426,7 +428,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Limits, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Limits, Tick::Look, Tick::Inbox] {
             a.at(t, now);
         }
         a.arrived();
@@ -853,6 +855,7 @@ impl App {
             }
             Tick::Replaced => self.replaced.clear(),
             Tick::Display => self.rebuild(),
+            Tick::Inbox => self.check_inbox(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1175,6 +1178,7 @@ impl App {
                 _ => {}
             },
             Msg::Tray(e) => self.tray(e),
+            Msg::Mail(m) => self.mail(m),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
@@ -2073,6 +2077,9 @@ impl App {
             self.prepare(&What::Settings(page));
         }
         self.st.reset_ask = None;
+        if page == Page::Users {
+            self.look_inbox(false);
+        }
         self.shown.desk = Some(page);
         self.desk_active = true;
         self.dirty |= topic::VIEW;
@@ -2313,6 +2320,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.about = self.about_this();
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();

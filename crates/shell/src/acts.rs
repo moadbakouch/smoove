@@ -268,6 +268,7 @@ impl App {
                     To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
+                    To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
                 }
             }
             Act::ToastDismiss(seq) => self.hide_toast(seq),
@@ -514,8 +515,28 @@ impl App {
             Act::ReportBug => {
                 self.st.toasts.retain(|t| !matches!(t.to, To::Update | To::Crash));
                 self.dirty |= topic::NOTES | topic::PILL;
-                let url = smooth_core::release::report(&self.about_this());
-                self.act(Act::Url(url), at);
+                if smooth_core::reports::SERVICE.is_empty() {
+                    let url = smooth_core::release::report(&self.about_this());
+                    self.act(Act::Url(url), at);
+                } else {
+                    self.write_report();
+                }
+            }
+            Act::ReportAttach => self.attach(),
+            Act::ReportDetach(i) => self.detach(i),
+            Act::ReportSend => self.send_report(),
+            Act::Inbox(older) => self.look_inbox(older),
+            Act::InboxOpen(id) => self.open_report(id),
+            Act::InboxSave(id, n) => self.save_attachment(&id, n),
+            Act::InboxAsk(id) => {
+                self.st.inbox.asked = id;
+                self.dirty |= topic::VIEW;
+            }
+            Act::InboxDelete(id) => self.delete_report(id),
+            Act::CopyText(t) => {
+                if self.copy(&t) {
+                    self.say(tr("Copied"), "");
+                }
             }
             Act::ColorPicker => {
                 self.picker_target = None;
@@ -1173,6 +1194,8 @@ impl App {
         };
         match f {
             Field::Search if self.st.chatting => self.ask_next(&text),
+            Field::ReportName => self.set_field(Some(Field::ReportText)),
+            Field::ReportText => self.send_report(),
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {

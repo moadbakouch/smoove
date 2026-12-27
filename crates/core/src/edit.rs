@@ -1,4 +1,4 @@
-//! A single-line text field without the drawing. Positions count characters, not bytes.
+//! A text field without the drawing. Positions count characters, not bytes.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextBox {
@@ -56,6 +56,13 @@ impl TextBox {
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
         const MOST: usize = 2000;
         let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        self.replace(a, b, &clean);
+    }
+    /// Where several lines are welcome: breaks stay, and there is room for `most` characters.
+    pub fn insert_lines(&mut self, s: &str, most: usize) {
+        let clean = s.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+        let (a, b) = self.selection();
+        let clean: String = clean.chars().filter(|c| *c == '\n' || !c.is_control()).take(most.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -168,5 +175,17 @@ mod tests {
         assert_eq!(t.text, "one 3");
         t.insert("a\r\nb");
         assert_eq!(t.text, "one a b3");
+    }
+    #[test]
+    fn several_lines() {
+        let mut t = TextBox::new("ab");
+        t.go(Move::Left, false);
+        t.insert_lines("1\r\n2\r3\u{0}\t", 100);
+        assert_eq!((t.text.as_str(), t.caret), ("a1\n2\n3    b", 10));
+        t.select_all();
+        t.insert_lines("żółw", 3);
+        assert_eq!(t.text, "żół", "what is replaced makes room");
+        t.insert_lines("x", 3);
+        assert_eq!(t.text, "żół");
     }
 }

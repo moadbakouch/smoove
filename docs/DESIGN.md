@@ -174,6 +174,13 @@ is ours (`platform/buttons.rs`). It keeps the buttons for the preview and passes
 receiver can open, so Explorer gets a copy of its own. A program looks for that window once and stays with it until the window is gone (measured on
 Windows 11), so one that was running before the bar goes on talking to Explorer until it is started again.
 
+## Reports
+
+`shell/mail.rs` sends what somebody writes about a bug to `service/reports`, and reads it for whoever has the key. The words go first, then each file with a
+token that came back for them, so a broken connection costs a file and not the report. The page *Users* exists only where there is a key
+(`owner.key`, encrypted by Windows for that user); the service checks it with every request, so hiding the page protects nothing and does not have to.
+Files of strangers are never opened: they are saved to the downloads under a harmless name, marked as coming from the internet.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle

@@ -16,6 +16,7 @@ pub mod notes;
 pub mod quickadd;
 pub mod release;
 pub mod removal;
+pub mod reports;
 pub mod search;
 pub mod spaces;
 pub mod stash;

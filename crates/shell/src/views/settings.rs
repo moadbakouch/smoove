@@ -15,7 +15,7 @@ use std::rc::Rc;
 pub const W: f32 = 920.0;
 pub const H: f32 = 640.0;
 const NAV: f32 = 228.0;
-const ROW_PAD: f32 = 16.0;
+pub const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 /// Where the width of the pill starts when it stops to follow what it shows.
 const USUAL_PILL: f32 = 260.0;
@@ -36,15 +36,17 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
         Page::About => (g::INFO, tr("About"), tr("Version, updates and application controls")),
+        Page::Report => (g::SEND, tr("Report a bug"), tr("It goes straight to the maker of Smoove")),
+        Page::Users => (g::PERSON, tr("Users"), tr("What people wrote about bugs")),
     }
 }
 
-fn nav_groups() -> [(&'static str, &'static [Page]); 4] {
+fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
     [
         (tr("Interface"), &[Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps]),
         (tr("Everyday"), &[Page::Search, Page::Alerts, Page::Keys, Page::Games]),
         (tr("Connections"), &[Page::Ai, Page::Feeds]),
-        (tr("System"), &[Page::Privacy, Page::About]),
+        (tr("System"), if mine { &[Page::Privacy, Page::About, Page::Users] } else { &[Page::Privacy, Page::About] }),
     ]
 }
 
@@ -107,8 +109,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
     nav.cut_top(10.0);
 
     // On a small screen the pages move closer together.
-    let row = ((nav.h - 4.0 * 20.0 - 3.0 * 6.0) / Page::ALL.len() as f32).clamp(24.0, 33.0);
-    for (gi, (label, pages)) in nav_groups().into_iter().enumerate() {
+    let row = ((nav.h - 4.0 * 20.0 - 3.0 * 6.0) / (Page::ALL.len() + ui.st.inbox.mine as usize) as f32).clamp(24.0, 33.0);
+    for (gi, (label, pages)) in nav_groups(ui.st.inbox.mine).into_iter().enumerate() {
         if gi > 0 {
             nav.cut_top(6.0);
         }
@@ -117,7 +119,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         nav.cut_top(2.0);
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, 1.0);
-            let on = !searching && x == p;
+            let on = !searching && (x == p || x == Page::About && p == Page::Report);
             let (gl, name, _) = page_info(x);
             if on {
                 ui.out.ring = Some((r, 10.0));
@@ -127,7 +129,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
             ui.p.icon(gl, q.cut_left(17.0), 14.5, if on { c.accent } else { c.dim });
             q.cut_left(10.0);
             ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.55) });
-            if x == Page::About && ui.st.update.newer().is_some() {
+            if x == Page::About && ui.st.update.newer().is_some() || x == Page::Users && ui.st.inbox.unseen > 0 {
                 ui.p.circle(r.right() - 12.0, r.cy(), 3.5, c.accent);
             }
         }
@@ -285,7 +287,7 @@ pub fn body(ui: &mut Ui, p: Page) {
 }
 
 #[derive(Clone)]
-struct Hit {
+pub struct Hit {
     page: Page,
     seq: usize,
     section: &'static str,
@@ -415,15 +417,15 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
     }
 }
 
-enum Mode<'q> {
+pub enum Mode<'q> {
     Normal { dry: bool },
     Collect { query: &'q str, page: Page, hits: &'q mut Vec<Hit> },
     Single { target: usize, dry: bool },
 }
 
-struct List<'u, 'a, 'p, 'q> {
-    ui: &'u mut Ui<'a, 'p>,
-    a: Rect,
+pub struct List<'u, 'a, 'p, 'q> {
+    pub ui: &'u mut Ui<'a, 'p>,
+    pub a: Rect,
     mode: Mode<'q>,
     section: &'static str,
     seq: usize,
@@ -472,7 +474,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         matches!(self.mode, Mode::Single { target, .. } if self.seq == target + 1)
     }
 
-    fn group(&mut self, title: &'static str, f: impl Fn(&mut List)) {
+    pub fn group(&mut self, title: &'static str, f: impl Fn(&mut List)) {
         self.section = title;
         if !self.is_normal() {
             f(self);
@@ -514,8 +516,28 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.a.cut_top(2.0);
     }
 
+    pub fn width(&self) -> f32 {
+        self.a.w
+    }
+    /// Room for something of its own. Not among search results.
+    pub fn space(&mut self, h: f32) -> Option<Rect> {
+        if !self.is_normal() {
+            return None;
+        }
+        let r = self.a.cut_top(h);
+        if self.is_dry() {
+            return None;
+        }
+        if self.in_group {
+            if self.group_rows > 0 {
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, self.ui.c.line);
+            }
+            self.group_rows += 1;
+        }
+        Some(r)
+    }
     /// A switch takes the whole row.
-    fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
+    pub fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
@@ -567,14 +589,14 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.segments(r, &v);
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
-    fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
+    pub fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(label, 13.0, 600) + 32.0 };
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
-    fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
+    pub fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
             self.ui.field(rect(q.right() - w, q.cy() - 16.0, w, 32.0), f, hint, None, 13.0);
@@ -642,7 +664,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.a.cut_top(8.0);
         }
     }
-    fn note(&mut self, s: &str) {
+    pub fn note(&mut self, s: &str) {
         if !self.is_normal() {
             return;
         }
@@ -1278,6 +1300,8 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser."));
             });
         }
+        Page::Report => super::reports::write(l, &st.about),
+        Page::Users => super::reports::users(l),
         Page::About => {
             l.group(tr("Version and updates"), |l| {
                 let u = &st.update;
@@ -1326,7 +1350,11 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("bug report problem issue feedback crash help broken github").button(
                     tr("Report a bug"),
-                    tr("Opens a form on GitHub with the version filled in; nothing is sent until you do"),
+                    if smooth_core::reports::SERVICE.is_empty() {
+                        tr("Opens a form on GitHub with the version filled in; nothing is sent until you do")
+                    } else {
+                        tr("Write it right here, with pictures if you like")
+                    },
                     tr("Report"),
                     Act::ReportBug,
                 );

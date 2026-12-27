@@ -254,7 +254,7 @@ impl App {
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
-                self.place_caret(n, slot, f, x, true);
+                self.place_caret(n, slot, f, (x, y), true);
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::PillApp(..) => self.drag_pill_app(n, x),
@@ -532,7 +532,7 @@ impl App {
                     _ => 1,
                 };
                 self.last_text_click = Some((now, *f, x, clicks));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, (x, y), win::held(VK_SHIFT));
                 if clicks == 2 {
                     if let Some(t) = self.st.drafts.get_mut(f) {
                         t.select_word();
@@ -1166,13 +1166,57 @@ impl App {
         }
         self.dirty |= topic::EDIT;
     }
-    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
+        let Some((r, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.offset(s.rect.x, s.rect.y), q))) else { return };
+        let left = r.x;
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
         let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        t.place(if f.lines().is_some() { sh.char_in(&shown, size, 400, r.w, (x - left, y - r.y)) } else { sh.char_at(&shown, size, 400, x - left) }, select);
         self.dirty |= topic::EDIT;
+    }
+    /// The keys that mean something else where there are several lines; `None` when this is not one of them.
+    fn line_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> Option<bool> {
+        let most = f.lines()?;
+        match k {
+            VK_RETURN if ctrl => {
+                self.submit(f);
+                return Some(false);
+            }
+            VK_RETURN => self.st.drafts.entry(f).or_default().insert_lines("\n", most),
+            VK_V if ctrl => match clipboard::read(self.link_host()) {
+                Some(clipboard::Clip::Text(s)) => self.st.drafts.entry(f).or_default().insert_lines(&s, most),
+                _ => return Some(false),
+            },
+            VK_UP | VK_DOWN | VK_HOME | VK_END if !(ctrl && matches!(k, VK_HOME | VK_END)) => {
+                let (n, slot) = self.front()?;
+                let (r, size) = self.screens[n].surface(slot)?.page.edit(f)?;
+                let sh = self.gfx.shared.clone();
+                let t = self.st.drafts.entry(f).or_default();
+                let at = sh.caret_in(&t.text, size, 400, r.w, t.caret);
+                let (x, y) = match k {
+                    VK_UP => (at.x, at.y - at.h * 0.5),
+                    VK_DOWN => (at.x, at.bottom() + at.h * 0.5),
+                    VK_HOME => (0.0, at.cy()),
+                    _ => (r.w * 2.0, at.cy()),
+                };
+                let all = sh.measure(&t.text, size, 400, Some(r.w)).1;
+                let to = if y < 0.0 {
+                    0
+                } else if k == VK_DOWN && y > all && !t.text.ends_with('\n') {
+                    t.len()
+                } else {
+                    sh.char_in(&t.text, size, 400, r.w, (x, y))
+                };
+                t.place(to, shift);
+                self.reveal = true;
+                self.dirty |= topic::EDIT;
+                return Some(false);
+            }
+            _ => return None,
+        }
+        self.dirty |= topic::EDIT;
+        Some(true)
     }
     /// Typing into a field; `true` when it changed the text.
     fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
@@ -1219,7 +1263,11 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
-        self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
+        let t = self.st.drafts.entry(f).or_default();
+        match f.lines() {
+            Some(most) => t.insert_lines(c.encode_utf8(&mut [0; 4]), most),
+            None => t.insert(c.encode_utf8(&mut [0; 4])),
+        }
         self.dirty |= topic::EDIT;
         self.edited(f);
     }
@@ -1234,6 +1282,11 @@ impl App {
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
+            // The page grows with it, and the button wakes up.
+            Field::ReportText => {
+                self.reveal = true;
+                self.dirty |= topic::VIEW;
+            }
             Field::Accent => {
                 let t = self.st.draft(f).trim().to_string();
                 if t.is_empty() {
@@ -1360,7 +1413,7 @@ impl App {
                 }
                 return;
             }
-            VK_RETURN if self.focus.is_none() => {
+            VK_RETURN if self.focus.is_none() && self.st.field.is_none_or(|f| f.lines().is_none()) => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
                     if let Some(h) = hit {
@@ -1401,8 +1454,21 @@ impl App {
             _ => {}
         }
         if let (Some(f), None) = (self.st.field, self.focus) {
-            if self.edit_key(f, k, ctrl, shift) {
-                self.edited(f);
+            match self.line_key(f, k, ctrl, shift) {
+                Some(changed) => {
+                    if changed {
+                        self.edited(f);
+                    }
+                    return;
+                }
+                None => {
+                    if self.edit_key(f, k, ctrl, shift) {
+                        self.edited(f);
+                    }
+                }
+            }
+            if f.lines().is_some() {
+                self.reveal = true;
             }
             if !matches!(k, VK_UP | VK_DOWN) {
                 return;

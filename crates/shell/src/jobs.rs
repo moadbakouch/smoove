@@ -32,6 +32,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     NoteActivated(String, os::notify::ActivateResult),
     Tray(os::tray::Event),
+    Mail(crate::mail::Mail),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Top),
     Copied(Copied),

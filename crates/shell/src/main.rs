@@ -4,6 +4,8 @@ mod app;
 mod ask;
 mod clips;
 mod drop;
+#[cfg(test)]
+mod every_folder;
 mod guard;
 mod icons;
 mod input;

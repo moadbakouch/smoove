@@ -548,7 +548,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
         let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
-            layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
+            layout::islands(&st, sh, &mut ctx).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
         } else {
             let s = views::size(&st, sh, ctx, &list[0]);
             vec![(list[0].clone(), rect(0.0, 0.0, s.0, s.1))]
@@ -696,7 +696,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
         match list {
             [] => {
-                let all = layout::islands(st, sh, &mut ctx, None);
+                let all = layout::islands(st, sh, &mut ctx);
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
@@ -704,25 +704,15 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                     view(p, st, ctx, &what, r);
                 }
             }
-            [_, menu_what] => {
+            // A panel where it opens on the bar.
+            [_, open] => {
                 let dy = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { h - ctx.h } else { 0.0 };
-                let all = layout::islands(st, sh, &mut ctx, None);
-                let mut anchor = None;
-                for (i, r) in all {
-                    let drawn_r = r.offset(0.0, dy);
-                    let what = What::Island(i);
-                    glass(p, st, drawn_r, views::radius(st, &what, drawn_r.h));
-                    let out = view(p, st, ctx, &what, drawn_r);
-                    if i == Island::Folders {
-                        anchor = out.spots.iter().find(|sp| matches!(sp.act, Act::Toggle(What::FolderMenu(fid)) if Some(fid) == st.active_folder)).map(|sp| sp.r.offset(r.x, r.y)).or(Some(r));
-                    }
-                }
-                if let Some(anchor) = anchor {
-                    let menu_size = views::size(st, sh, ctx, menu_what);
-                    let bar_h = views::bar::pill_h(st).max(views::bar::H);
-                    let menu_r = smooth_core::folders::menu_rect(st.cfg.bar.edge, ctx.w, ctx.h, layout::MARGIN, bar_h, anchor, menu_size, 4.0).offset(0.0, dy);
-                    glass(p, st, menu_r, views::radius(st, menu_what, menu_r.h));
-                    view(p, st, ctx, menu_what, menu_r);
+                let (all, grown) = layout::opened(st, sh, &mut ctx, Some((open, Rect::default())));
+                let float = grown.is_none().then(|| (open.clone(), layout::floating(st, sh, ctx, open, Rect::default(), false)));
+                for (what, r) in all.into_iter().map(|(i, r)| (if grown == Some(i) { open.clone() } else { What::Island(i) }, r)).chain(float) {
+                    let r = r.offset(0.0, dy);
+                    glass(p, st, r, views::radius(st, &what, r.h));
+                    view(p, st, ctx, &what, r);
                 }
             }
             [x, ..] => {

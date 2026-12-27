@@ -173,7 +173,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{:?}{}", st.cfg.search.style, st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),
-        What::FolderMenu(id) => (format!("fm{id}/{}", st.folder_shown(*id)), String::new()),
+        // As icons it is another page than as a list.
+        What::FolderMenu(id) => (format!("fm{id}/{}{:?}", st.folder_shown(*id), st.folder(st.folder_shown(*id)).map(|f| f.layout)), String::new()),
         What::Folders => ("folders".into(), String::new()),
         What::Banner(seq) => (st.toast_by_seq(*seq).map_or_else(|| format!("b{seq}"), |t| format!("b{}{}", t.seq, t.note.title)), String::new()),
         w => (format!("{w:?}"), String::new()),

@@ -68,8 +68,6 @@ const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const BANNER_DRAG: f32 = 8.0;
 const TAKE_DRAG: f32 = 6.0;
-/// How long the pointer rests on a folder in a menu until it opens, in milliseconds.
-const FOLDER_REST: u64 = 350;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
@@ -184,8 +182,6 @@ impl App {
                         if far > APP_DRAG {
                             let (slot, place) = (*slot, *place);
                             self.hide_tip();
-                            self.cancel(Tick::Folder);
-                            self.pending_folder = None;
                             self.feel(n, slot, place, None);
                             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
                             self.grab = Grab::FolderEntry(key, slot);
@@ -382,21 +378,6 @@ impl App {
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
-        // A folder in a folder opens by pointing at it, and the way back does too.
-        // Once the pointer has been elsewhere, it may come back to the same place.
-        self.folder_rest = self.folder_rest.filter(|r| (self.last.0 - r.0).abs().max((self.last.1 - r.1).abs()) < 10);
-        let still = self.folder_rest.is_some();
-        let enter = match (&hit, &spot) {
-            (Some((_, s, _)), Some((Act::FolderEnter(id), _))) if self.in_folder(*s) && !still && self.shown.menu.is_none() && matches!(self.grab, Grab::None) => Some(*id),
-            _ => None,
-        };
-        if enter.is_none() || enter != self.pending_folder {
-            self.cancel(Tick::Folder);
-            self.pending_folder = enter;
-            if enter.is_some() {
-                self.later(Tick::Folder, FOLDER_REST);
-            }
-        }
         let windows = match &spot {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
@@ -497,7 +478,10 @@ impl App {
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
-            if self.is_island(n, slot) && button == Button::Right {
+            let inside = self.in_folder(slot).then_some(self.st.active_folder).flatten().map(|root| self.st.folder_shown(root));
+            if let Some(id) = inside.filter(|_| button == Button::Right) {
+                self.open_menu(What::Menu(Menu::FolderInside(id)), self.screens[n].m.id, x, y);
+            } else if self.is_island(n, slot) && button == Button::Right {
                 let menu = if slot == Slot::Bar(Island::Folders) { Menu::FoldersBar } else { Menu::Bar };
                 self.open_menu(What::Menu(menu), self.screens[n].m.id, x, y);
             } else {
@@ -825,6 +809,7 @@ impl App {
         let (key, slot, scale) = (key.clone(), *slot, self.screens[n].scale);
         let at = self.st.strip_at.min(crate::views::home::strip_end(&self.st));
         let to = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+            s.let_out();
             s.page.held = Some(key.clone());
             let _ = s.page.carry(&key, x - s.rect.x, scale);
             s.page.out.strip.map(|(r, w)| at + ((x - s.rect.x - r.x) / w).floor().max(0.0) as usize)
@@ -842,16 +827,10 @@ impl App {
         }
     }
     /// The pointer has rested on a folder in the menu.
-    /// Whether the open folder is there. The only one on the bar opens out of its pill, any other above it.
+    /// Whether the open folder is there: in its island, or floating where that has no room.
     fn in_folder(&self, slot: Slot) -> bool {
-        let Some(p) = self.panel().filter(|p| matches!(p, What::FolderMenu(_))) else { return false };
-        slot == crate::overlay::grows_from(&self.st, p).map_or(Slot::Pop, Slot::Bar)
-    }
-    pub fn enter_pointed(&mut self) {
-        let Some(id) = self.pending_folder.take() else { return };
-        if matches!(self.grab, Grab::None) && self.shown.menu.is_none() && matches!(self.panel(), Some(What::FolderMenu(_))) {
-            self.act(Act::FolderEnter(id), self.keyboard());
-        }
+        let Some(p) = self.shown.panel.as_ref().filter(|p| matches!(p.what, What::FolderMenu(_))) else { return false };
+        self.screen(p.monitor).and_then(|s| s.surface(slot)).is_some_and(|s| s.what == p.what)
     }
     /// Among the others it takes the place of the one under the pointer. In the middle of a folder, or on the way
     /// back, it would go in there instead.
@@ -862,6 +841,7 @@ impl App {
         let Some(id) = crate::views::folders::entry_of(&key) else { return };
         let under = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
             let (x, y) = (x - s.rect.x, y - s.rect.y);
+            s.let_out();
             s.page.held = Some(key.clone());
             let _ = s.page.carry_to(&key, (x, y), scale);
             s.page.out.spots.iter().find(|p| p.r.contains(x, y)).map(|p| (p.act.clone(), p.drag.clone(), ((x - p.r.x) / p.r.w, (y - p.r.y) / p.r.h)))
@@ -914,8 +894,6 @@ impl App {
         if into.filter(|_| done).is_some_and(|to| smooth_core::folders::move_into(&mut self.st.folders, folder, id, to)) {
             self.folders_changed();
         }
-        // What is under it now was not pointed at.
-        self.folder_rest = Some(self.last);
     }
     fn drop_app(&mut self, n: usize, _id: &str) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
@@ -998,7 +976,7 @@ impl App {
         self.st.cfg.bar.placed.push(i);
         // Who was never moved stands where the row had it, and that must not change with the row.
         self.st.cfg.bar.free = false;
-        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx, None);
+        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx);
         self.st.cfg.bar.free = true;
         for (i, r) in row {
             self.st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, w, MARGIN));

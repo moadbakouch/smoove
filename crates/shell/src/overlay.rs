@@ -70,8 +70,8 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
         // They can be opened from a menu too, without an island of their own.
         What::Widget(Island::Spaces) if !st.cfg.bar.order.contains(&Island::Spaces) => None,
         What::Widget(i) if *i != Island::Apps => Some(*i),
-        // The only folder is a pill like all the others. One among several has no island of its own.
-        What::FolderMenu(id) if views::bar::only_folder(st).is_some_and(|f| f.id == *id) => Some(Island::Folders),
+        // Every folder on the bar opens out of the island they are on, however many there are.
+        What::FolderMenu(id) if st.cfg.bar.order.contains(&Island::Folders) && st.folder(*id).is_some_and(|f| f.parent == 0) => Some(Island::Folders),
         _ => None,
     }
 }
@@ -500,9 +500,8 @@ impl Overlay {
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let mixer = st.app_mixer.as_ref().filter(|m| m.monitor == self.m.id && m.until > Instant::now()).map(|m| Panel { what: What::AppVolume, monitor: m.monitor, from: m.from });
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or(mixer).or_else(|| mine(&shown.tip)));
-        let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
         let home = home_island(st);
-        let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
+        let (mut places, grown) = layout::opened(st, &sh, &mut self.ctx, panel.as_ref().map(|p| (&p.what, p.from)));
         if self.alone && !st.cfg.bar.free {
             if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
@@ -522,7 +521,7 @@ impl Overlay {
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
-            let what = panel.as_ref().map(|p| &p.what).filter(|w| grows_from(st, w) == Some(*i)).cloned().unwrap_or(What::Island(*i));
+            let what = panel.as_ref().map(|p| &p.what).filter(|_| grown == Some(*i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
@@ -596,24 +595,10 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
-        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(st, &p.what).is_none() && in_the_middle(st, &p.what) == sheet);
+        let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(st, &p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
-        let rect_of = |p: &Panel| {
-            let s = views::size(st, &sh, cx.ctx, &p.what);
-            match &p.what {
-                What::Start if st.cfg.search.style == StartStyle::Pill => layout::spotlight(cx.ctx, s),
-                w if in_the_middle(st, w) => layout::middle(cx.ctx, s),
-                What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
-                What::FolderMenu(_) => {
-                    let bar_h = views::bar::pill_h(st).max(views::bar::H);
-                    let anchor = if p.from == Rect::default() { rect(cx.ctx.w / 2.0, if bottom { cx.ctx.h - layout::MARGIN - bar_h } else { layout::MARGIN }, 0.0, bar_h) } else { p.from };
-                    smooth_core::folders::menu_rect(st.cfg.bar.edge, cx.ctx.w, cx.ctx.h, layout::MARGIN, bar_h, anchor, s, 4.0)
-                }
-                // Magnified apps reach above the bar.
-                What::Tip(_) | What::AppVolume => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                _ => layout::above(st, cx.ctx, p.from, s, 10.0),
-            }
-        };
+        let magnified = |p: &Panel| apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy()));
+        let rect_of = |p: &Panel| layout::floating(st, &sh, cx.ctx, &p.what, p.from, magnified(p));
         let sheet = floating(&panel, true);
         let sheet_anchor = if sheet.as_ref().is_some_and(|p| p.what == What::Start && st.cfg.search.style == StartStyle::Pill) { (0.5, 0.0) } else { (0.5, 0.5) };
         // The pictures of windows come and go with the glass they lie on.
@@ -1345,9 +1330,14 @@ mod tests {
         assert_eq!(grows_from(&st, &What::Notifications), Some(Island::Notifications));
         assert_eq!(grows_from(&st, &What::Widget(Island::Apps)), None);
         let games = smooth_core::folders::add_folder(&mut st.folders, "Games");
-        assert_eq!(grows_from(&st, &What::FolderMenu(games)), Some(Island::Folders), "the only one");
+        assert_eq!(grows_from(&st, &What::FolderMenu(games)), Some(Island::Folders));
         let work = smooth_core::folders::add_folder(&mut st.folders, "Work");
-        assert!([games, work].iter().all(|f| grows_from(&st, &What::FolderMenu(*f)).is_none()));
+        assert!([games, work].iter().all(|f| grows_from(&st, &What::FolderMenu(*f)) == Some(Island::Folders)), "one among several, too");
+        // One in another, or on a bar without folders, has no pill to come out of.
+        smooth_core::folders::set_parent(&mut st.folders, work, games);
+        assert_eq!(grows_from(&st, &What::FolderMenu(work)), None);
+        st.cfg.bar.order.retain(|i| *i != Island::Folders);
+        assert_eq!(grows_from(&st, &What::FolderMenu(games)), None);
         st.cfg.search.style = StartStyle::Pill;
         assert_eq!(grows_from(&st, &What::Start), None);
         assert!(in_the_middle(&st, &What::Start));

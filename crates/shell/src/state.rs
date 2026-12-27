@@ -85,6 +85,8 @@ pub enum Menu {
     /// Where to put a folder.
     FolderInto(u64),
     FoldersBar,
+    /// On an empty place in an open folder.
+    FolderInside(u64),
     FolderItem(u64, u64),
     /// What the home icon offers: the settings, and everything of `Power`.
     Home,

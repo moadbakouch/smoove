@@ -199,6 +199,13 @@ reaches it), whether the pointer called it back, whether something of it is open
 - To notice windows that come close, Smoove listens to the end of every move, and to changes of place only from the thread of the window in
   front: listened to globally, they are reported for everything that moves, the pointer included. A look every two seconds catches the rest.
 
+## Panels out of pills
+
+A panel grows out of the island it belongs to (`grows_from`), and `layout::opened` says where, for the screen as well as for the tests. On a screen
+without room for that island it floats. Icons on the bar may leave the glass, since they are magnified; those in a panel are cut off by it, or they would
+hang in the air while it grows, except for the one that is being dragged. `every_folder.rs` tries thousands of settings by chance. More of them:
+`SMOOVE_TRIES=60000 SMOOVE_SEED=7 cargo test -p smooth-shell every_folder`.
+
 ## Moving windows
 
 A preview dragged out of the bar becomes a card of its own (`Overlay::haul`). It follows the pointer without a spring, on every

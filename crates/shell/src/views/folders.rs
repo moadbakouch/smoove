@@ -167,6 +167,7 @@ pub fn menu_draw(ui: &mut Ui, id: u64) {
             ui.p.stroke(r, 11.0, 1.6, c.accent);
         }
         let s = ui.spot(r, &format!("{}: {}", tr("Back"), folder_name(page.folder)), 11.0, Act::FolderEnter(back));
+        s.alt = Act::Open(What::Menu(Menu::FolderInside(page.folder.id)));
         if !st.cfg.bar.icon_hover {
             s.glow = None;
         }
@@ -179,7 +180,7 @@ pub fn menu_draw(ui: &mut Ui, id: u64) {
     if page.entries.is_empty() {
         ui.center(tr("Empty folder"), a.cut_top(34.0), 13.0, 400, c.dim);
         a.cut_top(8.0);
-        ui.button(a.cut_top(34.0).inset(12.0, 0.0), Some(g::ADD), tr("Add apps"), Kind::Normal, Act::FolderSelect(page.folder.id));
+        ui.button(a.cut_top(34.0).inset(12.0, 0.0), Some(g::ADD), tr("Add apps"), Kind::Normal, Act::FolderSelect(page.folder.id)).alt = Act::Open(What::Menu(Menu::FolderInside(page.folder.id)));
         return;
     }
 
@@ -191,6 +192,7 @@ pub fn menu_draw(ui: &mut Ui, id: u64) {
             ui.p.circle(hit.cx(), hit.cy(), if on { 4.2 } else { 3.5 }, if on { c.text } else { c.faint });
             let label = tr("Page {}").replace("{}", &(p + 1).to_string());
             let s = ui.spot(hit, &label, 9.0, Act::FolderPage(p));
+            s.alt = Act::Open(What::Menu(Menu::FolderInside(page.folder.id)));
             s.role = Role::Radio(on);
             s.glow = st.cfg.bar.icon_hover.then_some(8.0);
         }
@@ -286,7 +288,11 @@ fn item_drawn(ui: &Ui, item: &FolderItem, size: f32, col: smooth_core::color::Co
 }
 /// A folder among icons without names: small pictures of what is in it, unless it has an icon of its own.
 fn folder_drawn(ui: &Ui, f: &Folder) -> Drawn {
-    let small: Vec<Drawn> = if f.icon.is_empty() { f.items.iter().take(4).map(|i| item_drawn(ui, i, 11.0, ui.c.text)).collect() } else { vec![] };
+    let small = |e: &Entry| match e {
+        Entry::Folder(x) => drawn(ui, icon_for_folder(&x.icon), 11.0, ui.c.text),
+        Entry::Item(i) => item_drawn(ui, i, 11.0, ui.c.text),
+    };
+    let small: Vec<Drawn> = if f.icon.is_empty() { entries(&ui.st.folders, f.id).iter().take(4).map(small).collect() } else { vec![] };
     let own = small.is_empty().then(|| Box::new(drawn(ui, icon_for_folder(&f.icon), 18.0, ui.c.text)));
     Drawn::Folder(own, small, ui.st.folder_into == Some(f.id))
 }

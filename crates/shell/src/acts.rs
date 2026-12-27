@@ -623,7 +623,6 @@ impl App {
                     // The keyboard goes on with the first one there.
                     self.st.folder_selected = self.st.folder_selected.map(|_| 0);
                     self.hide_tip();
-                    (self.pending_folder, self.folder_rest) = (None, Some(self.last));
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -754,6 +753,7 @@ impl App {
             }
             Act::FolderChooseIcon(id) => {
                 self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.reopen_menu = if let Some(What::FolderMenu(root)) = self.panel() { Some((*root, self.st.folder_at)) } else { None };
                 self.close(false);
                 jobs::choose_folder_icon(&self.link, id, None);
             }
@@ -880,6 +880,7 @@ impl App {
             }
             Act::FolderItemChooseIcon(fid, iid) => {
                 self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.reopen_menu = if let Some(What::FolderMenu(root)) = self.panel() { Some((*root, self.st.folder_at)) } else { None };
                 self.close(false);
                 jobs::choose_folder_icon(&self.link, fid, Some(iid));
             }

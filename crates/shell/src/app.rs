@@ -47,8 +47,6 @@ pub enum Tick {
     /// Fallback cursor-at-edge watcher while hidden (immune to Z-order hijacking).
     Edge,
     Tip,
-    /// The pointer rests on a folder in the menu of another one.
-    Folder,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -273,10 +271,8 @@ pub struct App {
     pub reopen_settings: Option<Page>,
     /// Return to `What::Folders` after picking an item or custom icon.
     pub reopen_folders: bool,
-    /// The one that opens with `Tick::Folder`.
-    pub pending_folder: Option<u64>,
-    /// Where the pointer was when a folder opened: until it moves, it does not mean what is under it now.
-    pub folder_rest: Option<(i32, i32)>,
+    /// Return to the menu of a folder after choosing an icon there: the one on the bar, and the one in it that was open.
+    pub reopen_menu: Option<(u64, Option<u64>)>,
     /// For double and triple clicks in text fields.
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
@@ -405,8 +401,7 @@ impl App {
             picker_target: None,
             reopen_settings: None,
             reopen_folders: false,
-            pending_folder: None,
-            folder_rest: None,
+            reopen_menu: None,
             last_text_click: None,
             stats_warming: false,
             snoozed: vec![],
@@ -757,7 +752,6 @@ impl App {
                 }
             }
             Tick::Tip => self.show_tip(),
-            Tick::Folder => self.enter_pointed(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1440,6 +1434,10 @@ impl App {
                 }
                 if std::mem::take(&mut self.reopen_folders) {
                     self.open(What::Folders, None, None);
+                }
+                if let Some((root, at)) = self.reopen_menu.take().filter(|(root, _)| self.st.folder(*root).is_some()) {
+                    self.open(What::FolderMenu(root), None, None);
+                    self.st.folder_at = at;
                 }
             }
             Msg::Picked(p) => self.picked(p),
@@ -2167,8 +2165,6 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
-        self.cancel(Tick::Folder);
-        self.pending_folder = None;
         // A screen that has just lost its bar cannot show anything, and there is none in the window of the settings.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
             Some(p) => p.monitor,
@@ -2332,8 +2328,6 @@ impl App {
     pub fn close(&mut self, back: bool) {
         self.clear_tray_menu();
         self.close_menu();
-        self.cancel(Tick::Folder);
-        self.pending_folder = None;
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
@@ -2385,7 +2379,6 @@ impl App {
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.clear_tray_menu();
         prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, what, monitor, x, y);
-        self.pending_folder = None;
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
@@ -3079,7 +3072,6 @@ fn sync_folder_menu_state(st: &mut State, what: &What) {
 #[allow(clippy::too_many_arguments)]
 fn prepare_open_soft(st: &mut State, shown: &mut Shown, soft: &mut bool, dirty: &mut u32, timers: &mut Vec<(Tick, Instant)>, what: What, monitor: isize, from: Rect) {
     timers.retain(|x| x.0 != Tick::Unhover);
-    timers.retain(|x| x.0 != Tick::Folder);
     sync_folder_menu_state(st, &what);
     shown.panel = Some(Panel { what, monitor, from });
     shown.tip = None;
@@ -3090,7 +3082,7 @@ fn prepare_open_soft(st: &mut State, shown: &mut Shown, soft: &mut bool, dirty: 
 #[allow(clippy::too_many_arguments)]
 fn prepare_open_menu(shown: &mut Shown, focus: &mut Option<(isize, Slot, Place)>, dirty: &mut u32, timers: &mut Vec<(Tick, Instant)>, what: What, monitor: isize, x: f32, y: f32) {
     shown.tip = None;
-    timers.retain(|t| t.0 != Tick::Tip && t.0 != Tick::Folder);
+    timers.retain(|t| t.0 != Tick::Tip);
     *focus = None;
     shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
     *dirty |= topic::VIEW;
@@ -3117,13 +3109,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_panel_by_pointing_ends_what_the_folder_menu_was_waiting_for() {
+    fn a_panel_by_pointing_takes_the_place_of_a_folder() {
         let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         let mut st = State::new(Config::default(), look);
         (st.active_folder, st.folder_at, st.folder_selected) = (Some(1), Some(2), Some(1));
         let (mut shown, mut soft, mut dirty) = (Shown::default(), false, 0);
         let now = Instant::now();
-        let mut timers = vec![(Tick::Unhover, now + Duration::from_millis(140)), (Tick::Folder, now + Duration::from_millis(350)), (Tick::Minute, now + Duration::from_secs(60))];
+        let mut timers = vec![(Tick::Unhover, now + Duration::from_millis(140)), (Tick::Minute, now + Duration::from_secs(60))];
 
         prepare_open_soft(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, What::Windows("Notes".into()), 1, rect(100.0, 1000.0, 60.0, 32.0));
         assert!(soft && timers.len() == 1 && timers[0].0 == Tick::Minute);
@@ -3137,7 +3129,7 @@ mod tests {
         let mut shown = Shown { tip: Some(Panel { what: What::Tip("Work".into()), monitor: 1, from: anchor }), ..Default::default() };
         let mut focus = Some((1, Slot::Bar(Island::Folders), Place::Body(0)));
         let mut dirty = 0;
-        let mut timers = vec![(Tick::Tip, now + Duration::from_millis(200)), (Tick::Folder, now + Duration::from_millis(120)), (Tick::Minute, now + Duration::from_secs(60))];
+        let mut timers = vec![(Tick::Tip, now + Duration::from_millis(200)), (Tick::Minute, now + Duration::from_secs(60))];
 
         prepare_open_menu(&mut shown, &mut focus, &mut dirty, &mut timers, What::Menu(Menu::Folder(1)), 1, 120.0, 1010.0);
         assert!(shown.tip.is_none() && focus.is_none());

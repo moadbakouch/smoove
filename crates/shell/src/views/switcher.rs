@@ -76,10 +76,10 @@ pub fn draw(ui: &mut Ui) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn test_gfx() -> std::rc::Rc<smooth_compose::Gfx> {
+    pub fn test_gfx() -> std::rc::Rc<smooth_compose::Gfx> {
         use windows::Win32::System::WinRT::*;
         // The compositor wants one on its thread, kept alive for the thread's lifetime.
         thread_local! {

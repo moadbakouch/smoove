@@ -24,7 +24,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let n = windows(st, id).len().max(1);
             let cols = n.min(4) as f32;
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0).min(max))
+            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 56.0).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -534,8 +534,37 @@ fn screen(ui: &mut Ui, mut a: Rect) {
 fn app_windows(ui: &mut Ui, id: &str) {
     let (st, c) = (ui.st, ui.c);
     let list = windows(st, id);
+    let media = st.media_controls.iter().find(|m| (m.can_toggle || m.can_prev || m.can_next) && media_source_matches(st, id, &list, &m.app));
+    let audio = app_audio_session(st, id, &list);
+    let mut controls = Vec::new();
+    if let Some(m) = media {
+        if m.can_prev {
+            controls.push((g::PREV, tr("Previous"), Act::MediaFor(m.app.clone(), smooth_platform::media::Transport::Prev)));
+        }
+        if m.can_toggle {
+            controls.push((if m.playing { g::PAUSE } else { g::PLAY }, if m.playing { tr("Pause") } else { tr("Play") }, Act::MediaFor(m.app.clone(), smooth_platform::media::Transport::Toggle)));
+        }
+        if m.can_next {
+            controls.push((g::NEXT, tr("Next"), Act::MediaFor(m.app.clone(), smooth_platform::media::Transport::Next)));
+        }
+    }
+    if let Some(session) = audio {
+        controls.push((if session.muted { g::VOLUME[3] } else { g::MUTE }, if session.muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(session.exe.clone(), !session.muted)));
+    }
+    if !list.is_empty() {
+        controls.push((g::CLOSE, tr("Close app"), Act::CloseApp(id.to_string())));
+    }
+
+    let area = ui.p.area();
+    let buttons_w = controls.len() as f32 * 28.0;
+    ui.text(&st.app_name(id), rect(12.0, 8.0, (area.w - buttons_w - 34.0).max(0.0), 18.0), 12.5, 600, c.text);
+    let mut x = area.right() - 12.0 - buttons_w;
+    for (glyph, label, act) in controls {
+        ui.icon_button(rect(x, 4.0, 26.0, 26.0), glyph, label, act);
+        x += 28.0;
+    }
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * 176.0, PREVIEW.0, PREVIEW.1);
+        let r = rect(13.0 + (n % 4) as f32 * 236.0, 42.0 + (n / 4) as f32 * 176.0, PREVIEW.0, PREVIEW.1);
         let on = w.hwnd == st.active;
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
@@ -544,6 +573,32 @@ fn app_windows(ui: &mut Ui, id: &str) {
         preview(ui, w, r, true);
     }
 }
+
+/// Whether two names mean one program: the same id, or the same file without its folder and `.exe`.
+fn same_media_app(source: &str, candidate: &str) -> bool {
+    if source.is_empty() || candidate.is_empty() {
+        return false;
+    }
+    if source.eq_ignore_ascii_case(candidate) {
+        return true;
+    }
+    let stem = |s: &str| {
+        let base = s.rsplit(['\\', '/']).next().unwrap_or(s).to_ascii_lowercase();
+        base.strip_suffix(".exe").unwrap_or(&base).to_string()
+    };
+    stem(source) == stem(candidate)
+}
+
+fn media_source_matches(st: &State, id: &str, windows: &[&Win], source: &str) -> bool {
+    same_media_app(source, id)
+        || st.app(id).is_some_and(|app| same_media_app(source, &app.id) || same_media_app(source, &app.target))
+        || windows.iter().any(|w| same_media_app(source, &w.aumid) || same_media_app(source, &w.exe))
+}
+
+fn app_audio_session<'a>(st: &'a State, id: &str, windows: &[&Win]) -> Option<&'a smooth_platform::audio::Session> {
+    st.sound.sessions.iter().find(|s| same_media_app(&s.exe, id) || st.app(id).is_some_and(|app| same_media_app(&s.exe, &app.target)) || windows.iter().any(|w| same_media_app(&s.exe, &w.exe)))
+}
+
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
@@ -591,5 +646,19 @@ pub fn body(ui: &mut Ui, w: &What) {
             let name = smooth_platform::util::file_stem(p);
             ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod app_media_tests {
+    use super::same_media_app;
+
+    #[test]
+    fn matches_media_ids_and_executable_paths() {
+        assert!(same_media_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0"));
+        assert!(same_media_app("Spotify.exe", r"C:\Program Files\Spotify\Spotify.exe"));
+        assert!(same_media_app("Spotify", r"C:\Program Files\Spotify\Spotify.exe"));
+        assert!(!same_media_app("SpotifyWebHelper.exe", "Spotify.exe"));
+        assert!(!same_media_app("", ""));
     }
 }

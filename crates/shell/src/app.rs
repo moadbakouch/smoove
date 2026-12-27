@@ -1100,6 +1100,7 @@ impl App {
             Msg::Track(ms) => {
                 let sources_changed = st.media_sources != ms.sources;
                 st.media_sources = ms.sources;
+                st.media_controls = ms.controls;
                 let new = ms.track.as_ref().and_then(|t| t.cover.clone());
                 match new {
                     Some(p) => {
@@ -2214,6 +2215,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if matches!(&what, What::Windows(_)) {
+            let _ = self.to.audio.send(audio::Cmd::Watch(true));
+        }
         prepare_open_soft(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, what, monitor, from);
     }
     fn sync_folder_menu(&mut self, what: &What) {
@@ -2221,7 +2225,7 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
-        let watch = matches!(w, What::Quick(Quick::Sound)) || (matches!(w, What::Quick(Quick::Main)) && self.st.cfg.quick.controls.contains(&smooth_core::config::Control::Mixer));
+        let watch = matches!(w, What::Quick(Quick::Sound) | What::Windows(_)) || (matches!(w, What::Quick(Quick::Main)) && self.st.cfg.quick.controls.contains(&smooth_core::config::Control::Mixer));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {

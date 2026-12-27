@@ -89,7 +89,7 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
     };
     let b = match web::fetch(&r.url, LARGEST as usize, part) {
         Err(e) if web::missing(&e) => {
-            let path = r.api.strip_prefix("https://api.github.com/").unwrap_or(&r.api);
+            let path = r.api.strip_prefix("https://api.github.com/").filter(|p| p.starts_with(&format!("repos/{REPO}/releases/assets/"))).ok_or_else(|| e.message())?;
             gh(&["-H", "Accept: application/octet-stream", path]).ok_or(e.message())?
         }
         b => b.map_err(|e| e.message())?,
@@ -158,19 +158,34 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
     }
 }
 
+fn is_old_binary(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with(".old.exe"))
+}
+fn handover_args(args: &[String]) -> Vec<&'static str> {
+    args.iter().any(|a| a == "--try").then_some("--try").into_iter().collect()
+}
+
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
 /// and take its place again if it ends badly or never gets anywhere.
 pub fn hand_over(pid: u32, version: &str, args: &[String]) {
-    if !guard::ended(pid, Duration::from_secs(20)) {
-        smooth_platform::wins::end(pid);
-    }
     let me = exe();
+    if !is_old_binary(&me) {
+        return;
+    }
     // smoove.old.exe → smoove.exe
     let exe = me.with_extension("").with_extension("exe");
     if exe == me {
         return;
     }
-    let start = || Command::new(&exe).args(args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+    if pid != 0 && pid != std::process::id() && !guard::ended(pid, Duration::from_secs(20)) {
+        // Only terminate the process if it is actually this app's previous copy.
+        let same = smooth_platform::util::process_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(&me.to_string_lossy()) || p.eq_ignore_ascii_case(&exe.to_string_lossy()));
+        if same {
+            smooth_platform::wins::end(pid);
+        }
+    }
+    let safe_args = handover_args(args);
+    let start = || Command::new(&exe).args(&safe_args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
         // Somebody may have closed it already.
         Some(ok) => ok,
@@ -196,6 +211,16 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handover_only_runs_from_old_binary_with_safe_args() {
+        assert!(is_old_binary(Path::new(r"C:\Apps\smoove.old.exe")));
+        assert!(is_old_binary(Path::new(r"C:\Apps\SMOOVE.OLD.EXE")));
+        assert!(!is_old_binary(Path::new(r"C:\Apps\smoove.exe")));
+        assert_eq!(handover_args(&[]), Vec::<&str>::new());
+        assert_eq!(handover_args(&["--try".into()]), vec!["--try"]);
+        assert_eq!(handover_args(&["--uninstall".into(), "--render".into()]), Vec::<&str>::new());
+        assert_eq!(handover_args(&["--uninstall".into(), "--try".into()]), vec!["--try"]);
+    }
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smoove.exe");

@@ -135,7 +135,7 @@ fn entries() -> Vec<Entry> {
                 continue;
             }
             let mut command = removal::msi(&text("UninstallString"));
-            if command.is_empty() && on("WindowsInstaller") {
+            if command.is_empty() && on("WindowsInstaller") && k.starts_with('{') && k.ends_with('}') && k[1..k.len() - 1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
                 command = format!("MsiExec.exe /X{k}");
             }
             if !command.is_empty() {
@@ -200,6 +200,9 @@ pub fn steam() -> Vec<App> {
             }
             let Ok(t) = std::fs::read_to_string(f.path()) else { continue };
             if let (Some(id), Some(name)) = (vdf(&t, "appid").first(), vdf(&t, "name").first()) {
+                if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
                 let place = vdf(&t, "installdir").first().map(|d| l.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default();
                 let remove = Remove::Steam(id.to_string());
                 let id = format!("{STEAM}{id}");
@@ -332,6 +335,9 @@ pub fn sender_icon(id: &str) -> Option<Pixels> {
     image::load(&path, 128).ok()
 }
 fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
+    if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
     let dir = root.join("appcache/librarycache").join(app);
     // Newer Steam keeps the square icon under a hashed name.

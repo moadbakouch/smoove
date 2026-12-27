@@ -11,7 +11,7 @@ v=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
 git fetch -q origin main
 
 if [ "$what" = check ]; then
-    grep -qx "version = \"$v\"" Cargo.toml || no "Cargo.toml has another version than $v"
+    grep -qxF "version = \"$v\"" Cargo.toml || no "Cargo.toml has another version than $v"
     git merge-base --is-ancestor "v$v" HEAD || no "this is not built on the release v$v"
     # Everybody can read what arrives by itself, before it does.
     git show origin/main:SOFTPATCHES.md | awk -v h="$v+$n" '/^## /{on = ($2 == h)} on && /^- /{found = 1} END{exit !found}' || no "SOFTPATCHES.md on main says nothing about $v+$n"

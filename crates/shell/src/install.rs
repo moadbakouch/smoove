@@ -150,8 +150,16 @@ pub fn uninstall() -> Done {
     if exe() == to {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
-        let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
-        Command::new("cmd.exe").raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(wrong)?;
+        // Pass paths via environment variables with delayed expansion so special characters never inject commands.
+        let cmd = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join(r"System32\cmd.exe")).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("cmd.exe"));
+        Command::new(cmd)
+            .args(["/V:ON", "/C", r#"ping -n 4 127.0.0.1 >nul & del /q "!SMOOVE_DEL_FILE!" & rmdir "!SMOOVE_DEL_DIR!""#])
+            .env("SMOOVE_DEL_FILE", &to)
+            .env("SMOOVE_DEL_DIR", home())
+            .current_dir(std::env::temp_dir())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .map_err(wrong)?;
     } else {
         let _ = std::fs::remove_file(&to);
         let _ = std::fs::remove_dir(home());
@@ -259,7 +267,7 @@ fn git_bash() -> Option<PathBuf> {
 /// The status line itself: remember the limits, then print what the user's own line prints.
 pub fn claude_line() {
     let mut json = String::new();
-    let _ = std::io::stdin().read_to_string(&mut json);
+    let _ = std::io::stdin().take(1 << 20).read_to_string(&mut json);
     let plan = smooth_core::usage::claude(&json, util::now());
     if plan.is_some() {
         let _ = write_atomic(&crate::jobs::claude_file(), json.as_bytes());

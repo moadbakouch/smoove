@@ -98,10 +98,17 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let api_prefix = format!("https://api.github.com/repos/{REPO}/releases/assets/");
+    let ours = safe_url(&r.url, &format!("https://github.com/{REPO}/releases/download/"))
+        && safe_url(&r.api, &api_prefix)
+        && r.api[api_prefix.len()..].bytes().all(|b| b.is_ascii_digit())
+        && safe_url(&r.page, &format!("https://github.com/{REPO}/releases/"));
     (ours && whole(&r)).then_some(r)
+}
+/// A GitHub release URL that stays strictly under `prefix` without path traversal, userinfo, queries, or control chars.
+fn safe_url(url: &str, prefix: &str) -> bool {
+    let Some(rest) = url.strip_prefix(prefix) else { return false };
+    !rest.is_empty() && !rest.contains("..") && !rest.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\'))
 }
 /// Can what arrives be checked?
 fn whole(r: &Release) -> bool {
@@ -303,6 +310,11 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smoove.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove-shell/releases/download/v0.3.0/smoove.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/moadbakouch/smoove/releases/download/v0.3.0/smoove.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove/releases/download/v0.3.0/../../evil/smoove.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove/releases/download/v0.3.0/smoove.exe?x=1".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/moadbakouch/smoove/releases/assets/1/../2".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/moadbakouch/smoove/releases/assets/1?foo=bar".into()), None);
+        assert_eq!(answer(|v| v["html_url"] = "https://github.com/moadbakouch/smoove/releases/tag/v0.3.0\r\n".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]

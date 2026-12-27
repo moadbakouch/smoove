@@ -54,7 +54,9 @@ impl IDropTarget_Impl for Target_Impl {
         unsafe {
             let ok = !crate::take::OURS.load(Relaxed) && d.as_ref().is_some_and(|d| [CF_HDROP, CF_UNICODETEXT].iter().any(|f| d.QueryGetData(&format(*f)).is_ok()));
             self.good.set(ok);
-            *out = self.effect();
+            if !out.is_null() {
+                *out = self.effect();
+            }
             if let (Some(h), Some(d)) = (&self.helper, d.as_ref()) {
                 let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, self.effect());
             }
@@ -66,7 +68,9 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         unsafe {
-            *out = self.effect();
+            if !out.is_null() {
+                *out = self.effect();
+            }
             if let Some(h) = &self.helper {
                 let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, self.effect());
             }
@@ -88,7 +92,11 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
-        unsafe { *out = self.effect() };
+        unsafe {
+            if !out.is_null() {
+                *out = self.effect();
+            }
+        }
         if let Some(d) = d.as_ref().filter(|_| self.good.get()) {
             if let Some(h) = &self.helper {
                 unsafe {

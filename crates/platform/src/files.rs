@@ -19,6 +19,7 @@ pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {
 /// nothing to say, and says so at once.
 pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
     let Some((home, names)) = home().zip(names(query)) else { return vec![] };
+    let home = home.replace('"', "");
     let filter = format!("{names} AND NOT System.ItemPathDisplay:~<\"{home}\\\"");
     let mut out = vec![];
     for disk in crate::stats::fixed() {

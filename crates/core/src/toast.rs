@@ -54,7 +54,7 @@ pub fn face(xml: &str) -> Option<Face> {
     let mut hero = None;
     while let Some(i) = rest.find("<image") {
         rest = &rest[i + 6..];
-        let tag = &rest[..rest.find('>')?];
+        let tag = &rest[..end_of_tag(rest)?];
         let Some(place) = attr(tag, "placement") else { continue };
         if place.eq_ignore_ascii_case("appLogoOverride") {
             let path = file(&attr(tag, "src")?)?;
@@ -119,12 +119,79 @@ pub fn link(xml: &str) -> Option<String> {
     }
     attr(tag, "launch").filter(|l| is_link(l))
 }
-/// `ms-settings:…` or `https://…`, but no file and nothing that starts a program by its path.
+/// `ms-settings:…`, `https://…`, or safe app deep links, never files, shell commands, scripts,
+/// SMB/search handlers, Office/installer launchers, or control characters.
 fn is_link(s: &str) -> bool {
-    let Some((scheme, _)) = s.split_once(':') else { return false };
+    if s.is_empty() || s.trim() != s || s.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((scheme, rest)) = s.split_once(':') else { return false };
     // One letter is a drive.
     let named = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    named && !["file", "shell"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
+    if !named {
+        return false;
+    }
+    const BLOCKED: &[&str] = &[
+        "file",
+        "shell",
+        "search",
+        "search-ms",
+        "ms-msdt",
+        "ms-appinstaller",
+        "ms-officecmd",
+        "ms-cxh",
+        "ms-cxh-full",
+        "ms-word",
+        "ms-excel",
+        "ms-powerpoint",
+        "ms-visio",
+        "ms-project",
+        "ms-publisher",
+        "ms-access",
+        "ms-spd",
+        "ms-infopath",
+        "ms-hta",
+        "mshta",
+        "mhtml",
+        "mk",
+        "res",
+        "its",
+        "javascript",
+        "vbscript",
+        "jscript",
+        "data",
+        "blob",
+        "about",
+        "view-source",
+        "filesystem",
+        "smb",
+        "cifs",
+        "dav",
+        "webdav",
+        "ldap",
+        "ldaps",
+        "ftp",
+        "ftps",
+        "sftp",
+        "telnet",
+        "rlogin",
+        "ssh",
+        "rdp",
+        "ms-rd",
+        "vnc",
+        "cmd",
+        "powershell",
+        "wscript",
+        "cscript",
+        "rundll32",
+    ];
+    if BLOCKED.iter().any(|n| scheme.eq_ignore_ascii_case(n)) {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        return rest.starts_with("//") && rest.len() > 2;
+    }
+    true
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -272,11 +339,22 @@ mod tests {
             r#"<toast activationType="protocol" launch="\\server\a.exe"/>"#,
             r#"<toast activationType="protocol" launch="File:///C:/Windows/notepad.exe"/>"#,
             r#"<toast activationType="protocol" launch="shell:AppsFolder\x"/>"#,
+            r#"<toast activationType="protocol" launch="ms-msdt:/id PCWDiagnostic"/>"#,
+            r#"<toast activationType="protocol" launch="search-ms:query=x&amp;crumb=location:\\evil\share"/>"#,
+            r#"<toast activationType="protocol" launch="ms-appinstaller:?source=https://evil.example/a.msix"/>"#,
+            r#"<toast activationType="protocol" launch="javascript:alert(1)"/>"#,
+            r#"<toast activationType="protocol" launch="smb://evil/share"/>"#,
+            r#"<toast activationType="protocol" launch="ms-word:ofe|u|https://evil.example/doc.docx"/>"#,
+            r#"<toast activationType="protocol" launch="https:no-slashes"/>"#,
+            "<toast activationType=\"protocol\" launch=\"https://example.com/\r\nfoo\"/>",
             r#"<toast activationType="protocol" launch=" ms-settings:printers"/>"#,
             r#"<toast activationType="protocol" launch="1a:b"/>"#,
         ] {
             assert_eq!(link(x), None, "{x}");
         }
+        // Safe app deep links and settings pages still work.
+        assert_eq!(link(r#"<toast activationType="protocol" launch="discord://channels/1/2"/>"#), to("discord://channels/1/2"));
+        assert_eq!(link(r#"<toast activationType="protocol" launch="mailto:hi@example.com"/>"#), to("mailto:hi@example.com"));
     }
     #[test]
     fn leaves_the_rest_alone() {

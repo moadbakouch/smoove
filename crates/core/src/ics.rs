@@ -191,13 +191,19 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     let local = |params: &str, val: &str| read(params, val).map(|(t, _, zone)| here(t, zone));
     let mut raws: Vec<Raw> = Vec::new();
     let mut cur: Option<Raw> = None;
-    let mut nested = 0;
+    let mut nested = 0usize;
     for (name, params, val) in unfolded.lines().filter_map(property) {
         match (name.as_str(), val) {
-            ("BEGIN", "VEVENT") => cur = Some(Raw::default()),
-            ("END", "VEVENT") => raws.extend(cur.take()),
-            ("BEGIN", _) if cur.is_some() => nested += 1,
-            ("END", _) if cur.is_some() => nested -= 1,
+            ("BEGIN", "VEVENT") => {
+                cur = Some(Raw::default());
+                nested = 0;
+            }
+            ("END", "VEVENT") => {
+                raws.extend(cur.take());
+                nested = 0;
+            }
+            ("BEGIN", _) if cur.is_some() => nested = nested.saturating_add(1),
+            ("END", _) if cur.is_some() => nested = nested.saturating_sub(1),
             _ => {}
         }
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
@@ -218,28 +224,40 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         }
     }
     let moved: Vec<(String, i64)> = raws.iter().filter_map(|r| r.recurrence_id.map(|t| (r.uid.clone(), t))).collect();
+    const MAX_EVENTS: usize = 50_000;
     let mut out = Vec::new();
     for r in &raws {
+        if out.len() >= MAX_EVENTS {
+            break;
+        }
         let Some((first, all_day, zone)) = r.start else { continue };
         if r.cancelled {
             continue;
         }
         let start = here(first, zone);
-        let len = (r.end.or(r.length.map(|l| start + l)).unwrap_or(start + if all_day { DAY } else { 0 }) - start).max(0);
+        let len = (r.end.or(r.length.map(|l| start.saturating_add(l))).unwrap_or(start.saturating_add(if all_day { DAY } else { 0 })).saturating_sub(start)).max(0);
         let mut starts = vec![];
         if r.rule.is_empty() || r.recurrence_id.is_some() {
             starts.push(start);
         } else {
             // It repeats by the clocks of its zone. Those here may change on another day, so each one is translated by itself.
-            repeat(&r.rule, first, lo - len - APART, hi + APART, &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut |t| starts.push(here(t, zone)));
+            repeat(&r.rule, first, lo.saturating_sub(len).saturating_sub(APART), hi.saturating_add(APART), &|u| zone.map_or_else(|| to_local(u), |z| z.clock(u)), &mut |t| {
+                if starts.len() < MAX_EVENTS {
+                    starts.push(here(t, zone));
+                }
+            });
         }
         starts.extend(&r.more);
         starts.sort();
         starts.dedup();
         for s in starts {
+            if out.len() >= MAX_EVENTS {
+                break;
+            }
             let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
-            if !gone && s < hi && (s + len > lo || s >= lo) {
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+            let end = s.saturating_add(len);
+            if !gone && s < hi && (end > lo || s >= lo) {
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end, all_day });
             }
         }
     }
@@ -250,7 +268,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
 /// The times are by the clocks the rule goes by, and `to_local` turns UTC seconds into those.
 fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i64, push: &mut dyn FnMut(i64)) {
     let get = |k: &str| rule.split(';').find_map(|p| p.split_once('=').filter(|x| x.0 == k).map(|x| x.1));
-    let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).max(1);
+    let step = get("INTERVAL").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000);
     let mut left = get("COUNT").and_then(|v| v.parse::<i64>().ok()).unwrap_or(i64::MAX);
     let until = get("UNTIL").and_then(|v| stamp(v, to_local)).map(|(t, day)| if day { t + DAY - 1 } else { t }).unwrap_or(i64::MAX);
     let (d0, tod) = (Date::of(start), start.rem_euclid(DAY));
@@ -307,7 +325,7 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
     };
     // Bounded: 200 years of daily events.
     for i in 0..73_000i64 {
-        let k = i * step;
+        let Some(k) = i.checked_mul(step) else { break };
         let go = match freq {
             // A daily rule with weekdays keeps to them: "every weekday" is `FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR` in some programs.
             "DAILY" => {
@@ -315,30 +333,37 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
                 if by.is_empty() || by.iter().any(|b| b.1 == d.weekday()) {
                     emit(d)
                 } else {
-                    d.days() * DAY < hi
+                    d.days().saturating_mul(DAY) < hi
                 }
             }
-            "WEEKLY" if by.is_empty() => emit(d0.add(7 * k)),
+            "WEEKLY" if by.is_empty() => k.checked_mul(7).is_some_and(|days| emit(d0.add(days))),
             "WEEKLY" => {
                 // On Monday, unless the rule says otherwise. With an interval that decides which days share a week.
                 let begin = get("WKST").and_then(|v| names.iter().position(|n| *n == v)).unwrap_or(0);
                 let into = |weekday: usize| ((weekday + 7 - begin) % 7) as i64;
-                let week = d0.add(7 * k - into(d0.weekday()));
+                let Some(days_off) = k.checked_mul(7).and_then(|d| d.checked_sub(into(d0.weekday()))) else { break };
+                let week = d0.add(days_off);
                 let mut days: Vec<i64> = by.iter().map(|b| into(b.1)).collect();
                 days.sort();
                 days.into_iter().all(|d| emit(week.add(d)))
             }
             "MONTHLY" => {
-                let first = Date { d: 1, ..d0 }.add_months(k as i32);
-                first.days() * DAY < hi && fitting(&[first]).into_iter().all(&mut emit)
+                let Ok(months_add) = i32::try_from(k) else { break };
+                if d0.y.checked_mul(12).and_then(|y| y.checked_add(months_add)).is_none() {
+                    break;
+                }
+                let first = Date { d: 1, ..d0 }.add_months(months_add);
+                first.days().saturating_mul(DAY) < hi && fitting(&[first]).into_iter().all(&mut emit)
             }
             // "The fourth Thursday of November". Time zones say in the same way when their clocks change.
             "YEARLY" if !months.is_empty() => {
-                let firsts: Vec<Date> = months.iter().map(|&m| Date { y: d0.y + k as i32, m: m as u8, d: 1 }).collect();
-                firsts[0].days() * DAY < hi && fitting(&firsts).into_iter().all(&mut emit)
+                let Some(year) = i32::try_from(k).ok().and_then(|y| d0.y.checked_add(y)).filter(|&y| y <= 9999) else { break };
+                let firsts: Vec<Date> = months.iter().map(|&m| Date { y: year, m: m as u8, d: 1 }).collect();
+                firsts[0].days().saturating_mul(DAY) < hi && fitting(&firsts).into_iter().all(&mut emit)
             }
             "YEARLY" => {
-                let d = Date { y: d0.y + k as i32, ..d0 };
+                let Some(year) = i32::try_from(k).ok().and_then(|y| d0.y.checked_add(y)).filter(|&y| y <= 9999) else { break };
+                let d = Date { y: year, ..d0 };
                 if d.d <= d.month_len() {
                     emit(d)
                 } else {
@@ -551,5 +576,10 @@ mod tests {
     fn garbage_is_harmless() {
         assert!(events("BEGIN:VEVENT\nDTSTART:2026\nDTSTART:ąąąąąąąąąąąą\nRRULE:FREQ=WEEKLY;BYDAY=X\nRRULE:FREQ=WEEKLY;BYDAY=€\nEND:VEVENT", Date::new(2026, 1, 1), Date::new(2026, 2, 1), &|x| x)
             .is_empty());
+        // Huge intervals, durations, and stray END lines must never overflow or panic.
+        let evil = "BEGIN:VEVENT\nEND:VALARM\nSUMMARY:Extreme\nDTSTART:20260101T090000\nDURATION:P9999999999999W\nRRULE:FREQ=YEARLY;INTERVAL=9223372036854775807\nEND:VEVENT\n\
+                    BEGIN:VEVENT\nSUMMARY:HugeMonth\nDTSTART:20260101T090000\nRRULE:FREQ=MONTHLY;INTERVAL=999999999\nEND:VEVENT";
+        let got = events(evil, Date::new(2026, 1, 1), Date::new(2026, 2, 1), &|x| x);
+        assert_eq!(got.len(), 2);
     }
 }

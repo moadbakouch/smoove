@@ -152,6 +152,8 @@ pub struct Shown {
     pub banner_monitor: Option<isize>,
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
+    /// The pill that is being resized: it keeps up with the pointer.
+    pub sized: Option<Island>,
     /// The screen where it is held by the middle, and a hair to the side it came from.
     pub centred: Option<(isize, f32)>,
     /// The panel was here before, scrolled that far: it does not come in again.
@@ -547,7 +549,7 @@ impl Overlay {
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    let held = shown.held.is_some_and(|h| h.0 == *i) || shown.sized == Some(*i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     let closes = !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.

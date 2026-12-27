@@ -280,6 +280,8 @@ pub struct General {
 
 /// The narrowest and the widest pill.
 pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
+/// What it really gets depends on how many apps there are, and on the screen.
+pub const APPS_WIDTH: (f32, f32) = (80.0, 6000.0);
 pub const MAX_GAP: f32 = 60.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -328,6 +330,8 @@ pub struct Bar {
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
     pub pill_width: f32,
+    /// The same for the apps: narrower leaves some to the button for more, wider puts them further apart.
+    pub apps_width: f32,
     /// Between the islands, in units.
     pub gap: f32,
     /// Every island stays where it is dropped, in place of one row in the middle.
@@ -542,6 +546,7 @@ impl Default for Bar {
             app_scroll_volume: true,
             pill_size: 1.0,
             pill_width: 0.0,
+            apps_width: 0.0,
             gap: 8.0,
             free: false,
             spots: BTreeMap::new(),
@@ -683,6 +688,7 @@ impl Config {
         self.bar.pill_size = if self.bar.pill_size.is_finite() { self.bar.pill_size.clamp(0.8, 1.35) } else { 1.0 };
         // Version 0.1.0 kept a factor here.
         self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
+        self.bar.apps_width = if self.bar.apps_width.is_finite() && self.bar.apps_width >= 10.0 { self.bar.apps_width.clamp(APPS_WIDTH.0, APPS_WIDTH.1) } else { 0.0 };
         self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
         self.bar.spots.retain(|_, at| at.is_finite());
         let mut seen_placed = std::collections::HashSet::new();

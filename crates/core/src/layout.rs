@@ -122,7 +122,8 @@ pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f
     list.sort_by(|a, b| a.at.total_cmp(&b.at));
     let total = |l: &[Pinned<K>]| l.iter().map(|i| i.w + gap).sum::<f32>() - gap;
     let room = width - 2.0 * margin;
-    while list.len() > 1 && total(&list) > room {
+    // The gap may have been chosen so that they just fit; a rounding error is no reason to leave one out.
+    while list.len() > 1 && total(&list) > room + 0.1 {
         let mid = list.iter().find(|i| Some(i.kind) == first).map_or(width / 2.0, centre);
         let far = |i: &Pinned<K>| (centre(i) - mid).abs();
         let out = (0..list.len()).filter(|k| Some(list[*k].kind) != first).max_by(|a, b| far(&list[*a]).total_cmp(&far(&list[*b])));

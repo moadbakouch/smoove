@@ -7,6 +7,7 @@ use crate::ui::Ctx;
 use crate::views::{self, bar, folders::menu_page};
 use smooth_core::config::*;
 use smooth_core::folders::{self, FolderItem, FolderLayout, FolderView};
+use smooth_core::tasks::Task;
 use smooth_core::{rect, Rect};
 use std::collections::BTreeMap;
 
@@ -58,6 +59,7 @@ fn any(d: &mut Dice) -> (State, Ctx, Vec<u64>) {
     b.edge = d.of(&[Edge::Bottom, Edge::Top]);
     b.pill_size = d.of(&[0.8, 1.0, 1.35]);
     b.pill_width = d.of(&[0.0, 140.0, 560.0]);
+    b.apps_width = d.of(&[0.0, 90.0, 333.0, 2000.0]);
     b.gap = d.of(&[0.0, 8.0, 60.0]);
     b.free = d.roll(2) == 0;
     b.launcher = d.roll(4) == 0;
@@ -276,4 +278,76 @@ fn every_page_of_every_grid_can_be_used() {
         }
     }
     bad.end(tried);
+}
+
+#[test]
+fn a_pill_can_be_resized_by_either_edge() {
+    let given = |k: &str, or: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let tries = given("SMOOVE_TRIES", 1500) as usize;
+    let sh = layout::tests::shared();
+    let (mut d, mut bad) = (Dice(given("SMOOVE_SEED", 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), Wrong::default());
+    for _ in 0..tries {
+        let (mut st, mut ctx, _) = any(&mut d);
+        let n = d.of(&[0, 1, 3, 12, 40]);
+        st.tasks = (0..n).map(|i| Task { id: format!("app{i}"), pinned: true, windows: vec![] }).collect();
+        let who = d.of(&[Island::Apps, Island::Pill]);
+        if st.cfg.bar.free {
+            layout::settle(&mut st, &sh, ctx);
+        }
+        let old = layout::islands(&st, &sh, &mut ctx);
+        let Some(from) = old.iter().find(|p| p.0 == who).map(|p| p.1) else { continue };
+        let (right, by) = (d.roll(2) == 0, d.roll(1200) as f32 - 600.0);
+        let (least, own, most) = bar::widths(&st, &sh, ctx, who);
+        // What is there when nobody has chosen a width.
+        let chosen = st.cfg.bar.apps_width;
+        if who == Island::Apps {
+            st.cfg.bar.apps_width = 0.0;
+        }
+        let usual = layout::islands(&st, &sh, &mut ctx.clone());
+        st.cfg.bar.apps_width = chosen;
+        layout::resize(&mut st, &sh, ctx, who, right, from, by);
+        let new = layout::islands(&st, &sh, &mut ctx);
+        let (b, k) = (st.cfg.bar.clone(), if st.cfg.bar.free { 1.0 } else { 2.0 });
+        let say = || format!("{who:?} right {right} by {by} of {least}/{own}/{most} {n} apps on {} free {} gap {} order {:?}: {old:?} -> {new:?}", ctx.w, b.free, b.gap, b.order);
+        let now = new.iter().find(|p| p.0 == who).map(|p| p.1);
+        bad.check(now.is_some(), "it is gone", say);
+        let now = now.unwrap_or_default();
+        bad.check(new.iter().all(|p| p.1.x >= -0.5 && p.1.right() <= ctx.w + 0.5), "it pushes the bar off the screen", say);
+        bad.check(now.w >= least.min(from.w).min(own) - 1.0 && now.w <= most.max(from.w) + 1.0, "it is too narrow or too wide", say);
+        bad.check(by <= 0.0 || now.w >= from.w - 9.0, "pulled out, it became narrower", say);
+        bad.check(by >= 0.0 || now.w <= from.w + 9.0, "pushed in, it became wider", say);
+        // With room on all sides the edge is where the pointer is.
+        let want = from.w + by * k;
+        let far = if b.free {
+            if right {
+                ctx.w - layout::MARGIN - from.x
+            } else {
+                from.right() - layout::MARGIN
+            }
+        } else {
+            f32::MAX
+        };
+        // The narrowest screens give up the clock first.
+        let easy = ctx.w > 500.0 && old.len() == new.len() && want < far && want > least + 1.0 && want < most - 1.0 && (want - own).abs() > 9.0;
+        let others: f32 = new.iter().filter(|p| p.0 != who).map(|p| p.1.w + b.gap).sum();
+        let room = ctx.w - 2.0 * layout::MARGIN - others;
+        if easy && want < room - 1.0 {
+            bad.check((now.w - want).abs() <= 1.5, "it does not follow the pointer", say);
+        }
+        if easy && new.len() == 1 && want < room - 1.0 {
+            let edge = |r: Rect| if right { r.right() } else { r.x };
+            let to = edge(from) + if right { by } else { -by };
+            if to > layout::MARGIN && to < ctx.w - layout::MARGIN {
+                bad.check((edge(now) - to).abs() <= 2.0, "its edge is not where the pointer is", say);
+            }
+        }
+        for p in old.iter().filter(|p| by > 0.0 && usual.iter().any(|u| u.0 == p.0)) {
+            bad.check(who == Island::Pill || new.iter().any(|q| q.0 == p.0), "wider apps push a pill off the bar", say);
+        }
+        layout::resized(&mut st, &sh, ctx, who);
+        let after = layout::islands(&st, &sh, &mut ctx.clone());
+        let w = after.iter().find(|p| p.0 == who).map_or(0.0, |p| p.1.w);
+        bad.check((w - now.w).abs() <= 1.0, "let go, it has another width", || format!("{w} {}", say()));
+    }
+    bad.end(tries);
 }

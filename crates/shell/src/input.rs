@@ -41,6 +41,8 @@ pub enum Grab {
     App(String, isize),
     /// And how far from its middle it was taken.
     Island(Island, f32),
+    /// A pill being resized by one of its edges.
+    Edge(Edge),
     /// An app of the line in the pill.
     PillApp(String, Slot),
     Banner {
@@ -63,6 +65,18 @@ pub enum Grab {
     FolderEntry(String, Slot),
 }
 
+/// Where a pill and the pointer were when the resizing began, and whether it is the right edge.
+#[derive(Clone, Copy)]
+pub struct Edge {
+    island: Island,
+    right: bool,
+    x: f32,
+    from: Rect,
+}
+
+/// How far into a pill its edge reaches, for the pointer. The first button of the apps begins right after it.
+const EDGE: f32 = 8.0;
+const EDGE_DRAG: f32 = 3.0;
 /// Pointer travel that turns a click into a drag.
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
@@ -147,6 +161,15 @@ impl App {
             Grab::None => {
                 self.point(n, Some((x, y)));
                 self.point_clip();
+            }
+            Grab::Press { slot, place, x: px, button: Button::Left, .. } if self.edge_at(n, *slot, *px).is_some() => {
+                let (slot, place, px) = (*slot, *place, *px);
+                if (x - px).abs() > EDGE_DRAG {
+                    self.squeeze(n, slot, false);
+                    self.feel(n, slot, place, None);
+                    self.take_edge(n, slot, px);
+                    self.drag_edge(n, x);
+                }
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
@@ -259,6 +282,7 @@ impl App {
                 let (i, off) = (*i, *off);
                 self.drag_island(n, i, x - off);
             }
+            Grab::Edge(_) => self.drag_edge(n, x),
             Grab::Banner { seq, start_x, width, .. } => {
                 let (seq, width, delta) = (*seq, *width, x - *start_x);
                 if let Grab::Banner { dx, .. } = &mut self.grab {
@@ -320,6 +344,7 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
+        win::edge_cursor(at.zip(hit).is_some_and(|((x, _), (_, slot, _))| self.edge_at(n, slot, x).is_some()));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
@@ -477,6 +502,11 @@ impl App {
             return;
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if button == Button::Left && self.edge_at(n, slot, x).is_some() {
+                win::capture(Some(h));
+                self.take_edge(n, slot, x);
+                return;
+            }
             // On an empty part of the bar the right button still means the bar's menu.
             let inside = self.in_folder(slot).then_some(self.st.active_folder).flatten().map(|root| self.st.folder_shown(root));
             if let Some(id) = inside.filter(|_| button == Button::Right) {
@@ -624,6 +654,7 @@ impl App {
             }
             Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, true),
             Grab::Island(..) => self.drop_island(Some(n)),
+            Grab::Edge(e) => self.drop_edge(n, e),
             Grab::Banner { seq, width, dx, .. } => {
                 if dx > width * 0.28 {
                     let at = At { monitor, slot: Slot::Banner(0), from: Rect::default(), x, y };
@@ -666,6 +697,12 @@ impl App {
             }
             Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, false),
             Grab::Island(..) => self.drop_island(None),
+            Grab::Edge(e) => {
+                win::edge_cursor(false);
+                if let Some(n) = self.screens.iter().position(|s| s.island(e.island).is_some()) {
+                    self.drop_edge(n, e);
+                }
+            }
             Grab::Banner { seq, win, .. } => {
                 if let Some(n) = self.index(win) {
                     self.screens[n].snap_banner(seq, self.motion);
@@ -974,6 +1011,47 @@ impl App {
         self.st.cfg.bar.placed.retain(|p| *p != i);
         self.st.cfg.bar.placed.push(i);
         crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
+    }
+
+    /// Whether `x` is on an edge by which this pill can be resized, and whether that is the right one.
+    fn edge_at(&self, n: usize, slot: Slot, x: f32) -> Option<bool> {
+        let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
+        let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot))?;
+        if x < r.x + EDGE {
+            Some(false)
+        } else {
+            (x > r.right() - EDGE).then_some(true)
+        }
+    }
+    fn take_edge(&mut self, n: usize, slot: Slot, x: f32) {
+        let (Slot::Bar(island), Some(right)) = (slot, self.edge_at(n, slot, x)) else { return };
+        let Some(from) = self.screens[n].island(island) else { return };
+        self.hide_tip();
+        if self.panel().is_some_and(|p| !crate::overlay::in_the_middle(&self.st, p)) {
+            self.close(false);
+        }
+        // The icons rest while the glass around them moves.
+        self.point(n, None);
+        win::edge_cursor(true);
+        if self.st.cfg.bar.free {
+            crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
+        }
+        self.grab = Grab::Edge(Edge { island, right, x, from });
+    }
+    fn drag_edge(&mut self, n: usize, x: f32) {
+        let Grab::Edge(e) = self.grab else { return };
+        let by = if e.right { x - e.x } else { e.x - x };
+        crate::layout::resize(&mut self.st, &self.gfx.shared, self.screens[n].ctx, e.island, e.right, e.from, by);
+        self.shown.sized = Some(e.island);
+        self.dirty |= topic::VIEW;
+    }
+    fn drop_edge(&mut self, n: usize, e: Edge) {
+        if self.shown.sized.take().is_none() {
+            return;
+        }
+        self.dirty |= topic::VIEW;
+        self.keep_config();
+        crate::layout::resized(&mut self.st, &self.gfx.shared, self.screens[n].ctx, e.island);
     }
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {

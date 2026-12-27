@@ -14,6 +14,7 @@ those who use Smoove: what they will notice, in plain words.
 - AIs that run on your own PC (beta): Ollama and LM Studio, with the model you choose. Nothing runs in the background while you don't ask.
 - Go on asking about an answer, and find earlier questions again: in the search, under *Asked before*. They stay on this PC. You can delete them one by one or all at once, or switch them off.
 - The main pill has a search field when it is open. You can also just start typing there.
+- Drag an edge of the app pill to make it wider or narrower. Narrower puts the last apps behind the button with the dots, wider spreads the icons. Near its usual width it snaps back. The main pill can be resized the same way.
 - The search pill can open large, with your apps and recent files, or small, with only the field. Large is the choice for new users; whoever had it small keeps it small.
 
 ### Better
@@ -23,6 +24,7 @@ those who use Smoove: what they will notice, in plain words.
 
 ### Fixed
 
+- On a full bar a pill could disappear although there was room for it, and on a narrow screen the row could reach past the edge.
 - The button that empties the search in the settings had the wrong word in Polish.
 - Freely placed pills on a full bar no longer trade places because one of them has more to say.
 

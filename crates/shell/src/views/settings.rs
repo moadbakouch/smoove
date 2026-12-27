@@ -1071,6 +1071,17 @@ fn rows(l: &mut List, p: Page) {
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
             });
+            if cfg.bar.order.contains(&Island::Apps) {
+                l.group(tr("Width"), |l| {
+                    let how = tr("Drag either edge of the pill on the bar to make it wider or narrower");
+                    let keys = "apps pill width wide narrow resize edge spacing";
+                    if cfg.bar.apps_width > 0.0 {
+                        l.tags(keys).button(tr("Width of the app pill"), how, tr("Fit to the apps"), Act::Set(Rc::new(|c| c.bar.apps_width = 0.0)));
+                    } else {
+                        l.tags(keys).note(how);
+                    }
+                });
+            }
             l.group(tr("What they show"), |l| {
                 l.tags("launcher only pinned hide open running opened apps windows dots").toggle(
                     tr("Only a launcher"),

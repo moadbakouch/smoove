@@ -87,13 +87,12 @@ fn apply(list: &mut Vec<Button>, add: bool, sent: Vec<Sent>, image: impl Fn(isiz
         list.clear();
     }
     for s in sent {
-        let at = list.iter().position(|b| b.id == s.id).or_else(|| {
-            add.then(|| {
-                list.push(Button { id: s.id, tip: String::new(), image: None, flags: 0 });
-                list.len() - 1
-            })
+        // One that was never added: the window did that before we were there, and only sends changes since.
+        let at = list.iter().position(|b| b.id == s.id).unwrap_or_else(|| {
+            list.push(Button { id: s.id, tip: String::new(), image: None, flags: 0 });
+            list.len() - 1
         });
-        let Some(b) = at.map(|i| &mut list[i]) else { continue };
+        let b = &mut list[at];
         if s.mask & THB_ICON.0 as u32 != 0 {
             b.image = image(s.icon).map(|p| match &b.image {
                 Some(old) if **old == p => old.clone(),
@@ -240,8 +239,9 @@ mod tests {
         assert_eq!((list[0].tip.as_str(), list[0].enabled(), list[0].visible()), ("Unmute", true, true));
         assert!(apply(&mut list, false, parse(&block(&[(8, 2, 0, "", THBF_HIDDEN.0 as u32)])), picture));
         assert!(!list[1].visible() && list[0].visible());
-        // One that was never added.
-        assert!(!apply(&mut list, false, parse(&block(&[(0xE, 3, 30, "?", 0)])), picture));
+        // One that was added before we were there.
+        assert!(apply(&mut list, false, parse(&block(&[(0xE, 3, 30, "Camera", 0)])), picture));
+        assert_eq!((list.len(), list[2].tip.as_str(), list[2].visible()), (3, "Camera", true));
         // All of them again, after Explorer started again.
         assert!(apply(&mut list, true, parse(&block(&[(0xE, 7, 10, "Play", 1)])), picture));
         assert_eq!((list.len(), list[0].enabled()), (1, false));

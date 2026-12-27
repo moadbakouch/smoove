@@ -305,6 +305,8 @@ pub enum Act {
     CloseWindow(isize),
     Media(os::media::Cmd),
     MediaFor(String, os::media::Transport),
+    /// Go to the app that plays.
+    Player,
     /// A button that a window has under its picture on the taskbar.
     AppButton(isize, u32),
     Timer(i64),

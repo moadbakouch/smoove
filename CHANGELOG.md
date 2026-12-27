@@ -8,7 +8,12 @@ those who use Smoove: what they will notice, in plain words.
 ### New
 
 - Controls on hover: point at a running app on the bar to play, pause or skip what it plays, mute it, or close it, right above its windows. Made by T3NSHO.
-- Buttons that programs bring themselves are there too, under the picture of their window: mute, deafen and hang up in Discord, for example.
+- Buttons that programs bring themselves are there too, under the picture of their window: mute, deafen and hang up in Discord, for example. A program that was running before Smoove has to be started again once.
+- The cover in the pill leads to the app that plays: Spotify, or the browser window with the video. The names next to it do the same once the pill is open.
+
+### Better
+
+- A single folder on the bar is a pill like all the others. It rises to the pointer, opens out of itself, and no longer shows its name in a bubble.
 
 ### Fixed
 

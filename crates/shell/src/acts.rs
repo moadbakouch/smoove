@@ -144,6 +144,7 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::Player => self.show_player(),
             Act::AppButton(h, id) => {
                 let leaves = self.st.app_buttons.get(&h).is_some_and(|v| v.iter().any(|b| b.id == id && b.dismisses()));
                 smooth_platform::buttons::press(h, id);
@@ -942,6 +943,25 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
+    }
+    /// Bring the app forward that plays: the window that names the song if there is one, as browsers do, or its last one.
+    fn show_player(&mut self) {
+        let Some(t) = self.st.track.clone() else { return };
+        let st = &self.st;
+        let mine = |id: &str| crate::views::widgets::media_source_matches(st, id, &crate::views::widgets::windows(st, id), &t.app);
+        let Some(id) = st.tasks.iter().filter(|x| !x.windows.is_empty()).map(|x| &x.id).chain(st.apps.iter().map(|a| &a.id)).find(|id| mine(id)).cloned() else {
+            // Not on any list: a player without a window, or one that is hidden.
+            return self.launch(t.app, false);
+        };
+        let named = st.wins.iter().find(|w| !t.title.is_empty() && st.owner.get(&w.hwnd) == Some(&id) && w.title.contains(&t.title)).map(|w| w.hwnd);
+        match named {
+            Some(h) => {
+                self.close(false);
+                self.poke(&id, Poke::Hop(STEP));
+                wins::activate(h);
+            }
+            None => self.show(&id),
+        }
     }
     pub fn strip(&mut self, by: i32) {
         let end = crate::views::home::strip_end(&self.st);

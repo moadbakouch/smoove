@@ -47,7 +47,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-fn windows<'s>(st: &'s State, id: &str) -> Vec<&'s Win> {
+pub fn windows<'s>(st: &'s State, id: &str) -> Vec<&'s Win> {
     st.wins.iter().filter(|w| st.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
 }
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
@@ -616,7 +616,7 @@ fn same_media_app(source: &str, candidate: &str) -> bool {
     stem(source) == stem(candidate)
 }
 
-fn media_source_matches(st: &State, id: &str, windows: &[&Win], source: &str) -> bool {
+pub fn media_source_matches(st: &State, id: &str, windows: &[&Win], source: &str) -> bool {
     same_media_app(source, id)
         || st.app(id).is_some_and(|app| same_media_app(source, &app.id) || same_media_app(source, &app.target))
         || windows.iter().any(|w| same_media_app(source, &w.aumid) || same_media_app(source, &w.exe))

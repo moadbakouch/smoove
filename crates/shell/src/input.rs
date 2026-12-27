@@ -180,7 +180,7 @@ impl App {
                             }
                         }
                     }
-                    (Slot::Pop, Some(key)) if crate::views::folders::entry_of(&key).is_some() => {
+                    (s, Some(key)) if self.in_folder(*s) && crate::views::folders::entry_of(&key).is_some() => {
                         if far > APP_DRAG {
                             let (slot, place) = (*slot, *place);
                             self.hide_tip();
@@ -387,7 +387,7 @@ impl App {
         self.folder_rest = self.folder_rest.filter(|r| (self.last.0 - r.0).abs().max((self.last.1 - r.1).abs()) < 10);
         let still = self.folder_rest.is_some();
         let enter = match (&hit, &spot) {
-            (Some((_, Slot::Pop, _)), Some((Act::FolderEnter(id), _))) if !still && self.shown.menu.is_none() && matches!(self.grab, Grab::None) => Some(*id),
+            (Some((_, s, _)), Some((Act::FolderEnter(id), _))) if self.in_folder(*s) && !still && self.shown.menu.is_none() && matches!(self.grab, Grab::None) => Some(*id),
             _ => None,
         };
         if enter.is_none() || enter != self.pending_folder {
@@ -842,6 +842,11 @@ impl App {
         }
     }
     /// The pointer has rested on a folder in the menu.
+    /// Whether the open folder is there. The only one on the bar opens out of its pill, any other above it.
+    fn in_folder(&self, slot: Slot) -> bool {
+        let Some(p) = self.panel().filter(|p| matches!(p, What::FolderMenu(_))) else { return false };
+        slot == crate::overlay::grows_from(&self.st, p).map_or(Slot::Pop, Slot::Bar)
+    }
     pub fn enter_pointed(&mut self) {
         let Some(id) = self.pending_folder.take() else { return };
         if matches!(self.grab, Grab::None) && self.shown.menu.is_none() && matches!(self.panel(), Some(What::FolderMenu(_))) {
@@ -1087,7 +1092,7 @@ impl App {
             }
             return;
         }
-        if slot == Slot::Pop {
+        if self.in_folder(slot) {
             if let Some(What::FolderMenu(root)) = self.panel().cloned() {
                 let slice = crate::views::folders::menu_page(&self.st, &self.screens[n].ctx, root).map(|p| p.slice);
                 if let Some(slice) = slice.filter(|s| s.total_pages > 1) {

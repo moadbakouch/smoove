@@ -171,7 +171,8 @@ between two processes, and the first `Shell_TrayWnd` it finds is our own.
 
 `ITaskbarList` sends what programs want on their taskbar button to the window named in the property `TaskbandHWND` of the first `Shell_TrayWnd`. That
 is ours (`platform/buttons.rs`). It keeps the buttons for the preview and passes every message on. Some come with memory that only the
-receiver can open, so Explorer gets a copy of its own.
+receiver can open, so Explorer gets a copy of its own. A program looks for that window once and stays with it until the window is gone (measured on
+Windows 11), so one that was running before the bar goes on talking to Explorer until it is started again.
 
 ## Hiding
 

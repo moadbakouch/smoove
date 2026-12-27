@@ -149,7 +149,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let round = super::radius(st, &What::Island(i), a.h);
         let s = ui.spot(a, &whole.0, 0.0, whole.1);
         s.glow = Some(round);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = Act::Open(What::Menu(match i {
+            Island::Folders => only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
+            _ => Menu::Bar,
+        }));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
@@ -214,7 +217,21 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Spaces => w("Workspaces"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps | Island::Folders => None,
+        Island::Folders if st.folders.is_empty() => Some((tr("App folders").to_string(), Act::Open(What::Folders))),
+        Island::Folders => only_folder(st).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
+        Island::Status | Island::Apps => None,
+    }
+}
+/// The folder on the bar, if there is just one. Then the whole island stands for it.
+pub fn only_folder(st: &State) -> Option<&smooth_core::folders::Folder> {
+    let mut all = smooth_core::folders::inside(&st.folders, 0);
+    all.next().filter(|_| all.next().is_none() && st.cfg.bar.order.contains(&Island::Folders))
+}
+fn folder_name(f: &smooth_core::folders::Folder) -> &str {
+    if f.name.trim().is_empty() {
+        tr("Folder")
+    } else {
+        &f.name
     }
 }
 
@@ -520,24 +537,21 @@ fn folders(f: &mut Flow, st: &State) {
     let c = f.c;
     if st.folders.is_empty() {
         f.add(38.0, |ui, r| {
-            let hit = r.center(34.0, 32.0);
-            ui.p.icon(g::FOLDER, hit, 15.0, c.dim);
-            let s = ui.spot(hit, tr("App folders"), 11.0, Act::Open(What::Folders));
-            s.alt = Act::Open(What::Menu(Menu::FoldersBar));
-            s.tip = Some(tr("App folders").into());
+            ui.p.icon(g::FOLDER, r.center(34.0, 32.0), 15.0, c.dim);
         });
         return;
     }
+    let alone = only_folder(st).is_some();
     f.gap(5.0);
     for (idx, folder) in smooth_core::folders::inside(&st.folders, 0).enumerate() {
         if idx > 0 {
             f.gap(3.0);
         }
-        let active = st.active_folder == Some(folder.id);
+        let active = !alone && st.active_folder == Some(folder.id);
         let weight = if active { 600 } else { 400 };
         let fg = if active { c.text } else { c.dim.mix(c.text, 0.72) };
         let icon_fg = if active { c.text } else { c.dim.mix(c.text, 0.55) };
-        let label = if folder.name.trim().is_empty() { tr("Folder") } else { folder.name.as_str() };
+        let label = folder_name(folder);
         let text_w = f.sh.measure(label, 13.0, weight, None).0.min(120.0).ceil() + 1.0;
         let pill_w = match folder.view {
             smooth_core::folders::FolderView::Icon => 34.0,
@@ -550,14 +564,13 @@ fn folders(f: &mut Flow, st: &State) {
                 ui.p.fill(pill_r, 11.0, c.raised);
                 ui.p.stroke(pill_r, 11.0, 1.0, c.line);
             }
-            let s = ui.spot(pill_r, label, 11.0, Act::Toggle(What::FolderMenu(folder.id)));
-            s.alt = Act::Open(What::Menu(Menu::Folder(folder.id)));
-            s.role = Role::Radio(active);
-            if !st.cfg.bar.icon_hover {
-                s.glow = None;
-            }
-            if folder.view == smooth_core::folders::FolderView::Icon {
-                s.tip = Some(label.to_string());
+            if !alone {
+                let s = ui.spot(pill_r, label, 11.0, Act::Toggle(What::FolderMenu(folder.id)));
+                s.alt = Act::Open(What::Menu(Menu::Folder(folder.id)));
+                s.role = Role::Radio(active);
+                if !st.cfg.bar.icon_hover {
+                    s.glow = None;
+                }
             }
             match folder.view {
                 smooth_core::folders::FolderView::Icon => match icon_for_folder(&folder.icon) {
@@ -667,6 +680,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
     f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.cy() - 10.0, 1.0, 20.0), 0.5, c.line));
     f.gap(4.0);
     let start_x = f.x;
+    let mut cover = None;
     match st.pill() {
         Pill::Idle => {
             f.add(34.0, |ui, r| {
@@ -676,6 +690,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
         Pill::Media => {
             if let Some(t) = &st.track {
                 f.gap(4.0);
+                cover = Some(f.x);
                 f.add(24.0, |ui, r| {
                     let r = r.center(24.0, 24.0);
                     match &st.cover {
@@ -784,6 +799,18 @@ fn inline_pill(f: &mut Flow, st: &State) {
         let s = ui.spot(r, &label, (r.h / 2.0).min(14.0), act);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.take = st.shot.map(|s| s.id).filter(|_| st.pill() == Pill::Shot);
+        // Over the big one, so it comes after it.
+        if let Some(x) = cover {
+            player(ui, rect(x, 0.0, 24.0, f.h).center(28.0, 28.0));
+        }
+    }
+}
+
+/// The cover, or the icon of the player: it leads to the app that plays.
+fn player(ui: &mut Ui, r: Rect) {
+    if let Some(t) = &ui.st.track {
+        let label = tr("Open {}").replace("{}", &ui.st.media_name(&t.app));
+        ui.spot(r, &label, 9.0, Act::Player).glow = None;
     }
 }
 
@@ -838,6 +865,7 @@ fn pill(f: &mut Flow, st: &State) {
                     Some(k) => ui.p.image(&k.1, r, (9.0 * s).round(), 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
+                player(ui, r);
             });
             f.gap((10.0 * s).round());
             let w = f.sh.measure(&t.title, 13.0 * s, 600, None).0.max(f.sh.measure(&t.artist, 11.5 * s, 400, None).0).ceil() + 2.0;

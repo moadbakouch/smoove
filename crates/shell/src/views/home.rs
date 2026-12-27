@@ -406,6 +406,11 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
+    // The cover and the names lead to the app that plays.
+    let label = tr("Open {}").replace("{}", &st.media_name(&t.app));
+    for q in [rect(top.x, top.y, top.w, top.h), cover] {
+        ui.spot(q, &label, 13.0, Act::Player).glow = None;
+    }
     if t.sources > 1 {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));

@@ -84,6 +84,7 @@ pub enum Menu {
     FolderItem(u64, u64),
     Power,
     Stash(u64),
+    Note(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
 }
@@ -228,6 +229,8 @@ pub enum Field {
     FolderItemTarget,
     FolderItemArgs,
     FolderAppSearch,
+    /// Inline text reply box inside a notification (`note.uid`, input index).
+    NoteReply(u64, u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,8 +316,12 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
-    NoteOpen(u32),
-    NoteDismiss(u32),
+    NoteOpen(u64),
+    NoteDismiss(u64),
+    NoteAction(u64, usize),
+    NotePick(u64, String, String),
+    NotesClearApp(String),
+    NotesGroupToggle(String),
     ToastOpen(u64),
     ToastDismiss(u64),
     NotesClear,
@@ -583,8 +590,11 @@ pub struct State {
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
+    pub note_store: smooth_core::notes::NoteStore,
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    pub note_picks: HashMap<(u64, String), String>,
+    pub notes_collapsed: HashSet<String>,
     pub toasts: Vec<Toast>,
     toast_seq: u64,
     pub code: Option<Code>,
@@ -708,8 +718,11 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            note_store: Default::default(),
             notes: vec![],
             notes_denied: false,
+            note_picks: Default::default(),
+            notes_collapsed: Default::default(),
             toasts: vec![],
             toast_seq: 0,
             code: None,
@@ -863,6 +876,15 @@ impl State {
     }
     pub fn toast_by_seq(&self, seq: u64) -> Option<&Toast> {
         self.toasts.iter().find(|t| t.seq == seq)
+    }
+    pub fn note_by_uid(&self, uid: u64) -> Option<&os::notify::Note> {
+        self.notes.iter().find(|n| n.uid == uid).or_else(|| self.toasts.iter().find(|t| t.note.uid == uid).map(|t| &t.note))
+    }
+    pub fn note_pick(&self, uid: u64, input_id: &str, default: &str) -> String {
+        self.note_picks.get(&(uid, input_id.to_string())).cloned().unwrap_or_else(|| default.to_string())
+    }
+    pub fn sync_notes_view(&mut self) {
+        self.notes = self.note_store.items.clone();
     }
     /// What can be done about it right there, the most likely first.
     pub fn answers(&self, t: &Toast) -> Vec<(&'static str, Act)> {
@@ -1046,6 +1068,7 @@ all_apps = false
 do_not_disturb = true
 place = "top-right"
 center = "pill"
+sort = "by-time"
 swipe = false
 codes = false
 seconds = 10
@@ -1159,7 +1182,7 @@ warn = false
         let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         let mut st = State::new(Config::default(), look);
         let soon = Instant::now() + Duration::from_secs(10);
-        let note = |id| os::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: format!("Msg {id}"), body: "Hi".into(), at: 0, face: None, link: None };
+        let note = |id| os::notify::Note { id, uid: id as u64, app: "Mail".into(), title: format!("Msg {id}"), body: "Hi".into(), ..Default::default() };
         for id in 1..=5 {
             st.push_toast(note(id), soon, To::Sender);
         }

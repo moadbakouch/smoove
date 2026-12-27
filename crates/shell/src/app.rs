@@ -95,6 +95,8 @@ pub enum Tick {
     Leave,
     /// Have the windows of a workspace come?
     Spaces,
+    /// A snoozed notification is due again.
+    Snooze,
 }
 
 struct TrayMenu {
@@ -127,6 +129,7 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub folders: bool,
+    pub notes: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -269,6 +272,8 @@ pub struct App {
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
     stats_warming: bool,
+    /// Snoozed notifications waiting to return.
+    pub snoozed: Vec<(Instant, notify::Note)>,
     quit: bool,
 }
 
@@ -298,6 +303,9 @@ impl App {
         st.todos = store::load(&file("todos.json"));
         st.spaces = store::load(&file("spaces.json"));
         st.folders = smooth_core::folders::load(&file("folders.json"));
+        st.note_store = store::load(&file("notes.json"));
+        st.note_store.repair();
+        st.sync_notes_view();
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         // Older versions wrote login codes down.
@@ -388,6 +396,7 @@ impl App {
             pending_folder: None,
             last_text_click: None,
             stats_warming: false,
+            snoozed: vec![],
             quit: false,
         };
         a.tidy();
@@ -635,6 +644,10 @@ impl App {
             Tick::Pill => {
                 let now = Instant::now();
                 let hovering_banner = matches!(self.hover, Some((_, Slot::Banner(_), _))) || matches!(self.grab, crate::input::Grab::Banner { .. });
+                let editing_uid = match self.st.field {
+                    Some(Field::NoteReply(uid, _)) => Some(uid),
+                    _ => None,
+                };
                 if hovering_banner {
                     for t in &mut self.st.toasts {
                         if t.until <= now {
@@ -642,6 +655,11 @@ impl App {
                         }
                     }
                 } else {
+                    for t in &mut self.st.toasts {
+                        if editing_uid.is_some_and(|u| u == t.note.uid) && t.until <= now {
+                            t.until = now + Duration::from_secs(5);
+                        }
+                    }
                     self.st.toasts.retain(|t| t.until > now);
                 }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
@@ -840,6 +858,7 @@ impl App {
                 }
             }
             Tick::Spaces => self.bring(),
+            Tick::Snooze => self.fire_snoozed(),
             Tick::Leave => {
                 self.still_wanted();
                 if self.revealed.is_none() {
@@ -1118,6 +1137,11 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::NoteActivated(fallback_app, res) => {
+                if res == notify::ActivateResult::FallbackShowApp && !fallback_app.is_empty() {
+                    self.show(&fallback_app);
+                }
+            }
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
@@ -2300,13 +2324,26 @@ impl App {
         let was_denied = self.st.notes_denied;
         match e {
             notify::Event::Denied => self.st.notes_denied = true,
-            notify::Event::All(v, new) => {
+            notify::Event::Snapshot { live, initial } => {
                 self.st.notes_denied = false;
-                self.st.notes = v;
-                // Pictures of people go when their messages do.
+                let sync = self.st.note_store.sync(live, !initial, util::now());
+                self.st.sync_notes_view();
+                if sync.changed {
+                    self.notes_changed();
+                }
+                // Pictures of people and hero previews go when their messages do.
                 let notes = &self.st.notes;
-                self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
-                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
+                let toasts = &self.st.toasts;
+                self.st.icons.borrow_mut().retain(|k, _| {
+                    if let Some(p) = k.strip_prefix(FACE) {
+                        notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p)) || toasts.iter().any(|t| t.note.face.as_ref().is_some_and(|f| f.path == p))
+                    } else if let Some(p) = k.strip_prefix(crate::icons::HERO) {
+                        notes.iter().any(|n| n.hero.as_deref() == Some(p)) || toasts.iter().any(|t| t.note.hero.as_deref() == Some(p))
+                    } else {
+                        true
+                    }
+                });
+                let fresh: Vec<_> = self.st.notes.iter().filter(|n| sync.fresh_uids.contains(&n.uid) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
@@ -2316,6 +2353,50 @@ impl App {
             self.sync_banners();
         }
         self.dirty |= topic::NOTES;
+    }
+    pub fn notes_changed(&mut self) {
+        self.unsaved.notes = true;
+        self.after(Tick::Save, 400);
+        self.dirty |= topic::NOTES;
+    }
+    pub fn schedule_snooze(&mut self, note: notify::Note, mins: u64) {
+        let mins = mins.clamp(1, 1440);
+        let due = Instant::now() + Duration::from_secs(mins * 60);
+        self.snoozed.push((due, note));
+        self.rearm_snooze();
+    }
+    fn rearm_snooze(&mut self) {
+        let now = Instant::now();
+        if let Some(soonest) = self.snoozed.iter().map(|(at, _)| *at).min() {
+            let ms = soonest.saturating_duration_since(now).as_millis().clamp(100, u64::MAX as u128) as u64;
+            self.later(Tick::Snooze, ms);
+        } else {
+            self.cancel(Tick::Snooze);
+        }
+    }
+    fn fire_snoozed(&mut self) {
+        let now = Instant::now();
+        let mut ready = vec![];
+        let mut keep = vec![];
+        for (at, note) in self.snoozed.drain(..) {
+            if at <= now + Duration::from_millis(50) {
+                ready.push(note);
+            } else {
+                keep.push((at, note));
+            }
+        }
+        self.snoozed = keep;
+        for mut n in ready {
+            n.at = util::now();
+            n.id = 0;
+            let uid = self.st.note_store.push_local(n);
+            self.st.sync_notes_view();
+            self.notes_changed();
+            if let Some(note) = self.st.note_by_uid(uid).cloned() {
+                self.toast(note);
+            }
+        }
+        self.rearm_snooze();
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
@@ -2347,7 +2428,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { app: smooth_core::APP.into(), title: title.into(), body: body.into(), at: util::now(), ..Default::default() };
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         self.st.push_toast(n, Instant::now() + secs, To::Sender);
         crate::uia::announce(self, &format!("{title} {body}"));
@@ -2430,7 +2511,13 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    let note = notify::Note { app, aumid: id, title, body, at: util::now(), active: true, ..Default::default() };
+                    let uid = self.st.note_store.push_local(note);
+                    self.st.sync_notes_view();
+                    self.notes_changed();
+                    if let Some(stored) = self.st.note_by_uid(uid).cloned() {
+                        self.toast(stored);
+                    }
                 }
             }
         }
@@ -2802,6 +2889,9 @@ impl App {
         }
         if u.folders {
             ok &= smooth_core::folders::save(&file("folders.json"), &st.folders).is_ok();
+        }
+        if u.notes {
+            ok &= store::save(&file("notes.json"), &st.note_store).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

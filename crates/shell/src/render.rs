@@ -122,6 +122,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "notes" => What::Notifications,
+        "notes-time" => {
+            st.cfg.alerts.sort = smooth_core::config::NotesSort::ByTime;
+            What::Notifications
+        }
+        "menu-note" => What::Menu(Menu::Note(1)),
         "quick-edit" => {
             st.quick_edit = true;
             What::Quick(Quick::Main)
@@ -251,8 +256,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "banner-fetching" {
                 st.update.stage = Stage::Fetching(0.4);
             }
-            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, ..st.notes[0].clone() };
-            let n = os::notify::Note { aumid: String::new(), face: None, ..n };
+            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, at: os::util::now(), ..Default::default() };
             What::Banner(st.push_toast(n, Instant::now() + Duration::from_secs(60), to).seq)
         }
         "welcome0" => What::Welcome(0),
@@ -776,20 +780,71 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
-    let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
-        id,
-        app: app.into(),
-        aumid: aumid.into(),
-        title: title.into(),
-        body: body.into(),
-        at: utc - ago,
-        face: None,
-        link: None,
+    let wa_note = os::notify::Note {
+        id: 1,
+        uid: 1,
+        app: "WhatsApp".into(),
+        aumid: "MSEdge".into(),
+        title: "Olek Kowal".into(),
+        body: "Are we still on for tomorrow? I can bring the prints.".into(),
+        at: utc - 240,
+        active: true,
+        inputs: vec![smooth_core::toast::ToastInput::Text { id: "quickReplyInputBoxId".into(), title: String::new(), placeholder: "Type a reply".into(), default: String::new() }],
+        actions: vec![
+            smooth_core::toast::ToastAction {
+                content: "Send".into(),
+                arguments: "action=Reply".into(),
+                activation: smooth_core::toast::ActivationType::Background,
+                input_id: Some("quickReplyInputBoxId".into()),
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+            smooth_core::toast::ToastAction {
+                content: "Mute chat for 8 hours".into(),
+                arguments: "action=Mute".into(),
+                activation: smooth_core::toast::ActivationType::Background,
+                input_id: None,
+                context_menu: true,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+        ],
+        ..Default::default()
     };
-    st.notes = vec![
-        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
-        note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
-    ];
+    let cal_note = os::notify::Note {
+        id: 2,
+        uid: 2,
+        app: "Calendar".into(),
+        aumid: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+        title: "Design review".into(),
+        body: "Starts in 15 minutes in the small room".into(),
+        at: utc - 3000,
+        active: true,
+        actions: vec![
+            smooth_core::toast::ToastAction {
+                content: "Join".into(),
+                arguments: "https://example.com".into(),
+                activation: smooth_core::toast::ActivationType::Protocol,
+                input_id: None,
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Success,
+                tooltip: String::new(),
+            },
+            smooth_core::toast::ToastAction {
+                content: "Snooze".into(),
+                arguments: "snooze".into(),
+                activation: smooth_core::toast::ActivationType::System,
+                input_id: None,
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    st.note_store.sync(vec![wa_note, cal_note], false, utc);
+    st.sync_notes_view();
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

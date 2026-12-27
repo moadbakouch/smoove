@@ -68,6 +68,7 @@ pub mod g {
     pub const PICTURE: char = '\u{E8B9}';
     pub const TEXT: char = '\u{E8D2}';
     pub const MORE: char = '\u{E712}';
+    pub const SEND: char = '\u{E724}';
     pub const LEAF: char = '\u{EC0A}';
     pub const SPEED: char = '\u{EC4A}';
     pub const HOME: char = '\u{E80F}';

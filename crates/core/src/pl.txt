@@ -717,3 +717,16 @@ Reset icon = Przywróć ikonę
 Search installed apps = Szukaj zainstalowanych aplikacji
 Show on bar = Pokaż na pasku
 Target = Cel
+
+By app = Według aplikacji
+By time = Według czasu
+Clear all from this app = Wyczyść wszystkie z tej aplikacji
+Clear group = Wyczyść grupę
+Hide banner = Ukryj baner
+More options = Więcej opcji
+Mute app = Wycisz aplikację
+Order notifications = Układ powiadomień
+Send = Wyślij
+Snooze = Drzemka
+Type a reply = Wpisz odpowiedź
+Unmute app = Włącz powiadomienia aplikacji

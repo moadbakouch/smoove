@@ -100,7 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Folders => VIEW | ICONS | APPS | EDIT,
         What::PillApps | What::BarApps => APPS | ICONS | EDIT | VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | APPS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
-        What::Notifications => NOTES | ICONS | CLOCK | VIEW,
+        What::Notifications => NOTES | ICONS | CLOCK | VIEW | EDIT,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -113,7 +113,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
-        What::Banner(_) => NOTES | ICONS | UPDATE,
+        What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -160,7 +160,8 @@ pub fn key(st: &State, w: &What) -> Key {
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::PillApps | What::BarApps => (format!("{w:?}"), st.draft(Field::PillApps).to_string()),
-        What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Home => ("home".into(), format!("{:?}{:?}", st.tab, st.cfg.alerts.sort)),
+        What::Notifications => ("notes".into(), format!("{:?}", st.cfg.alerts.sort)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{:?}{}", st.cfg.search.style, st.draft(Field::Search).trim().is_empty()), String::new()),
@@ -180,7 +181,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
         What::PillApps | What::BarApps => home::choose_size(ctx),
-        What::Notifications => notes::size(st, ctx),
+        What::Notifications => notes::size(st, sh, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),

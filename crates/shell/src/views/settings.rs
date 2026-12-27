@@ -1074,6 +1074,11 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.alerts.center, alerts.center; tr("Own pill") => NotesPlace::Pill, tr("In home panel") => NotesPlace::Home),
                 );
+                l.tags("notification sort group filter order app time chronological").pick(
+                    tr("Order notifications"),
+                    "",
+                    picks!(cfg.alerts.sort, alerts.sort; tr("By app") => NotesSort::ByApp, tr("By time") => NotesSort::ByTime),
+                );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             });
             l.group(tr("Smart helpers"), |l| {

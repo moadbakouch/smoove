@@ -29,6 +29,7 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    NoteActivated(String, os::notify::ActivateResult),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Top),
@@ -491,5 +492,13 @@ pub fn choose_folder_icon(link: &Link, folder_id: u64, item_id: Option<u64>) {
     let link = link.clone();
     thread("folder icon", move || {
         link.send(Msg::ChosenFolderIcon(folder_id, item_id, crate::pick::file()));
+    });
+}
+/// Invoke a notification body, button, or inline reply through Windows' native COM/Shell activator.
+pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: String) {
+    let link = link.clone();
+    thread("note activate", move || {
+        let res = os::notify::activate(req);
+        link.send(Msg::NoteActivated(fallback_app, res));
     });
 }

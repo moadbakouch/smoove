@@ -38,6 +38,10 @@ choice!(
     NotesPlace { Pill, Home }
 );
 choice!(
+    /// How notifications in the centre are arranged: grouped by app and time, or strictly by time.
+    NotesSort { ByApp, ByTime }
+);
+choice!(
     /// How far the growing of an icon spreads to its neighbours.
     MagnifyStyle { Focused, Wide }
 );
@@ -389,6 +393,7 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub place: AlertPlace,
     pub center: NotesPlace,
+    pub sort: NotesSort,
     pub swipe: bool,
     pub codes: bool,
     pub seconds: u32,
@@ -536,7 +541,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, sort: NotesSort::ByApp, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {

@@ -199,49 +199,59 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or_else(|| self.st.toasts.iter().find(|t| t.note.id == id).map(|t| &t.note)).cloned();
-                self.dismiss(id);
-                match note {
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
-                        if let Some(path) = self.recent_shot_path() {
-                            self.draw_on(path);
-                        } else {
-                            self.show(&self.st.sender(&n));
-                        }
-                    }
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {}
+            Act::NoteOpen(uid) => {
+                let note = self.st.note_by_uid(uid).cloned();
+                self.dismiss_note(uid);
+                if let Some(n) = note {
+                    self.open_note(n, at);
                 }
             }
-            Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NoteDismiss(uid) => self.dismiss_note(uid),
+            Act::NoteAction(uid, action_idx) => self.run_note_action(uid, action_idx, at),
+            Act::NotePick(uid, input_id, opt_id) => {
+                self.st.note_picks.insert((uid, input_id), opt_id);
+                self.dirty |= topic::NOTES;
+            }
+            Act::NotesClearApp(key) => {
+                let win_ids = self.st.note_store.clear_app(&key, util::now());
+                if !win_ids.is_empty() {
+                    let _ = self.to.notes.send(notify::Cmd::RemoveMany(win_ids));
+                }
+                let norm = key.trim().to_ascii_lowercase();
+                self.st.toasts.retain(|t| t.note.app_key() != norm);
+                self.st.sync_notes_view();
+                self.notes_changed();
+            }
+            Act::NotesGroupToggle(key) => {
+                if !self.st.notes_collapsed.remove(&key) {
+                    self.st.notes_collapsed.insert(key);
+                }
+                self.dirty |= topic::NOTES | topic::VIEW;
+            }
             Act::ToastOpen(seq) => {
                 let Some(t) = self.st.toast_by_seq(seq).cloned() else { return };
-                self.dismiss_toast(seq);
+                self.hide_toast(seq);
+                if t.note.uid != 0 {
+                    self.dismiss_note(t.note.uid);
+                }
                 match t.to {
-                    To::Sender => match t.note {
-                        notify::Note { link: Some(l), .. } => self.act(Act::Url(l), at),
-                        n if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
-                            if let Some(path) = self.recent_shot_path() {
-                                self.draw_on(path);
-                            } else {
-                                self.show(&self.st.sender(&n));
-                            }
-                        }
-                        n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                        _ => {}
-                    },
+                    To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
                 }
             }
-            Act::ToastDismiss(seq) => self.dismiss_toast(seq),
+            Act::ToastDismiss(seq) => self.hide_toast(seq),
             Act::NotesClear => {
-                let _ = self.to.notes.send(notify::Cmd::Clear);
-                self.st.notes.clear();
+                let win_ids = self.st.note_store.clear_all(util::now());
+                let _ = self.to.notes.send(notify::Cmd::Clear(win_ids));
+                self.st.sync_notes_view();
                 self.st.toasts.clear();
-                self.dirty |= topic::NOTES;
+                self.st.note_picks.clear();
+                self.st.drafts.retain(|k, _| !matches!(k, Field::NoteReply(_, _)));
+                if matches!(self.st.field, Some(Field::NoteReply(_, _))) {
+                    self.set_field(None);
+                }
+                self.notes_changed();
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -794,7 +804,7 @@ impl App {
         }
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
+    pub fn show(&mut self, id: &str) {
         let Some(w) = smooth_core::tasks::to_show(&self.windows_of(id), self.st.active) else {
             return self.launch(id.to_string(), false);
         };
@@ -859,22 +869,111 @@ impl App {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+    /// Permanently dismiss a notification from Smoove's history and Windows Action Center.
+    fn dismiss_note(&mut self, uid: u64) {
+        if let Some(win_id) = self.st.note_store.dismiss_uid(uid, util::now()) {
+            let _ = self.to.notes.send(notify::Cmd::Remove(win_id));
         }
-        self.st.toasts.retain(|t| t.note.id != id);
-        self.dirty |= topic::NOTES;
+        self.st.sync_notes_view();
+        self.st.toasts.retain(|t| t.note.uid != uid);
+        self.st.drafts.retain(|k, _| !matches!(k, Field::NoteReply(u, _) if *u == uid));
+        self.st.note_picks.retain(|(u, _), _| *u != uid);
+        if matches!(self.st.field, Some(Field::NoteReply(u, _)) if u == uid) {
+            self.set_field(None);
+        }
+        self.notes_changed();
     }
-    fn dismiss_toast(&mut self, seq: u64) {
-        let note_id = self.st.toast_by_seq(seq).map(|t| t.note.id).unwrap_or(0);
-        if note_id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(note_id));
-            self.st.notes.retain(|n| n.id != note_id);
+    /// Hide a popup banner only, keeping the notification in Notification Center history (like Windows 11).
+    fn hide_toast(&mut self, seq: u64) {
+        if let Some(uid) = self.st.toast_by_seq(seq).map(|t| t.note.uid) {
+            if self.shown.panel.is_none() && matches!(self.st.field, Some(Field::NoteReply(u, _)) if u == uid) {
+                self.set_field(None);
+            }
         }
-        self.st.toasts.retain(|t| t.seq != seq && (note_id == 0 || t.note.id != note_id));
-        self.dirty |= topic::NOTES;
+        self.st.toasts.retain(|t| t.seq != seq);
+        self.dirty |= topic::NOTES | topic::PILL;
+    }
+    fn open_note(&mut self, n: notify::Note, at: At) {
+        if let Some(l) = n.link {
+            self.act(Act::Url(l), at);
+            return;
+        }
+        if smooth_core::toast::is_snipping_aumid(&n.aumid) {
+            if let Some(path) = self.recent_shot_path() {
+                self.draw_on(path);
+                return;
+            }
+        }
+        let sender = self.st.sender(&n);
+        if !n.launch.is_empty() && !n.aumid.is_empty() {
+            if self.shown.panel.is_some() {
+                self.close(false);
+            }
+            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation: n.launch_type, inputs: vec![] }, sender);
+            return;
+        }
+        if !n.aumid.is_empty() {
+            self.show(&sender);
+        }
+    }
+    fn run_note_action(&mut self, uid: u64, action_idx: usize, at: At) {
+        use smooth_core::toast::{ActivationType, ToastInput};
+        let Some(note) = self.st.note_by_uid(uid).cloned() else { return };
+        let Some(action) = note.actions.get(action_idx).cloned() else { return };
+
+        // Collect all inputs (text replies + dropdown selections) from the notification.
+        let mut inputs = vec![];
+        for (i, inp) in note.inputs.iter().enumerate() {
+            match inp {
+                ToastInput::Text { id, default, .. } => {
+                    let f = Field::NoteReply(uid, i as u8);
+                    let raw = if self.st.drafts.contains_key(&f) { self.st.draft(f).to_string() } else { default.clone() };
+                    if action.input_id.as_deref() == Some(id.as_str()) && raw.trim().is_empty() {
+                        // Don't submit an empty quick reply; focus the input so the user can type.
+                        self.set_field(Some(f));
+                        self.dirty |= topic::EDIT | topic::NOTES;
+                        return;
+                    }
+                    inputs.push((id.clone(), raw));
+                }
+                ToastInput::Selection { id, default, options, .. } => {
+                    let fallback = if !default.is_empty() { default.as_str() } else { options.first().map_or("", |o| o.id.as_str()) };
+                    let val = self.st.note_pick(uid, id, fallback);
+                    inputs.push((id.clone(), val));
+                }
+            }
+        }
+
+        match action.activation {
+            ActivationType::System => {
+                if action.arguments.eq_ignore_ascii_case("snooze") {
+                    let mins = action.input_id.as_deref().and_then(|id| inputs.iter().find(|(k, _)| k == id)).or_else(|| inputs.first()).and_then(|(_, v)| v.trim().parse::<u64>().ok()).unwrap_or(9);
+                    self.dismiss_note(uid);
+                    self.schedule_snooze(note, mins);
+                } else {
+                    self.dismiss_note(uid);
+                }
+            }
+            ActivationType::Protocol => {
+                self.dismiss_note(uid);
+                if smooth_core::toast::is_safe_link(&action.arguments) {
+                    self.act(Act::Url(action.arguments), at);
+                }
+            }
+            ActivationType::Background => {
+                let fallback = String::new();
+                self.dismiss_note(uid);
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Background, inputs }, fallback);
+            }
+            ActivationType::Foreground => {
+                let sender = self.st.sender(&note);
+                self.dismiss_note(uid);
+                if self.shown.panel.is_some() {
+                    self.close(false);
+                }
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Foreground, inputs }, sender);
+            }
+        }
     }
     pub fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -915,6 +1014,15 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::NoteReply(uid, idx) => {
+                if let Some(note) = self.st.note_by_uid(uid).cloned() {
+                    let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());
+                    let action_idx = input_id.as_deref().and_then(|id| note.input_action(id).map(|(i, _)| i)).or_else(|| note.visible_actions().first().map(|(i, _)| *i));
+                    if let Some(ai) = action_idx {
+                        self.run_note_action(uid, ai, self.keyboard());
+                    }
+                }
+            }
             Field::FolderName => {
                 if let Some(id) = self.st.folder_edit {
                     if !text.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &text) {

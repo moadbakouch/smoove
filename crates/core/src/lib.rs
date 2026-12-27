@@ -10,6 +10,7 @@ pub mod folders;
 pub mod i18n;
 pub mod ics;
 pub mod layout;
+pub mod notes;
 pub mod quickadd;
 pub mod release;
 pub mod removal;

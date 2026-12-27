@@ -182,7 +182,7 @@ mod tests {
         let sh = shared();
         let (ctx, mut st) = screen(1920.0, 1080.0);
         let soon = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let note = |id, body: &str| smooth_platform::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: "Olek".into(), body: body.into(), at: 0, face: None, link: None };
+        let note = |id, body: &str| smooth_platform::notify::Note { id, uid: id as u64, app: "Mail".into(), title: "Olek".into(), body: body.into(), ..Default::default() };
         let a = st.push_toast(note(1, "Short"), soon, crate::state::To::Sender).seq;
         let b = st.push_toast(note(2, "A longer message that wraps cleanly across two lines in the banner."), soon, crate::state::To::Sender).seq;
         let placed = banners(&st, &sh, ctx, &[b, a]);

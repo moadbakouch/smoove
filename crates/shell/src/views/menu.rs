@@ -166,6 +166,24 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Note(uid) => {
+            let Some(n) = st.note_by_uid(*uid) else { return vec![] };
+            let mut v = vec![];
+            for (ai, action) in n.context_actions() {
+                v.push(i(g::BOLT, &action.content, Act::NoteAction(*uid, ai)));
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            if !n.aumid.is_empty() {
+                let muted = st.cfg.alerts.muted.contains(&n.aumid);
+                v.push(i(if muted { g::BELL } else { g::MUTE }, if muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(n.aumid.clone(), !muted)));
+                v.push(i(g::DELETE, tr("Clear all from this app"), Act::NotesClearApp(n.app_key())));
+                v.push(None);
+            }
+            v.push(bad(g::CLOSE, tr("Dismiss"), Act::NoteDismiss(*uid)));
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

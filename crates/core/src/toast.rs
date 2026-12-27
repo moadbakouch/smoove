@@ -1,4 +1,398 @@
 //! What a notification says and shows, taken from its original text (XML).
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// How a toast body or action button is activated by Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActivationType {
+    #[default]
+    Foreground,
+    Background,
+    Protocol,
+    System,
+}
+impl ActivationType {
+    pub fn parse(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("background") {
+            Self::Background
+        } else if s.eq_ignore_ascii_case("protocol") {
+            Self::Protocol
+        } else if s.eq_ignore_ascii_case("system") {
+            Self::System
+        } else {
+            Self::Foreground
+        }
+    }
+}
+
+/// Visual emphasis hint on a Windows toast button (`hint-buttonStyle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ButtonStyle {
+    #[default]
+    Normal,
+    Success,
+    Critical,
+}
+impl ButtonStyle {
+    fn parse(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("success") {
+            Self::Success
+        } else if s.eq_ignore_ascii_case("critical") {
+            Self::Critical
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionOption {
+    pub id: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ToastInput {
+    Text {
+        id: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        placeholder: String,
+        #[serde(default)]
+        default: String,
+    },
+    Selection {
+        id: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        default: String,
+        #[serde(default)]
+        options: Vec<SelectionOption>,
+    },
+}
+impl ToastInput {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Text { id, .. } | Self::Selection { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToastAction {
+    pub content: String,
+    pub arguments: String,
+    #[serde(default)]
+    pub activation: ActivationType,
+    /// Input id this button is attached to (`hint-inputId`, e.g. WhatsApp quick-reply Send).
+    #[serde(default)]
+    pub input_id: Option<String>,
+    /// True when `placement="contextMenu"`.
+    #[serde(default)]
+    pub context_menu: bool,
+    #[serde(default)]
+    pub style: ButtonStyle,
+    #[serde(default)]
+    pub tooltip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToastProgress {
+    #[serde(default)]
+    pub title: String,
+    /// `None` means indeterminate progress.
+    pub value: Option<f32>,
+    #[serde(default)]
+    pub value_text: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+/// A picture shown beside the words, usually whoever wrote them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Face {
+    pub path: String,
+    pub round: bool,
+}
+
+/// Complete structured representation of a Windows `ToastGeneric` XML payload.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParsedToast {
+    pub title: String,
+    pub body: String,
+    pub attribution: String,
+    pub face: Option<Face>,
+    pub hero: Option<String>,
+    pub link: Option<String>,
+    pub launch: String,
+    pub launch_type: ActivationType,
+    pub progress: Option<ToastProgress>,
+    pub inputs: Vec<ToastInput>,
+    pub actions: Vec<ToastAction>,
+}
+
+/// Parse a Windows toast XML payload (optionally substituting `{key}` data bindings from `NotificationData`).
+pub fn parse(xml: &str, data: Option<&BTreeMap<String, String>>) -> ParsedToast {
+    let mut out = ParsedToast::default();
+
+    // <toast launch="..." activationType="...">
+    if let Some(i) = find_tag(xml, "toast") {
+        let after = &xml[i + 6..];
+        if let Some(end) = end_of_tag(after) {
+            let tag = &after[..end];
+            if tag.is_empty() || tag.starts_with(char::is_whitespace) {
+                out.launch_type = attr(tag, "activationType").map_or(ActivationType::Foreground, |s| ActivationType::parse(&s));
+                if let Some(l) = attr(tag, "launch") {
+                    out.launch = l;
+                }
+                if out.launch_type == ActivationType::Protocol && is_link(&out.launch) {
+                    out.link = Some(out.launch.clone());
+                }
+            }
+        }
+    }
+
+    // Visual section (text, images, progress)
+    let visual = &xml[..xml.find("</visual").unwrap_or(xml.len())];
+    let mut texts = vec![];
+    let mut rest = visual;
+    while let Some(i) = find_tag(rest, "text") {
+        rest = &rest[i + 5..];
+        let Some(end) = end_of_tag(rest) else { break };
+        let (tag, after) = (&rest[..end], &rest[end + 1..]);
+        rest = after;
+        if tag.ends_with('/') {
+            continue;
+        }
+        let Some(n) = after.find("</text") else { break };
+        let raw = match after[..n].trim().strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
+            Some(t) => t.trim().to_string(),
+            None => plain(&after[..n]).trim().to_string(),
+        };
+        let words = resolve_data(&raw, data).replace("\r\n", "\n");
+        rest = &after[n..];
+        if words.is_empty() {
+            continue;
+        }
+        if attr(tag, "placement").is_some_and(|p| p.eq_ignore_ascii_case("attribution")) {
+            if out.attribution.is_empty() {
+                out.attribution = words;
+            }
+        } else {
+            texts.push(words);
+        }
+    }
+    if !texts.is_empty() {
+        out.title = texts.remove(0);
+        out.body = texts.join("\n");
+    }
+
+    // Images in visual section: appLogoOverride -> face, hero / inline -> hero
+    let mut inline_img = None;
+    let mut rest = visual;
+    while let Some(i) = find_tag(rest, "image") {
+        rest = &rest[i + 6..];
+        let Some(end) = end_of_tag(rest) else { break };
+        let tag = &rest[..end];
+        rest = &rest[end + 1..];
+        let Some(path) = attr(tag, "src").and_then(|s| file(&s)) else { continue };
+        match attr(tag, "placement").as_deref() {
+            Some(p) if p.eq_ignore_ascii_case("appLogoOverride") => {
+                if out.face.is_none() {
+                    out.face = Some(Face { path, round: attr(tag, "hint-crop").is_some_and(|c| c.eq_ignore_ascii_case("circle")) });
+                }
+            }
+            Some(p) if p.eq_ignore_ascii_case("hero") && out.hero.is_none() => {
+                out.hero = Some(path);
+            }
+            None if inline_img.is_none() => {
+                inline_img = Some(path);
+            }
+            _ => {}
+        }
+    }
+    if out.hero.is_none() {
+        out.hero = inline_img;
+    }
+
+    // Progress bar inside visual section
+    if let Some(i) = find_tag(visual, "progress") {
+        let after = &visual[i + 9..];
+        if let Some(end) = end_of_tag(after) {
+            let tag = &after[..end];
+            let title = attr(tag, "title").map(|s| resolve_data(&s, data)).unwrap_or_default();
+            let status = attr(tag, "status").map(|s| resolve_data(&s, data)).unwrap_or_default();
+            let value_text = attr(tag, "valueStringOverride").map(|s| resolve_data(&s, data)).unwrap_or_default();
+            let raw_val = attr(tag, "value").map(|s| resolve_data(&s, data)).unwrap_or_default();
+            let value = if raw_val.eq_ignore_ascii_case("indeterminate") { None } else { raw_val.trim().parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0)) };
+            if value.is_some() || raw_val.eq_ignore_ascii_case("indeterminate") || !status.is_empty() || !title.is_empty() {
+                out.progress = Some(ToastProgress { title, value, value_text, status });
+            }
+        }
+    }
+
+    // Actions section (<input> and <action>)
+    if let Some(a_start) = find_tag(xml, "actions") {
+        let after_open = &xml[a_start + 8..];
+        if let Some(open_end) = end_of_tag(after_open) {
+            let body = &after_open[open_end + 1..];
+            let actions_xml = &body[..body.find("</actions").unwrap_or(body.len())];
+
+            // Parse <input> elements
+            let mut rest = actions_xml;
+            while let Some(i) = find_tag(rest, "input") {
+                rest = &rest[i + 6..];
+                let Some(end) = end_of_tag(rest) else { break };
+                let tag = &rest[..end];
+                let self_closing = tag.trim_end().ends_with('/');
+                let after = &rest[end + 1..];
+                let (inner, next) = if self_closing {
+                    ("", after)
+                } else if let Some(close) = after.find("</input") {
+                    (&after[..close], &after[close + 7..])
+                } else {
+                    ("", after)
+                };
+                rest = next;
+
+                let Some(id) = attr(tag, "id").filter(|s| !s.is_empty()) else { continue };
+                let kind = attr(tag, "type").unwrap_or_else(|| "text".into());
+                let title = attr(tag, "title").unwrap_or_default();
+                let default = attr(tag, "defaultInput").unwrap_or_default();
+                if kind.eq_ignore_ascii_case("selection") {
+                    let mut options = vec![];
+                    let mut srest = inner;
+                    while let Some(si) = find_tag(srest, "selection") {
+                        srest = &srest[si + 10..];
+                        let Some(send) = end_of_tag(srest) else { break };
+                        let stag = &srest[..send];
+                        srest = &srest[send + 1..];
+                        if let (Some(sid), Some(content)) = (attr(stag, "id"), attr(stag, "content")) {
+                            if !sid.is_empty() && !content.is_empty() {
+                                options.push(SelectionOption { id: sid, content });
+                            }
+                        }
+                    }
+                    if !options.is_empty() {
+                        out.inputs.push(ToastInput::Selection { id, title, default, options });
+                    }
+                } else if kind.eq_ignore_ascii_case("text") {
+                    let placeholder = attr(tag, "placeHolderContent").or_else(|| attr(tag, "placeholderContent")).unwrap_or_default();
+                    out.inputs.push(ToastInput::Text { id, title, placeholder, default });
+                }
+            }
+
+            // Parse <action> elements
+            let mut rest = actions_xml;
+            while let Some(i) = find_tag(rest, "action") {
+                rest = &rest[i + 7..];
+                let Some(end) = end_of_tag(rest) else { break };
+                let tag = &rest[..end];
+                rest = &rest[end + 1..];
+
+                let activation = attr(tag, "activationType").map_or(ActivationType::Foreground, |s| ActivationType::parse(&s));
+                let arguments = attr(tag, "arguments").unwrap_or_default();
+                let mut content = attr(tag, "content").unwrap_or_default();
+                if content.is_empty() && activation == ActivationType::System {
+                    if arguments.eq_ignore_ascii_case("snooze") {
+                        content = "Snooze".into();
+                    } else if arguments.eq_ignore_ascii_case("dismiss") {
+                        content = "Dismiss".into();
+                    }
+                }
+                let input_id = attr(tag, "hint-inputId").filter(|s| !s.is_empty());
+                if content.is_empty() && input_id.is_none() {
+                    continue;
+                }
+                let context_menu = attr(tag, "placement").is_some_and(|p| p.eq_ignore_ascii_case("contextMenu"));
+                let style = attr(tag, "hint-buttonStyle").map_or(ButtonStyle::Normal, |s| ButtonStyle::parse(&s));
+                let tooltip = attr(tag, "hint-toolTip").unwrap_or_default();
+                out.actions.push(ToastAction { content, arguments, activation, input_id, context_menu, style, tooltip });
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_data(s: &str, data: Option<&BTreeMap<String, String>>) -> String {
+    let Some(map) = data else { return s.to_string() };
+    if let Some(key) = s.trim().strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+        if let Some(val) = map.get(key) {
+            return val.clone();
+        }
+    }
+    s.to_string()
+}
+
+/// Find the start index of `<name` followed by whitespace, `>`, or `/`.
+fn find_tag(hay: &str, name: &str) -> Option<usize> {
+    let needle = format!("<{name}");
+    let mut at = 0;
+    while let Some(rel) = hay[at..].find(&needle) {
+        let i = at + rel;
+        let next = hay[i + needle.len()..].chars().next();
+        if matches!(next, Some(c) if c.is_whitespace() || c == '>' || c == '/') {
+            return Some(i);
+        }
+        at = i + needle.len();
+    }
+    None
+}
+
+/// Extract `ToastActivatorCLSID` for `app_id` from a packaged app's `AppxManifest.xml`.
+pub fn parse_manifest_toast_clsid(manifest_xml: &str, app_id: &str) -> Option<String> {
+    let mut rest = manifest_xml;
+    let mut fallback = None;
+    while let Some(i) = find_tag(rest, "Application") {
+        let after = &rest[i + 12..];
+        let Some(open_end) = end_of_tag(after) else { break };
+        let app_tag = &after[..open_end];
+        let body = &after[open_end + 1..];
+        let end_idx = body.find("</Application").unwrap_or(body.len());
+        let app_body = &body[..end_idx];
+        rest = &body[end_idx..];
+
+        let id_matches = attr(app_tag, "Id").is_some_and(|id| id.eq_ignore_ascii_case(app_id));
+        if let Some(clsid) = find_toast_clsid_in(app_body) {
+            if id_matches {
+                return Some(clsid);
+            }
+            if fallback.is_none() {
+                fallback = Some(clsid);
+            }
+        }
+    }
+    fallback.or_else(|| find_toast_clsid_in(manifest_xml))
+}
+
+fn find_toast_clsid_in(xml: &str) -> Option<String> {
+    let mut rest = xml;
+    while let Some(i) = rest.find("ToastNotificationActivation") {
+        let before = &rest[..i];
+        let ok_prefix = before.ends_with('<') || before.ends_with(':');
+        let after = &rest[i + "ToastNotificationActivation".len()..];
+        rest = after;
+        if !ok_prefix {
+            continue;
+        }
+        let Some(end) = end_of_tag(after) else { break };
+        let tag = &after[..end];
+        if let Some(clsid) = attr(tag, "ToastActivatorCLSID") {
+            let trimmed = clsid.trim().trim_matches(|c| c == '{' || c == '}');
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
 
 /// The words in it, one entry for each piece of text that is not empty.
 pub fn lines(xml: &str) -> Vec<String> {
@@ -38,13 +432,6 @@ fn end_of_tag(s: &str) -> Option<usize> {
         }
         None
     })
-}
-
-/// A picture shown beside the words, usually whoever wrote them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Face {
-    pub path: String,
-    pub round: bool,
 }
 
 /// The picture that stands in for the app's icon, if it is a file on this PC.
@@ -119,6 +506,12 @@ pub fn link(xml: &str) -> Option<String> {
     }
     attr(tag, "launch").filter(|l| is_link(l))
 }
+
+/// Public safety check for protocol URIs in toast launch/action arguments.
+pub fn is_safe_link(s: &str) -> bool {
+    is_link(s)
+}
+
 /// `ms-settings:…`, `https://…`, or safe app deep links, never files, shell commands, scripts,
 /// SMB/search handlers, Office/installer launchers, or control characters.
 fn is_link(s: &str) -> bool {
@@ -271,6 +664,59 @@ mod tests {
         for x in ["", "<text", "<text>", "<text>ą", "<texts>a</texts>", "<text a=\"", "<toast><visual/></toast>", "&", "<text>&</text"] {
             assert!(lines(x).iter().all(|l| l == "&"), "{x}");
         }
+    }
+    #[test]
+    fn parses_whatsapp_inline_reply_and_context_menu() {
+        let xml = r#"<toast launch="action=Click&amp;key=msg%3A123"><visual><binding template="ToastGeneric"><text>Group Chat</text><text>Alice: Hello!</text><text placement="attribution">WhatsApp</text><image src="C:\Temp\avatar.png" placement="appLogoOverride" hint-crop="circle"/></binding></visual><actions><input id="quickReplyInputBoxId" type="text" placeHolderContent="Type a reply" /><action content="Send" arguments="action=Reply&amp;key=msg%3A123" activationType="background" hint-inputId="quickReplyInputBoxId" /><action content="Mute chat for 8 hours" arguments="action=Mute" activationType="background" placement="contextMenu" /></actions></toast>"#;
+        let p = parse(xml, None);
+        assert_eq!(p.title, "Group Chat");
+        assert_eq!(p.body, "Alice: Hello!");
+        assert_eq!(p.attribution, "WhatsApp");
+        assert_eq!(p.launch, "action=Click&key=msg%3A123");
+        assert_eq!(p.launch_type, ActivationType::Foreground);
+        assert_eq!(p.link, None);
+        assert_eq!(p.face, Some(Face { path: r"C:\Temp\avatar.png".into(), round: true }));
+        assert_eq!(p.inputs, vec![ToastInput::Text { id: "quickReplyInputBoxId".into(), title: String::new(), placeholder: "Type a reply".into(), default: String::new() }]);
+        assert_eq!(p.actions.len(), 2);
+        assert_eq!(p.actions[0].content, "Send");
+        assert_eq!(p.actions[0].arguments, "action=Reply&key=msg%3A123");
+        assert_eq!(p.actions[0].activation, ActivationType::Background);
+        assert_eq!(p.actions[0].input_id.as_deref(), Some("quickReplyInputBoxId"));
+        assert!(!p.actions[0].context_menu);
+        assert_eq!(p.actions[1].content, "Mute chat for 8 hours");
+        assert!(p.actions[1].context_menu);
+    }
+    #[test]
+    fn parses_buttons_selection_progress_and_hero() {
+        let xml = r#"<toast launch="nvidiaapp://route/#rewards" activationType="protocol"><visual><binding template="ToastGeneric"><text>Update</text><text>Downloading...</text><image placement="hero" src="file:///C:/Temp/preview.png"/><progress title="Download" value="{pct}" valueStringOverride="{pctText}" status="{status}"/></binding></visual><actions><input id="snoozeTime" type="selection" defaultInput="15"><selection id="5" content="5 min"/><selection id="15" content="15 min"/></input><action activationType="system" arguments="snooze" hint-inputId="snoozeTime" content=""/><action content="View" arguments="nvidiaapp://route/#rewards" activationType="protocol" hint-buttonStyle="Success"/><action content="Cancel" arguments="cancel" hint-buttonStyle="Critical"/></actions></toast>"#;
+        let data = BTreeMap::from([("pct".into(), "0.65".into()), ("pctText".into(), "65%".into()), ("status".into(), "Almost done".into())]);
+        let p = parse(xml, Some(&data));
+        assert_eq!(p.link.as_deref(), Some("nvidiaapp://route/#rewards"));
+        assert_eq!(p.hero.as_deref(), Some(r"C:\Temp\preview.png"));
+        let prog = p.progress.unwrap();
+        assert_eq!(prog.title, "Download");
+        assert_eq!(prog.value, Some(0.65));
+        assert_eq!(prog.value_text, "65%");
+        assert_eq!(prog.status, "Almost done");
+        assert_eq!(p.inputs.len(), 1);
+        match &p.inputs[0] {
+            ToastInput::Selection { id, default, options, .. } => {
+                assert_eq!(id, "snoozeTime");
+                assert_eq!(default, "15");
+                assert_eq!(options.len(), 2);
+            }
+            _ => panic!("expected selection"),
+        }
+        assert_eq!(p.actions.len(), 3);
+        assert_eq!(p.actions[0].content, "Snooze");
+        assert_eq!(p.actions[0].activation, ActivationType::System);
+        assert_eq!(p.actions[1].style, ButtonStyle::Success);
+        assert_eq!(p.actions[2].style, ButtonStyle::Critical);
+    }
+    #[test]
+    fn parses_manifest_toast_clsid() {
+        let xml = r#"<Package><Applications><Application Id="App" Executable="WhatsApp.Root.exe"><Extensions><desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="bebd6a5e-1b14-4a57-a195-c772d28b6d15" /></desktop:Extension></Extensions></Application></Applications></Package>"#;
+        assert_eq!(parse_manifest_toast_clsid(xml, "App").as_deref(), Some("bebd6a5e-1b14-4a57-a195-c772d28b6d15"));
     }
     #[test]
     fn finds_who_wrote() {

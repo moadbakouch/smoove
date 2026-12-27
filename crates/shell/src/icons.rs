@@ -8,6 +8,8 @@ pub static SIZE: AtomicI32 = AtomicI32::new(64);
 
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
+/// Hero / preview images embedded inside notifications.
+pub const HERO: &str = "hero:";
 
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
@@ -25,6 +27,9 @@ pub fn load(key: &str) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if let Some(p) = key.strip_prefix(HERO) {
+        return image::load(p, 360).ok();
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

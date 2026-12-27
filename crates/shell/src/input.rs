@@ -526,6 +526,9 @@ impl App {
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
+                if matches!(slot, Slot::Banner(_)) && !self.run.hands_off {
+                    win::focus(h);
+                }
                 self.set_field(Some(*f));
                 let now = Instant::now();
                 let clicks = match self.last_text_click {
@@ -1181,7 +1184,8 @@ impl App {
         let k = VIRTUAL_KEY(k);
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         let desk = self.at_desk();
-        if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk {
+        let replying_banner = matches!(self.st.field, Some(Field::NoteReply(_, _)));
+        if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk && !replying_banner {
             return;
         }
         let menu = self.shown.menu.is_some();
@@ -1199,6 +1203,10 @@ impl App {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;
+                    }
+                    Some(Field::NoteReply(_, _)) if self.shown.panel.is_none() => {
+                        self.set_field(None);
+                        self.dirty |= topic::EDIT | topic::NOTES;
                     }
                     // A window is closed by its own button, or with Alt+F4.
                     _ if desk => {

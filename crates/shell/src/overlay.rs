@@ -294,6 +294,8 @@ pub struct Overlay {
     still: bool,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
+    /// Both `show` and `input` windows are hidden (`SW_HIDE`) so fullscreen apps get DirectFlip/MPO with zero overlay.
+    vanished: bool,
     hide_at: Option<Instant>,
 }
 
@@ -376,6 +378,7 @@ impl Overlay {
             unseen: false,
             still: false,
             kept_off: false,
+            vanished: false,
             hide_at: None,
         };
         Ok(o)
@@ -1083,7 +1086,9 @@ impl Overlay {
     }
     fn wake(&mut self) {
         self.hide_at = None;
+        self.vanished = false;
         win::visible(self.show, true);
+        win::visible(self.input, true);
         win::raise(self.show);
         win::raise(self.input);
     }
@@ -1178,12 +1183,17 @@ impl Overlay {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
         }
     }
-    /// For genuine games: hide both show and input windows completely so DirectFlip/MPO and mouse input are untouched.
+    /// Hide both show and input windows completely (`SW_HIDE`) so fullscreen apps/games get untouched
+    /// DirectFlip/MPO, VRR, and mouse input — matching the native Windows taskbar.
     pub fn vanish(&mut self, gone: bool) {
+        if self.vanished == gone {
+            return;
+        }
+        self.vanished = gone;
         self.hide_at = None;
         win::visible(self.show, !gone);
         win::visible(self.input, !gone);
-        if !gone {
+        if !gone && self.side != Side::Gone {
             self.raise();
         }
     }
@@ -1261,6 +1271,9 @@ impl Overlay {
         next
     }
     pub fn raise(&self) {
+        if self.vanished {
+            return;
+        }
         if self.side != Side::Gone {
             win::raise(self.show);
             win::raise(self.input);

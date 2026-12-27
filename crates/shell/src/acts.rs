@@ -838,8 +838,8 @@ impl App {
         }
     }
 
-    fn windows_of(&self, id: &str) -> Vec<isize> {
-        self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default()
+    pub(crate) fn windows_of(&self, id: &str) -> Vec<isize> {
+        self.st.tasks.iter().find(|t| t.id.eq_ignore_ascii_case(id)).map(|t| t.windows.clone()).unwrap_or_default()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str) {
@@ -973,13 +973,19 @@ impl App {
         }
         let sender = self.st.sender(&n);
         if !n.launch.is_empty() && !n.aumid.is_empty() {
+            self.expect();
+            wins::let_forward();
             if self.shown.panel.is_some() {
                 self.close(false);
             }
-            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation: n.launch_type, inputs: vec![] }, sender);
+            let activation = match n.launch_type {
+                smooth_core::toast::ActivationType::Protocol => smooth_core::toast::ActivationType::Protocol,
+                _ => smooth_core::toast::ActivationType::Foreground,
+            };
+            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation, inputs: vec![] }, sender);
             return;
         }
-        if !n.aumid.is_empty() {
+        if !sender.is_empty() {
             self.show(&sender);
         }
     }
@@ -1035,6 +1041,8 @@ impl App {
             ActivationType::Foreground => {
                 let sender = self.st.sender(&note);
                 self.dismiss_note(uid);
+                self.expect();
+                wins::let_forward();
                 if self.shown.panel.is_some() {
                     self.close(false);
                 }

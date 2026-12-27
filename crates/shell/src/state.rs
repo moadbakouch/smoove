@@ -858,10 +858,37 @@ impl State {
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
-        let (id, name) = (&n.aumid, &n.app);
-        let under = |a: &str| id.strip_prefix(a).is_some_and(|r| r.starts_with('.'));
-        let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
-        app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
+        let id = n.aumid.trim();
+        let name = n.app.trim();
+        let under = |a: &str| !a.is_empty() && id.len() > a.len() && id[..a.len()].eq_ignore_ascii_case(a) && matches!(id.as_bytes().get(a.len()), Some(b'.' | b'!'));
+        if !id.is_empty() {
+            if let Some(a) = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len())) {
+                return a.id.clone();
+            }
+            // Match open windows directly by AUMID or owner id (covers Electron/browser profile AUMIDs).
+            if let Some(w) = self.wins.iter().find(|w| w.aumid.eq_ignore_ascii_case(id)) {
+                if let Some(o) = self.owner.get(&w.hwnd) {
+                    return o.clone();
+                }
+            }
+            if let Some(t) = self.tasks.iter().find(|t| t.id.eq_ignore_ascii_case(id) || under(&t.id)) {
+                return t.id.clone();
+            }
+        }
+        if !name.is_empty() {
+            if let Some(a) = self.apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)) {
+                return a.id.clone();
+            }
+            if let Some(t) = self.tasks.iter().find(|t| self.app_name(&t.id).eq_ignore_ascii_case(name)) {
+                return t.id.clone();
+            }
+            if let Some(w) = self.wins.iter().find(|w| os::util::file_stem(&w.exe).eq_ignore_ascii_case(name)) {
+                if let Some(o) = self.owner.get(&w.hwnd) {
+                    return o.clone();
+                }
+            }
+        }
+        id.to_string()
     }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {
@@ -1227,5 +1254,30 @@ warn = false
         st.cfg.alerts.place = AlertPlace::Pill;
         assert_eq!(st.pill(), Pill::Toast);
         assert!(st.banner_ids(Instant::now()).is_empty());
+    }
+    #[test]
+    fn sender_resolves_case_insensitive_aumids_prefixes_and_open_windows() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Config::default(), look);
+        st.apps = vec![
+            os::apps::App { id: "Brave".into(), name: "Brave".into(), ..Default::default() },
+            os::apps::App { id: "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into(), name: "WhatsApp".into(), ..Default::default() },
+        ];
+        st.wins = vec![os::wins::Win {
+            hwnd: 42,
+            title: "Discord".into(),
+            aumid: "com.squirrel.Discord.Discord".into(),
+            exe: r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe".into(),
+            pid: 99,
+            minimized: false,
+            monitor: 1,
+        }];
+        st.owner.insert(42, r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe".into());
+
+        let note = |aumid: &str, app: &str| os::notify::Note { aumid: aumid.into(), app: app.into(), ..Default::default() };
+        assert_eq!(st.sender(&note("brave.UserData.Default", "Brave")), "Brave");
+        assert_eq!(st.sender(&note("5319275a.whatsappdesktop_cv1g1gvanyjgm!app", "")), "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App");
+        assert_eq!(st.sender(&note("com.squirrel.discord.discord", "Discord")), r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe");
+        assert_eq!(st.sender(&note("", "Discord")), r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe");
     }
 }

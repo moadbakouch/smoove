@@ -613,7 +613,9 @@ impl App {
                 }
             }
         }
-        let hidden_edge = self.visible && !self.game && !self.run.hands_off && self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id));
+        // Only run the edge-watcher on desktop auto-hide screens — never on fullscreen monitors
+        // (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
+        let hidden_edge = self.visible && !self.game && !self.run.hands_off && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.after(Tick::Edge, 30);
         } else if !hidden_edge {
@@ -704,9 +706,11 @@ impl App {
             Tick::Look => {
                 self.look_around();
                 if !self.game {
-                    // Explorer can lose the space for the bar without a word.
+                    // Explorer can lose the space for the bar without a word; never touch appbar strips on fullscreen monitors.
                     for s in &mut self.screens {
-                        s.check_strip(&self.st);
+                        if !self.covered.contains(&s.m.id) {
+                            s.check_strip(&self.st);
+                        }
                     }
                 }
                 self.after(Tick::Look, 500);
@@ -725,7 +729,7 @@ impl App {
                         None
                     } else {
                         self.screens.iter().find_map(|s| {
-                            if s.side == Side::Here || self.played.contains(&s.m.id) || !self.at_edge(s) {
+                            if s.side == Side::Here || self.covered.contains(&s.m.id) || self.played.contains(&s.m.id) || !self.at_edge(s) {
                                 return None;
                             }
                             let (ux, uy) = s.point(cx - s.m.x, cy - s.m.y);
@@ -737,7 +741,7 @@ impl App {
                     };
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
-                    } else if self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id)) {
+                    } else if self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)) {
                         self.after(Tick::Edge, 30);
                     }
                 }
@@ -1146,11 +1150,20 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
-            Msg::NoteActivated(fallback_app, res) => {
-                if res == notify::ActivateResult::FallbackShowApp && !fallback_app.is_empty() {
-                    self.show(&fallback_app);
+            Msg::NoteActivated(fallback_app, res) => match res {
+                notify::ActivateResult::FallbackShowApp if !fallback_app.is_empty() => self.show(&fallback_app),
+                notify::ActivateResult::ActivatedForeground if !fallback_app.is_empty() => {
+                    self.windows();
+                    let wins = self.windows_of(&fallback_app);
+                    let front = wins::foreground();
+                    if !wins.is_empty() && !wins.contains(&front) {
+                        if let Some(w) = smooth_core::tasks::to_show(&wins, self.st.active) {
+                            wins::activate(w);
+                        }
+                    }
                 }
-            }
+                _ => {}
+            },
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
@@ -1545,9 +1558,6 @@ impl App {
                     win::focus(h);
                 }
             }
-            if self.game {
-                self.screens.iter_mut().for_each(|s| s.vanish(true));
-            }
             if let Some((monitor, before)) = start {
                 self.open(What::Start, Some(monitor), None);
                 // Not our own window from a moment ago.
@@ -1754,8 +1764,8 @@ impl App {
         }
         let front_full = wins::fullscreen(front).is_some();
         let game = self.st.cfg.games.step_aside && self.plays(front, front_full).2;
-        // It takes a moment until the game is no longer in front.
-        let coming = self.called.is_some_and(|t| t.elapsed() < CALLED);
+        // Keep Smoove awake while a panel opened via Windows key is still in use over the game.
+        let coming = self.called.is_some_and(|t| t.elapsed() < CALLED || self.shown.panel.is_some());
         let game = game && !coming;
         if game != self.game {
             if !game {
@@ -1790,6 +1800,7 @@ impl App {
         (exe, class, game)
     }
     /// Go away for a game, or come back from it.
+    /// Per-monitor fullscreen hiding is handled in `aside()` so secondary monitors stay usable like native Windows.
     fn play(&mut self, game: bool) {
         self.game = game;
         self.game_win_override = None;
@@ -1807,9 +1818,6 @@ impl App {
             }
         } else {
             self.take_over();
-        }
-        for s in &mut self.screens {
-            s.vanish(game);
         }
         self.dirty |= topic::CLOCK;
     }
@@ -1873,9 +1881,10 @@ impl App {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id);
-            // Only remove the edge strip during genuine games; fullscreen non-games (YouTube/F11) still allow intentional bezel reveal.
             let played = self.played.contains(&id);
-            self.screens[n].keep_off(&self.st, self.game || played);
+            // Match native Windows taskbar: any fullscreen monitor keeps the screen edge completely to itself
+            // (zero edge strip, zero mouse hover reveal, zero notifications over fullscreen).
+            self.screens[n].keep_off(&self.st, full || self.game || played);
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
@@ -1895,17 +1904,23 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
             let side = Side::of(Scene {
                 away,
-                revealed: self.revealed == Some(id),
+                revealed: !full && self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: !full && (pointed || shot || self.news(false)),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            if pointed {
+            // Per-monitor native fullscreen isolation: when a monitor is covered by a fullscreen app/game
+            // and nothing of Smoove is explicitly open on it (e.g. Start via Win key), hide BOTH `show`
+            // and `input` via `SW_HIDE` so DWM DirectFlip/MPO, VRR, and mouse input are 100% untouched.
+            // Meanwhile, other monitors without a fullscreen app keep their bar normally.
+            let hide_window = (full || played) && side == Side::Gone;
+            self.screens[n].vanish(hide_window);
+            if pointed && !full {
                 self.after(Tick::Look, 400);
             }
         }

@@ -54,6 +54,8 @@ pub struct ActivateReq {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivateResult {
     Done,
+    /// Native foreground COM/UWP activation succeeded; shell should still ensure the window came forward.
+    ActivatedForeground,
     FallbackShowApp,
 }
 
@@ -305,9 +307,13 @@ pub fn activate(req: ActivateReq) -> ActivateResult {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
+            if req.activation == ActivationType::Foreground {
+                crate::util::earn_foreground();
+                crate::wins::let_forward();
+            }
             if let Some(clsid) = resolve_toast_clsid(&req.aumid) {
                 if invoke_com_activator(&clsid, &req.aumid, &req.arguments, &req.inputs).is_ok() {
-                    return ActivateResult::Done;
+                    return if req.activation == ActivationType::Foreground { ActivateResult::ActivatedForeground } else { ActivateResult::Done };
                 }
             }
             // Fallback for packaged UWP apps without a desktop COM activator (foreground only).
@@ -315,7 +321,7 @@ pub fn activate(req: ActivateReq) -> ActivateResult {
                 unsafe {
                     if let Ok(mgr) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL) {
                         if mgr.ActivateApplication(&HSTRING::from(&req.aumid), &HSTRING::from(&req.arguments), AO_NONE).is_ok() {
-                            return ActivateResult::Done;
+                            return ActivateResult::ActivatedForeground;
                         }
                     }
                 }

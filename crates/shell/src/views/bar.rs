@@ -13,6 +13,8 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
+/// The most one app gets when the pill of the apps was made wider.
+const WIDE_SLOT: f32 = 84.0;
 const ICON: f32 = 26.0;
 /// The least that is left of a title.
 const LEAST: f32 = 40.0;
@@ -62,6 +64,8 @@ struct Flow<'u, 'a, 'p> {
     h: f32,
     /// In a pill of fixed width: what is left for the part of it that gives way.
     room: Option<f32>,
+    /// The room for one app.
+    slot: f32,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     /// The width of the part that gives way. `natural`: what it would like; `grows`: takes more too.
@@ -109,16 +113,36 @@ pub fn inline_pill_width(st: &State, sh: &Shared) -> f32 {
     if !pill_in_apps(st) {
         return 0.0;
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, room: None };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, room: None, slot: SLOT };
     inline_pill(&mut f, st);
     f.x.ceil()
+}
+/// Start, the apps when `shown` of them have room, and a button for the others or to choose some.
+fn app_slots(st: &State, shown: usize) -> usize {
+    let n = st.dock().len();
+    1 + n.min(shown) + (n > shown || n == 0 && st.cfg.bar.launcher) as usize
+}
+/// How wide the pill of the apps is when it was made as wide as `want` and `shown` of them have room.
+pub fn apps_width(st: &State, sh: &Shared, shown: usize, want: f32) -> f32 {
+    let (fixed, slots) = (10.0 + inline_pill_width(st, sh), app_slots(st, shown) as f32);
+    want.min(fixed + slots * WIDE_SLOT).max(fixed + slots * SLOT)
+}
+/// What a pill can be resized to by its edges: the least, what it takes by itself, and the most.
+pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32, f32) {
+    if i == Island::Apps {
+        let all = st.dock().len();
+        return (apps_width(st, sh, 0, 0.0), apps_width(st, sh, all, 0.0), apps_width(st, sh, all, f32::MAX));
+    }
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: None, slot: SLOT };
+    island(&mut f, st, ctx, i);
+    (least_pill(st, sh), f.x.ceil(), smooth_core::config::PILL_WIDTH.1)
 }
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
         return (fixed_pill(st, sh, st.cfg.bar.pill_width).2, h);
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None, slot: SLOT };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
@@ -130,7 +154,7 @@ pub fn least_pill(st: &State, sh: &Shared) -> f32 {
 /// gives way, and the width. Only what cannot be made shorter makes it wider.
 fn fixed_pill(st: &State, sh: &Shared, want: f32) -> (f32, f32, f32) {
     let with = |room| {
-        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room) };
+        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room), slot: SLOT };
         pill(&mut f, st);
         f.x.ceil()
     };
@@ -154,6 +178,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.glow = Some(round);
         s.alt = Act::Open(What::Menu(match i {
             Island::Folders => only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
+            i if i.info() => Menu::Pill(i),
             _ => Menu::Bar,
         }));
         if i == Island::Folders && !st.cfg.bar.icon_hover {
@@ -171,7 +196,11 @@ pub fn draw(ui: &mut Ui, i: Island) {
     } else {
         (0.0, None)
     };
-    island(&mut Flow { ui: Some(ui), sh, c, x, h, room }, st, ctx, i);
+    let mut slot = SLOT;
+    if i == Island::Apps && st.cfg.bar.apps_width > 0.0 {
+        slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.apps) as f32).max(SLOT);
+    }
+    island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
 }
 
 /// What an island says, in words.
@@ -596,9 +625,9 @@ fn folders(f: &mut Flow, st: &State) {
 }
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
-    let c = f.c;
+    let (c, slot) = (f.c, f.slot);
     f.gap(5.0);
-    f.add(SLOT, |ui, r| {
+    f.add(slot, |ui, r| {
         let a = r.center(36.0, 32.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(ICON, ICON).offset(0.0, -1.0), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
@@ -610,14 +639,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     });
     let (dock, plain) = (st.dock(), st.cfg.bar.launcher);
     if dock.is_empty() && plain {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let s = ui.icon_button(r.center(36.0, 32.0), g::ADD, tr("Choose apps"), Act::Open(What::BarApps));
             s.tip = Some(tr("Choose apps").into());
         });
     }
     let n = dock.len().min(ctx.apps);
     for t in &dock[..n] {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
@@ -657,7 +686,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     if n < dock.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let alert = !plain && dock[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             let s = ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));

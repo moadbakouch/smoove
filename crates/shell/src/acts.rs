@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -493,6 +494,22 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Ask(tool, q) => self.ask_new(tool, &q),
+            Act::AskUsual(q) => self.ask_usual(&q),
+            Act::AskChoose(tool) => self.ask_choose(tool),
+            Act::AskModel(tool, name) => self.set(|c| drop(c.search.models.insert(tool, name))),
+            Act::AskNew => self.ask_fresh(),
+            Act::AskPast => {
+                // From the settings there is no search yet to show it in.
+                if self.panel() != Some(&What::Start) {
+                    self.open(What::Start, None, None);
+                }
+                self.ask_past();
+            }
+            Act::AskTalk(id) => self.ask_talk(id),
+            Act::AskForget(id) => self.ask_forget(id),
+            Act::AskForgetAll(sure) => self.ask_forget_all(sure),
+            Act::AskLook => self.ask_look(),
+            Act::SearchHere => self.search_here(""),
             Act::AskShow => self.ask_show(),
             Act::AskAgain => self.ask_again(),
             Act::AskStop => self.ask_stop(),
@@ -522,6 +539,7 @@ impl App {
                     self.write_report();
                 }
             }
+            Act::SwitchPill(a, b) => self.switch_pill(a, b, at.monitor),
             Act::ReportAttach => self.attach(),
             Act::ReportDetach(i) => self.detach(i),
             Act::ReportSend => self.send_report(),
@@ -889,25 +907,14 @@ impl App {
                     self.folders_changed();
                 }
             }
-            Act::TourSkip => {
-                self.mark_toured();
-                self.close(true);
-            }
-            Act::TourTryFolders(start_search) => {
-                self.mark_toured();
+            Act::TourSkip => self.close(true),
+            Act::TourTryFolders => {
                 if self.st.folders.is_empty() {
                     let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
                     self.st.folder_edit = Some(id);
                     self.folders_changed();
                 }
                 self.open(What::Folders, Some(at.monitor), None);
-                if start_search {
-                    self.act(Act::FolderItemStartAdd(true), at);
-                }
-            }
-            Act::TourTrySpaces => {
-                self.mark_toured();
-                self.open(What::Widget(smooth_core::config::Island::Spaces), Some(at.monitor), None);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
@@ -965,6 +972,41 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
+    }
+    fn switch_pill(&mut self, a: Island, b: Island, monitor: isize) {
+        // The menu may have been open for a while: whoever has gone from the bar since stays away.
+        if !self.st.cfg.bar.clone().switch(a, b) {
+            return;
+        }
+        if matches!(self.panel(), Some(What::Widget(i)) if *i == a || *i == b) {
+            self.close(false);
+        }
+        if let Some(ctx) = self.screen(monitor).map(|s| s.ctx).filter(|_| self.st.cfg.bar.free) {
+            crate::layout::settle(&mut self.st, &self.gfx.shared, ctx);
+        }
+        self.set(|c| {
+            c.bar.switch(a, b);
+        });
+        for s in &mut self.screens {
+            s.rename(a, b);
+        }
+        // What was under the pointer or had the focus goes by its new name.
+        for slot in self.hover.iter_mut().map(|h| &mut h.1).chain(self.focus.iter_mut().map(|f| &mut f.1)) {
+            if let Slot::Bar(i) = slot {
+                *i = crate::overlay::other_name(*i, a, b);
+            }
+        }
+        self.pill_data(b);
+        self.dirty |= topic::VIEW;
+        crate::uia::announce(self, crate::views::settings::island_name(b));
+    }
+    /// Get what it tells right away: nobody may have needed that until now.
+    fn pill_data(&mut self, i: Island) {
+        match i {
+            Island::Memory | Island::Cpu | Island::Disk | Island::Network => self.later(Tick::Stats, 0),
+            Island::Ai => self.after(Tick::Limits, 0),
+            _ => {}
+        }
     }
     /// Bring the app forward that plays: the window that names the song if there is one, as browsers do, or its last one.
     fn show_player(&mut self) {
@@ -1194,7 +1236,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search if self.st.chatting => self.ask_next(&text),
+            Field::Search if self.st.chatting => self.ask_enter(&text),
             Field::ReportName => self.set_field(Some(Field::ReportText)),
             Field::ReportText => self.send_report(),
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}

@@ -69,6 +69,7 @@ pub enum Call {
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
+    static EDGE_CURSOR: Cell<bool> = const { Cell::new(false) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -108,10 +109,26 @@ pub fn next() -> Option<Ev> {
 /// The pointer over text: a text cursor.
 pub fn text_cursor(on: bool) {
     if TEXT_CURSOR.replace(on) != on {
-        unsafe {
-            if let Ok(c) = LoadCursorW(None, if on { IDC_IBEAM } else { IDC_ARROW }) {
-                SetCursor(Some(c));
-            }
+        show_cursor();
+    }
+}
+/// The pointer over the edge of a pill that can be resized: arrows to both sides.
+pub fn edge_cursor(on: bool) {
+    if EDGE_CURSOR.replace(on) != on {
+        show_cursor();
+    }
+}
+fn show_cursor() {
+    let shape = if EDGE_CURSOR.get() {
+        IDC_SIZEWE
+    } else if TEXT_CURSOR.get() {
+        IDC_IBEAM
+    } else {
+        IDC_ARROW
+    };
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, shape) {
+            SetCursor(Some(c));
         }
     }
 }
@@ -160,9 +177,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, x, y));
             }
             WM_SETCURSOR => {
-                if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
+                show_cursor();
                 return LRESULT(1);
             }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -297,6 +312,22 @@ pub fn desk(name: &str, x: i32, y: i32, w: i32, h: i32, dark: bool) -> Result<is
         set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         let _ = SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         Ok(id(win))
+    }
+}
+/// Its shadow is that of a window with round corners, or with square ones.
+pub fn corners(h: isize, round: bool) {
+    use windows::Win32::Graphics::Dwm::*;
+    let v = if round { DWMWCP_ROUND.0 } else { DWMWCP_DONOTROUND.0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as _, 4);
+    }
+}
+/// Out of sight, though Windows takes it for open: it can have the keyboard and is painted.
+pub fn cloak(h: isize, on: bool) {
+    use windows::Win32::Graphics::Dwm::*;
+    let v = on as u32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_CLOAK, &v as *const _ as _, 4);
     }
 }
 /// `None` while it is minimised.

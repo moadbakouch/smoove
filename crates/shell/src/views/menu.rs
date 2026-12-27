@@ -2,7 +2,9 @@
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
+use crate::views::settings;
 use smooth_compose::painter::Shared;
+use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -102,6 +104,18 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+        }
+        Menu::Pill(id) => {
+            let mut v = vec![i(g::SWITCH, tr("Switch pill…"), Act::Open(What::Menu(Menu::SwitchPill(*id)))), None];
+            v.extend(items(st, &Menu::Bar));
+            v
+        }
+        Menu::SwitchPill(id) => {
+            let name = |to: Island| match st.cfg.bar.order.contains(&to) {
+                true if to != *id => format!("{} · {}", settings::island_name(to), tr("swaps places")),
+                _ => settings::island_name(to).to_string(),
+            };
+            Island::INFO.into_iter().map(|to| if to == *id { i(g::CHECK, &name(to), Act::None) } else { i(settings::island_icon(to), &name(to), Act::SwitchPill(*id, to)) }).collect()
         }
         Menu::Bar => {
             let mut v = vec![];

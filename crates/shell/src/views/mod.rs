@@ -69,7 +69,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
-        What::Tour(_) => tr("What's new in 0.4").into(),
+        What::Tour(_) => tr("What's new in {}").replace("{}", &tour::version()),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
@@ -169,8 +169,9 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         // One answer is a list like any other: a new question brings a new one.
-        What::Start if st.chatting => ("ask".into(), st.chat.as_ref().map_or(String::new(), |c| format!("{:?}{}", c.tool, c.turns.last().map_or("", |t| &t.question)))),
-        What::Start => (format!("start{:?}{}", st.cfg.search.style, st.draft(Field::Search).trim().is_empty()), String::new()),
+        What::Start if st.chatting && st.ask_view != AskView::Talk => ("ask".into(), format!("{:?}{}", st.ask_view, st.ai.is_empty())),
+        What::Start if st.chatting => ("ask".into(), st.chat.as_ref().map_or(String::new(), |c| format!("{}{:?}{}", c.id, c.tool, c.turns.last().map_or("", |t| &t.question)))),
+        What::Start => (format!("start{:?}{}", st.start_style(), st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),
         // As icons it is another page than as a list.
@@ -210,6 +211,20 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
+/// Where one page of the settings lies from another: 1 below it, -1 above.
+pub fn toward(a: &What, b: &What) -> f32 {
+    match (a, b) {
+        (What::Settings(a), What::Settings(b)) if a != b => {
+            let at = |p: &crate::state::Page| settings::order(*p);
+            if at(b) > at(a) {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        _ => 0.0,
+    }
+}
 /// Whether rows come and go in its list while it stays as it is.
 pub fn settles(w: &What) -> bool {
     matches!(w, What::Settings(_) | What::Quick(_) | What::Folders)
@@ -226,9 +241,9 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 
 /// Corner radius of the glass.
 pub fn radius(st: &State, w: &What, h: f32) -> f32 {
-    // A window has the corners Windows gives it.
-    if st.desk != 0 && matches!(w, What::Settings(_)) {
-        return if smooth_platform::util::win11() { 8.0 } else { 0.0 };
+    // Windows 10 knows no windows with round corners.
+    if st.desk != 0 && matches!(w, What::Settings(_)) && !smooth_platform::util::win11() {
+        return 0.0;
     }
     let round = match w {
         What::Island(_) => (h / 2.0).min(24.0),

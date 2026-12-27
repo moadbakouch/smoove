@@ -3,6 +3,35 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.0
+
+### New
+
+- Turn one pill into another: right click memory, processor, disks, network, AI limits, screen time, wallpaper or workspaces, and choose *Switch pill…*. The new one takes the same place, and the old one is switched off in the settings by itself. If the one you choose is on the bar already, the two change places.
+- Ask an AI without typing a command: write anything in the search and press Shift + Enter. Enter alone still opens what is chosen, or searches the web.
+- *Settings → AI assistants* shows every AI found on this PC, and there you choose who answers. The first time you ask, the search lets you choose as well. The others answer with a command of their own: `/codex`, `/claude`, `/gemini`.
+- Gemini can answer too, through the Antigravity CLI or the older Gemini CLI.
+- AIs that run on your own PC (beta): Ollama and LM Studio, with the model you choose. Nothing runs in the background while you don't ask.
+- Go on asking about an answer, and find earlier questions again: in the search, under *Asked before*. They stay on this PC. You can delete them one by one or all at once, or switch them off.
+- The main pill has a search field when it is open. You can also just start typing there.
+- Drag an edge of the app pill to make it wider or narrower. Narrower puts the last apps behind the button with the dots, wider spreads the icons. Near its usual width it snaps back. The main pill can be resized the same way.
+- Drag apps out of the box behind the dots onto the bar, and the other way round. The last app on the bar takes the free place in the box. Inside the box you can arrange them too. Holding an app over the dots opens the box.
+- The search pill can open large, with your apps and recent files, or small, with only the field. Large is the choice for new users; whoever had it small keeps it small.
+
+- A new tour shows what is new and the tricks that are easy to miss, like the volume of one app by scrolling over it. It opens once after this update, new users can start it at the end of the first setup, and it is always under *Settings → About*.
+
+### Better
+
+- The settings open out of the pill and go back into it, with the motion, speed, size, corners and colours you chose. Pages glide from one to the next.
+- The grey highlight under the pointer glides from one item to the next everywhere: menus, settings, folders, search and the bar. It keeps up with the pointer at every speed setting, and no longer blinks at the lines and gaps between items. The outline for the keyboard glides too.
+- The settings and the search have room on small screens.
+
+### Fixed
+
+- On a full bar a pill could disappear although there was room for it, and on a narrow screen the row could reach past the edge.
+- The button that empties the search in the settings had the wrong word in Polish.
+- Freely placed pills on a full bar no longer trade places because one of them has more to say.
+
 ## 0.5.1
 
 ### Better

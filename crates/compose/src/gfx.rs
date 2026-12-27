@@ -90,6 +90,8 @@ impl Gfx {
             if let Ok(d) = self.d3d.borrow().cast::<IDXGIDevice3>() {
                 d.Trim();
             }
+            // The large pictures that surfaces share, once nothing is left on them.
+            let _ = self.surfaces.Trim();
         }
     }
     pub fn layer(self: &Rc<Self>) -> Result<Layer> {

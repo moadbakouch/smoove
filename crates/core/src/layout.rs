@@ -60,7 +60,7 @@ pub struct Pinned<K> {
     pub kind: K,
     pub at: f32,
     pub w: f32,
-    /// Its width while it is no panel: that decides who is left of whom.
+    /// Its width while it is no panel: that decides who is nearest to whom.
     pub rest: f32,
     /// Who was put in place later has the higher number, and gives way to nobody with a lower one.
     pub firm: u8,
@@ -117,10 +117,13 @@ pub fn pull(x: f32, w: f32, width: f32, margin: f32) -> Pull {
 pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let centre = |i: &Pinned<K>| unpin(i.at, i.rest, width, margin) + i.rest / 2.0;
     let mut list = items.to_vec();
-    list.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+    // Not by their middles: those move with the width, and two neighbours would trade places because one of them has more to
+    // say. `at` orders islands that stand next to each other the same way, whatever they are as wide as.
+    list.sort_by(|a, b| a.at.total_cmp(&b.at));
     let total = |l: &[Pinned<K>]| l.iter().map(|i| i.w + gap).sum::<f32>() - gap;
     let room = width - 2.0 * margin;
-    while list.len() > 1 && total(&list) > room {
+    // The gap may have been chosen so that they just fit; a rounding error is no reason to leave one out.
+    while list.len() > 1 && total(&list) > room + 0.1 {
         let mid = list.iter().find(|i| Some(i.kind) == first).map_or(width / 2.0, centre);
         let far = |i: &Pinned<K>| (centre(i) - mid).abs();
         let out = (0..list.len()).filter(|k| Some(list[*k].kind) != first).max_by(|a, b| far(&list[*a]).total_cmp(&far(&list[*b])));
@@ -163,19 +166,6 @@ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     }
 }
 
-/// Where a dragged thing belongs, given the centres of all things in order (its own included).
-/// A neighbour gives way only once the pointer passes its centre.
-pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
-    let mut i = from;
-    while i + 1 < centres.len() && x > centres[i + 1] {
-        i += 1;
-    }
-    while i > 0 && x < centres[i - 1] {
-        i -= 1;
-    }
-    i
-}
-
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
@@ -215,6 +205,26 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn neighbours_never_trade_places_because_of_their_width() {
+        // Side by side with these widths, and then with any others.
+        let (width, margin) = (1000.0, 8.0);
+        for old in [[40.0, 300.0, 60.0], [300.0, 40.0, 40.0], [90.0, 90.0, 500.0]] {
+            for start in [8.0, 200.0, 400.0] {
+                let mut x = start;
+                let ats = old.map(|w| {
+                    let at = pin(x, w, width, margin);
+                    x += w;
+                    at
+                });
+                for new in [[40.0; 3], [400.0, 30.0, 30.0], [30.0, 400.0, 30.0], [30.0, 30.0, 400.0]] {
+                    let items: Vec<_> = (0..3).map(|i| Pinned { kind: i, at: ats[i], w: new[i], rest: new[i], firm: 0 }).collect();
+                    let p = free(&items, None, width, 0.0, margin);
+                    assert_eq!(p.iter().map(|p| p.kind).collect::<Vec<_>>(), [0, 1, 2], "{old:?} at {start} -> {new:?}");
+                }
+            }
+        }
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);
@@ -341,12 +351,7 @@ mod tests {
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
     }
     #[test]
-    fn neighbours_wait_for_the_pointer() {
-        let c = [20.0, 60.0, 100.0, 140.0];
-        assert_eq!(drop_index(&c, 1, 95.0), 1);
-        assert_eq!(drop_index(&c, 1, 101.0), 2);
-        assert_eq!(drop_index(&c, 1, 500.0), 3);
-        assert_eq!(drop_index(&c, 3, 19.0), 0);
+    fn a_moved_one_takes_the_place() {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);

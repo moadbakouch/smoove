@@ -104,21 +104,28 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if q.is_empty() {
         return vec![];
     }
-    if let Some((tool, question)) = ask::command(q, st.cfg.search.ai, &st.ai) {
+    let asks = |t: Option<ask::Tool>| t.map_or(tr("Ask an AI").to_string(), |t| tr("Ask {}").replace("{}", t.name()));
+    if let Some((tool, question)) = ask::command(q, &st.ai) {
+        let who = asks(tool.or(st.answers_usually()));
+        let act = tool.map_or(Act::AskUsual(question.clone()), |t| Act::Ask(t, question.clone()));
         let mut v = vec![if question.is_empty() {
-            hit(&tr("Ask {}").replace("{}", tool.name()), tr("Write your question, or press Enter first"), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, question), 2000)
+            hit(&who, tr("Write your question, or press Enter first"), IconRef::Glyph(g::AI), tr("AI"), act, 2000)
         } else {
-            hit(&question, &tr("Ask {}").replace("{}", tool.name()), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, question.clone()), 2000)
+            hit(&question, &who, IconRef::Glyph(g::AI), tr("AI"), act, 2000)
         }];
-        if question_is_open(st) && matches!(&v[0].act, Act::Ask(_, q) if q.is_empty()) {
+        if question.is_empty() && question_is_open(st) {
             let last = st.chat.as_ref().and_then(|c| c.turns.last()).map_or("", |t| &t.question);
             v.push(hit(tr("The last answer"), last, IconRef::Glyph(g::CLOCK), tr("AI"), Act::AskShow, 1990));
+        }
+        if question.is_empty() && !st.talks.all.is_empty() {
+            v.push(hit(tr("Earlier questions"), "", IconRef::Glyph(g::HISTORY), tr("AI"), Act::AskPast, 1985));
         }
         return v;
     }
     let mut v = vec![];
-    for (i, (key, tool)) in ask::commands(q, st.cfg.search.ai, &st.ai).into_iter().enumerate() {
-        v.push(hit(&format!("/{key}"), &tr("Ask {}").replace("{}", tool.name()), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, String::new()), 1980 - i as i32));
+    for (i, (key, tool)) in ask::commands(q, &st.ai).into_iter().enumerate() {
+        let act = tool.map_or(Act::AskUsual(String::new()), |t| Act::Ask(t, String::new()));
+        v.push(hit(&format!("/{key}"), &asks(tool.or(st.answers_usually())), IconRef::Glyph(g::AI), tr("AI"), act, 1980 - i as i32));
     }
     if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
         let s = calc::show(x);
@@ -214,6 +221,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let e = st.cfg.search.engine;
     v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    v.push(hit(q, &asks(st.answers_usually()), IconRef::Glyph(g::AI), tr("AI"), Act::AskUsual(q.into()), 39));
     sort(&mut v);
     v
 }
@@ -256,16 +264,27 @@ mod tests {
     fn a_question_goes_to_the_ai_and_nowhere_else() {
         use smooth_core::ask::{Tool, Turn};
         let mut st = state();
-        assert!(results(&st, "/ai hi").iter().any(|h| matches!(h.act, Act::Url(_))), "without a tool it is a search like any other");
+        assert!(matches!(&results(&st, "/ai hi")[0].act, Act::AskUsual(q) if q == "hi"), "without one it is said how to get one");
         st.ai = vec![Tool::Codex];
         let r = results(&st, "/ai why is the sky blue");
-        assert!(r.len() == 1 && matches!(&r[0].act, Act::Ask(Tool::Codex, q) if q == "why is the sky blue"));
+        assert!(r.len() == 1 && matches!(&r[0].act, Act::AskUsual(q) if q == "why is the sky blue") && r[0].sub == "Ask Codex");
+        assert!(matches!(&results(&st, "/chatgpt hi")[0].act, Act::Ask(Tool::Codex, q) if q == "hi"));
         assert_eq!(results(&st, "/")[0].title, "/ai");
         assert!(matches!(&results(&st, "/co")[0].act, Act::Ask(Tool::Codex, q) if q.is_empty()));
         assert_eq!(results(&st, "/ai").len(), 1);
-        st.chat = Some(Chat { tool: Tool::Codex, turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
+        st.chat = Some(Chat { id: 0, tool: Tool::Codex, turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
         assert!(matches!(results(&st, "/ai")[1].act, Act::AskShow));
         assert!(matches!(results(&st, "/claude hi")[0].act, Act::Url(_)), "not on this computer");
+        // Whatever is typed can be a question, right after the web.
+        let r = results(&st, "how tall is the eiffel tower");
+        assert!(matches!(&r[0].act, Act::Url(_)) && matches!(&r[1].act, Act::AskUsual(q) if q == "how tall is the eiffel tower"));
+        // With two of them and none chosen nobody is named.
+        st.ai = vec![Tool::Codex, Tool::Claude];
+        assert_eq!(results(&st, "zzzz")[1].sub, "Ask an AI");
+        st.cfg.search.ai = Some(Tool::Claude);
+        assert_eq!(results(&st, "zzzz")[1].sub, "Ask Claude");
+        st.talks.keep(0, Tool::Codex, 1, &[Turn { question: "q".into(), answer: "a".into() }]);
+        assert!(results(&st, "/ai").iter().any(|h| matches!(h.act, Act::AskPast)));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

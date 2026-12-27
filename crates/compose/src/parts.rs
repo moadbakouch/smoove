@@ -8,7 +8,7 @@ use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
@@ -43,6 +43,8 @@ pub struct Frame {
     shape: CompositionSpriteShape,
     line: f32,
     at: Cell<Option<Rect>>,
+    /// While it fades away: until when it can still be seen.
+    going: Cell<Option<Instant>>,
 }
 
 impl Frame {
@@ -58,7 +60,7 @@ impl Frame {
             shape.SetStrokeThickness(line)?;
         }
         visual.Shapes()?.Append(&shape)?;
-        let f = Frame { visual, geo, shape, line, at: Cell::new(None) };
+        let f = Frame { visual, geo, shape, line, at: Cell::new(None), going: Cell::new(None) };
         f.color(gfx, col)?;
         Ok(f)
     }
@@ -73,7 +75,7 @@ impl Frame {
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }
-    /// Glides when it is already showing, otherwise appears in place.
+    /// Glides when it can still be seen, otherwise appears in place.
     pub fn go(&self, r: Rect, radius: f32, on: Option<Spring>, time: Duration) -> Result<()> {
         let was = self.at.replace(Some(r));
         if was == Some(r) {
@@ -82,10 +84,16 @@ impl Frame {
         let i = self.line / 2.0;
         let a = r.inset(i, i);
         let q = (radius - i).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
-        self.geo.SetCornerRadius(v2(q, q))?;
-        match on.filter(|_| was.is_some()) {
-            Some(k) => self.shape_to(a, k)?,
+        let seen = was.is_some() || self.going.take().is_some_and(|t| Instant::now() < t);
+        let round = [h!("CornerRadius.X"), h!("CornerRadius.Y")];
+        match on.filter(|_| seen) {
+            Some(k) => {
+                self.shape_to(a, k)?;
+                round.into_iter().try_for_each(|n| go(&self.geo, n, None, q, Some(k), Duration::ZERO))?;
+            }
             None => {
+                self.geo.SetCornerRadius(v2(q, q))?;
+                round.into_iter().try_for_each(|n| put(&self.geo, n, q))?;
                 self.geo.SetOffset(v2(a.x, a.y))?;
                 self.geo.SetSize(v2(a.w, a.h))?;
                 Self::parts(a).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))?;
@@ -110,9 +118,11 @@ impl Frame {
             _ => Ok(()),
         }
     }
-    pub fn hide(&self, time: Duration) -> Result<()> {
+    /// Fades away after a while. Until it is gone, `go` takes it along from where it is.
+    pub fn hide(&self, time: Duration, after: Duration) -> Result<()> {
         if self.at.take().is_some() {
-            fade(&self.visual, None, 0.0, time, Duration::ZERO)?;
+            self.going.set(Some(Instant::now() + after + time));
+            fade(&self.visual, None, 0.0, time, after)?;
         }
         Ok(())
     }

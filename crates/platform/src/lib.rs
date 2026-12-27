@@ -11,6 +11,7 @@ pub mod files;
 pub mod icon;
 pub mod image;
 pub mod keys;
+pub mod local;
 pub mod media;
 pub mod net;
 pub mod notify;

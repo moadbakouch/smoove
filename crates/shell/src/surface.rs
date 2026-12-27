@@ -219,7 +219,7 @@ impl Body {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.follow(), Duration::ZERO)?;
+                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.pointer(), Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -380,11 +380,15 @@ pub struct Page {
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
+    /// Where the next list comes from: 1 from below, -1 from above, 0 from nowhere.
+    toward: f32,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     visit: Visit,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
+    /// Where its middle is, on this page.
+    held_at: Cell<Option<(f32, f32)>>,
     pub out: Out,
 }
 
@@ -417,9 +421,11 @@ impl Page {
             wave: None,
             marquee: None,
             sprites: HashMap::new(),
+            toward: 0.0,
             gone: vec![],
             visit: Visit::default(),
             held: None,
+            held_at: Cell::new(None),
             out: Out::default(),
         })
     }
@@ -456,6 +462,16 @@ impl Page {
             lost = true;
         }
         let mut out = Out::default();
+        // The heading of another page comes up as the old one goes, like the page itself.
+        let time = cx.motion.content_in();
+        if swap && !lost && self.toward != 0.0 && !time.is_zero() {
+            let next = cx.gfx.layer()?;
+            self.root.Children()?.InsertAbove(&next.visual, &self.chrome.visual)?;
+            cross(&next.visual, true, time)?;
+            let was = std::mem::replace(&mut self.chrome, next);
+            cross(&was.visual, false, time)?;
+            self.gone.push((self.root.clone(), was.visual.cast()?, Instant::now() + time));
+        }
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             views::draw(&mut ui, w);
@@ -483,6 +499,10 @@ impl Page {
                     if swap {
                         b.scroll = 0.0;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                        if let Some(s) = cx.motion.panel().filter(|_| self.toward != 0.0) {
+                            let y = (area.y * k).round();
+                            go(&b.clip, h!("Offset.Y"), Some(y + (self.toward * 22.0 * k).round()), y, Some(s), Duration::ZERO)?;
+                        }
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
@@ -559,7 +579,7 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.follow(), Duration::ZERO)?;
+                self.ring.as_ref().unwrap().go(px(r, k), q * cx.st.cfg.look.corners * k, cx.motion.pointer(), Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -698,10 +718,14 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, reach * k, GROWTH, focused)?;
                         }
                     }
-                    if self.held.as_deref() != Some(&s.key) {
-                        glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
+                    // One that is held and new here has come over from another page: it is where the pointer is.
+                    let held = self.held.as_deref() == Some(&s.key);
+                    match self.held_at.get().filter(|_| held && fresh) {
+                        Some((x, y)) => glide(holder, (x * k - r.w / 2.0).round(), (y * k - r.h / 2.0).round(), None)?,
+                        None if held => {}
+                        None => glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?,
                     }
-                    if fresh && !first {
+                    if fresh && !first && !held {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }
@@ -711,8 +735,13 @@ impl Page {
             self.sprites.insert(s.key.clone(), live);
         }
         let out = cx.motion.popover();
-        for (_, l) in old {
+        for (key, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
+                // It has gone over to another page, and is there already.
+                (Some((holder, _)), _) if self.held.as_ref() == Some(&key) => {
+                    kids.Remove(holder)?;
+                    continue;
+                }
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
                     holder.cast()?
@@ -728,6 +757,7 @@ impl Page {
     }
     /// The same in both directions, and above the others.
     pub fn carry_to(&self, key: &str, (x, y): (f32, f32), k: f32) -> Result<()> {
+        self.held_at.set(Some((x, y)));
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
             if let Ok(p) = l.0.Parent() {
                 p.Children()?.Remove(&l.0)?;
@@ -891,21 +921,17 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         self.over = p;
-        self.light(cx, p, cx.motion.content_in().mul_f32(0.6))
+        self.light(cx, p, cx.motion.light())
     }
-    /// Light up a place, or nothing.
+    /// Light up a place, or nothing. The highlight glides from place to place, also over the gaps between them.
     fn light(&mut self, cx: &Cx, p: Option<Place>, time: Duration) -> Result<()> {
         let near = p.and_then(|p| self.spot(p)).and_then(|s| s.pic.as_ref()).is_some_and(|key| self.is_mark(key));
         self.visit(cx, Visit { near, ..self.visit })?;
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
-        let spring = cx.motion.feedback();
-        // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        let spring = cx.motion.pointer();
+        // Between two places the pointer is on nothing for a moment.
+        let (wait, out) = (if glow.is_none() { time } else { Duration::ZERO }, time * 2);
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -915,37 +941,37 @@ impl Page {
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
-                let r = px(r, k);
-                f.go(r, q * k, near(f, r), time)?;
+                f.go(px(r, k), q * k, spring, time)?;
                 done[0] = true;
             }
             Some((Place::Body(_), r, q)) => {
                 if let Some(b) = &self.body {
-                    let r = px(r, k);
-                    b.hover.go(r, q * k, near(&b.hover, r), time)?;
+                    b.hover.go(px(r, k), q * k, spring, time)?;
                     done[1] = true;
                 }
             }
             None => {}
         }
         if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
-            f.hide(time)?;
+            f.hide(out, wait)?;
         }
         if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {
-            b.hover.hide(time)?;
+            b.hover.hide(out, wait)?;
         }
         Ok(())
     }
 
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
-        if let Some(f) = &self.focus {
-            f.hide(Duration::ZERO)?;
+        let to = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0))));
+        if let Some(f) = self.focus.as_ref().filter(|_| !matches!(to, Some((Place::Chrome(_), ..)))) {
+            f.hide(Duration::ZERO, Duration::ZERO)?;
         }
-        if let Some(f) = self.body.as_ref().and_then(|b| b.focus.as_ref()) {
-            f.hide(Duration::ZERO)?;
+        if let Some(f) = self.body.as_ref().and_then(|b| b.focus.as_ref()).filter(|_| !matches!(to, Some((Place::Body(_), ..)))) {
+            f.hide(Duration::ZERO, Duration::ZERO)?;
         }
-        let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
+        let Some((p, r, q)) = to else { return Ok(()) };
+        let spring = cx.motion.pointer();
         let k = cx.scale;
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {
@@ -955,7 +981,7 @@ impl Page {
                     self.root.Children()?.InsertAtTop(&f.visual)?;
                     self.focus = Some(f);
                 }
-                self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
+                self.focus.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)
             }
             Place::Body(_) => {
                 let Some(b) = &mut self.body else { return Ok(()) };
@@ -964,7 +990,7 @@ impl Page {
                     b.scroller.Children()?.InsertAtTop(&f.visual)?;
                     b.focus = Some(f);
                 }
-                b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
+                b.focus.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)?;
                 b.show(cx, w, r)
             }
         }
@@ -1034,6 +1060,8 @@ pub struct Surface {
     stale: bool,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
+    /// The corner of its own window within the one that shows it for now, in pixels.
+    pub origin: (f32, f32),
 }
 
 impl Surface {
@@ -1045,16 +1073,17 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, what)?, glass, old: vec![], stale: false, rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, what)?, glass, old: vec![], stale: false, rect: r, origin: (0.0, 0.0) };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(cx.st, &self.what, r.h) * cx.scale }
+        Shape { rect: px(r, cx.scale).offset(self.origin.0, self.origin.1), radius: views::radius(cx.st, &self.what, r.h) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
+        self.page.toward = views::toward(&self.what, what);
         let key = views::key(cx.st, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
@@ -1112,6 +1141,36 @@ impl Surface {
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// Hand it over to `to`, a layer of a window of `size`, in which its own window starts at `origin`.
+    pub fn rehost(&mut self, to: &ContainerVisual, size: (f32, f32), origin: (f32, f32)) -> Result<()> {
+        if let Ok(p) = self.glass.root.Parent() {
+            p.Children()?.Remove(&self.glass.root)?;
+        }
+        to.Children()?.InsertAtTop(&self.glass.root)?;
+        self.glass.rehost(size)?;
+        self.origin = origin;
+        Ok(())
+    }
+    /// Grow out of `from` to its place.
+    pub fn emerge(&self, cx: &Cx, from: Shape, spring: Option<Spring>) -> Result<()> {
+        self.glass.move_to(from, None)?;
+        self.glass.move_to(self.shape(cx, self.rect), spring)?;
+        for v in [&self.page.root, &self.page.above] {
+            fade(v, Some(0.0), 1.0, cx.motion.content_in(), cx.motion.content_out())?;
+        }
+        Ok(())
+    }
+    /// Be in its place at once.
+    pub fn arrive(&self, cx: &Cx) -> Result<()> {
+        self.glass.move_to(self.shape(cx, self.rect), None)
+    }
+    /// Shrink into `to` and be gone.
+    pub fn sink(&self, cx: &Cx, to: Shape) -> Result<()> {
+        self.page.leave(cx.motion.content_out())?;
+        self.glass.move_to(to, cx.motion.retreat())?;
+        let all = self.glass.rest_in(Instant::now());
+        self.glass.dissolve(all.mul_f32(0.72), all.mul_f32(0.25))
     }
     /// One of its icons is being dragged, and may leave the panel. The next page is whole again.
     pub fn let_out(&self) {

@@ -6,6 +6,8 @@ mod clips;
 mod drop;
 #[cfg(test)]
 mod every_folder;
+#[cfg(test)]
+mod every_search;
 mod guard;
 mod icons;
 mod input;

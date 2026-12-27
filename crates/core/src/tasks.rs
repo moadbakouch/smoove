@@ -68,6 +68,34 @@ pub fn to_end(id: &str, windows: &[Living]) -> Vec<End> {
     out
 }
 
+/// Move an app from one place to another in a row of which the first `seen` are on the bar and the rest in the box
+/// next to it. From one to the other two change places: out of the box, it is the last one on the bar that goes to
+/// where it was. Into the box, the one that was there comes to the end of the bar. All others in the box stay.
+pub fn trade<T>(row: &mut Vec<T>, seen: usize, from: usize, to: usize) {
+    if from.max(to) >= row.len() {
+        return;
+    }
+    if to < seen && seen <= from {
+        crate::layout::move_item(row, from, to);
+        crate::layout::move_item(row, seen, from);
+    } else if from < seen && seen <= to {
+        let x = row.remove(from);
+        crate::layout::move_item(row, to - 1, seen - 1);
+        row.insert(to, x);
+    } else {
+        crate::layout::move_item(row, from, to);
+    }
+}
+/// Give those in `now` this order. Whatever else is in the row, such as hidden apps, stays where it is.
+pub fn rearrange(order: &mut [String], now: &[String]) {
+    let mut next = now.iter().filter(|n| order.contains(n)).cloned().collect::<Vec<_>>().into_iter();
+    for o in order.iter_mut().filter(|o| now.contains(o)) {
+        if let Some(n) = next.next() {
+            *o = n;
+        }
+    }
+}
+
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
 pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
@@ -172,6 +200,39 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn apps_change_places_between_the_bar_and_the_box() {
+        let to = |from: usize, to: usize| {
+            let mut v: Vec<char> = "abcd1234".chars().collect();
+            trade(&mut v, 4, from, to);
+            v.into_iter().collect::<String>()
+        };
+        // Out of the box: the last on the bar takes its place there.
+        assert_eq!((to(6, 1).as_str(), to(6, 3).as_str(), to(4, 0).as_str()), ("a3bc12d4", "abc312d4", "1abcd234"));
+        // Into the box, on the bar and in the box.
+        assert_eq!((to(1, 6).as_str(), to(3, 4).as_str(), to(0, 2).as_str(), to(7, 4).as_str()), ("acd312b4", "abc1d234", "bcad1234", "abcd4123"));
+        for (seen, n) in (0..7).flat_map(|n| (0..=n).map(move |s| (s, n))) {
+            for (a, b) in (0..n + 1).flat_map(|a| (0..n + 1).map(move |b| (a, b))) {
+                let mut v: Vec<usize> = (0..n).collect();
+                trade(&mut v, seen, a, b);
+                let mut all = v.clone();
+                all.sort();
+                assert_eq!(all, (0..n).collect::<Vec<_>>(), "nothing is lost");
+                if a < n && b < n {
+                    assert_eq!(v[b], a, "{a} goes to {b} of {n}, {seen} on the bar");
+                    if (a < seen) != (b < seen) {
+                        assert!((seen..n).filter(|i| ![a, b].contains(i)).all(|i| v[i] == i), "the others in the box stay: {v:?}");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn hidden_apps_stay_where_they_are() {
+        let mut order = s(&["a", "hidden", "b", "c"]);
+        rearrange(&mut order, &s(&["c", "gone", "a", "b"]));
+        assert_eq!(order, s(&["c", "hidden", "a", "b"]));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

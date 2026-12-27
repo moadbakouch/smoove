@@ -42,6 +42,18 @@ impl Leash {
             let _ = TerminateJobObject(self.job(), 1);
         }
     }
+    /// Start a program that is needed for a while and says nothing. It ends with the leash.
+    pub fn start(&self, exe: &Path, args: &[&str]) -> std::io::Result<()> {
+        let mut p = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+        if let Err(e) = unsafe { AssignProcessToJobObject(self.job(), HANDLE(p.as_raw_handle())) } {
+            let _ = p.kill();
+            return Err(e.into());
+        }
+        if self.is_cut() {
+            self.cut();
+        }
+        Ok(())
+    }
     pub fn is_cut(&self) -> bool {
         self.cut.load(SeqCst)
     }
@@ -218,6 +230,25 @@ mod tests {
         assert!(theirs.iter().all(|p| gone(*p)) && runs(other.id()));
         let _ = other.kill();
         let _ = other.wait();
+    }
+    #[test]
+    fn a_helper_ends_with_the_leash() {
+        let l = Leash::new().unwrap();
+        let mark = std::env::temp_dir().join(format!("smoove-helper-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        l.start(&shell(), &["-NoProfile", "-Command", &format!("Set-Content '{}' $PID; Start-Sleep 60", mark.display())]).unwrap();
+        let since = Instant::now();
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(&mark).ok().and_then(|s| s.trim().trim_start_matches('\u{feff}').parse::<u32>().ok()) {
+                break p;
+            }
+            assert!(since.elapsed() < Duration::from_secs(40));
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(runs(pid));
+        drop(l);
+        assert!(gone(pid));
+        let _ = std::fs::remove_file(mark);
     }
     #[test]
     fn it_does_not_wait_forever() {

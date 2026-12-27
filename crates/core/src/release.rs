@@ -198,7 +198,7 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
 }
 
 /// Major version whose post-update interactive feature tour is shown once after updating.
-pub const TOUR_VERSION: Version = Version(0, 4, 0);
+pub const TOUR_VERSION: Version = Version(0, 6, 0);
 
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -373,16 +373,16 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
     #[test]
-    fn tour_triggers_once_after_updating_to_0_4() {
-        let mut m = Memory { ran: "0.3.3".into(), ..Default::default() };
-        assert_eq!(m.begin(Version(0, 4, 0)), Some(News::Updated));
-        assert!(m.needs_tour(Version(0, 4, 0)));
-        assert!(m.mark_toured(Version(0, 4, 0)));
-        assert!(!m.needs_tour(Version(0, 4, 0)));
-        assert!(!m.needs_tour(Version(0, 4, 1)));
-        assert!(!m.mark_toured(Version(0, 4, 0)));
-        // Older versions do not trigger the 0.4.0 tour.
-        let fresh = Memory::default();
-        assert!(!fresh.needs_tour(Version(0, 3, 3)));
+    fn the_tour_comes_once_with_its_version() {
+        // Whoever has seen the one before sees this one too, and so does whoever never saw any.
+        for toured in ["0.5.1", "0.4.0", ""] {
+            let mut m = Memory { ran: "0.5.1".into(), toured: toured.into(), ..Default::default() };
+            assert!(!m.needs_tour(Version(0, 5, 1)));
+            assert_eq!(m.begin(Version(0, 6, 0)), Some(News::Updated));
+            assert!(m.needs_tour(Version(0, 6, 0)));
+            assert!(m.mark_toured(Version(0, 6, 0)));
+            assert!(!m.needs_tour(Version(0, 6, 0)) && !m.needs_tour(Version(0, 6, 1)));
+            assert!(!m.mark_toured(Version(0, 6, 0)));
+        }
     }
 }

@@ -221,6 +221,12 @@ impl Island {
         Island::Wallpaper,
         Island::Spaces,
     ];
+    /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
+    /// needs it.
+    pub const INFO: [Island; 8] = [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::ScreenTime, Island::Wallpaper, Island::Spaces];
+    pub fn info(self) -> bool {
+        Self::INFO.contains(&self)
+    }
     /// These cannot be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Notifications | Island::Apps | Island::Status)
@@ -274,6 +280,8 @@ pub struct General {
 
 /// The narrowest and the widest pill.
 pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
+/// What it really gets depends on how many apps there are, and on the screen.
+pub const APPS_WIDTH: (f32, f32) = (80.0, 6000.0);
 pub const MAX_GAP: f32 = 60.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -322,6 +330,8 @@ pub struct Bar {
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
     pub pill_width: f32,
+    /// The same for the apps: narrower leaves some to the button for more, wider puts them further apart.
+    pub apps_width: f32,
     /// Between the islands, in units.
     pub gap: f32,
     /// Every island stays where it is dropped, in place of one row in the middle.
@@ -346,6 +356,8 @@ pub struct Home {
     pub blocks: Vec<Block>,
     /// A line of apps: those that were pinned to it, and then the ones used the most.
     pub apps: bool,
+    /// A field on top, to search or to ask an AI.
+    pub search: bool,
     pub app_pins: Vec<String>,
     pub app_often: bool,
     /// Used often, but not wanted there.
@@ -392,8 +404,14 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
-    /// Who answers `/ai`.
-    pub ai: crate::ask::Tool,
+    /// Who answers when nobody is named. Without one the user is asked first.
+    pub ai: Option<crate::ask::Tool>,
+    /// The floating search opens with the pins, recent files and questions below it, not only as a field.
+    pub big: bool,
+    /// Keep what was talked about with an AI.
+    pub talks: bool,
+    /// The models on this computer, where another one than the first was chosen.
+    pub models: BTreeMap<crate::ask::Tool, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -482,6 +500,34 @@ impl Default for Look {
         }
     }
 }
+impl Bar {
+    /// Turn the pill `a` into `b`, right where it is. If `b` is on the bar already, they change places, so there are never two of
+    /// one kind and none gets lost. Returns whether anything changed.
+    pub fn switch(&mut self, a: Island, b: Island) -> bool {
+        let Some(at) = self.order.iter().position(|i| *i == a).filter(|_| a != b && a.info() && b.info()) else { return false };
+        let other = self.order.iter().position(|i| *i == b);
+        match other {
+            Some(other) => self.order.swap(at, other),
+            None => self.order[at] = b,
+        }
+        // Its own place goes along. Where `b` stood when it was last on the bar means nothing any more.
+        let (mine, its) = (self.spots.remove(&a), self.spots.remove(&b).filter(|_| other.is_some()));
+        self.spots.extend(mine.map(|x| (b, x)).into_iter().chain(its.map(|x| (a, x))));
+        if other.is_none() {
+            self.placed.retain(|i| *i != b);
+        }
+        for i in &mut self.placed {
+            *i = if *i == a {
+                b
+            } else if *i == b {
+                a
+            } else {
+                *i
+            };
+        }
+        true
+    }
+}
 impl Default for Bar {
     fn default() -> Self {
         use Island::*;
@@ -500,6 +546,7 @@ impl Default for Bar {
             app_scroll_volume: true,
             pill_size: 1.0,
             pill_width: 0.0,
+            apps_width: 0.0,
             gap: 8.0,
             free: false,
             spots: BTreeMap::new(),
@@ -517,6 +564,7 @@ impl Default for Home {
         Self {
             blocks: Block::ALL.to_vec(),
             apps: false,
+            search: true,
             app_pins: vec![],
             app_often: true,
             app_skip: vec![],
@@ -547,7 +595,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: Default::default() }
+        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: None, big: true, talks: true, models: BTreeMap::new() }
     }
 }
 impl Default for Alerts {
@@ -613,6 +661,10 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        // Whoever used it before this could be chosen keeps the small one.
+        if !t.is_empty() && t.get("search").and_then(|s| s.get("big")).is_none() {
+            c.search.big = false;
+        }
         c.repair();
         c
     }
@@ -636,6 +688,7 @@ impl Config {
         self.bar.pill_size = if self.bar.pill_size.is_finite() { self.bar.pill_size.clamp(0.8, 1.35) } else { 1.0 };
         // Version 0.1.0 kept a factor here.
         self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
+        self.bar.apps_width = if self.bar.apps_width.is_finite() && self.bar.apps_width >= 10.0 { self.bar.apps_width.clamp(APPS_WIDTH.0, APPS_WIDTH.1) } else { 0.0 };
         self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
         self.bar.spots.retain(|_, at| at.is_finite());
         let mut seen_placed = std::collections::HashSet::new();
@@ -709,6 +762,26 @@ mod tests {
         assert!(legacy.bar.order.contains(&Island::Status));
     }
     #[test]
+    fn only_new_users_begin_with_the_big_search() {
+        assert!(Config::default().search.big && Config::parse("").search.big);
+        assert!(!Config::parse("[search]\nstyle = \"pill\"\n").search.big);
+        assert!(!Config::parse("[look]\ntint = 0.5\n").search.big);
+        let mut c = Config::parse("[look]\ntint = 0.5\n");
+        c.search.big = true;
+        assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).search.big);
+    }
+    #[test]
+    fn who_answers_is_kept_and_one_nobody_knows_is_not() {
+        use crate::ask::Tool;
+        assert_eq!(Config::parse("[search]\nai = \"claude\"\n").search.ai, Some(Tool::Claude), "as older versions wrote it");
+        let c = Config::parse("[search]\nai = \"somebody\"\nengine = \"bing\"\n");
+        assert_eq!((c.search.ai, c.search.engine), (None, Engine::Bing));
+        let mut c = Config::default();
+        c.search.models.insert(Tool::Ollama, "llama3.2:3b".into());
+        c.search.ai = Some(Tool::GeminiCli);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
@@ -767,5 +840,116 @@ mod tests {
         assert_eq!((c.look.tint, c.look.glass_colour.as_str(), c.bar.icon_hover, c.bar.show_desktop), (0.08, "#0f172a", true, false));
         assert!(!Config::parse("[bar]\nicon_hover = true\n").bar.icon_hover, "off after the update, whatever it was");
         assert_eq!((c.alerts.center, c.alerts.swipe, c.search.style), (NotesPlace::Pill, false, StartStyle::Pill));
+    }
+
+    /// What has to be true after every switch.
+    fn whole(before: &Bar, after: &Bar, a: Island, b: Island) {
+        let both = before.order.contains(&b);
+        let name = |i: Island| {
+            if i == a {
+                b
+            } else if i == b {
+                a
+            } else {
+                i
+            }
+        };
+        assert_eq!(after.order, before.order.iter().map(|i| name(*i)).collect::<Vec<_>>(), "everybody else stays where they are");
+        assert!(after.order.contains(&b) && after.order.contains(&a) == both, "{a:?} -> {b:?}");
+        let mut seen = std::collections::HashSet::new();
+        assert!(after.order.iter().all(|i| seen.insert(*i)), "no two of one kind");
+        assert_eq!((after.spots.get(&b), after.spots.get(&a)), (before.spots.get(&a), before.spots.get(&b).filter(|_| both)), "the place goes along");
+        assert!(before.spots.iter().filter(|x| *x.0 != a && *x.0 != b).all(|(i, x)| after.spots.get(i) == Some(x)));
+        let rank = |v: &Bar, i: Island| v.placed.iter().filter(|p| both || **p != b || i == b).position(|p| *p == i);
+        assert_eq!(after.placed.iter().position(|p| *p == b), rank(before, a).filter(|_| before.placed.contains(&a)), "and who gives way to whom");
+    }
+    #[test]
+    fn every_pill_can_turn_into_every_other() {
+        for a in Island::INFO {
+            for b in Island::INFO {
+                for both in [false, true] {
+                    for old in [false, true] {
+                        let mut c = Bar { order: vec![Island::Status, a, Island::Pill, Island::Notifications, Island::Apps], free: old, ..Default::default() };
+                        if both && a != b {
+                            c.order.insert(3, b);
+                        }
+                        c.spots = [(a, 0.2), (Island::Pill, 0.5)].into();
+                        c.placed = vec![Island::Pill, a];
+                        if both || old {
+                            // From now, or from long ago.
+                            c.spots.insert(b, 0.9);
+                            c.placed.insert(0, b);
+                        }
+                        c.placed.dedup();
+                        let before = c.clone();
+                        assert_eq!(c.switch(a, b), a != b);
+                        if a == b {
+                            assert_eq!(c, before);
+                            continue;
+                        }
+                        whole(&before, &c, a, b);
+                        // Back again, and nothing is left of it, except for a place that meant nothing.
+                        assert!(c.switch(b, a));
+                        let mut was = before.clone();
+                        if !both {
+                            was.spots.remove(&b);
+                            was.placed.retain(|i| *i != b);
+                        }
+                        assert_eq!(c, was);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn what_is_no_info_pill_stays() {
+        let mut c = Bar { order: Island::ALL.to_vec(), ..Default::default() };
+        let before = c.clone();
+        for a in Island::ALL {
+            for b in Island::ALL {
+                if !(a.info() && b.info()) {
+                    assert!(!c.switch(*a, *b), "{a:?} {b:?}");
+                }
+            }
+        }
+        // One that somebody has switched off meanwhile.
+        c.order.retain(|i| *i != Island::Cpu);
+        assert!(!c.switch(Island::Cpu, Island::Disk));
+        c.order.clone_from(&before.order);
+        assert_eq!(c, before);
+        assert!(Island::INFO.iter().all(|i| !i.fixed()) && Island::ALL.iter().filter(|i| i.info()).count() == 8);
+    }
+    #[test]
+    fn thousands_of_switches_in_a_row_lose_nothing() {
+        let mut n = 0x5eed_u64;
+        let mut roll = |k: usize| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n >> 16) as usize % k
+        };
+        let mut c = Config::default();
+        c.bar.order = vec![Island::Network, Island::Status, Island::Pill, Island::Memory, Island::Notifications, Island::Apps, Island::Ai];
+        (c.bar.free, c.bar.spots) = (true, [(Island::Network, 0.1), (Island::Pill, 0.5), (Island::Memory, 0.7), (Island::Ai, 1.0)].into());
+        c.bar.placed = vec![Island::Pill, Island::Memory, Island::Network, Island::Ai];
+        c.repair();
+        let kept = c.bar.order.clone();
+        for _ in 0..5000 {
+            let (a, b) = (Island::INFO[roll(8)], Island::INFO[roll(8)]);
+            let before = c.bar.clone();
+            if c.bar.switch(a, b) {
+                whole(&before, &c.bar, a, b);
+            } else {
+                assert_eq!(c.bar, before);
+            }
+            // Saved, and read again after a restart.
+            let mut again = Config::parse(&toml::to_string(&c).unwrap());
+            again.repair();
+            assert_eq!(again.bar, c.bar);
+            for (at, i) in kept.iter().enumerate().filter(|x| !x.1.info()) {
+                assert_eq!(c.bar.order[at], *i);
+            }
+            assert_eq!((c.bar.order.len(), c.bar.spots.len(), c.bar.placed.len()), (kept.len(), 4, 4));
+        }
     }
 }

@@ -26,6 +26,60 @@ pub fn guide(st: &State, ctx: Ctx) -> Rect {
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
     with_panel(st, sh, ctx, None)
 }
+/// Freely placed islands that were never moved stand where the row has them. Give them that place for good, before the row changes
+/// and takes them along.
+pub fn settle(st: &mut State, sh: &Shared, mut ctx: Ctx) {
+    st.cfg.bar.free = false;
+    let row = islands(st, sh, &mut ctx);
+    st.cfg.bar.free = true;
+    for (i, r) in row {
+        st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, ctx.w, MARGIN));
+    }
+}
+/// This close to the width it takes by itself, a pill goes back to that.
+const EDGE_PULL: f32 = 8.0;
+/// One edge of a pill was pulled outwards by `by`, or pushed in, since it stood at `from`.
+pub fn resize(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island, right: bool, from: Rect, by: f32) {
+    // The row stays in the middle and grows to both sides, so for the edge to be where the pointer is it takes twice as much.
+    // A pill with a place of its own keeps its other edge there.
+    let (by, most) = if st.cfg.bar.free { (by, if right { ctx.w - MARGIN - from.x } else { from.right() - MARGIN }) } else { (by * 2.0, f32::MAX) };
+    let (least, own, wide) = bar::widths(st, sh, ctx, who);
+    let want = (from.w + by).min(most).min(wide).max(least.min(own)).round();
+    // By itself it may be narrower than any width that can be chosen.
+    let back = (want - own).abs() < EDGE_PULL || want < (own + least) / 2.0 && own < least;
+    *width(st, who) = if back { 0.0 } else { want.max(least) };
+    // Where there is no room for that, going back to it would only take some away.
+    if back && want >= from.w && islands(st, sh, &mut ctx).iter().any(|p| p.0 == who && p.1.w < from.w - 1.0) {
+        *width(st, who) = want.max(least);
+    }
+    if st.cfg.bar.free {
+        st.lead = Some(who);
+        if let Some((_, r)) = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who) {
+            let left = if right { from.x } else { from.right() - r.w };
+            st.cfg.bar.spots.insert(who, pin(left, r.w, ctx.w, MARGIN));
+        }
+    }
+}
+/// The edge was let go.
+pub fn resized(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island) {
+    // No more than it really got here. Otherwise it would have to be pushed back a long way before anything happens.
+    let got = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who).map_or(0.0, |p| p.1.w);
+    let w = width(st, who);
+    if *w > 0.0 {
+        *w = got;
+    }
+    if st.lead.take().is_some() {
+        st.cfg.bar.placed.retain(|p| *p != who);
+        st.cfg.bar.placed.push(who);
+    }
+}
+fn width(st: &mut State, who: Island) -> &mut f32 {
+    if who == Island::Apps {
+        &mut st.cfg.bar.apps_width
+    } else {
+        &mut st.cfg.bar.pill_width
+    }
+}
 /// An island that has turned into a panel.
 #[derive(Clone, Copy)]
 struct Grown {
@@ -55,12 +109,16 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     let n = st.dock().len();
     let inline = bar::inline_pill_width(st, sh);
     let dock = order.contains(&Island::Apps);
+    let want = Some(st.cfg.bar.apps_width).filter(|w| *w > 0.0).unwrap_or(f32::MAX);
+    let mut left;
     loop {
         // Start, and a button to choose apps where there are none.
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + gap).sum();
         let (least, room) = (10.0 + bar::SLOT * if n == 0 && st.cfg.bar.launcher { 2.0 } else { 1.0 } + inline, ctx.w - MARGIN * 2.0 - others);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
-        if room >= 0.0 && !dock || ctx.apps >= n.min(4) && room >= least {
+        left = room;
+        ctx.apps = fit_apps(n, bar::SLOT, least, room.min(want));
+        // Made narrow on purpose, they need no more than that.
+        if room >= 0.0 && !dock || ctx.apps >= n.min(4).min(fit_apps(n, bar::SLOT, least, want)) && room >= least.max(bar::apps_width(st, sh, ctx.apps, 0.0)) {
             break;
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
@@ -70,11 +128,16 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
+        if want < f32::MAX {
+            i.w = bar::apps_width(st, sh, ctx.apps, want.min(left)).floor();
+        }
     }
     // Nobody is left to give up a place, so a pill of a chosen width has to be content with less.
     let over = items.iter().map(|i| i.w + gap).sum::<f32>() - gap - (ctx.w - MARGIN * 2.0);
     if let Some(p) = items.iter_mut().find(|i| i.kind == Island::Pill && over > 0.0 && st.cfg.bar.pill_width > 0.0) {
-        p.w = (p.w - over).floor().max(bar::least_pill(st, sh));
+        // But never with less than it would take by itself.
+        let (least, own, _) = bar::widths(st, sh, *ctx, Island::Pill);
+        p.w = (p.w - over).floor().max(least).max(own.min(p.w));
     }
     // Then they move together, and on the smallest of screens the clock and the bell go as well.
     let room = ctx.w - MARGIN * 2.0;
@@ -157,7 +220,7 @@ pub fn opened(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<(&What, Rect)
 pub fn floating(st: &State, sh: &Shared, ctx: Ctx, what: &What, from: Rect, magnified: bool) -> Rect {
     let s = views::size(st, sh, ctx, what);
     match what {
-        What::Start if st.cfg.search.style == StartStyle::Pill => spotlight(ctx, s),
+        What::Start if st.start_style() == StartStyle::Pill => spotlight(ctx, s),
         w if crate::overlay::in_the_middle(st, w) => middle(ctx, s),
         What::Menu(_) => at(st, ctx, from.x, from.y, s),
         What::FolderMenu(_) => {
@@ -318,6 +381,28 @@ pub mod tests {
                     assert!((pill.h - bar::pill_h(&st)).abs() <= 0.5);
                     assert!(width == 0.0 || pill.w == width, "asked for {width}, got {}", pill.w);
                 }
+            }
+        }
+    }
+    #[test]
+    fn a_resized_pill_snaps_back_to_its_own_width() {
+        let sh = shared();
+        for free in [false, true] {
+            for who in [Island::Apps, Island::Pill] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.tasks = (0..4).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), pinned: true, windows: vec![] }).collect();
+                st.cfg.bar.free = free;
+                let at = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx).into_iter().find(|p| p.0 == who).unwrap().1;
+                let own = at(&st, &mut ctx);
+                resize(&mut st, &sh, ctx, who, true, own, 60.0);
+                resized(&mut st, &sh, ctx, who);
+                let wide = at(&st, &mut ctx);
+                assert!(wide.w > own.w + 50.0, "{who:?} free {free}: {own:?} {wide:?}");
+                assert!(!free || (wide.x - own.x).abs() <= 1.0, "the other edge stays: {own:?} {wide:?}");
+                let back = (own.w - wide.w + 5.0) / if free { 1.0 } else { 2.0 };
+                resize(&mut st, &sh, ctx, who, true, wide, back);
+                resized(&mut st, &sh, ctx, who);
+                assert_eq!((*width(&mut st, who), at(&st, &mut ctx).w), (0.0, own.w), "{who:?} free {free}");
             }
         }
     }

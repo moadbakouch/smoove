@@ -317,6 +317,28 @@ impl Glass {
         let (ax, ay) = self.anchor.get();
         Shape { rect: rect(px - w * ax, py - h * ay, w, h), radius: r }
     }
+    /// How long it still moves by more than a pixel can show.
+    pub fn rest_in(&self, now: Instant) -> Duration {
+        const STEP: u64 = 8;
+        let v = self.values.borrow();
+        let off = |n: &u64| {
+            let t = now + Duration::from_millis(n * STEP);
+            v.iter().any(|a| (a.value(t) - a.target()).abs() > 0.4)
+        };
+        Duration::from_millis((0..=375).rev().find(off).map_or(0, |n| (n + 1) * STEP))
+    }
+    /// It moves into another window, which is so large. Say where it is in there right after it.
+    pub fn rehost(&self, size: (f32, f32)) -> Result<()> {
+        let size = Vector2 { X: size.0, Y: size.1 };
+        self.content.Parent()?.SetSize(size)?;
+        self.rim.SetSize(size)
+    }
+    /// Fade away where it is or is going, after a while.
+    pub fn dissolve(&self, after: Duration, time: Duration) -> Result<()> {
+        self.visible.set(false);
+        self.fade_until.set(Some(Instant::now() + after + time));
+        fade(&self.root, None, 0.0, time, after)
+    }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))
     }

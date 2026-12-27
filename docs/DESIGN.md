@@ -206,6 +206,12 @@ without room for that island it floats. Icons on the bar may leave the glass, si
 hang in the air while it grows, except for the one that is being dragged. `every_folder.rs` tries thousands of settings by chance. More of them:
 `SMOOVE_TRIES=60000 SMOOVE_SEED=7 cargo test -p smooth-shell every_folder`.
 
+## One pill for another
+
+`Bar::switch` holds all the rules: the new pill takes the index, the place and the rank of the old one, two that are both there change all three, and
+what is left of an earlier place is dropped. The surfaces are renamed (`Overlay::rename`) rather than replaced, so the glass stays and only the page on
+it changes. Freely placed pills are ordered by `at`, never by their middle, which moves with the width.
+
 ## Moving windows
 
 A preview dragged out of the bar becomes a card of its own (`Overlay::haul`). It follows the pointer without a spring, on every

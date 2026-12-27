@@ -81,6 +81,9 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// One that only tells something: the menu of the bar, and a way to have another one in its place.
+    Pill(Island),
+    SwitchPill(Island),
     Folder(u64),
     /// Where to put a folder.
     FolderInto(u64),
@@ -108,6 +111,9 @@ pub enum Page {
     Alerts,
     Keys,
     Games,
+    /// Who answers questions in the search.
+    Ask,
+    /// How much of the plans is left.
     Ai,
     Feeds,
     Privacy,
@@ -118,7 +124,8 @@ pub enum Page {
     Users,
 }
 impl Page {
-    pub const ALL: [Page; 13] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 14] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ask, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 
     /// Take over from `from` whatever can be changed on this page.
     pub fn copy(self, from: &Config, to: &mut Config) {
@@ -145,11 +152,17 @@ impl Page {
             }
             Page::Apps => {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
+                to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
                 (to.bar.labels, to.bar.app_scroll_volume) = (c.bar.labels, c.bar.app_scroll_volume);
                 same_place(Island::Apps, from, to);
             }
-            Page::Search => (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins),
+            Page::Search => {
+                let own = to.search.clone();
+                (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
+                (to.search.ai, to.search.talks, to.search.models) = (own.ai, own.talks, own.models);
+            }
+            Page::Ask => (to.search.ai, to.search.talks, to.search.models) = (c.search.ai, c.search.talks, c.search.models),
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
@@ -388,6 +401,23 @@ pub enum Act {
     ClaudeSetup,
     /// Ask an AI, or only get ready to when there is no question yet.
     Ask(smooth_core::ask::Tool, String),
+    /// The same with the usual one. Where there is none yet, the user chooses.
+    AskUsual(String),
+    /// This one from now on, and what stands in the field right away.
+    AskChoose(smooth_core::ask::Tool),
+    AskModel(smooth_core::ask::Tool, String),
+    /// Something else, to the same one.
+    AskNew,
+    /// What was asked before, one of these, and to forget it.
+    AskPast,
+    AskTalk(u64),
+    AskForget(u64),
+    /// All of it; `true` once that has been asked.
+    AskForgetAll(bool),
+    /// Look once more which ones there are.
+    AskLook,
+    /// Search or ask right where the pill has opened.
+    SearchHere,
     /// Back to what it said last.
     AskShow,
     AskAgain,
@@ -398,6 +428,8 @@ pub enum Act {
     AskLogin(smooth_core::ask::Tool),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Turn a pill into another one, or let them change places.
+    SwitchPill(Island, Island),
     ReportBug,
     ReportAttach,
     ReportDetach(usize),
@@ -465,10 +497,8 @@ pub enum Act {
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
     TourSkip,
-    /// Open Folders from the tour (`true` opens Add Item smart search directly).
-    TourTryFolders(bool),
-    /// Open Workspaces from the tour.
-    TourTrySpaces,
+    /// Open the folders from the tour, with a first one to fill.
+    TourTryFolders,
     Quit,
     RestartExplorer,
 }
@@ -495,10 +525,22 @@ pub struct Hit {
 /// What is being talked about with an AI in the search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
+    /// Its number among those that are kept, or 0.
+    pub id: u64,
     pub tool: smooth_core::ask::Tool,
     /// The last one is the one being asked, unless `stage` is `Ready`.
     pub turns: Vec<smooth_core::ask::Turn>,
     pub stage: Asked,
+}
+/// What the search shows instead of results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AskView {
+    #[default]
+    Talk,
+    /// Who is to answer?
+    Who,
+    /// What was asked before.
+    Past,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -760,8 +802,17 @@ pub struct State {
     /// The AI tools on this computer.
     pub ai: Vec<smooth_core::ask::Tool>,
     pub chat: Option<Chat>,
-    /// The search shows the chat instead of results.
+    /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
+    pub ask_view: AskView,
+    /// All that was asked before.
+    pub talks: smooth_core::ask::Talks,
+    /// Whether it is being asked to forget all of it.
+    pub talks_doomed: bool,
+    /// The models of the programs on this computer, for those that are running.
+    pub models: BTreeMap<smooth_core::ask::Tool, Vec<String>>,
+    /// The search has taken the place of the open pill, and goes back to it.
+    pub here: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -897,6 +948,11 @@ impl State {
             ai: vec![],
             chat: None,
             chatting: false,
+            ask_view: AskView::Talk,
+            talks: Default::default(),
+            talks_doomed: false,
+            models: Default::default(),
+            here: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -914,6 +970,18 @@ impl State {
             color_picker: None,
             picker_hsl: [None, None],
         }
+    }
+    /// How Start looks now. Out of the open pill it is always the full one.
+    pub fn start_style(&self) -> smooth_core::config::StartStyle {
+        if self.here {
+            smooth_core::config::StartStyle::Panel
+        } else {
+            self.cfg.search.style
+        }
+    }
+    /// Who answers when nobody is named.
+    pub fn answers_usually(&self) -> Option<smooth_core::ask::Tool> {
+        smooth_core::ask::usual(self.cfg.search.ai, &self.ai)
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1183,6 +1251,7 @@ space_hide_others = false
 app_scroll_volume = false
 pill_size = 1.2
 pill_width = 300.0
+apps_width = 400.0
 gap = 20.0
 free = true
 placed = ["pill"]
@@ -1197,6 +1266,7 @@ a = "x.png"
 [home]
 blocks = ["calendar", "music", "timer", "apps", "clipboard", "lists"]
 apps = true
+search = false
 app_pins = ["a"]
 app_often = false
 app_skip = ["b"]
@@ -1224,6 +1294,10 @@ files = false
 recent = false
 all_apps = false
 ai = "claude"
+big = false
+talks = false
+[search.models]
+ollama = "m"
 [alerts]
 do_not_disturb = true
 place = "top-right"

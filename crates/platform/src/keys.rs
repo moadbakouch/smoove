@@ -1,6 +1,6 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
-use crate::Post;
+use crate::{winkey, Post};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -138,6 +138,11 @@ impl Machine {
             self.down[VK_RCONTROL.0 as usize] = false;
         }
     }
+    /// Win went down where we could not see it. From here on it is a press like any other.
+    fn adopt(&mut self, vk: u16, now: u32) {
+        (self.win, self.by_hand, self.win_async, self.used, self.kept, self.win_at) = (true, true, true, false, false, now);
+        self.down[vk as usize & 255] = true;
+    }
     /// A release has to go where the press went. If Windows saw one and not the other, the key
     /// would stay down for every program.
     fn step(&mut self, vk: u16, down: bool, on: &On, now: u32, injected: bool) -> Verdict {
@@ -274,6 +279,14 @@ fn mask_and_release(release: VIRTUAL_KEY) {
     }
 }
 
+/// Press a key that means nothing, so that a Win key that is down does not count as pressed alone.
+pub(crate) fn nothing() {
+    const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    unsafe {
+        SendInput(&[press(NOTHING, false), press(NOTHING, true)], size_of::<INPUT>() as i32);
+    }
+}
+
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     let mut flags = if up { KEYEVENTF_KEYUP } else { Default::default() };
     if matches!(v, VK_LWIN | VK_RWIN | VK_RMENU | VK_RCONTROL) {
@@ -298,9 +311,16 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // One that is on its way out leaves the keys to the next one.
         if code == HC_ACTION as i32 && THREAD.load(Relaxed) == GetCurrentThreadId() {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
-            if k.dwExtraInfo != OURS {
+            if k.dwExtraInfo == OURS {
+                winkey::ALIVE.store(true, Relaxed);
+            } else {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                let is_win = matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN);
+                let adopted = winkey::ADOPT.swap(0, Relaxed) as u16;
+                if is_win && down && adopted == 0 {
+                    winkey::SEEN.store(k.time.max(1), Relaxed);
+                }
                 let on = On {
                     win: WIN.load(Relaxed),
                     start: START.load(Relaxed),
@@ -316,6 +336,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let v = VIRTUAL_KEY(k.vkCode as u16);
                     if v == VK_SNAPSHOT || down && v == VK_S && held(VK_SHIFT) && (held(VK_LWIN) || held(VK_RWIN)) {
                         SNIP.store(GetTickCount64(), Relaxed);
+                    }
+                    if adopted != 0 {
+                        m.adopt(adopted, k.time);
                     }
                     m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
                     if on.switching && !m.alt && !held(VK_MENU) {
@@ -336,6 +359,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     (v, post.clone())
                 });
+                if is_win && !down && v.key != Some(Key::Win) {
+                    winkey::released_with_others();
+                }
                 // Before waking the interface: it takes the focus, and the dummy key has to come first.
                 if v.mask {
                     mask_and_release(VIRTUAL_KEY(k.vkCode as u16));
@@ -557,6 +583,26 @@ mod tests {
         assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
         assert_eq!(m.step(LWIN, false, &ALL, 0, true), Verdict::default());
         assert_eq!(m.step(LWIN, false, &ALL, 0, false).key, Some(Key::Win));
+    }
+    #[test]
+    fn a_win_key_that_went_down_unseen() {
+        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        let win = Held { win: true, alt: false, shift: false, ctrl: false };
+        for on in [ALL, GAME] {
+            for vk in [LWIN, VK_RWIN.0] {
+                // Released: ours opens. The key may repeat before that.
+                let mut m = Machine::default();
+                m.adopt(vk, 5000);
+                assert_eq!(m.step(vk, true, &on, 5000, false), Verdict::default());
+                assert_eq!(m.step(vk, false, &on, 5010, false), Verdict { swallow: false, mask: true, key: Some(Key::Win) });
+                // Win+E stays with Windows, and nothing opens afterwards.
+                m.adopt(vk, 9000);
+                m.agree(0x45, win, 9000);
+                for (k, down) in [(0x45, true), (0x45, false), (vk, false)] {
+                    assert_eq!(m.step(k, down, &on, 9010, false), Verdict::default());
+                }
+            }
+        }
     }
     #[test]
     fn a_locked_win_key_stays_locked_for_programs_too() {

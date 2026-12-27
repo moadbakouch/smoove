@@ -489,6 +489,12 @@ fn draw_media_card(ui: &mut Ui, r: Rect, interactive: bool) {
     }
     match &st.track {
         Some(t) => {
+            if interactive {
+                let label = tr("Open {}").replace("{}", &st.media_name(&t.app));
+                for q in [a, art] {
+                    ui.spot(q, &label, 10.0, Act::Player).glow = None;
+                }
+            }
             ui.text(&t.title, rect(a.x, a.cy() - 18.0, a.w, 19.0), 13.0, 600, c.text);
             ui.text(&t.artist, rect(a.x, a.cy() + 2.0, a.w, 16.0), 11.5, 400, c.dim);
         }

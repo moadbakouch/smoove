@@ -192,7 +192,7 @@ impl Lister {
 }
 
 pub fn foreground() -> isize {
-    unsafe { id(GetForegroundWindow()) }
+    crate::winkey::behind(unsafe { id(GetForegroundWindow()) })
 }
 /// The window itself, or the main one if it is a dialog of it.
 pub fn root_owner(h: isize) -> isize {

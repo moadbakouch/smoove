@@ -380,6 +380,39 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.glow = None;
         self.edit(a, f, placeholder, size);
     }
+    /// How tall a field with several lines has to be for its text.
+    pub fn area_height(sh: &smooth_compose::painter::Shared, text: &str, size: f32, w: f32) -> f32 {
+        sh.measure(&format!("{text}x"), size, 400, Some(w - 28.0)).1 + 24.0
+    }
+    /// A field with several lines, as tall as `r`.
+    pub fn area(&mut self, r: Rect, f: Field, placeholder: &str, size: f32) {
+        let on = self.st.field == Some(f);
+        self.p.fill(r, 14.0, if on { self.c.raised } else { self.c.well });
+        let s = self.spot(r, placeholder, 14.0, Act::Field(f));
+        s.role = Role::Field;
+        s.glow = None;
+        let a = r.inset(14.0, 12.0);
+        let empty = Default::default();
+        let t = self.st.drafts.get(&f).unwrap_or(&empty);
+        self.out.edits.push((f, a, size));
+        if t.is_empty() {
+            self.para(placeholder, a, size, self.c.faint);
+        }
+        let sh = self.p.shared();
+        let marked = t.selection();
+        if on && marked.0 != marked.1 {
+            for m in sh.marks_in(&t.text, size, 400, a.w, marked) {
+                self.p.fill(m.offset(a.x, a.y), 3.0, self.c.accent.alpha(0.35));
+            }
+        }
+        if !t.is_empty() {
+            self.para(&t.text, a, size, self.c.text);
+        }
+        if on {
+            let q = sh.caret_in(&t.text, size, 400, a.w, t.caret);
+            self.out.caret = Some(rect(a.x + q.x, a.y + q.y + q.h * 0.08, 1.6, q.h * 0.84));
+        }
+    }
     /// The text of a field, its selection and caret.
     pub fn edit(&mut self, a: Rect, f: Field, placeholder: &str, size: f32) {
         let empty = Default::default();

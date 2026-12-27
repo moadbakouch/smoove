@@ -140,6 +140,49 @@ impl Shared {
         }
         out
     }
+    /// Where the caret stands before character `at` of a wrapped text: its left edge, the top of its line and how tall that is.
+    pub fn caret_in(&self, text: &str, size: f32, weight: u16, wrap: f32, at: usize) -> Rect {
+        let line = self.measure("x", size, weight, None).1;
+        let at: usize = text.chars().take(at).map(char::len_utf16).sum();
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        match self.layout(text, size, weight, Some(wrap)).and_then(|l| unsafe { l.HitTestTextPosition(at as u32, false, &mut x, &mut y, &mut m) }) {
+            Ok(()) => rect(x, y, 0.0, if m.height > 0.0 { m.height } else { line }),
+            Err(_) => rect(0.0, 0.0, 0.0, line),
+        }
+    }
+    /// Which character of a wrapped text is at that point.
+    pub fn char_in(&self, text: &str, size: f32, weight: u16, wrap: f32, (x, y): (f32, f32)) -> usize {
+        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+        if self.layout(text, size, weight, Some(wrap)).and_then(|l| unsafe { l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m) }).is_err() {
+            return 0;
+        }
+        let at = m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 };
+        let all: Vec<char> = text.chars().collect();
+        let mut n = 0;
+        let i = all
+            .iter()
+            .take_while(|c| {
+                n += c.len_utf16();
+                n <= at
+            })
+            .count();
+        // Past the end of a line is before its break, not at the start of the next one.
+        if trail.as_bool() && i > 0 && all[i - 1] == '\n' {
+            i - 1
+        } else {
+            i
+        }
+    }
+    /// The places that a part of a wrapped text covers, one for each line.
+    pub fn marks_in(&self, text: &str, size: f32, weight: u16, wrap: f32, (a, b): (usize, usize)) -> Vec<Rect> {
+        let to16 = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>() as u32;
+        let (a, b) = (to16(a), to16(b));
+        let mut v = vec![DWRITE_HIT_TEST_METRICS::default(); 512];
+        let mut n = 0;
+        let r = self.layout(text, size, weight, Some(wrap)).and_then(|l| unsafe { l.HitTestTextRange(a, b.saturating_sub(a), 0.0, 0.0, Some(&mut v), &mut n) });
+        // An empty line in between is still marked.
+        v.iter().take(if r.is_ok() { n as usize } else { 0 }).map(|m| rect(m.left, m.top, m.width.max(4.0), m.height)).collect()
+    }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
         if text.is_empty() || x <= 0.0 {

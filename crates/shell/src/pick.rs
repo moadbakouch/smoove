@@ -52,6 +52,22 @@ fn open_file(label: &str, spec: PCWSTR) -> Option<String> {
     }
 }
 
+/// As many as somebody likes. Blocks, so call it on its own thread.
+pub fn several(label: &str, spec: &str) -> Vec<String> {
+    let show = || unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+        d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+        let (name, spec) = (HSTRING::from(label), HSTRING::from(spec));
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }])?;
+        d.Show(None)?;
+        let all = d.GetResults()?;
+        (0..all.GetCount()?).map(|i| all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH).map(smooth_platform::util::take)).collect::<Result<Vec<_>>>()
+    };
+    show().unwrap_or_default()
+}
+
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);

@@ -70,7 +70,8 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
         // They can be opened from a menu too, without an island of their own.
         What::Widget(Island::Spaces) if !st.cfg.bar.order.contains(&Island::Spaces) => None,
         What::Widget(i) if *i != Island::Apps => Some(*i),
-        What::FolderMenu(_) | What::Folders => None,
+        // The only folder is a pill like all the others. One among several has no island of its own.
+        What::FolderMenu(id) if views::bar::only_folder(st).is_some_and(|f| f.id == *id) => Some(Island::Folders),
         _ => None,
     }
 }
@@ -1134,7 +1135,7 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
-        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| !matches!(i, Island::Apps | Island::Folders) && (!up || matches!(s.what, What::Island(_)))) else { return };
+        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }
@@ -1343,6 +1344,10 @@ mod tests {
         assert_eq!(grows_from(&st, &What::Weather), Some(Island::Status));
         assert_eq!(grows_from(&st, &What::Notifications), Some(Island::Notifications));
         assert_eq!(grows_from(&st, &What::Widget(Island::Apps)), None);
+        let games = smooth_core::folders::add_folder(&mut st.folders, "Games");
+        assert_eq!(grows_from(&st, &What::FolderMenu(games)), Some(Island::Folders), "the only one");
+        let work = smooth_core::folders::add_folder(&mut st.folders, "Work");
+        assert!([games, work].iter().all(|f| grows_from(&st, &What::FolderMenu(*f)).is_none()));
         st.cfg.search.style = StartStyle::Pill;
         assert_eq!(grows_from(&st, &What::Start), None);
         assert!(in_the_middle(&st, &What::Start));

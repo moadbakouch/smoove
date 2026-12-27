@@ -7,6 +7,7 @@ pub mod home;
 pub mod menu;
 pub mod notes;
 pub mod quick;
+pub mod reports;
 pub mod settings;
 pub mod start;
 pub mod switcher;

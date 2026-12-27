@@ -1,5 +1,6 @@
 //! Notification-area icons. Programs send them to whatever window is called `Shell_TrayWnd`;
 //! this one stands in front of Explorer's, keeps a copy, and passes every message on.
+use crate::buttons::{self, Button};
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
@@ -52,6 +53,8 @@ pub enum Event {
         title: String,
         body: String,
     },
+    /// What a window offers under its picture now.
+    Buttons(isize, Vec<Button>),
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -215,6 +218,7 @@ struct Host {
     icons: Vec<Icon>,
     post: Post<Event>,
     restart: Restart,
+    buttons: buttons::Known,
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -267,14 +271,14 @@ type ShLockSharedFn = unsafe extern "system" fn(*mut c_void, u32) -> *mut c_void
 type ShUnlockSharedFn = unsafe extern "system" fn(*mut c_void) -> BOOL;
 type ShFreeSharedFn = unsafe extern "system" fn(*mut c_void, u32) -> BOOL;
 
-struct ShShared {
-    alloc: ShAllocSharedFn,
-    lock: ShLockSharedFn,
-    unlock: ShUnlockSharedFn,
-    free: ShFreeSharedFn,
+pub(crate) struct ShShared {
+    pub alloc: ShAllocSharedFn,
+    pub lock: ShLockSharedFn,
+    pub unlock: ShUnlockSharedFn,
+    pub free: ShFreeSharedFn,
 }
 
-fn sh_shared() -> Option<&'static ShShared> {
+pub(crate) fn sh_shared() -> Option<&'static ShShared> {
     static API: OnceLock<Option<ShShared>> = OnceLock::new();
     API.get_or_init(|| unsafe {
         let m = LoadLibraryExW(w!("shlwapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
@@ -354,19 +358,25 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     LRESULT(out as isize)
 }
 
-/// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses
-/// to work at all, and WPF programs crash. Explorer still has one, and a new one whenever it starts again.
-/// Taken over from Smooth 0.5.0.
-unsafe fn lend_tasks(h: HWND) -> isize {
-    const NAME: PCWSTR = w!("TaskbandHWND");
-    unsafe {
-        let bar = explorer();
-        let real = bar.map(|e| GetPropW(e, NAME)).unwrap_or_default();
-        if real != GetPropW(h, NAME) {
-            let _ = if real.is_invalid() { RemovePropW(h, NAME).map(|_| ()) } else { SetPropW(h, NAME, Some(real)) };
-        }
-        bar.map_or(0, id)
+/// Where a taskbar says which window keeps its list of tasks. Without it `ITaskbarList` refuses to work at all, and WPF
+/// programs crash.
+const TASKS: PCWSTR = w!("TaskbandHWND");
+/// Explorer's list of tasks. It has a new one whenever it starts again.
+pub(crate) fn explorer_tasks() -> Option<HWND> {
+    let h = HWND(unsafe { GetPropW(explorer()?, TASKS) }.0);
+    (!h.is_invalid()).then_some(h)
+}
+/// Ours. Programs send it their buttons, their progress and so on; see `buttons`.
+unsafe extern "system" fn tasks(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m < WM_USER {
+        return unsafe { DefWindowProcW(h, m, w, l) };
     }
+    buttons::relay(m, w, l, |note| {
+        let news = HOST.with_borrow_mut(|host| host.as_mut().and_then(|x| note(&mut x.buttons).map(|n| (x.post.clone(), n))));
+        if let Some((p, (window, list))) = news {
+            p(Event::Buttons(window, list));
+        }
+    })
 }
 
 const RAISE: usize = 1;
@@ -408,7 +418,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 ok
             }
             WM_TIMER => {
-                let bar = lend_tasks(h);
+                let bar = explorer().map_or(0, id);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
                 if first.is_some_and(|f| f != h) {
@@ -420,6 +430,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let host = host.as_mut()?;
                     let n = host.icons.len();
                     host.icons.retain(|i| IsWindow(Some(hwnd(i.hwnd))).as_bool());
+                    host.buttons.tidy();
                     ask = host.restart.tick(bar, first == Some(h), &host.icons, window_pid);
                     (n != host.icons.len()).then(|| (host.post.clone(), host.icons.clone()))
                 });
@@ -436,7 +447,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
-                let _ = RemovePropW(h, w!("TaskbandHWND"));
+                let _ = RemovePropW(h, TASKS);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -456,13 +467,20 @@ pub fn start(post: Post<Event>) {
         let Ok(hi) = GetModuleHandleW(None) else { return };
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default() }));
+        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), buttons: Default::default() }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
         let _ = ChangeWindowMessageFilterEx(h, WM_COPYDATA, MSGFLT_ALLOW, None);
-        let bar = lend_tasks(h);
+        let wc = WNDCLASSW { lpfnWndProc: Some(tasks), hInstance: hi.into(), lpszClassName: w!("MSTaskSwWClass"), ..Default::default() };
+        RegisterClassW(&wc);
+        let list = CreateWindowExW(Default::default(), w!("MSTaskSwWClass"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
+        // If that failed, programs talk to Explorer's as before.
+        if let Some(t) = list.ok().or_else(explorer_tasks) {
+            let _ = SetPropW(h, TASKS, Some(HANDLE(t.0)));
+        }
+        let bar = explorer().map_or(0, id);
         HOST.with_borrow_mut(|host| {
             if let Some(host) = host {
                 host.restart.bar = bar;
@@ -478,6 +496,7 @@ pub fn start(post: Post<Event>) {
         }
         WINDOW.store(0, Relaxed);
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
+        let _ = UnregisterClassW(w!("MSTaskSwWClass"), Some(hi.into()));
     });
 }
 pub fn stop() {

@@ -325,6 +325,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-bar" => What::Menu(Menu::Bar),
+        "menu-home" => What::Menu(Menu::Home),
         "menu-folder" => What::Menu(Menu::Folder(1)),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -355,6 +356,51 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "tour2" => What::Tour(2),
         "tour3" => What::Tour(3),
         "tour4" => What::Tour(4),
+        "report" | "report-failed" | "report-sending" | "report-sent" => {
+            use crate::mail::Sending;
+            st.about = ["Smoove 0.5.0", "Windows 26300", "Screens: 1920×1080 at 100%", "Bar: Bottom, hides: Never, free: true, size: Large"].map(String::from).into();
+            st.drafts.insert(Field::ReportName, TextBox::new("Ada"));
+            st.report.files = [("screenshot of the bar.png", 184_320), ("smoove.log", 912)].map(|(n, size)| smooth_core::reports::Attachment { path: n.into(), name: n.into(), size }).into();
+            if name != "report" {
+                // Room to see what is below.
+                st.report.files.truncate(1);
+            }
+            st.report.stage = match name {
+                "report-failed" => Sending::Failed(tr("Too many reports for now. Please try again later.").into()),
+                "report-sending" => Sending::Going(0.4),
+                "report-sent" => Sending::Gone(true),
+                _ => Sending::Writing,
+            };
+            let mut t = TextBox::new("The bar jumps to the other screen when I plug in my monitor.\n\n1. Unplug the second screen\n2. Plug it in again, and look at the pill: it is where the clock was before, and the clock is gone until I start Smoove again.");
+            t.place(18, false);
+            t.place(74, true);
+            st.drafts.insert(Field::ReportText, t);
+            st.field = Some(Field::ReportText);
+            What::Settings(Page::Report)
+        }
+        "users" | "users-open" | "users-none" => {
+            use smooth_core::reports::{File, Report};
+            let one = |n: u64, name: &str, text: &str, seen, files: &[(&str, u64, bool)]| Report {
+                n,
+                id: format!("{n:032x}"),
+                at: st.now - n as i64 * 40_000,
+                name: name.into(),
+                text: text.into(),
+                about: "Smoove 0.5.0\nWindows 26300\nScreens: 2560×1440 at 125%".into(),
+                seen,
+                files: files.iter().map(|(n, size, arrived)| File { name: (*n).into(), size: *size, arrived: *arrived }).collect(),
+            };
+            let all = vec![
+                one(1, "Ada", "The bar jumps to the other screen when I plug in my monitor.\nIt happens every time.", false, &[("bar.png", 184_320, true), ("film.mp4", 9_400_000, false)]),
+                one(2, "", "Weather shows the wrong town", false, &[]),
+                one(3, "Grace", "Can the clock show seconds?", true, &[("idea.png", 40_000, true)]),
+            ];
+            st.inbox = crate::mail::Inbox { mine: true, unseen: 2, open: (name == "users-open").then(|| all[0].id.clone()), more: true, all, ..Default::default() };
+            if name == "users-none" {
+                (st.inbox.all, st.inbox.unseen, st.inbox.more) = (vec![], 0, false);
+            }
+            What::Settings(Page::Users)
+        }
         "settings-search" => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);

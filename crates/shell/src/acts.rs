@@ -144,6 +144,14 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::Player => self.show_player(),
+            Act::AppButton(h, id) => {
+                let leaves = self.st.app_buttons.get(&h).is_some_and(|v| v.iter().any(|b| b.id == id && b.dismisses()));
+                smooth_platform::buttons::press(h, id);
+                if leaves {
+                    self.close(false);
+                }
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.after(Tick::Windows, 200);
@@ -260,6 +268,7 @@ impl App {
                     To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
+                    To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
                 }
             }
             Act::ToastDismiss(seq) => self.hide_toast(seq),
@@ -506,8 +515,28 @@ impl App {
             Act::ReportBug => {
                 self.st.toasts.retain(|t| !matches!(t.to, To::Update | To::Crash));
                 self.dirty |= topic::NOTES | topic::PILL;
-                let url = smooth_core::release::report(&self.about_this());
-                self.act(Act::Url(url), at);
+                if smooth_core::reports::SERVICE.is_empty() {
+                    let url = smooth_core::release::report(&self.about_this());
+                    self.act(Act::Url(url), at);
+                } else {
+                    self.write_report();
+                }
+            }
+            Act::ReportAttach => self.attach(),
+            Act::ReportDetach(i) => self.detach(i),
+            Act::ReportSend => self.send_report(),
+            Act::Inbox(older) => self.look_inbox(older),
+            Act::InboxOpen(id) => self.open_report(id),
+            Act::InboxSave(id, n) => self.save_attachment(&id, n),
+            Act::InboxAsk(id) => {
+                self.st.inbox.asked = id;
+                self.dirty |= topic::VIEW;
+            }
+            Act::InboxDelete(id) => self.delete_report(id),
+            Act::CopyText(t) => {
+                if self.copy(&t) {
+                    self.say(tr("Copied"), "");
+                }
             }
             Act::ColorPicker => {
                 self.picker_target = None;
@@ -936,6 +965,25 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
+    /// Bring the app forward that plays: the window that names the song if there is one, as browsers do, or its last one.
+    fn show_player(&mut self) {
+        let Some(t) = self.st.track.clone() else { return };
+        let st = &self.st;
+        let mine = |id: &str| crate::views::widgets::media_source_matches(st, id, &crate::views::widgets::windows(st, id), &t.app);
+        let Some(id) = st.tasks.iter().filter(|x| !x.windows.is_empty()).map(|x| &x.id).chain(st.apps.iter().map(|a| &a.id)).find(|id| mine(id)).cloned() else {
+            // Not on any list: a player without a window, or one that is hidden.
+            return self.launch(t.app, false);
+        };
+        let named = st.wins.iter().find(|w| !t.title.is_empty() && st.owner.get(&w.hwnd) == Some(&id) && w.title.contains(&t.title)).map(|w| w.hwnd);
+        match named {
+            Some(h) => {
+                self.close(false);
+                self.poke(&id, Poke::Hop(STEP));
+                wins::activate(h);
+            }
+            None => self.show(&id),
+        }
+    }
     pub fn strip(&mut self, by: i32) {
         let end = crate::views::home::strip_end(&self.st);
         self.st.strip_at = self.st.strip_at.min(end).saturating_add_signed(by as isize).min(end);
@@ -1146,6 +1194,8 @@ impl App {
         };
         match f {
             Field::Search if self.st.chatting => self.ask_next(&text),
+            Field::ReportName => self.set_field(Some(Field::ReportText)),
+            Field::ReportText => self.send_report(),
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {

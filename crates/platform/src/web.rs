@@ -82,25 +82,51 @@ fn crack_https(url: &str) -> Result<(HSTRING, HSTRING, u16)> {
 }
 
 /// Not more than `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    let (code, body) = ask("GET", url, "", &[], limit, |_| {}, so_far)?;
+    if code == 200 {
+        Ok(body)
+    } else {
+        Err(Error::new(status(code), format!("HTTP {code}")))
+    }
+}
+/// Send something and hear what comes back, whatever the server thinks of it: its code and its words. `headers` end with a line
+/// break each. `sent` hears how much is on its way.
+pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, sent: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
+    ask(method, url, headers, body, limit, sent, |_| {})
+}
+fn ask(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, mut sent: impl FnMut(usize), mut so_far: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
     let (host, path, port) = crack_https(url)?;
     unsafe {
         let agent = HSTRING::from(concat!("Smoove/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
+        // A file takes its time on a slow line.
+        WinHttpSetTimeouts(s.0, 5000, 5000, if body.is_empty() { 5000 } else { 30000 }, if body.is_empty() { 10000 } else { 30000 })?;
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, port, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        // Never allow redirects to downgrade an HTTPS request to plaintext HTTP.
-        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        let _ = WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy.to_ne_bytes()));
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, &HSTRING::from(method), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        // Never allow redirects to downgrade an HTTPS request to plaintext HTTP. What is sent goes to nobody else at all.
+        let policy: u32 = if method == "GET" && headers.is_empty() { WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP } else { WINHTTP_OPTION_REDIRECT_POLICY_NEVER };
+        WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy.to_ne_bytes()))?;
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        WinHttpSendRequest(r.0, Some(&headers).filter(|h| !h.is_empty()).map(|h| h.as_slice()), None, 0, body.len() as u32, 0)?;
+        let mut done = 0;
+        for part in body.chunks(64 << 10) {
+            let mut at = 0;
+            while at < part.len() {
+                let mut n = 0;
+                WinHttpWriteData(r.0, Some(part[at..].as_ptr() as _), (part.len() - at) as u32, &mut n)?;
+                if n == 0 {
+                    return Err(Error::from_thread());
+                }
+                at += n as usize;
+            }
+            done += part.len();
+            sent(done);
+        }
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
-        if code != 200 {
-            return Err(Error::new(status(code), format!("HTTP {code}")));
-        }
         let mut out = vec![];
         let mut b = [0u8; 16384];
         loop {
@@ -115,7 +141,7 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             out.extend_from_slice(&b[..n as usize]);
             so_far(out.len());
         }
-        Ok(out)
+        Ok((code, out))
     }
 }
 

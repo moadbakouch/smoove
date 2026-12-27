@@ -21,7 +21,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, winkey, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -87,6 +87,8 @@ pub enum Tick {
     Desk,
     Display,
     Trim,
+    /// Has anybody written?
+    Inbox,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -426,7 +428,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Limits, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Limits, Tick::Look, Tick::Inbox] {
             a.at(t, now);
         }
         a.arrived();
@@ -853,6 +855,7 @@ impl App {
             }
             Tick::Replaced => self.replaced.clear(),
             Tick::Display => self.rebuild(),
+            Tick::Inbox => self.check_inbox(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1175,6 +1178,7 @@ impl App {
                 _ => {}
             },
             Msg::Tray(e) => self.tray(e),
+            Msg::Mail(m) => self.mail(m),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
@@ -1215,7 +1219,7 @@ impl App {
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:"));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
@@ -1526,7 +1530,7 @@ impl App {
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
-            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:"));
         }
         self.restyle();
         Ok(())
@@ -1592,6 +1596,7 @@ impl App {
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
+                winkey::want(false, self.link.post(Msg::Key));
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
             }
@@ -1614,6 +1619,8 @@ impl App {
         self.st.win_locked = locked;
         keys::WIN_LOCKED.store(locked, Relaxed);
         keys::WIN_LOCK_KEY.store(on && games.win_lock_key, Relaxed);
+        // The key on its own is asked for at Windows as well, for when the hook does not get to see it.
+        winkey::want(on && (locked || g.win_key && (!self.game || games.start_key)), self.link.post(Msg::Key));
         if self.game {
             // While a game is focused, keep all desktop hotkeys off, except for the Windows key on its own.
             let start = on && g.win_key && games.start_key && !locked;
@@ -1659,6 +1666,7 @@ impl App {
             tray::stop();
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
+            self.st.app_buttons.clear();
         }
         self.reserve();
     }
@@ -1745,6 +1753,9 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        // A window may send its buttons before it is on the list.
+        st.app_buttons.retain(|h, _| wins::exists(*h));
+        st.icons.borrow_mut().retain(|k, _| k.strip_prefix("button:").is_none_or(|k| k.split(':').next().and_then(|h| h.parse().ok()).is_some_and(|h: isize| st.app_buttons.contains_key(&h))));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1785,10 +1796,9 @@ impl App {
         let coming = self.called.is_some_and(|t| t.elapsed() < CALLED || self.shown.panel.is_some());
         let game = game && !coming;
         if game != self.game {
-            if !game {
-                // Windows drops a hook without a word when a busy game keeps it waiting, so begin with a new one.
-                keys::stop();
-            }
+            // Windows drops a hook without a word when it was kept waiting, so begin with a new one, on the way in as well:
+            // it has to last for the whole game.
+            keys::stop();
             self.play(game);
         }
         self.still_wanted();
@@ -2067,6 +2077,9 @@ impl App {
             self.prepare(&What::Settings(page));
         }
         self.st.reset_ask = None;
+        if page == Page::Users {
+            self.look_inbox(false);
+        }
         self.shown.desk = Some(page);
         self.desk_active = true;
         self.dirty |= topic::VIEW;
@@ -2307,6 +2320,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.about = self.about_this();
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
@@ -2581,6 +2595,17 @@ impl App {
                 drop(icons);
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
+            }
+            tray::Event::Buttons(window, list) => {
+                let own = format!("button:{window}:");
+                let mut icons = self.st.icons.borrow_mut();
+                icons.retain(|k, _| !k.starts_with(&own));
+                for b in &list {
+                    icons.insert(format!("{own}{}", b.id), b.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone())));
+                }
+                drop(icons);
+                self.st.app_buttons.insert(window, list);
+                self.dirty |= topic::APPS;
             }
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
@@ -3008,6 +3033,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
         tray::stop();
         if self.st.desk != 0 {

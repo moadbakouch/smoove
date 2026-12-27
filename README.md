@@ -81,7 +81,7 @@ The program is then `target\release\smoove.exe`. [docs/DESIGN.md](docs/DESIGN.md
 
 ## Privacy
 
-Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. Weather and calendars use
+Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. A report about a bug is only sent when you press Send, with what you see on that page and nothing else. Weather and calendars use
 the network only once you set them up. A question after `/ai` goes to Codex or Claude
 when you press <kbd>Enter</kbd>, without anything else from your computer. Everything else stays on your computer.
 

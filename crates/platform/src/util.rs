@@ -318,6 +318,28 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// Put something from the internet into the downloads, under a name that is still free, and tell Windows where it came from.
+pub fn download(name: &str, b: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let dir = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.map(|p| PathBuf::from(take(p))).map_err(|_| std::io::ErrorKind::NotFound)?;
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, "txt"));
+    for i in 1..1000 {
+        let path = dir.join(if i == 1 { format!("{stem}.{kind}") } else { format!("{stem} ({i}).{kind}") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(b)?;
+                drop(f);
+                let mut mark = path.clone().into_os_string();
+                mark.push(":Zone.Identifier");
+                let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
     use windows::Win32::Security::Cryptography::*;

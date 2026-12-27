@@ -225,7 +225,7 @@ fn apps(ui: &mut Ui, r: Rect) {
         let q = rect(r.x + 8.0, r.y, CELL, r.h).center(44.0, 44.0);
         ui.out.sprites.push(Sprite { key: "start:".into(), r: q.center(34.0, 34.0), draw: Drawn::Mark, magnify: false });
         let s = ui.spot(q, tr("Start"), 11.0, Act::Open(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::Home));
         s.tip = Some(tr("Start").into());
         s.pic = Some("start:".into());
     }
@@ -406,6 +406,11 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     a.cut_left(14.0);
     let mut top = a.cut_top(40.0);
+    // The cover and the names lead to the app that plays.
+    let label = tr("Open {}").replace("{}", &st.media_name(&t.app));
+    for q in [rect(top.x, top.y, top.w, top.h), cover] {
+        ui.spot(q, &label, 13.0, Act::Player).glow = None;
+    }
     if t.sources > 1 {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));

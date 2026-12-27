@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.5.0
+
+### New
+
+- Controls on hover: point at a running app on the bar to play, pause or skip what it plays, mute it, or close it, right above its windows. Made by T3NSHO.
+
 ## 0.4.0
 
 ### New

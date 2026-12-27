@@ -54,8 +54,6 @@ pub struct Flight {
 /// How long a screenshot stays after somebody looked at it, and after a drag that came to nothing.
 const LINGER: Duration = Duration::from_millis(2500);
 const AGAIN: Duration = Duration::from_secs(5);
-/// The Snipping Tool tells about its screenshot too.
-const SNIPPING: &str = "Microsoft.ScreenSketch_";
 /// How many large pictures stay in memory while the list is open.
 const LARGE: usize = 12;
 
@@ -312,7 +310,10 @@ impl App {
         self.stop_flight();
         let b = Bitmap::new(p.w, p.h, p.bgra);
         self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));
-        self.st.toasts.retain(|t| !t.note.aumid.starts_with(SNIPPING));
+        // Only deduplicate Snipping Tool inside the pill; top-right banners still show it through Smoove.
+        if self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Pill {
+            self.st.toasts.retain(|t| !smooth_core::toast::is_snipping_aumid(&t.note.aumid));
+        }
         // The old one makes room.
         if self.panel() == Some(&What::Shot) {
             self.close(false);
@@ -374,9 +375,14 @@ impl App {
             self.thin_out();
         }
     }
-    /// Is this the Snipping Tool telling what the pill already shows?
+    /// Is this the Snipping Tool duplicating what the pill is already showing right now?
     pub fn told_by_shot(&self, aumid: &str) -> bool {
-        aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
+        self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Pill && smooth_core::toast::is_snipping_aumid(aumid) && self.shots.recent(Instant::now())
+    }
+    /// The path of the newest screenshot taken recently, so clicking a Snipping Tool notification opens it for markup.
+    pub fn recent_shot_path(&self) -> Option<String> {
+        let now = util::now();
+        self.st.stash.items.iter().find(|i| i.shot() && now.saturating_sub(i.at) <= 300).and_then(|i| i.face()).map(str::to_string)
     }
     pub fn draw_on(&mut self, path: String) {
         self.expect();

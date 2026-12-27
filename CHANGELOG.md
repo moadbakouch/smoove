@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.3.3
+
+### Better
+
+- Native Windows notification popups are hidden automatically while Smoove shows banners, so alerts appear only through Smoove. They are restored on exit, crash recovery, `--restore`, or when banners are turned off.
+- Windows notifications arrive much faster (within ~250 ms instead of up to 1.5 s) with minimal idle overhead.
+- Clicking a Snipping Tool notification in Smoove opens the recent screenshot directly in Snipping Tool for markup, and notifications with a hero image show its preview thumbnail.
+
+### Fixed
+
+- Snipping Tool notifications (`Win+Shift+S`, `PrintScreen`) are no longer hidden when Smoove banners are set to top-right.
+- Back-to-back identical notifications with distinct Windows IDs (such as taking two screenshots in a row) are no longer dropped by the 4-second deduplicator.
+
 ## 0.3.2
 
 ### Fixed

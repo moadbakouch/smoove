@@ -387,9 +387,7 @@ impl App {
             self.pending_folder = None;
         }
         let windows = match &spot {
-            Some((Act::App(id), _, _)) if !self.st.cfg.bar.launcher && matches!(hit, Some((_, Slot::Bar(_), _))) => {
-                self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone())
-            }
+            Some((Act::App(id), _, _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
         let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some()) && !(folder_hover.is_some() && can_hover_folder);

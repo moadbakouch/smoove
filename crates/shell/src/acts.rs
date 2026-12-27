@@ -114,12 +114,25 @@ impl App {
                 }
             }
             Act::EndTask(id) => {
-                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
-                pids.sort_unstable();
-                pids.dedup();
-                let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
-                if failed > 0 {
+                use smooth_core::tasks::{to_end, End, Living};
+                // As it is now: a window that opened a moment ago may share the program.
+                self.windows();
+                let st = &self.st;
+                let all: Vec<Living> = st.wins.iter().map(|w| Living { window: w.hwnd, app: st.owner.get(&w.hwnd).map_or("", |s| s), pid: w.pid, exe: &w.exe }).collect();
+                let (mut failed, mut shared) = (false, false);
+                for e in to_end(&id, &all) {
+                    match e {
+                        End::Program(p) => failed |= !wins::end_task(p),
+                        End::Window(h) => {
+                            shared = true;
+                            wins::close(h);
+                        }
+                    }
+                }
+                if failed {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
+                } else if shared {
+                    self.say(&self.st.app_name(&id), tr("Other apps use the same program, so only these windows were closed"));
                 }
             }
             Act::EndProcess(pid) => {

@@ -90,7 +90,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::ADD, tr("Choose apps"), Act::Open(What::PillApps)));
             if open {
                 v.push(None);
-                v.push(i(g::CLOSE, tr("Close"), Act::CloseApp(id.clone())));
+                let many = st.tasks.iter().any(|t| t.id == *id && t.windows.len() > 1);
+                v.push(i(g::CLOSE, if many { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
             }
             v
         }

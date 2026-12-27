@@ -805,3 +805,4 @@ A new folder inside this one = Nowy folder w tym folderze
 Games on this PC = Gry na tym komputerze
 Used the most = Najczęściej używane
 Type to search your apps and games = Pisz, by szukać aplikacji i gier
+Other apps use the same program, so only these windows were closed = Inne aplikacje używają tego samego programu, więc zamknięto tylko te okna

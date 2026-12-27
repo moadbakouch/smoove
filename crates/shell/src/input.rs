@@ -809,6 +809,7 @@ impl App {
         let (key, slot, scale) = (key.clone(), *slot, self.screens[n].scale);
         let at = self.st.strip_at.min(crate::views::home::strip_end(&self.st));
         let to = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+            s.let_out();
             s.page.held = Some(key.clone());
             let _ = s.page.carry(&key, x - s.rect.x, scale);
             s.page.out.strip.map(|(r, w)| at + ((x - s.rect.x - r.x) / w).floor().max(0.0) as usize)
@@ -826,10 +827,10 @@ impl App {
         }
     }
     /// The pointer has rested on a folder in the menu.
-    /// Whether the open folder is there. The only one on the bar opens out of its pill, any other above it.
+    /// Whether the open folder is there: in its island, or floating where that has no room.
     fn in_folder(&self, slot: Slot) -> bool {
-        let Some(p) = self.panel().filter(|p| matches!(p, What::FolderMenu(_))) else { return false };
-        slot == crate::overlay::grows_from(&self.st, p).map_or(Slot::Pop, Slot::Bar)
+        let Some(p) = self.shown.panel.as_ref().filter(|p| matches!(p.what, What::FolderMenu(_))) else { return false };
+        self.screen(p.monitor).and_then(|s| s.surface(slot)).is_some_and(|s| s.what == p.what)
     }
     /// Among the others it takes the place of the one under the pointer. In the middle of a folder, or on the way
     /// back, it would go in there instead.
@@ -840,6 +841,7 @@ impl App {
         let Some(id) = crate::views::folders::entry_of(&key) else { return };
         let under = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
             let (x, y) = (x - s.rect.x, y - s.rect.y);
+            s.let_out();
             s.page.held = Some(key.clone());
             let _ = s.page.carry_to(&key, (x, y), scale);
             s.page.out.spots.iter().find(|p| p.r.contains(x, y)).map(|p| (p.act.clone(), p.drag.clone(), ((x - p.r.x) / p.r.w, (y - p.r.y) / p.r.h)))
@@ -974,7 +976,7 @@ impl App {
         self.st.cfg.bar.placed.push(i);
         // Who was never moved stands where the row had it, and that must not change with the row.
         self.st.cfg.bar.free = false;
-        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx, None);
+        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx);
         self.st.cfg.bar.free = true;
         for (i, r) in row {
             self.st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, w, MARGIN));

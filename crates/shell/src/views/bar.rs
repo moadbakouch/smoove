@@ -116,16 +116,19 @@ pub fn inline_pill_width(st: &State, sh: &Shared) -> f32 {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
-        return (fixed_pill(st, sh).2, h);
+        return (fixed_pill(st, sh, st.cfg.bar.pill_width).2, h);
     }
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-/// A pill as wide as the settings say: where its content starts, what is left for the part that
+/// The least a pill of a chosen width can do with, on a screen too narrow for more.
+pub fn least_pill(st: &State, sh: &Shared) -> f32 {
+    fixed_pill(st, sh, smooth_core::config::PILL_WIDTH.0).2
+}
+/// A pill as wide as `want`: where its content starts, what is left for the part that
 /// gives way, and the width. Only what cannot be made shorter makes it wider.
-fn fixed_pill(st: &State, sh: &Shared) -> (f32, f32, f32) {
-    let want = st.cfg.bar.pill_width;
+fn fixed_pill(st: &State, sh: &Shared, want: f32) -> (f32, f32, f32) {
     let with = |room| {
         let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room) };
         pill(&mut f, st);
@@ -162,7 +165,8 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
     }
     let (x, room) = if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
-        let (x, room, _) = fixed_pill(st, sh);
+        // It may have got less than the settings say.
+        let (x, room, _) = fixed_pill(st, sh, st.cfg.bar.pill_width.min(ui.p.area().w));
         (x, Some(room))
     } else {
         (0.0, None)
@@ -550,10 +554,7 @@ fn folders(f: &mut Flow, st: &State) {
         if idx > 0 {
             f.gap(3.0);
         }
-        let active = !alone && st.active_folder == Some(folder.id);
-        let weight = if active { 600 } else { 400 };
-        let fg = if active { c.text } else { c.dim.mix(c.text, 0.72) };
-        let icon_fg = if active { c.text } else { c.dim.mix(c.text, 0.55) };
+        let (weight, fg, icon_fg) = (400, c.dim.mix(c.text, 0.72), c.dim.mix(c.text, 0.55));
         let label = folder_name(folder);
         let text_w = f.sh.measure(label, 13.0, weight, None).0.min(120.0).ceil() + 1.0;
         let pill_w = match folder.view {
@@ -563,14 +564,9 @@ fn folders(f: &mut Flow, st: &State) {
         };
         f.add(pill_w, |ui, r| {
             let pill_r = rect(r.x, (r.h - 32.0) / 2.0, r.w, 32.0);
-            if active {
-                ui.p.fill(pill_r, 11.0, c.raised);
-                ui.p.stroke(pill_r, 11.0, 1.0, c.line);
-            }
             if !alone {
                 let s = ui.spot(pill_r, label, 11.0, Act::Toggle(What::FolderMenu(folder.id)));
                 s.alt = Act::Open(What::Menu(Menu::Folder(folder.id)));
-                s.role = Role::Radio(active);
                 if !st.cfg.bar.icon_hover {
                     s.glow = None;
                 }

@@ -11,6 +11,7 @@ use smooth_core::color::Color;
 use smooth_core::config::{Edge, MagnifyStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -364,6 +365,8 @@ pub const STEP: f32 = 6.0;
 pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
+    /// It is not cut off by the glass.
+    free: Cell<bool>,
     chrome: Layer,
     size: Rect,
     moves: Moves,
@@ -386,7 +389,7 @@ pub struct Page {
 }
 
 impl Page {
-    fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
+    fn new(cx: &Cx, glass: &Glass, what: &What) -> Result<Page> {
         let c = &cx.gfx.compositor;
         let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
@@ -395,10 +398,13 @@ impl Page {
             root.Children()?.InsertAtTop(v)?;
         }
         glass.content.Children()?.InsertAtTop(&root)?;
-        glass.above.Children()?.InsertAtTop(&above)?;
+        // Icons on the bar grow past it. Those in a panel are a part of it: otherwise they would hang in the air while it opens.
+        let out = matches!(what, What::Island(_));
+        if out { &glass.above } else { &glass.content }.Children()?.InsertAtTop(&above)?;
         Ok(Page {
             root,
             above,
+            free: Cell::new(out),
             chrome,
             size: Rect::default(),
             moves,
@@ -993,7 +999,16 @@ impl Page {
     }
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
-        let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
+        let _ = if self.free.get() { &glass.above } else { &glass.content }.Children().and_then(|c| c.Remove(&self.above));
+    }
+    /// Whether its icons may leave the glass.
+    fn free(&self, glass: &Glass, on: bool) -> Result<()> {
+        if self.free.replace(on) == on {
+            return Ok(());
+        }
+        let (from, to) = if on { (&glass.content, &glass.above) } else { (&glass.above, &glass.content) };
+        from.Children()?.Remove(&self.above)?;
+        to.Children()?.InsertAtTop(&self.above)
     }
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         // Touching the compositor without need would wake this thread again, forever.
@@ -1030,7 +1045,7 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], stale: false, rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, what)?, glass, old: vec![], stale: false, rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
@@ -1043,6 +1058,7 @@ impl Surface {
         let key = views::key(cx.st, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
+        let panel = !matches!(self.what, What::Island(_));
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
@@ -1061,7 +1077,7 @@ impl Surface {
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
-            let mut next = Page::new(cx, &self.glass)?;
+            let mut next = Page::new(cx, &self.glass, what)?;
             // The selection frame crosses over from the old page.
             if let Some(at) = ring {
                 let f = Frame::new(cx.gfx, (px(r, cx.scale).w, px(r, cx.scale).h), (2.0 * cx.scale).round(), cx.st.pal.accent)?;
@@ -1084,6 +1100,9 @@ impl Surface {
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
+            if panel {
+                was.free(&self.glass, false)?;
+            }
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
         } else if stale {
@@ -1093,6 +1112,10 @@ impl Surface {
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// One of its icons is being dragged, and may leave the panel. The next page is whole again.
+    pub fn let_out(&self) {
+        let _ = self.page.free(&self.glass, true);
     }
     /// Colours changed: with the next update everything is painted again, where it is and scrolled as it is.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {

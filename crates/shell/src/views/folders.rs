@@ -192,6 +192,7 @@ pub fn menu_draw(ui: &mut Ui, id: u64) {
             ui.p.circle(hit.cx(), hit.cy(), if on { 4.2 } else { 3.5 }, if on { c.text } else { c.faint });
             let label = tr("Page {}").replace("{}", &(p + 1).to_string());
             let s = ui.spot(hit, &label, 9.0, Act::FolderPage(p));
+            s.alt = Act::Open(What::Menu(Menu::FolderInside(page.folder.id)));
             s.role = Role::Radio(on);
             s.glow = st.cfg.bar.icon_hover.then_some(8.0);
         }

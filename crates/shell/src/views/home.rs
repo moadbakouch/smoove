@@ -16,6 +16,8 @@ const SHORT: f32 = 96.0;
 /// The line of apps, and the least one of them needs.
 const STRIP: f32 = 62.0;
 const CELL: f32 = 50.0;
+/// The field to search or to ask from.
+const FIND: f32 = 40.0;
 /// The key of their pictures, so that those can be dragged.
 pub const PILL_APP: &str = "pa:";
 
@@ -89,7 +91,7 @@ impl Plan {
         }
     }
     fn height(&self, st: &State) -> f32 {
-        PAD * 2.0 + 50.0 + self.blocks.iter().map(|b| self.of(st, *b) + 10.0).sum::<f32>()
+        PAD * 2.0 + 50.0 + if st.cfg.home.search { FIND + 10.0 } else { 0.0 } + self.blocks.iter().map(|b| self.of(st, *b) + 10.0).sum::<f32>()
     }
 }
 
@@ -118,6 +120,18 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    if st.cfg.home.search {
+        a.cut_top(10.0);
+        let r = a.cut_top(FIND);
+        ui.p.fill(r, 14.0, c.well);
+        let mut q = r.inset(14.0, 0.0);
+        ui.p.icon(g::SEARCH, q.cut_left(18.0), 15.0, c.dim);
+        q.cut_left(8.0);
+        ui.text(tr("Search or ask an AI"), q, 13.0, 400, c.faint);
+        let s = ui.spot(r, tr("Search or ask an AI"), 14.0, Act::SearchHere);
+        s.role = Role::Field;
+        s.glow = None;
+    }
     for b in &plan.blocks {
         a.cut_top(10.0);
         let r = a.cut_top(plan.of(st, *b));

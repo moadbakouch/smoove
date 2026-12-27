@@ -11,28 +11,28 @@ use smooth_core::{rect, Rect};
 use std::collections::BTreeMap;
 
 /// The same row of numbers every time.
-struct Dice(u64);
+pub struct Dice(pub u64);
 impl Dice {
-    fn roll(&mut self, n: usize) -> usize {
+    pub fn roll(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 16) as usize % n
     }
-    fn of<T: Clone>(&mut self, v: &[T]) -> T {
+    pub fn of<T: Clone>(&mut self, v: &[T]) -> T {
         v[self.roll(v.len())].clone()
     }
 }
 #[derive(Default)]
-struct Wrong(BTreeMap<&'static str, (usize, String)>);
+pub struct Wrong(BTreeMap<&'static str, (usize, String)>);
 impl Wrong {
-    fn check(&mut self, ok: bool, what: &'static str, how: impl FnOnce() -> String) {
+    pub fn check(&mut self, ok: bool, what: &'static str, how: impl FnOnce() -> String) {
         if !ok {
             let e = self.0.entry(what).or_insert_with(|| (0, how()));
             e.0 += 1;
         }
     }
-    fn end(self, tried: usize) {
+    pub fn end(self, tried: usize) {
         let all: Vec<_> = self.0.iter().map(|(w, (n, e))| format!("\n  {n:>6}× {w}\n          {e}")).collect();
         assert!(all.is_empty(), "{} things go wrong in {tried} tries:{}", all.len(), all.concat());
     }

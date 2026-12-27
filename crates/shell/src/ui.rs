@@ -98,6 +98,8 @@ pub mod g {
     pub const MUSIC: char = '\u{E8D6}';
     pub const STAR: char = '\u{E734}';
     pub const TERMINAL: char = '\u{E756}';
+    pub const AI: char = '\u{E99A}';
+    pub const HISTORY: char = '\u{E81C}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -319,6 +321,14 @@ impl<'a, 'p> Ui<'a, 'p> {
         let (back, knob, x) = if on { (self.c.accent, self.c.on_accent, 30.0) } else { (self.c.track, self.c.dim, 12.0) };
         self.moving("t", label, t, vec![(rect(0.0, 0.0, t.w, t.h), 12.0, back), (rect(x - 8.5, 3.5, 17.0, 17.0), 8.5, knob)], false);
         self.spot(r, label, radius, act).role = Role::Toggle(on);
+    }
+    /// One of several. The whole row is interactive, and the mark on its right grows.
+    pub fn choice(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
+        let t = rect(r.right() - pad - 20.0, r.cy() - 10.0, 20.0, 20.0);
+        let (back, dot) = if on { (self.c.accent, 4.0) } else { (self.c.track, 0.5) };
+        let inner = if on { self.c.on_accent } else { self.c.track };
+        self.moving("c", label, t, vec![(rect(0.0, 0.0, 20.0, 20.0), 10.0, back), (rect(10.0 - dot, 10.0 - dot, 2.0 * dot, 2.0 * dot), dot, inner)], false);
+        self.spot(r, label, radius, act).role = Role::Radio(on);
     }
     fn moving(&mut self, kind: &str, name: &str, r: Rect, list: Vec<Piece>, under: bool) {
         // A card on the pointer lies above the others, with everything on it. And a picture does not move.

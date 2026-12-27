@@ -8,6 +8,7 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
+use smooth_compose::glass::Shape;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{AlertPlace, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, NotesPlace, Seat, Theme};
@@ -83,6 +84,11 @@ pub enum Tick {
     Quiet,
     /// The window of the settings has been painted.
     Desk,
+    /// They have flown to it from the pill: it can be seen, and then it takes them over.
+    DeskOpen,
+    DeskLand,
+    /// They have left it, and it can go.
+    DeskGone,
     Display,
     Trim,
     /// Has anybody written?
@@ -132,6 +138,7 @@ pub struct Unsaved {
     pub screen: bool,
     pub folders: bool,
     pub notes: bool,
+    pub talks: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -256,6 +263,10 @@ pub struct App {
     desk_at: Option<(i32, i32)>,
     /// Overlays whose place others have taken.
     replaced: Vec<Overlay>,
+    /// What the settings are about to grow out of, and on which screen.
+    launch: Option<(isize, Shape)>,
+    /// Windows the settings have just left, with nothing in them.
+    old_desks: Vec<(isize, Overlay)>,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
@@ -312,6 +323,8 @@ impl App {
         st.note_store = store::load(&file("notes.json"));
         st.note_store.repair();
         st.sync_notes_view();
+        st.talks = store::load(&file("talks.json"));
+        st.talks.trim();
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         // Older versions wrote login codes down.
@@ -393,6 +406,8 @@ impl App {
             desk_active: false,
             desk_at: None,
             replaced: vec![],
+            launch: None,
+            old_desks: vec![],
             apps_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
@@ -536,6 +551,7 @@ impl App {
             self.restyle();
             paint(self, topic::ALL);
         }
+        self.launch_desk();
         self.shown.still = None;
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
@@ -793,7 +809,7 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                let ask = self.st.chatting || smooth_core::ask::command(&q, self.st.cfg.search.ai, &self.st.ai).is_some();
+                let ask = self.st.chatting || smooth_core::ask::command(&q, &self.st.ai).is_some();
                 if self.st.cfg.search.files && q.chars().count() >= 2 && !ask {
                     jobs::files(&self.link, q);
                 }
@@ -843,6 +859,13 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Desk => self.show_desk(),
+            Tick::DeskOpen => {
+                win::cloak(self.st.desk, false);
+                // A moment later, or there would be a moment without either.
+                self.later(Tick::DeskLand, 40);
+            }
+            Tick::DeskLand => self.land_desk(),
+            Tick::DeskGone => self.old_desks.drain(..).for_each(|(h, _)| win::destroy(h)),
             Tick::Quiet => {
                 self.update_quietly();
                 self.patch_quietly();
@@ -1277,6 +1300,18 @@ impl App {
             Msg::AiTools(v) => {
                 if st.ai != v {
                     st.ai = v;
+                    if st.chatting && st.ask_view != AskView::Talk {
+                        st.selected = 0;
+                    } else if !st.chatting && !st.draft(Field::Search).trim().is_empty() {
+                        st.results = crate::search::refresh(st, st.draft(Field::Search), &st.results);
+                        st.selected = st.selected.min(st.results.len().saturating_sub(1));
+                    }
+                    self.dirty |= topic::VIEW | topic::SEARCH;
+                }
+            }
+            Msg::AiModels(v) => {
+                if st.models != v {
+                    st.models = v;
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -2048,6 +2083,8 @@ impl App {
 
     /// Show a page of the settings in their window, which stays until somebody closes it.
     fn open_desk(&mut self, page: Page) {
+        let id = self.here();
+        let from = self.screen(id).filter(|_| self.motion.panel().is_some()).and_then(|s| s.source(&self.st));
         if self.shown.panel.is_some() {
             self.close(false);
         }
@@ -2057,7 +2094,6 @@ impl App {
         self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         if self.screens.desk.is_none() {
-            let id = self.here();
             let Some(m) = self.screen(id).or(self.screens.first()).map(|s| s.m.clone()) else { return };
             let (w, h) = self.desk_size(&m);
             let (x, y) = self.desk_at.filter(|(x, y)| util::monitor_at(x + w / 2, y + 40) == m.id).unwrap_or((m.x + (m.w - w) / 2, m.y + (m.h - h) * 2 / 5));
@@ -2071,10 +2107,15 @@ impl App {
                     return win::destroy(win);
                 }
             }
+            self.launch = from.map(|f| (id, f));
+            win::cloak(win, self.launch.is_some());
             self.restyle();
             self.prepare(&What::Settings(page));
         }
-        self.st.reset_ask = None;
+        (self.st.reset_ask, self.st.talks_doomed) = (None, false);
+        if page == Page::Ask {
+            self.ask_look();
+        }
         if page == Page::Users {
             self.look_inbox(false);
         }
@@ -2095,7 +2136,34 @@ impl App {
             wins::activate(win);
         }
     }
+    /// The settings have been painted for the first time and set out from the pill.
+    fn launch_desk(&mut self) {
+        let Some((id, from)) = self.launch.take() else { return };
+        let (st, motion) = (&self.st, self.motion);
+        let way = match (&mut self.screens.desk, self.screens.all.iter_mut().find(|s| s.m.id == id)) {
+            (Some(d), Some(s)) => d.launch(st, motion, s, from).unwrap_or_default(),
+            _ => Duration::ZERO,
+        };
+        self.later(Tick::DeskOpen, (way.as_millis() as u64).max(20));
+    }
+    /// They are in their own window from now on, wherever they have got to.
+    fn land_desk(&mut self) {
+        self.launch = None;
+        self.cancel(Tick::DeskOpen);
+        self.cancel(Tick::DeskLand);
+        win::cloak(self.st.desk, false);
+        if let Some(d) = &mut self.screens.desk {
+            let _ = d.settle_down(&self.st, self.motion);
+        }
+        for s in &mut self.screens {
+            s.clear_sky(&self.st);
+        }
+    }
     pub fn close_desk(&mut self) {
+        self.cancel(Tick::Desk);
+        self.cancel(Tick::DeskOpen);
+        self.cancel(Tick::DeskLand);
+        self.launch = None;
         self.set_field(None);
         self.show_focus(None);
         let win = std::mem::take(&mut self.st.desk);
@@ -2107,11 +2175,30 @@ impl App {
             (self.hover, self.pointer) = (None, None);
         }
         self.st.drafts.remove(&Field::SettingsSearch);
-        // First the window, so that Windows still has a picture of it to fade out.
-        win::destroy(win);
-        self.screens.desk = None;
+        let mut old = self.screens.desk.take();
+        for s in &mut self.screens {
+            s.clear_sky(&self.st);
+        }
+        let flies = !self.quit && self.visible && win::bounds(win).is_some() && old.as_mut().is_some_and(|d| self.sink_desk(d));
+        match old {
+            Some(d) if flies => {
+                // It goes when the glass has surely been seen elsewhere.
+                self.old_desks.push((win, d));
+                self.later(Tick::DeskGone, 40);
+            }
+            old => {
+                // First the window, so that Windows still has a picture of it to fade out.
+                win::destroy(win);
+                drop(old);
+            }
+        }
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
+    }
+    fn sink_desk(&mut self, d: &mut Overlay) -> bool {
+        let id = util::monitor_at(d.m.x + d.m.w / 2, d.m.y + d.m.h / 2);
+        let Some(s) = self.screens.all.iter_mut().find(|s| s.m.id == id) else { return false };
+        d.leave_for(&self.st, self.motion, s).unwrap_or(false)
     }
     /// The settings have the keyboard.
     pub fn at_desk(&self) -> bool {
@@ -2138,6 +2225,7 @@ impl App {
     }
     /// The same at another scale.
     fn desk_again(&mut self) {
+        self.land_desk();
         let win = self.st.desk;
         let Some((x, y, w, h)) = win::bounds(win) else { return };
         let Some(m) = util::monitors().into_iter().find(|m| m.id == util::monitor_at(x + w / 2, y + h / 2)) else { return };
@@ -2195,6 +2283,9 @@ impl App {
         if fresh {
             self.ask_drop();
         }
+        if what != What::Start {
+            self.st.here = false;
+        }
         let was = std::mem::take(&mut self.soft);
         self.sync_folder_menu(&what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -2221,6 +2312,20 @@ impl App {
                 }
             }
         }
+    }
+    /// The open pill turns into the search, with this already typed.
+    pub fn search_here(&mut self, text: &str) {
+        let monitor = self.shown.panel.as_ref().filter(|p| p.what == What::Home).map(|p| p.monitor);
+        self.st.here = monitor.is_some();
+        self.open(What::Start, monitor, None);
+        if !text.is_empty() {
+            self.st.drafts.insert(Field::Search, TextBox::new(text));
+            self.edited(Field::Search);
+        }
+    }
+    pub fn back_home(&mut self) {
+        let monitor = self.shown.panel.as_ref().map(|p| p.monitor);
+        self.open(What::Home, monitor, None);
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
@@ -2320,6 +2425,7 @@ impl App {
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                jobs::ai_tools(&self.link);
             }
             _ => {}
         }
@@ -2333,6 +2439,7 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Start {
             self.ask_drop();
+            self.st.here = false;
         }
         if matches!(p.what, What::FolderMenu(_)) {
             self.st.active_folder = None;
@@ -3011,6 +3118,9 @@ impl App {
         }
         if u.notes {
             ok &= store::save(&file("notes.json"), &st.note_store).is_ok();
+        }
+        if u.talks {
+            ok &= store::save(&file("talks.json"), &st.talks).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

@@ -2,9 +2,10 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::ask::{Tool, Why};
+use smooth_core::ask::{Talk, Tool, Why};
 use smooth_core::config::StartStyle;
-use smooth_core::i18n::tr;
+use smooth_core::date::{minutes, Date};
+use smooth_core::i18n::{long_date, plural, tr};
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
@@ -40,20 +41,33 @@ fn recent(st: &State) -> usize {
         0
     }
 }
+/// The last questions, for the page that comes first.
+fn asked(st: &State) -> usize {
+    st.talks.all.len().min(4)
+}
 fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
+fn pill(st: &State) -> bool {
+    st.start_style() == StartStyle::Pill
+}
+/// The height of everything on the first page, with so many rows of pins.
+fn first_page(st: &State, pins: usize) -> f32 {
+    let part = |n: usize| if n > 0 { 34.0 + n.div_ceil(2) as f32 * 48.0 } else { 0.0 };
+    30.0 + pins as f32 * TILE + part(recent(st)) + part(asked(st))
+}
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
-    if let Some(c) = st.chat.as_ref().filter(|_| st.chatting) {
-        let w = CHAT_W.min(ctx.w - 24.0);
-        let top = if st.cfg.search.style == StartStyle::Pill { PILL_H + 13.0 } else { PAD + 48.0 + 12.0 };
-        let text = if c.turns.is_empty() { 64.0 } else { chat_height(sh, c, w - 2.0 * PAD - 2.0 * SIDE).clamp(64.0, CHAT_H) };
-        return (w, (top + text + 12.0 + FOOT + PAD).min(ctx.h - 60.0));
+    if st.chatting {
+        return chat_size(st, sh, ctx);
     }
-    if st.cfg.search.style == StartStyle::Pill {
-        if !searching(st) {
+    if pill(st) {
+        if !searching(st) && !st.cfg.search.big {
             return (PILL_W.min(ctx.w - 32.0), PILL_H);
+        }
+        if !searching(st) {
+            let list = first_page(st, pinned(st).len().div_ceil(COLS).clamp(1, 2));
+            return (640.0f32.min(ctx.w - 32.0), (PILL_H + 13.0 + list + PILL_PAD).min(ctx.h - 60.0));
         }
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
@@ -64,22 +78,21 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        return (800.0f32.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD).min(ctx.h - 24.0));
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
-    let rec = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
+    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3);
     // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
     let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if rec > 0.0 { 34.0 + rec * 48.0 } else { 0.0 } + apps;
-    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
+    let list = first_page(st, pins) + apps;
+    (640.0f32.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if let Some(chat) = st.chat.as_ref().filter(|_| st.chatting) {
-        return draw_chat(ui, chat);
+    if st.chatting {
+        return draw_chat(ui);
     }
-    if st.cfg.search.style == StartStyle::Pill {
+    if pill(st) {
         let mut a = ui.p.area();
         let bar = a.cut_top(PILL_H);
         let s = ui.spot(bar, tr("Search apps, files and the web"), PILL_H / 2.0, Act::Field(Field::Search));
@@ -89,12 +102,17 @@ pub fn draw(ui: &mut Ui) {
         ui.p.icon(g::SEARCH, inner.cut_left(20.0), 18.0, if searching(st) { c.accent } else { c.dim });
         inner.cut_left(12.0);
         ui.edit(inner, Field::Search, tr("Search apps, files and the web"), 16.0);
-        if !searching(st) {
+        if !searching(st) && !st.cfg.search.big {
             return;
         }
         ui.p.fill(rect(a.x + PILL_PAD, a.y, a.w - PILL_PAD * 2.0, 1.0), 0.0, c.line);
         a.cut_top(13.0);
         a.cut_bottom(PILL_PAD);
+        if !searching(st) {
+            let rows = pinned(st).len().div_ceil(COLS).max(1);
+            ui.out.body = Some((a.inset(PILL_PAD, 0.0), first_page(st, rows)));
+            return;
+        }
         return results(ui, a.inset(PILL_PAD, 0.0));
     }
 
@@ -107,10 +125,8 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
-    let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
-        + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
-        + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+    let all = if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+    let list = first_page(st, pinned(st).len().div_ceil(COLS).max(1)) + all;
     ui.out.body = Some((a, list));
 
     let me = foot.cut_left(260.0);
@@ -143,10 +159,14 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    if let Some(chat) = st.chat.as_ref().filter(|_| st.chatting) {
-        return chat_body(ui, chat);
+    if st.chatting {
+        return match (st.ask_view, &st.chat) {
+            (AskView::Talk, Some(chat)) => chat_body(ui, chat),
+            (AskView::Past, _) => past_body(ui),
+            _ => {}
+        };
     }
-    if st.cfg.search.style == StartStyle::Pill || searching(st) {
+    if searching(st) {
         return;
     }
     let mut a = ui.p.area();
@@ -173,6 +193,29 @@ pub fn body(ui: &mut Ui) {
             }
         }
     }
+    if asked(st) > 0 {
+        let mut head = a.cut_top(34.0);
+        let more = tr("All of them");
+        let w = ui.p.measure(more, 12.5, 600) + 20.0;
+        let q = head.cut_right(w).center(w, 26.0);
+        ui.center(more, q, 12.5, 600, c.accent);
+        ui.spot(q, more, 9.0, Act::AskPast).detail = tr("Asked before").into();
+        ui.text(tr("Asked before"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
+        for row in st.talks.all[..asked(st)].chunks(2) {
+            for (t, mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
+                r = r.inset(2.0, 2.0);
+                let q = &t.turns[0].question;
+                ui.spot(r, q, 12.0, Act::AskTalk(t.id)).detail = t.tool.name().into();
+                r.cut_left(8.0);
+                ui.p.icon(g::HISTORY, r.cut_left(28.0), 15.0, c.dim);
+                r.cut_left(10.0);
+                ui.text(q, r, 12.5, 400, c.text);
+            }
+        }
+    }
+    if pill(st) {
+        return;
+    }
     // The list takes a moment after the start.
     if !listed(st).is_empty() {
         ui.text(tr("All apps"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
@@ -196,6 +239,28 @@ const ASKED: f32 = 13.0;
 const SAID: f32 = 14.5;
 const NEAR: f32 = 6.0;
 const FAR: f32 = 26.0;
+/// One of those that can answer, and what stands above them.
+const WHO: f32 = 54.0;
+const WHO_HEAD: f32 = 54.0;
+/// Those that are offered where there is none.
+const OFFER: [Tool; 4] = [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::Ollama];
+
+/// The earlier talks that fit what is typed.
+pub fn past(st: &State) -> Vec<&Talk> {
+    st.talks.find(st.draft(Field::Search), usize::MAX)
+}
+fn chat_size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
+    let w = CHAT_W.min(ctx.w - 24.0);
+    let top = if pill(st) { PILL_H + 13.0 } else { PAD + 48.0 + 12.0 };
+    let text = match (st.ask_view, &st.chat) {
+        (AskView::Talk, Some(c)) if !c.turns.is_empty() => chat_height(sh, c, w - 2.0 * PAD - 2.0 * SIDE).clamp(64.0, CHAT_H),
+        (AskView::Talk, _) => 64.0,
+        (AskView::Who, _) => WHO_HEAD + WHO * if st.ai.is_empty() { OFFER.len() } else { st.ai.len() } as f32,
+        // All of them, so that it stays as it is while somebody looks for one.
+        (AskView::Past, _) => (st.talks.all.len() as f32 * ROW).clamp(150.0, CHAT_H),
+    };
+    (w, (top + text + 12.0 + FOOT + PAD).min(ctx.h - 60.0))
+}
 
 /// What went wrong, and what to do about it.
 pub fn trouble(tool: Tool, why: &Why) -> (String, String) {
@@ -205,6 +270,8 @@ pub fn trouble(tool: Tool, why: &Why) -> (String, String) {
         Why::Limit => (with(tr("The limit of {} is used up")), tr("It comes back by itself. Until then another AI may answer.").into()),
         Why::Offline => (with(tr("{} cannot be reached")), tr("Look at the internet connection, then ask again.").into()),
         Why::Late => (with(tr("{} took too long")), tr("Ask again, or ask something shorter.").into()),
+        Why::NoModel => (with(tr("{} has no model yet")), tr("Download one there first, then ask again.").into()),
+        Why::Asleep => (with(tr("{} does not answer other programs")), tr("Start it and switch on its server, then ask again.").into()),
         Why::Other(s) => (with(tr("{} did not answer")), if s.is_empty() { tr("Ask again in a moment.").into() } else { s.clone() }),
     }
 }
@@ -230,17 +297,24 @@ fn chat_height(sh: &Shared, chat: &Chat, w: f32) -> f32 {
     });
     (turns.sum::<f32>() + FAR * chat.turns.len().saturating_sub(1) as f32 + 6.0).ceil()
 }
-fn draw_chat(ui: &mut Ui, chat: &Chat) {
+fn draw_chat(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let hint = if chat.turns.is_empty() { tr("Ask {}").replace("{}", chat.tool.name()) } else { tr("Ask something else about it").into() };
+    let chat = st.chat.as_ref();
+    let hint = match (st.ask_view, chat) {
+        (AskView::Past, _) => tr("Look through what you asked").to_string(),
+        (AskView::Talk, Some(c)) if c.turns.is_empty() => tr("Ask {}").replace("{}", c.tool.name()),
+        (AskView::Talk, Some(_)) => tr("Ask something else about it").into(),
+        _ => tr("Your question").into(),
+    };
+    let glyph = if st.ask_view == AskView::Past { g::HISTORY } else { g::AI };
     let mut a = ui.p.area();
-    if st.cfg.search.style == StartStyle::Pill {
+    if pill(st) {
         let bar = a.cut_top(PILL_H);
         let s = ui.spot(bar, &hint, PILL_H / 2.0, Act::Field(Field::Search));
         s.role = Role::Field;
         s.glow = None;
         let mut inner = bar.inset(20.0, 0.0);
-        ui.p.icon(g::BOLT, inner.cut_left(20.0), 18.0, c.accent);
+        ui.p.icon(glyph, inner.cut_left(20.0), 18.0, c.accent);
         inner.cut_left(12.0);
         ui.edit(inner, Field::Search, &hint, 16.0);
         ui.p.fill(rect(a.x + PILL_PAD, a.y, a.w - PILL_PAD * 2.0, 1.0), 0.0, c.line);
@@ -249,28 +323,60 @@ fn draw_chat(ui: &mut Ui, chat: &Chat) {
     } else {
         a = a.inset(PAD, 0.0);
         a.cut_top(PAD);
-        ui.field(a.cut_top(48.0), Field::Search, &hint, Some(g::BOLT), 15.0);
+        ui.field(a.cut_top(48.0), Field::Search, &hint, Some(glyph), 15.0);
         a.cut_top(12.0);
     }
     a.cut_bottom(PAD);
     let mut foot = a.cut_bottom(FOOT);
     a.cut_bottom(12.0);
-    if chat.turns.is_empty() {
-        let way = tr("Your question goes to {} with your own account. It cannot see your files or change anything.").replace("{}", chat.tool.name());
-        ui.para(&way, a.inset(SIDE, 0.0), 13.0, c.dim);
-    } else {
-        ui.out.body = Some((a, chat_height(ui.p.shared(), chat, a.w - 2.0 * SIDE)));
-    }
     let mut buttons: Vec<(char, &str, Kind, Act)> = vec![];
-    match &chat.stage {
-        Asked::Thinking => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
-        Asked::Failed(Why::SignedOut) => {
-            buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
-            buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
+    match (st.ask_view, chat) {
+        (AskView::Talk, Some(chat)) => {
+            if chat.turns.is_empty() {
+                let way = if chat.tool.local() {
+                    tr("{} answers on this PC, and your question stays here.")
+                } else {
+                    tr("Your question goes to {} with your own account. It cannot see your files or change anything.")
+                };
+                ui.para(&way.replace("{}", chat.tool.name()), a.inset(SIDE, 0.0), 13.0, c.dim);
+            } else {
+                ui.out.body = Some((a, chat_height(ui.p.shared(), chat, a.w - 2.0 * SIDE)));
+            }
+            // On the right, out of the way of what is needed more often.
+            if !st.talks.all.is_empty() {
+                ui.icon_button(foot.cut_right(38.0).center(34.0, 34.0), g::HISTORY, tr("Earlier questions"), Act::AskPast).tip = Some(tr("Earlier questions").into());
+            }
+            if chat.stage == Asked::Ready && !chat.turns.is_empty() {
+                ui.icon_button(foot.cut_right(38.0).center(34.0, 34.0), g::ADD, tr("New question"), Act::AskNew).tip = Some(tr("New question").into());
+            }
+            match &chat.stage {
+                Asked::Thinking => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
+                Asked::Failed(Why::SignedOut) => {
+                    buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
+                    buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
+                }
+                Asked::Failed(_) => buttons.push((g::RESTART, tr("Ask again"), Kind::Primary, Act::AskAgain)),
+                Asked::Ready if !chat.turns.is_empty() => buttons.push((g::COPY, tr("Copy"), Kind::Normal, Act::AskCopy)),
+                Asked::Ready => {}
+            }
         }
-        Asked::Failed(_) => buttons.push((g::RESTART, tr("Ask again"), Kind::Primary, Act::AskAgain)),
-        Asked::Ready if !chat.turns.is_empty() => buttons.push((g::COPY, tr("Copy"), Kind::Normal, Act::AskCopy)),
-        Asked::Ready => {}
+        (AskView::Past, _) => {
+            let n = past(st).len();
+            if n == 0 {
+                let nothing = if st.talks.all.is_empty() { tr("Nothing asked yet") } else { tr("Nothing found") };
+                ui.empty(a, g::HISTORY, nothing, tr("Answers are kept on this PC only"));
+            } else {
+                ui.out.body = Some((a, n as f32 * ROW));
+            }
+        }
+        _ => {
+            who(ui, a);
+            if st.ai.is_empty() {
+                buttons.push((g::RESTART, tr("Look again"), Kind::Normal, Act::AskLook));
+            } else {
+                buttons.push((g::SETTINGS, tr("Settings"), Kind::Normal, Act::Open(What::Settings(Page::Ask))));
+            }
+        }
     }
     buttons.push((g::SEARCH, tr("Back to the search"), Kind::Quiet, Act::AskLeave));
     for (gl, l, kind, act) in buttons {
@@ -278,7 +384,80 @@ fn draw_chat(ui: &mut Ui, chat: &Chat) {
         ui.button(foot.cut_left(w), Some(gl), l, kind, act);
         foot.cut_left(8.0);
     }
-    ui.right(chat.tool.name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
+    if let (AskView::Talk, Some(chat)) = (st.ask_view, chat) {
+        ui.right(chat.tool.name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
+    }
+}
+/// The user says who is to answer, or how to get somebody.
+fn who(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let none = st.ai.is_empty();
+    let (title, sub) = if none {
+        (tr("There is no AI on this PC yet"), tr("Get one of these and sign in there once. Then it answers here."))
+    } else {
+        (tr("Who should answer?"), tr("From now on, too. The settings can change it."))
+    };
+    let mut head = a.cut_top(WHO_HEAD).inset(SIDE, 0.0);
+    ui.text(title, head.cut_top(24.0), 15.0, 600, c.text);
+    ui.text(sub, head.cut_top(18.0), 12.5, 400, c.dim);
+    let all = if none { &OFFER[..] } else { &st.ai[..] };
+    // On a very low screen they move closer together, and only their names have room.
+    let row = (a.h / all.len() as f32).min(WHO);
+    let full = row > 46.0;
+    for (i, t) in all.iter().enumerate() {
+        let q = a.cut_top(row).inset(0.0, 2.0f32.min(row / 16.0));
+        let on = !none && i == st.selected;
+        if on {
+            ui.out.ring = Some((q, 13.0));
+        }
+        let act = if none { Act::Url(t.site().into()) } else { Act::AskChoose(*t) };
+        let s = ui.spot(q, t.name(), 13.0, act);
+        s.role = Role::Radio(on);
+        let mut r = q.inset(12.0, 0.0);
+        let badge = r.cut_left(32.0);
+        if full {
+            letter(ui.p, &ui.c, t.name(), badge.center(32.0, 32.0));
+        }
+        r.cut_left(12.0);
+        let side = if none { tr("Get it").to_string() } else { format!("/{}", t.keys()[0]) };
+        let w = ui.p.measure(&side, 12.5, 600) + 6.0;
+        ui.right(&side, r.cut_right(w), 12.5, 600, if none { c.accent } else { c.faint });
+        if !full {
+            ui.text(t.name(), r, 13.0, 600, c.text);
+            continue;
+        }
+        ui.text(t.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
+        let how = if t.local() { tr("On this PC (beta)").to_string() } else { tr("With your account in {}").replace("{}", t.product()) };
+        ui.text(&how, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
+    }
+}
+/// When something was asked: today only the time.
+fn when(st: &State, at: i64) -> String {
+    let t = smooth_platform::util::to_local(at);
+    if Date::of(t) == st.today() {
+        st.clock(minutes(t))
+    } else {
+        long_date(Date::of(t))
+    }
+}
+fn past_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    for (i, t) in past(st).into_iter().enumerate() {
+        let q = a.cut_top(ROW).inset(0.0, 1.5);
+        if i == st.selected {
+            ui.out.ring = Some((q, 13.0));
+        }
+        let mut r = q;
+        let bin = r.cut_right(42.0).center(32.0, 32.0);
+        let asked = &t.turns[0].question;
+        ui.spot(r, asked, 13.0, Act::AskTalk(t.id)).role = Role::Radio(i == st.selected);
+        ui.icon_button(bin, g::DELETE, tr("Delete"), Act::AskForget(t.id)).detail = asked.clone();
+        let r = r.inset(12.0, 0.0);
+        ui.text(asked, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
+        let n = plural(t.turns.len() as u64, "question", "questions", ["pytanie", "pytania", "pytań"]);
+        ui.text(&format!("{} · {n} · {}", t.tool.name(), when(st, t.at)), rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
+    }
 }
 fn chat_body(ui: &mut Ui, chat: &Chat) {
     let c = ui.c;
@@ -301,7 +480,18 @@ fn chat_body(ui: &mut Ui, chat: &Chat) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    let ask = st.answers_usually().map_or(tr("Ask an AI").to_string(), |t| tr("Ask {}").replace("{}", t.name()));
+    let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
+    let mut hints = vec![("Enter", tr("Open")), ("Shift + Enter", &ask)];
+    if admin {
+        hints.push(("Ctrl + Enter", tr("As administrator")));
+    }
+    hints.extend([("↑ ↓", tr("Choose")), ("Esc", tr("Close"))]);
+    for (key, what) in hints {
+        // Whatever has no room is left out.
+        if ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 37.0 > foot.w {
+            break;
+        }
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
@@ -317,7 +507,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
         return;
     }
-    for (i, h) in st.results.iter().take(ROWS).enumerate() {
+    // On a small screen not all of them have room: those around the chosen one.
+    let fit = ((a.h + 1.0) / ROW).max(1.0) as usize;
+    for (i, h) in st.results.iter().take(ROWS).enumerate().skip((st.selected + 1).saturating_sub(fit)).take(fit) {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {
@@ -356,7 +548,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     ui.center(&h.title, side.cut_top(24.0), 16.0, 600, c.text);
     ui.center(if h.sub.is_empty() { h.kind } else { &h.sub }, side.cut_top(20.0), 12.0, 400, c.dim);
     side.cut_top(12.0);
-    let does = if matches!(h.act, Act::Ask(..)) { tr("Ask") } else { tr("Open") };
+    let does = if matches!(h.act, Act::Ask(..) | Act::AskUsual(_)) { tr("Ask") } else { tr("Open") };
     ui.button(side.cut_top(36.0), None, does, Kind::Primary, Act::Result(st.selected));
     for (gl, l, act) in &h.more {
         if side.h < LINE {

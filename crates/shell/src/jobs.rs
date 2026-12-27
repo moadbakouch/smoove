@@ -1,5 +1,5 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
-use smooth_core::ask::{Heard, Tool, Why};
+use smooth_core::ask::{Heard, Tool, Turn, Why};
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
@@ -12,7 +12,8 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,7 @@ pub enum Msg {
     SpaceLaunchFailed(u64, String),
     /// The AI tools that are here.
     AiTools(Vec<Tool>),
+    AiModels(BTreeMap<Tool, Vec<String>>),
     /// What has come of the question with this number.
     Asked(u64, Heard),
     Weather(Option<Weather>),
@@ -314,6 +316,10 @@ fn ai_program(t: Tool) -> Option<PathBuf> {
     let also = match t {
         Tool::Codex => at("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
         Tool::Claude => at("USERPROFILE", r".local\bin"),
+        Tool::Gemini => at("LOCALAPPDATA", r"agy\bin"),
+        Tool::GeminiCli => None,
+        Tool::Ollama => at("LOCALAPPDATA", r"Programs\Ollama"),
+        Tool::LmStudio => at("USERPROFILE", r".lmstudio\bin"),
     };
     let also: Vec<PathBuf> = [also, at("APPDATA", "npm")].into_iter().flatten().collect();
     os::child::find(t.program(), &also)
@@ -322,33 +328,130 @@ pub fn ai_tools(link: &Link) {
     let link = link.clone();
     thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect())));
 }
+/// Everything somebody has to know to answer.
+#[derive(Clone, Debug)]
+pub struct Question {
+    pub tool: Tool,
+    /// For those on this computer; empty: the first there is.
+    pub model: String,
+    pub before: Vec<Turn>,
+    pub text: String,
+}
+/// Where a program on this computer listens.
+fn port(t: Tool) -> u16 {
+    match t {
+        Tool::Ollama => smooth_core::ask::ollama_port(&std::env::var("OLLAMA_HOST").unwrap_or_default()),
+        _ => 1234,
+    }
+}
+fn models(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<Vec<String>> {
+    let paths: &[&str] = if t == Tool::Ollama { &["/api/tags"] } else { &["/api/v1/models", "/v1/models"] };
+    for path in paths {
+        let mut all = String::new();
+        os::local::talk(leash, port(t), path, None, Duration::from_secs(5), |l| {
+            all += l;
+            all.len() < 1 << 20
+        })?;
+        let v = smooth_core::ask::models(t, &all);
+        if !v.is_empty() {
+            return Ok(v);
+        }
+    }
+    Ok(vec![])
+}
+/// The models of those that are running anyway. Nobody is started for this.
+pub fn ai_models(link: &Link) {
+    let link = link.clone();
+    thread("ai models", move || {
+        let Some(leash) = os::child::Leash::new() else { return };
+        let all = Tool::ALL.into_iter().filter(|t| t.local() && ai_program(*t).is_some() && os::local::answers(port(*t)));
+        link.send(Msg::AiModels(all.filter_map(|t| Some((t, models(&leash, t).ok()?))).collect()));
+    });
+}
 /// Ask, and pass on the answer as it comes. Nothing is told any more once the leash is cut.
-pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, tool: Tool, prompt: String) {
-    const PATIENCE: Duration = Duration::from_secs(150);
+pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, q: Question) {
     let link = link.clone();
     thread("ask", move || {
         let mut h = Heard::default();
-        let Some(exe) = ai_program(tool) else {
+        let Some(exe) = ai_program(q.tool) else {
             h.end = Some(Err(Why::Other(String::new())));
             return link.send(Msg::Asked(id, h));
         };
-        // A folder with nothing in it, because these tools look at the one they are in.
-        let dir = data_dir().join("ask");
-        let _ = std::fs::create_dir_all(&dir);
-        let end = os::child::talk(&leash, &exe, &tool.args(), &dir, &prompt, PATIENCE, |l| {
-            if h.line(tool, l) && h.end.is_none() && !leash.is_cut() {
-                link.send(Msg::Asked(id, h.clone()));
-            }
-            h.end.is_none()
-        });
+        let end = if q.tool.local() { ask_local(&link, &leash, id, &q, &exe, &mut h) } else { ask_tool(&link, &leash, id, &q, &exe, &mut h) };
+        let session = h.session.take();
         match end {
-            Ok(os::child::End::Cut) => return,
+            Ok(os::child::End::Cut) => {}
             Ok(os::child::End::Late) => h.end = h.end.or(Some(Err(Why::Late))),
             Ok(os::child::End::Done(complaint)) => h.over(&complaint),
-            Err(e) => h.end = Some(Err(Why::Other(e.to_string()))),
+            Err(e) => h.end = h.end.or(Some(Err(Why::Other(e.to_string())))),
         }
-        link.send(Msg::Asked(id, h));
+        if !leash.is_cut() {
+            link.send(Msg::Asked(id, h));
+        }
+        drop(leash);
+        if let Some(s) = session {
+            forget(q.tool, &exe, &s);
+        }
     });
+}
+fn ask_dir() -> PathBuf {
+    let dir = data_dir().join("ask");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
+    const PATIENCE: Duration = Duration::from_secs(150);
+    // A folder with nothing else in it, because these tools look at the one they are in.
+    let dir = ask_dir();
+    if let Some((name, text)) = q.tool.rules() {
+        // Without its rules it is not asked at all.
+        std::fs::write(dir.join(name), text)?;
+    }
+    let input = q.tool.input(&smooth_core::ask::prompt(&q.before, &q.text));
+    os::child::talk(leash, exe, &q.tool.args(), &dir, &input, PATIENCE, |l| hears(link, leash, id, q.tool, h, l))
+}
+fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Heard, l: &str) -> bool {
+    if h.line(tool, l) && h.end.is_none() && !leash.is_cut() {
+        link.send(Msg::Asked(id, h.clone()));
+    }
+    h.end.is_none()
+}
+/// Somebody on this computer. Ollama is started when it does not run, and ends with the answer.
+fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
+    // Without a fast graphics card the first word takes its time.
+    const PATIENCE: Duration = Duration::from_secs(300);
+    let at = port(q.tool);
+    if !os::local::answers(at) {
+        if q.tool == Tool::Ollama {
+            leash.start(exe, &["serve"])?;
+        }
+        let since = Instant::now();
+        while q.tool == Tool::Ollama && !os::local::answers(at) && since.elapsed() < Duration::from_secs(20) {
+            if leash.is_cut() {
+                return Ok(os::child::End::Cut);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if !os::local::answers(at) {
+            h.end = Some(Err(Why::Asleep));
+            return Ok(os::child::End::Done(String::new()));
+        }
+    }
+    let all = models(leash, q.tool)?;
+    let Some(model) = all.iter().find(|m| **m == q.model).or(all.first()) else {
+        h.end = Some(Err(if leash.is_cut() { Why::Late } else { Why::NoModel }));
+        return Ok(if leash.is_cut() { os::child::End::Cut } else { os::child::End::Done(String::new()) });
+    };
+    let path = if q.tool == Tool::Ollama { "/api/chat" } else { "/v1/chat/completions" };
+    let body = smooth_core::ask::request(q.tool, model, &q.before, &q.text);
+    os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l))
+}
+/// This one keeps a copy of every question among the user's own conversations. Only the one with this number goes.
+fn forget(tool: Tool, exe: &Path, session: &str) {
+    let real = session.len() == 36 && session.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let Some(leash) = os::child::Leash::new().filter(|_| real && tool == Tool::Gemini) else { return };
+    let args = ["conversations", "clean", "--yes", session].map(String::from);
+    let _ = os::child::talk(&leash, exe, &args, &ask_dir(), "", Duration::from_secs(20), |_| true);
 }
 /// Sign in to a tool in a window of its own.
 pub fn ai_login(tool: Tool) {

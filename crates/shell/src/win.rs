@@ -299,6 +299,22 @@ pub fn desk(name: &str, x: i32, y: i32, w: i32, h: i32, dark: bool) -> Result<is
         Ok(id(win))
     }
 }
+/// Its shadow is that of a window with round corners, or with square ones.
+pub fn corners(h: isize, round: bool) {
+    use windows::Win32::Graphics::Dwm::*;
+    let v = if round { DWMWCP_ROUND.0 } else { DWMWCP_DONOTROUND.0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as _, 4);
+    }
+}
+/// Out of sight, though Windows takes it for open: it can have the keyboard and is painted.
+pub fn cloak(h: isize, on: bool) {
+    use windows::Win32::Graphics::Dwm::*;
+    let v = on as u32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_CLOAK, &v as *const _ as _, 4);
+    }
+}
 /// `None` while it is minimised.
 pub fn bounds(h: isize) -> Option<(i32, i32, i32, i32)> {
     unsafe {

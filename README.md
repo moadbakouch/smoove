@@ -35,7 +35,7 @@ Needs Windows 11 on x64.
 - **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
 - **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
-- **Ask an AI** in the search with `/ai` and a question. Codex or Claude Code answers, with the account you have there.
+- **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking. Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (beta). Choose who in the settings, or ask one directly with `/codex`, `/claude` or `/gemini`.
 - **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
 - **Controls on hover.** Hover over a running app for its Windows media controls (when available), per-app mute, and close.
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
@@ -82,8 +82,9 @@ The program is then `target\release\smoove.exe`. [docs/DESIGN.md](docs/DESIGN.md
 ## Privacy
 
 Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. A report about a bug is only sent when you press Send, with what you see on that page and nothing else. Weather and calendars use
-the network only once you set them up. A question after `/ai` goes to Codex or Claude
-when you press <kbd>Enter</kbd>, without anything else from your computer. Everything else stays on your computer.
+the network only once you set them up. A question for an AI goes to the one you chose,
+and only when you send it, without anything else from your computer. Your questions and the answers are kept on this PC, where you can
+delete them or switch that off. Everything else stays on your computer.
 
 ## Licence
 

@@ -380,6 +380,8 @@ pub struct Page {
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
+    /// Where the next list comes from: 1 from below, -1 from above, 0 from nowhere.
+    toward: f32,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     visit: Visit,
@@ -417,6 +419,7 @@ impl Page {
             wave: None,
             marquee: None,
             sprites: HashMap::new(),
+            toward: 0.0,
             gone: vec![],
             visit: Visit::default(),
             held: None,
@@ -456,6 +459,16 @@ impl Page {
             lost = true;
         }
         let mut out = Out::default();
+        // The heading of another page comes up as the old one goes, like the page itself.
+        let time = cx.motion.content_in();
+        if swap && !lost && self.toward != 0.0 && !time.is_zero() {
+            let next = cx.gfx.layer()?;
+            self.root.Children()?.InsertAbove(&next.visual, &self.chrome.visual)?;
+            cross(&next.visual, true, time)?;
+            let was = std::mem::replace(&mut self.chrome, next);
+            cross(&was.visual, false, time)?;
+            self.gone.push((self.root.clone(), was.visual.cast()?, Instant::now() + time));
+        }
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             views::draw(&mut ui, w);
@@ -483,6 +496,10 @@ impl Page {
                     if swap {
                         b.scroll = 0.0;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                        if let Some(s) = cx.motion.panel().filter(|_| self.toward != 0.0) {
+                            let y = (area.y * k).round();
+                            go(&b.clip, h!("Offset.Y"), Some(y + (self.toward * 22.0 * k).round()), y, Some(s), Duration::ZERO)?;
+                        }
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
@@ -1034,6 +1051,8 @@ pub struct Surface {
     stale: bool,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
+    /// The corner of its own window within the one that shows it for now, in pixels.
+    pub origin: (f32, f32),
 }
 
 impl Surface {
@@ -1045,16 +1064,17 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, what)?, glass, old: vec![], stale: false, rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, what)?, glass, old: vec![], stale: false, rect: r, origin: (0.0, 0.0) };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(cx.st, &self.what, r.h) * cx.scale }
+        Shape { rect: px(r, cx.scale).offset(self.origin.0, self.origin.1), radius: views::radius(cx.st, &self.what, r.h) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
+        self.page.toward = views::toward(&self.what, what);
         let key = views::key(cx.st, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
@@ -1112,6 +1132,36 @@ impl Surface {
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// Hand it over to `to`, a layer of a window of `size`, in which its own window starts at `origin`.
+    pub fn rehost(&mut self, to: &ContainerVisual, size: (f32, f32), origin: (f32, f32)) -> Result<()> {
+        if let Ok(p) = self.glass.root.Parent() {
+            p.Children()?.Remove(&self.glass.root)?;
+        }
+        to.Children()?.InsertAtTop(&self.glass.root)?;
+        self.glass.rehost(size)?;
+        self.origin = origin;
+        Ok(())
+    }
+    /// Grow out of `from` to its place.
+    pub fn emerge(&self, cx: &Cx, from: Shape, spring: Option<Spring>) -> Result<()> {
+        self.glass.move_to(from, None)?;
+        self.glass.move_to(self.shape(cx, self.rect), spring)?;
+        for v in [&self.page.root, &self.page.above] {
+            fade(v, Some(0.0), 1.0, cx.motion.content_in(), cx.motion.content_out())?;
+        }
+        Ok(())
+    }
+    /// Be in its place at once.
+    pub fn arrive(&self, cx: &Cx) -> Result<()> {
+        self.glass.move_to(self.shape(cx, self.rect), None)
+    }
+    /// Shrink into `to` and be gone.
+    pub fn sink(&self, cx: &Cx, to: Shape) -> Result<()> {
+        self.page.leave(cx.motion.content_out())?;
+        self.glass.move_to(to, cx.motion.retreat())?;
+        let all = self.glass.rest_in(Instant::now());
+        self.glass.dissolve(all.mul_f32(0.72), all.mul_f32(0.25))
     }
     /// One of its icons is being dragged, and may leave the panel. The next page is whole again.
     pub fn let_out(&self) {

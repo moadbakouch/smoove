@@ -195,9 +195,48 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "ask-pill" {
                 st.cfg.search.style = smooth_core::config::StartStyle::Pill;
             }
-            st.chat = Some(Chat { tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, turns, stage });
+            st.chat = Some(Chat { id: 0, tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, turns, stage });
             (st.chatting, st.field) = (true, Some(Field::Search));
             What::Start
+        }
+        "ask-who" | "ask-none" | "ask-past" | "ask-local" | "start-big" | "start-asked" | "settings-ask-models" => {
+            use smooth_core::ask::{Tool, Turn};
+            let now = os::util::now();
+            for (i, (t, q)) in [
+                (Tool::Claude, "Why is the sky blue?"),
+                (Tool::Codex, "How do I undo the last commit but keep the changes?"),
+                (Tool::Gemini, "Best time to visit Morocco"),
+                (Tool::Ollama, "Translate “good morning” into Polish"),
+                (Tool::Codex, "What is a monad"),
+            ]
+            .into_iter()
+            .rev()
+            .enumerate()
+            {
+                st.talks.keep(0, t, now - (5 - i as i64) * 40_000, &vec![Turn { question: q.into(), answer: "…".into() }; i + 1]);
+            }
+            st.ai = if name == "ask-none" { vec![] } else { Tool::ALL.into_iter().filter(|t| *t != Tool::GeminiCli).collect() };
+            st.models.insert(Tool::Ollama, vec!["llama3.2:3b".into(), "qwen3:8b".into()]);
+            (st.field, st.chatting) = (Some(Field::Search), name.starts_with("ask-"));
+            st.ask_view = match name {
+                "ask-past" => AskView::Past,
+                "ask-local" => AskView::Talk,
+                _ => AskView::Who,
+            };
+            if name == "ask-local" {
+                st.chat = Some(Chat { id: 0, tool: Tool::Ollama, turns: vec![], stage: Asked::Ready });
+            } else if matches!(name, "ask-who" | "ask-none") {
+                st.drafts.insert(Field::Search, TextBox::new("why is the sky blue"));
+            }
+            if name != "start-asked" {
+                (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, true);
+            }
+            if name == "settings-ask-models" {
+                st.field = None;
+                What::Settings(Page::Ask)
+            } else {
+                What::Start
+            }
         }
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {

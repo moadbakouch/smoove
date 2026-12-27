@@ -494,6 +494,22 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Ask(tool, q) => self.ask_new(tool, &q),
+            Act::AskUsual(q) => self.ask_usual(&q),
+            Act::AskChoose(tool) => self.ask_choose(tool),
+            Act::AskModel(tool, name) => self.set(|c| drop(c.search.models.insert(tool, name))),
+            Act::AskNew => self.ask_fresh(),
+            Act::AskPast => {
+                // From the settings there is no search yet to show it in.
+                if self.panel() != Some(&What::Start) {
+                    self.open(What::Start, None, None);
+                }
+                self.ask_past();
+            }
+            Act::AskTalk(id) => self.ask_talk(id),
+            Act::AskForget(id) => self.ask_forget(id),
+            Act::AskForgetAll(sure) => self.ask_forget_all(sure),
+            Act::AskLook => self.ask_look(),
+            Act::SearchHere => self.search_here(""),
             Act::AskShow => self.ask_show(),
             Act::AskAgain => self.ask_again(),
             Act::AskStop => self.ask_stop(),
@@ -1231,7 +1247,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search if self.st.chatting => self.ask_next(&text),
+            Field::Search if self.st.chatting => self.ask_enter(&text),
             Field::ReportName => self.set_field(Some(Field::ReportText)),
             Field::ReportText => self.send_report(),
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}

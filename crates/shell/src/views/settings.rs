@@ -32,6 +32,7 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search"), tr("Start layout, web engine and file indexing")),
         Page::Alerts => (g::BELL, tr("Notifications"), tr("Banners, notification centre, codes and muted apps")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts"), tr("System keybindings and quick keyboard reference")),
+        Page::Ask => (g::AI, tr("AI assistants"), tr("Who answers in the search, and what you asked before")),
         Page::Ai => (g::BOLT, tr("AI limits"), tr("Usage sources, bar display and limit alerts")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
@@ -45,7 +46,7 @@ fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
     [
         (tr("Interface"), &[Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps]),
         (tr("Everyday"), &[Page::Search, Page::Alerts, Page::Keys, Page::Games]),
-        (tr("Connections"), &[Page::Ai, Page::Feeds]),
+        (tr("Connections"), &[Page::Ask, Page::Ai, Page::Feeds]),
         (tr("System"), if mine { &[Page::Privacy, Page::About, Page::Users] } else { &[Page::Privacy, Page::About] }),
     ]
 }
@@ -92,7 +93,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let searching = !query.is_empty();
 
     let mut a = ui.p.area();
-    let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
+    // On a very narrow screen the pages need the room more.
+    let mut nav = a.cut_left((a.w * 0.32).clamp(148.0, NAV)).inset(12.0, 14.0);
 
     let mut top = nav.cut_top(34.0);
     top.cut_left(6.0);
@@ -108,15 +110,19 @@ pub fn draw(ui: &mut Ui, p: Page) {
     draw_search_box(ui, search_r, searching);
     nav.cut_top(10.0);
 
-    // On a small screen the pages move closer together.
-    let row = ((nav.h - 4.0 * 20.0 - 3.0 * 6.0) / (Page::ALL.len() + ui.st.inbox.mine as usize) as f32).clamp(24.0, 33.0);
+    // On a small screen the pages move closer together, and on a very small one they do without headings.
+    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
+    let headed = nav.h >= count * 24.0 + 4.0 * 20.0 + 3.0 * 6.0;
+    let row = ((nav.h - if headed { 4.0 * 20.0 + 3.0 * 6.0 } else { 0.0 }) / count).clamp(12.0, 33.0);
     for (gi, (label, pages)) in nav_groups(ui.st.inbox.mine).into_iter().enumerate() {
-        if gi > 0 {
-            nav.cut_top(6.0);
+        if headed {
+            if gi > 0 {
+                nav.cut_top(6.0);
+            }
+            let hdr = nav.cut_top(18.0);
+            ui.text(label, hdr.inset(10.0, 0.0), 11.0, 600, c.faint);
+            nav.cut_top(2.0);
         }
-        let hdr = nav.cut_top(18.0);
-        ui.text(label, hdr.inset(10.0, 0.0), 11.0, 600, c.faint);
-        nav.cut_top(2.0);
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, 1.0);
             let on = !searching && (x == p || x == Page::About && p == Page::Report);
@@ -150,8 +156,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
     if searching {
         let hits = collect_hits(ui, &query);
         head.cut_right(6.0);
-        let cw = ui.p.measure(tr("Clear"), 12.5, 600) + 24.0;
-        ui.button(head.cut_right(cw).center(cw, 30.0), None, tr("Clear"), Kind::Normal, Act::SettingsQuery(String::new()));
+        let cw = ui.p.measure(tr("Clear search"), 12.5, 600) + 24.0;
+        ui.button(head.cut_right(cw).center(cw, 30.0), None, tr("Clear search"), Kind::Normal, Act::SettingsQuery(String::new()));
         head.cut_right(8.0);
 
         let badge = head.cut_left(36.0).center(34.0, 34.0);
@@ -262,7 +268,7 @@ fn draw_search_box(ui: &mut Ui, r: Rect, has_text: bool) {
     if has_text {
         inner.cut_right(4.0);
     }
-    let field_spot = if has_text { rect(r.x, r.y, r.w - 28.0, r.h) } else { r };
+    let field_spot = if has_text { rect(r.x, r.y, r.w - 32.0, r.h) } else { r };
     let s = ui.spot(field_spot, tr("Search settings…"), 11.0, Act::Field(Field::SettingsSearch));
     s.role = Role::Field;
     s.glow = None;
@@ -270,7 +276,7 @@ fn draw_search_box(ui: &mut Ui, r: Rect, has_text: bool) {
     if let Some(cr) = clear_r {
         ui.p.fill(cr, 10.0, c.track);
         ui.p.icon(g::CLOSE, cr, 9.5, c.dim);
-        ui.spot(cr, tr("Clear"), 10.0, Act::SettingsQuery(String::new()));
+        ui.spot(cr, tr("Clear search"), 10.0, Act::SettingsQuery(String::new()));
     }
 }
 
@@ -575,6 +581,12 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.ui.toggle(hit, ROW_PAD - 3.0, 10.0, on, title, act);
         }
     }
+    /// One of several, each with a row of its own.
+    fn choice(&mut self, title: &str, sub: &str, on: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 24.0) {
+            self.ui.choice(r.inset(3.0, 2.0), ROW_PAD - 3.0, 10.0, on, title, act);
+        }
+    }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         let w = if matches!(self.mode, Mode::Collect { .. }) {
             0.0
@@ -609,8 +621,9 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.slider(title, sub, value, &format!("{pct}%"), slide);
     }
     fn slider(&mut self, title: &str, sub: &str, value: f32, label: &str, slide: Slide) {
-        if let Some(q) = self.row(title, sub, 260.0) {
-            let sr = rect(q.right() - 210.0, q.cy() - 14.0, 210.0, 28.0);
+        let w = 210.0f32.min(self.a.w - 2.0 * ROW_PAD - 58.0);
+        if let Some(q) = self.row(title, sub, w + 50.0) {
+            let sr = rect(q.right() - w, q.cy() - 14.0, w, 28.0);
             self.ui.slider(sr, value, None, title, slide);
             self.ui.right(label, rect(sr.x - 58.0, q.y, 50.0, q.h), 12.5, 600, self.ui.c.dim);
         }
@@ -685,6 +698,77 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.p.icon(g::INFO, rect(r.x + pad, r.y + 8.0, 14.0, 16.0), 12.0, c.faint);
         self.ui.para(s, rect(r.x + pad + 20.0, r.y + 8.0, w, h), 12.0, c.dim);
     }
+}
+
+/// Its place in the list of pages.
+pub fn order(p: Page) -> usize {
+    nav_groups(true).iter().flat_map(|g| g.1).position(|x| *x == p).unwrap_or(0)
+}
+
+/// Who answers, how to ask, and what was asked.
+fn assistants(l: &mut List) {
+    use smooth_core::ask::Tool;
+    let st = l.ui.st;
+    let usual = st.answers_usually();
+    let sub = |t: Tool| {
+        let key = format!("/{}", t.keys()[0]);
+        if t.local() {
+            tr("On this PC; {} asks it directly").replace("{}", &key)
+        } else {
+            tr("With your account in {}").replace("{}", t.product()) + " · " + &key
+        }
+    };
+    let row = |l: &mut List, t: Tool| {
+        l.tags("ai ask assistant default codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local model");
+        if st.ai.contains(&t) {
+            l.choice(t.name(), &sub(t), usual == Some(t), Act::AskChoose(t));
+        } else {
+            l.button(t.name(), &tr("Not on this PC. It needs {}").replace("{}", t.product()), tr("Get it"), Act::Url(t.site().into()));
+        }
+    };
+    l.group(tr("Who answers"), |l| {
+        for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
+            // The older one only where it is in use.
+            if t != Tool::GeminiCli || st.ai.contains(&t) {
+                row(l, t);
+            }
+        }
+        if usual.is_none() && !st.ai.is_empty() {
+            l.note(tr("Choose who answers when you press Shift + Enter. The others answer to their own command."));
+        }
+    });
+    l.group(tr("On this PC (beta)"), |l| {
+        for t in [Tool::Ollama, Tool::LmStudio] {
+            row(l, t);
+            let all = st.models.get(&t).filter(|_| st.ai.contains(&t)).map_or(&[][..], |v| &v[..]);
+            let chosen = st.cfg.search.models.get(&t).filter(|m| all.contains(m)).or(all.first());
+            for m in all.iter().take(12) {
+                l.tags("model local ollama lm studio").choice(m, &tr("Model of {}").replace("{}", t.name()), chosen == Some(m), Act::AskModel(t, m.clone()));
+            }
+        }
+        l.note(tr("Nothing runs while you are not asking. Ollama is started for a question if it has to be, and ends with the answer."));
+    });
+    l.group(tr("How to ask"), |l| {
+        for (k, t) in [("Shift + ↵", tr("Ask whatever you typed in the search")), ("/ai", tr("The same as a command")), ("↵", tr("Search the web, as before"))] {
+            l.tags("ai ask shortcut command shift enter").shortcut_row(k, t);
+        }
+        l.tags("ai sign in login look detect find").button(tr("Look again"), tr("After you have installed one"), tr("Look again"), Act::AskLook);
+    });
+    l.group(tr("Asked before"), |l| {
+        l.tags("ai history questions answers remember privacy")
+            .toggle(tr("Remember questions and answers"), tr("On this PC only, to read them again or go on asking"), st.cfg.search.talks, |c| c.search.talks ^= true);
+        let n = st.talks.all.len();
+        if n > 0 {
+            let kept = plural(n as u64, "conversation", "conversations", ["rozmowa", "rozmowy", "rozmów"]);
+            l.tags("ai history questions answers").button(tr("Earlier questions"), &kept, tr("Show"), Act::AskPast);
+            l.tags("ai history delete clear forget questions privacy");
+            if st.talks_doomed {
+                l.button(tr("Delete all of them?"), tr("They cannot come back"), tr("Delete for good"), Act::AskForgetAll(true));
+            } else {
+                l.button(tr("Delete all"), "", tr("Delete…"), Act::AskForgetAll(false));
+            }
+        }
+    });
 }
 
 macro_rules! picks {
@@ -893,6 +977,8 @@ fn rows(l: &mut List, p: Page) {
                 });
             }
             l.group(tr("Inside the pill"), |l| {
+                l.tags("search field ask ai find home pill")
+                    .toggle(tr("Search field"), tr("Search or ask an AI right in the pill; you can also just type"), cfg.home.search, |c| c.home.search ^= true);
                 l.note(tr("What you see when you open it, from top to bottom. The arrows change the order."));
                 for i in 0..cfg.home.blocks.len() {
                     block(l, i);
@@ -950,7 +1036,7 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
                 let browse_w = if matches!(l.mode, Mode::Collect { .. }) { 0.0 } else { l.ui.p.measure(tr("Browse…"), 13.0, 600) + 46.0 };
-                let field_w = ((l.a.w - 2.0 * ROW_PAD) * 0.28).max(150.0);
+                let field_w = ((l.a.w - 2.0 * ROW_PAD) * 0.28).max(150.0).min(l.a.w - 2.0 * ROW_PAD - browse_w - 8.0);
                 l.tags("ignore block disable media app exe path selector browse music browser");
                 if let Some(q) = l.row(tr("Ignore an app"), tr("App name or executable, e.g. chrome.exe"), field_w + browse_w + 8.0) {
                     let browse_r = rect(q.right() - browse_w, q.cy() - 16.0, browse_w, 32.0);
@@ -1063,6 +1149,14 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.search.style, search.style; tr("Floating pill") => StartStyle::Pill, tr("Full Start menu") => StartStyle::Panel),
                 );
+                if cfg.search.style == StartStyle::Pill {
+                    l.tags("floating pill open big small large size compact expanded").pick(
+                        tr("Opens"),
+                        tr("Small is only the field; big shows your pins, files and questions too"),
+                        picks!(cfg.search.big, search.big; tr("Small") => false, tr("Big") => true),
+                    );
+                    l.tags("recent files documents history start").toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+                }
                 if cfg.search.style == StartStyle::Panel {
                     if cfg.bar.order.contains(&Island::Pill) && cfg.bar.order.contains(&Island::Apps) {
                         l.tags("start menu opens from apps pill where position windows").pick(
@@ -1082,20 +1176,13 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
                 );
-                let ai = l.tags("ai ask codex chatgpt openai claude anthropic question answer chat /ai");
-                match st.ai.as_slice() {
-                    [] => {
-                        ai.row(tr("Ask an AI"), tr("Install Codex or Claude Code, then type /ai and a question in the search"), 0.0);
-                    }
-                    [one] => {
-                        ai.row(tr("Ask an AI"), &tr("Type /ai and a question in the search. {} answers, with your own account.").replace("{}", one.name()), 0.0);
-                    }
-                    _ => ai.pick(
-                        tr("Who answers /ai"),
-                        tr("With your own account there; /codex and /claude ask one of them"),
-                        picks!(cfg.search.ai, search.ai; "Codex" => smooth_core::ask::Tool::Codex, "Claude" => smooth_core::ask::Tool::Claude),
-                    ),
-                };
+                let usual = st.answers_usually().map_or(tr("Nobody chosen yet"), |t| t.name());
+                l.tags("ai ask codex chatgpt openai claude anthropic gemini google ollama question answer chat /ai shift enter").button(
+                    tr("Ask an AI"),
+                    &tr("Shift + Enter in the search. Who answers: {}").replace("{}", usual),
+                    tr("Set up"),
+                    Act::Open(What::Settings(Page::Ask)),
+                );
                 l.tags("files index windows search documents folders").toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             });
             l.group(tr("Tips"), |l| {
@@ -1181,6 +1268,7 @@ fn rows(l: &mut List, p: Page) {
                     ("Win + V", tr("What you copied")),
                     ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
                     ("Alt + Tab", tr("Switch windows")),
+                    ("Shift + ↵", tr("Ask an AI what you typed in the search")),
                     ("Ctrl + ↵", tr("Open a result as administrator")),
                     ("Esc", tr("Close")),
                 ] {
@@ -1189,6 +1277,7 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
             });
         }
+        Page::Ask => assistants(l),
         Page::Ai => {
             l.group(tr("Sources"), |l| {
                 if st.claude_ready {
@@ -1297,7 +1386,7 @@ fn rows(l: &mut List, p: Page) {
                 ));
             });
             l.group(tr("Network use"), |l| {
-                l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser."));
+                l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser, and a question goes only to the AI you ask."));
             });
         }
         Page::Report => super::reports::write(l, &st.about),
@@ -1445,6 +1534,10 @@ fn colour_row(l: &mut List, kind: ColorKind) {
     }
     x -= 4.0;
     for hex in choices.iter().rev() {
+        // On a narrow screen some are left out; the picker has them all.
+        if x - 26.0 < q.x {
+            break;
+        }
         let r = rect(x - 26.0, q.cy() - 13.0, 26.0, 26.0);
         x -= 30.0;
         l.ui.p.circle(r.cx(), r.cy(), 10.0, smooth_core::color::Color::parse(hex).unwrap_or(auto));

@@ -352,6 +352,8 @@ pub struct Home {
     pub blocks: Vec<Block>,
     /// A line of apps: those that were pinned to it, and then the ones used the most.
     pub apps: bool,
+    /// A field on top, to search or to ask an AI.
+    pub search: bool,
     pub app_pins: Vec<String>,
     pub app_often: bool,
     /// Used often, but not wanted there.
@@ -398,8 +400,14 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
-    /// Who answers `/ai`.
-    pub ai: crate::ask::Tool,
+    /// Who answers when nobody is named. Without one the user is asked first.
+    pub ai: Option<crate::ask::Tool>,
+    /// The floating search opens with the pins, recent files and questions below it, not only as a field.
+    pub big: bool,
+    /// Keep what was talked about with an AI.
+    pub talks: bool,
+    /// The models on this computer, where another one than the first was chosen.
+    pub models: BTreeMap<crate::ask::Tool, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -551,6 +559,7 @@ impl Default for Home {
         Self {
             blocks: Block::ALL.to_vec(),
             apps: false,
+            search: true,
             app_pins: vec![],
             app_often: true,
             app_skip: vec![],
@@ -581,7 +590,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: Default::default() }
+        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: None, big: true, talks: true, models: BTreeMap::new() }
     }
 }
 impl Default for Alerts {
@@ -647,6 +656,10 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        // Whoever used it before this could be chosen keeps the small one.
+        if !t.is_empty() && t.get("search").and_then(|s| s.get("big")).is_none() {
+            c.search.big = false;
+        }
         c.repair();
         c
     }
@@ -741,6 +754,26 @@ mod tests {
         assert!(legacy.bar.order.contains(&Island::Network));
         assert!(legacy.bar.order.contains(&Island::Apps));
         assert!(legacy.bar.order.contains(&Island::Status));
+    }
+    #[test]
+    fn only_new_users_begin_with_the_big_search() {
+        assert!(Config::default().search.big && Config::parse("").search.big);
+        assert!(!Config::parse("[search]\nstyle = \"pill\"\n").search.big);
+        assert!(!Config::parse("[look]\ntint = 0.5\n").search.big);
+        let mut c = Config::parse("[look]\ntint = 0.5\n");
+        c.search.big = true;
+        assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).search.big);
+    }
+    #[test]
+    fn who_answers_is_kept_and_one_nobody_knows_is_not() {
+        use crate::ask::Tool;
+        assert_eq!(Config::parse("[search]\nai = \"claude\"\n").search.ai, Some(Tool::Claude), "as older versions wrote it");
+        let c = Config::parse("[search]\nai = \"somebody\"\nengine = \"bing\"\n");
+        assert_eq!((c.search.ai, c.search.engine), (None, Engine::Bing));
+        let mut c = Config::default();
+        c.search.models.insert(Tool::Ollama, "llama3.2:3b".into());
+        c.search.ai = Some(Tool::GeminiCli);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

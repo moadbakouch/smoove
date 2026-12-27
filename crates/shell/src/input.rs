@@ -1230,6 +1230,10 @@ impl App {
             return;
         }
         if self.st.field.is_none() {
+            // Typing in the open pill is a search too.
+            if self.panel() == Some(&What::Home) && self.st.cfg.home.search && !self.at_desk() && !c.is_whitespace() {
+                return self.search_here(c.encode_utf8(&mut [0; 4]));
+            }
             self.set_field(self.home_field());
         }
         let Some(f) = self.st.field else { return };
@@ -1246,7 +1250,12 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             // Here it is the next question, not something to look for.
-            Field::Search if self.st.chatting => self.dirty |= topic::VIEW,
+            Field::Search if self.st.chatting => {
+                if self.st.ask_view == AskView::Past {
+                    self.st.selected = 0;
+                }
+                self.dirty |= topic::VIEW;
+            }
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
@@ -1307,8 +1316,11 @@ impl App {
         let menu = self.shown.menu.is_some();
         let chatting = self.st.chatting && self.panel() == Some(&What::Start) && !menu;
         let searching = self.panel() == Some(&What::Start) && !chatting && !self.st.draft(Field::Search).trim().is_empty();
+        // Those that go through a list instead of an answer.
+        let asked = if chatting { self.ask_rows() } else { 0 };
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if chatting && self.st.ask_view == AskView::Who => return self.ask_leave(),
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch) => {
@@ -1317,6 +1329,8 @@ impl App {
                         self.edited(f);
                     }
                     _ if chatting => self.ask_leave(),
+                    // The search came out of the open pill, and goes back into it.
+                    _ if self.st.here && self.panel() == Some(&What::Start) && !desk => self.back_home(),
                     Some(Field::SpaceRename) => {
                         self.space_rename(None);
                     }
@@ -1349,11 +1363,16 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
+            VK_UP | VK_DOWN if asked > 0 && self.focus.is_none() => {
+                self.st.selected = (self.st.selected.min(asked - 1) + if k == VK_UP { asked - 1 } else { 1 }) % asked;
+                (self.reveal, self.dirty) = (true, self.dirty | topic::VIEW);
+                return;
+            }
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if chatting && self.focus.is_none() => {
                 let by = if matches!(k, VK_UP | VK_DOWN) { NOTCH * 0.6 } else { NOTCH * 3.0 };
                 return self.scroll_panel(if matches!(k, VK_UP | VK_PRIOR) { -by } else { by });
             }
-            VK_C if chatting && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
+            VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
@@ -1384,6 +1403,8 @@ impl App {
                 }
                 return;
             }
+            // Enter does what the results say, and with Shift an AI answers.
+            VK_RETURN if shift && self.focus.is_none() && self.panel() == Some(&What::Start) && !chatting && !menu && !desk => return self.ask_typed(),
             VK_RETURN if self.focus.is_none() && self.st.field.is_none_or(|f| f.lines().is_none()) => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();

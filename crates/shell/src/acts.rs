@@ -137,7 +137,7 @@ impl App {
             }
 
             Act::Media(c) => {
-                if c == media::Cmd::Toggle {
+                if matches!(&c, media::Cmd::Toggle) {
                     // Do not wait for the player to answer.
                     if let Some(t) = &mut self.st.track {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
@@ -145,6 +145,15 @@ impl App {
                     }
                 }
                 let _ = self.to.media.send(c);
+            }
+            Act::MediaFor(app, transport) => {
+                if transport == media::Transport::Toggle && self.st.track.as_ref().is_some_and(|t| t.app.eq_ignore_ascii_case(&app)) {
+                    if let Some(t) = &mut self.st.track {
+                        (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                        self.dirty |= topic::MEDIA;
+                    }
+                }
+                let _ = self.to.media.send(media::Cmd::ForApp(app, transport));
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),

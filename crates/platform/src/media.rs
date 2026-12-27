@@ -57,6 +57,23 @@ impl PartialEq for Track {
 pub struct MediaState {
     pub track: Option<Track>,
     pub sources: Vec<String>,
+    pub controls: Vec<MediaControls>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaControls {
+    pub app: String,
+    pub playing: bool,
+    pub can_toggle: bool,
+    pub can_next: bool,
+    pub can_prev: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Toggle,
+    Next,
+    Prev,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +89,7 @@ pub enum Cmd {
     Seek(f64),
     Other,
     Ignore(Vec<String>),
+    ForApp(String, Transport),
 }
 
 const TICKS: f64 = 1e7;
@@ -173,6 +191,19 @@ fn read(s: &Session, song: &Song, sources: usize) -> Result<Track> {
     })
 }
 
+fn read_controls(s: &Session) -> Result<MediaControls> {
+    let info = s.GetPlaybackInfo()?;
+    let controls = info.Controls()?;
+    let playing = info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+    Ok(MediaControls {
+        app: session_id(s),
+        playing,
+        can_toggle: controls.IsPlayPauseToggleEnabled()? || if playing { controls.IsPauseEnabled()? } else { controls.IsPlayEnabled()? },
+        can_next: controls.IsNextEnabled()?,
+        can_prev: controls.IsPreviousEnabled()?,
+    })
+}
+
 pub fn start(post: Post<MediaState>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -257,12 +288,16 @@ pub fn start(post: Post<MediaState>) -> Sender<Cmd> {
                     .or_else(|| allowed.first().copied())
             };
 
-            if let Some(i) = chosen {
+            let target = match &cmd {
+                Cmd::ForApp(app, _) => allowed.iter().copied().find(|&i| watches[i].id.eq_ignore_ascii_case(app)),
+                _ => chosen,
+            };
+            if let Some(i) = target {
                 let s = &watches[i].session;
                 let _ = match &cmd {
-                    Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
-                    Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
-                    Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
+                    Cmd::Toggle | Cmd::ForApp(_, Transport::Toggle) => s.TryTogglePlayPauseAsync().map(|_| ()),
+                    Cmd::Next | Cmd::ForApp(_, Transport::Next) => s.TrySkipNextAsync().map(|_| ()),
+                    Cmd::Prev | Cmd::ForApp(_, Transport::Prev) => s.TrySkipPreviousAsync().map(|_| ()),
                     Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((*t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
@@ -270,8 +305,9 @@ pub fn start(post: Post<MediaState>) -> Sender<Cmd> {
 
             let usable = allowed.iter().filter(|&&i| watches[i].has_title()).count().max(usize::from(chosen.is_some()));
             let track = chosen.and_then(|i| read(&watches[i].session, &watches[i].song, usable).ok()).filter(|t| !t.title.is_empty());
+            let controls = allowed.iter().filter_map(|&i| read_controls(&watches[i].session).ok()).collect();
 
-            let now = MediaState { track, sources };
+            let now = MediaState { track, sources, controls };
             if now != last {
                 last = now.clone();
                 post(now);

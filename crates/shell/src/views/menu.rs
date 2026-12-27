@@ -132,7 +132,12 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if on_bar {
                 v.push(i(g::FOLDER, tr("Open folder"), Act::Open(What::FolderMenu(*id))));
             }
-            v.extend([i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), None]);
+            v.push(i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)));
+            v.push(i(g::PICTURE, tr("Change icon…"), Act::FolderChooseIcon(*id)));
+            if !folder.icon.is_empty() {
+                v.push(i(g::RESTART, tr("Reset icon"), Act::FolderIcon(*id, String::new())));
+            }
+            v.push(None);
             let (back, on) = if on_bar { ((g::LEFT, tr("Move left")), (g::RIGHT, tr("Move right"))) } else { ((g::UP, tr("Move up")), (g::DOWN, tr("Move down"))) };
             if row.first() != Some(id) {
                 v.push(i(back.0, back.1, Act::FolderMove(*id, -1)));
@@ -159,6 +164,16 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::FoldersBar => vec![i(g::FOLDER, tr("Manage folders…"), Act::Open(What::Folders)), i(g::ADD, tr("New folder"), Act::FolderCreate)],
+        Menu::FolderInside(id) => {
+            use smooth_core::folders::FolderLayout;
+            let Some(folder) = st.folder(*id) else { return vec![] };
+            let (cols, rows) = folder.grid();
+            let look = match folder.layout {
+                FolderLayout::List => i(g::APPS, tr("Show as icons"), Act::FolderLayout(*id, FolderLayout::Grid, cols, rows)),
+                FolderLayout::Grid => i(g::TEXT, tr("Show as a list"), Act::FolderLayout(*id, FolderLayout::List, cols, rows)),
+            };
+            vec![i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), i(g::FOLDER, tr("New folder in here"), Act::FolderCreateIn(*id)), None, look]
+        }
         Menu::FolderItem(fid, iid) => {
             let Some(item) = st.folder(*fid).and_then(|f| f.items.iter().find(|x| x.id == *iid)) else { return vec![] };
             let target = &item.target;
@@ -174,6 +189,10 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v.push(None);
             v.push(i(g::EDIT, tr("Edit…"), Act::FolderItemEdit(*fid, Some(*iid))));
+            v.push(i(g::PICTURE, tr("Change icon…"), Act::FolderItemChooseIcon(*fid, *iid)));
+            if !item.icon.is_empty() {
+                v.push(i(g::RESTART, tr("Reset icon"), Act::FolderItemResetIcon(*fid, *iid)));
+            }
             v.push(bad(g::DELETE, tr("Remove"), Act::FolderItemRemove(*fid, *iid)));
             v
         }

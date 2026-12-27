@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.5.1
+
+### Better
+
+- Folders inside a folder open with a click, no longer by resting the pointer on them. So a right click gets to them as well.
+- The right button works everywhere in an open folder: change the icon of a game or a folder right there, add a folder, or switch between icons and a list. After choosing an icon you are back where you were.
+- A folder you put into one with icons shows icons too, and one that only holds other folders shows them in small.
+- The only folder on the bar no longer turns grey under the pointer, unless you switched that on.
+
 ## 0.5.0
 
 ### New

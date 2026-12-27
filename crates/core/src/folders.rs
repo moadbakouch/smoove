@@ -192,9 +192,14 @@ pub fn set_parent(folders: &mut [Folder], id: u64, parent: u64) -> bool {
     if parent != 0 && (!folders.iter().any(|f| f.id == parent) || is_within(folders, parent, id)) {
         return false;
     }
+    // As a plain list it takes on the icons of the folder it goes into, like one that is made there.
+    let icons = folders.iter().find(|f| f.id == parent && f.layout == FolderLayout::Grid).map(Folder::grid);
     match folders.iter_mut().find(|f| f.id == id) {
         Some(f) if f.parent != parent => {
             f.parent = parent;
+            if let Some((cols, rows)) = icons.filter(|_| f.layout == FolderLayout::List) {
+                (f.layout, f.cols, f.rows) = (FolderLayout::Grid, cols, rows);
+            }
             true
         }
         _ => false,
@@ -642,6 +647,20 @@ mod tests {
         assert_eq!(kinds, [true, true, false], "folders come first");
         assert!(set_parent(&mut v, 2, 0) && ids(inside(&v, 0)) == [1, 2, 5]);
         assert_eq!(entries(&v, 0), []);
+    }
+    #[test]
+    fn a_folder_looks_like_the_one_it_goes_into() {
+        let mut v = vec![];
+        let [games, old, own, plain] = ["Games", "Old", "Own", "Plain"].map(|n| add_folder(&mut v, n));
+        set_layout(&mut v, games, FolderLayout::Grid, 4, 4);
+        set_layout(&mut v, own, FolderLayout::Grid, 2, 2);
+        let look = |v: &[Folder], id| v.iter().find(|f| f.id == id).map(|f| (f.layout, f.grid())).unwrap();
+        assert!(set_parent(&mut v, old, games) && move_into(&mut v, 0, EntryId::Folder(own), games));
+        assert_eq!(look(&v, old), (FolderLayout::Grid, (4, 4)));
+        assert_eq!(look(&v, own), (FolderLayout::Grid, (2, 2)), "its own icons stay as they are");
+        assert!(set_parent(&mut v, old, 0) && look(&v, old).0 == FolderLayout::Grid, "and it keeps that on the bar");
+        // A list changes nothing.
+        assert!(set_parent(&mut v, own, plain) && look(&v, own) == (FolderLayout::Grid, (2, 2)));
     }
     #[test]
     fn a_folder_can_be_arranged_as_one_likes() {

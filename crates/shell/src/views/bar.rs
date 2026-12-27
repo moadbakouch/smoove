@@ -153,6 +153,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Folders => only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
             _ => Menu::Bar,
         }));
+        if i == Island::Folders && !st.cfg.bar.icon_hover {
+            s.glow = None;
+        }
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.

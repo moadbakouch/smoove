@@ -23,7 +23,7 @@ mod update;
 mod views;
 mod win;
 
-use smooth_platform::{taskbar, util};
+use smooth_platform::{notify, taskbar, util};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS};
@@ -68,7 +68,10 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
-        "--restore" => taskbar::restore(),
+        "--restore" => {
+            notify::restore_banners();
+            taskbar::restore();
+        }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {

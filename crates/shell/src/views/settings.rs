@@ -1088,8 +1088,8 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
                 l.tags("windows native banners duplicate notifications").button(
-                    tr("Windows shows its own banners too"),
-                    tr("You can switch them off there"),
+                    tr("Windows notifications"),
+                    if cfg.alerts.place != AlertPlace::Off { tr("Windows popups are hidden while Smoove shows banners") } else { tr("Open Windows notification settings") },
                     tr("Open settings"),
                     Act::Url("ms-settings:notifications".into()),
                 );

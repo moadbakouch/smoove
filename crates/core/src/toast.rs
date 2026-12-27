@@ -48,17 +48,65 @@ pub struct Face {
 }
 
 /// The picture that stands in for the app's icon, if it is a file on this PC.
+/// Prefers `appLogoOverride`, falling back to a `hero` image (such as a screenshot preview) when absent.
 pub fn face(xml: &str) -> Option<Face> {
     let mut rest = xml;
+    let mut hero = None;
     while let Some(i) = rest.find("<image") {
         rest = &rest[i + 6..];
         let tag = &rest[..rest.find('>')?];
-        if attr(tag, "placement").is_some_and(|p| p.eq_ignore_ascii_case("appLogoOverride")) {
+        let Some(place) = attr(tag, "placement") else { continue };
+        if place.eq_ignore_ascii_case("appLogoOverride") {
             let path = file(&attr(tag, "src")?)?;
             return Some(Face { path, round: attr(tag, "hint-crop").is_some_and(|c| c.eq_ignore_ascii_case("circle")) });
         }
+        if hero.is_none() && place.eq_ignore_ascii_case("hero") {
+            if let Some(path) = attr(tag, "src").and_then(|s| file(&s)) {
+                hero = Some(Face { path, round: false });
+            }
+        }
     }
-    None
+    hero
+}
+
+/// Whether a top-level window is Windows' native bottom-right toast banner host (`ShellExperienceHost` `CoreWindow`),
+/// matched by class, host executable and geometry so it works in every Windows language without touching other shell flyouts.
+pub fn is_native_toast_window(class: &str, exe: &str, title: &str, width: i32, height: i32, screen_height: i32) -> bool {
+    if class != "Windows.UI.Core.CoreWindow" || width <= 100 {
+        return false;
+    }
+    let base = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    if !base.eq_ignore_ascii_case("shellexperiencehost.exe") {
+        return false;
+    }
+    if screen_height > 0 && height >= (screen_height * 85) / 100 {
+        return false;
+    }
+    let t = title.trim().to_ascii_lowercase();
+    !matches!(t.as_str(), "windows shell experience host" | "action center" | "notification center" | "control center" | "quick settings")
+}
+
+/// Whether a notification sender belongs to Windows Snipping Tool / screen capture.
+pub fn is_snipping_aumid(aumid: &str) -> bool {
+    let low = aumid.trim().to_ascii_lowercase();
+    if low.starts_with("microsoft.screensketch") || low.starts_with("microsoft.windows.shell.screenclipping") || low.starts_with("windows.systemtoast.screencapture") {
+        return true;
+    }
+    let base = low.rsplit(['\\', '/']).next().unwrap_or(&low);
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    stem.starts_with("snippingtool") || stem.starts_with("screensketch")
+}
+
+/// Deduplicates a balloon/Phone-Link echo of the same text within a short window,
+/// without swallowing two genuinely distinct notifications (different non-zero IDs) from the same app.
+pub fn suppress_duplicate_toast(last_id: u32, last_aumid: &str, last_text: &str, id: u32, aumid: &str, text: &str, within_window: bool) -> bool {
+    if !within_window || last_text != text {
+        return false;
+    }
+    if id != 0 && id == last_id {
+        return true;
+    }
+    id == 0 || last_id == 0 || !aumid.eq_ignore_ascii_case(last_aumid)
 }
 
 /// Where a click on it leads, if that is an address anybody can open. Everything else in `launch` is
@@ -161,8 +209,45 @@ mod tests {
     fn finds_who_wrote() {
         let f = |p: &str, round| Some(Face { path: p.into(), round });
         assert_eq!(face(r#"<toast><image placement="hero" src="C:\a.png"/><image placement="appLogoOverride" hint-crop="circle" src="C:\b &amp; c.png"/></toast>"#), f(r"C:\b & c.png", true));
+        assert_eq!(face(r#"<toast><image placement="hero" src="C:\shot.png"/></toast>"#), f(r"C:\shot.png", false));
         assert_eq!(face("<image src='file:///C%3A%5CTemp%5Cz%C4%85b.png' placement = 'appLogoOverride'/>"), f(r"C:\Temp\ząb.png", false));
         assert_eq!(face(r#"<image id="1" placement="appLogoOverride" src="C:\Temp/x"/>"#), f(r"C:\Temp\x", false));
+    }
+
+    #[test]
+    fn identifies_native_toast_windows_in_any_language() {
+        let host = r"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe";
+        assert!(is_native_toast_window("Windows.UI.Core.CoreWindow", host, "New notification", 396, 0, 1080));
+        assert!(is_native_toast_window("Windows.UI.Core.CoreWindow", host, "Nowe powiadomienie", 396, 148, 1080));
+        // The 1x1 sentinel and full-height shell flyouts must never be hidden.
+        assert!(!is_native_toast_window("Windows.UI.Core.CoreWindow", host, "Windows Shell Experience Host", 1, 1, 1080));
+        assert!(!is_native_toast_window("Windows.UI.Core.CoreWindow", host, "Action center", 396, 980, 1080));
+        assert!(!is_native_toast_window("Windows.UI.Core.CoreWindow", host, "New notification", 396, 1000, 1080));
+        // Other UWP processes are untouched.
+        assert!(!is_native_toast_window("Windows.UI.Core.CoreWindow", r"C:\Windows\SystemApps\StartMenuExperienceHost\StartMenuExperienceHost.exe", "Start", 500, 500, 1080));
+        assert!(!is_native_toast_window("ApplicationFrameWindow", host, "New notification", 396, 140, 1080));
+    }
+
+    #[test]
+    fn identifies_snipping_aumids() {
+        assert!(is_snipping_aumid("Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+        assert!(is_snipping_aumid("Windows.SystemToast.ScreenCapture"));
+        assert!(is_snipping_aumid(r"C:\Program Files\WindowsApps\SnippingTool.exe"));
+        assert!(!is_snipping_aumid("Discord"));
+    }
+
+    #[test]
+    fn dedup_keeps_distinct_same_app_notifications() {
+        // Two screenshots in a row have identical text but distinct Windows notification IDs: both must show.
+        assert!(!suppress_duplicate_toast(10, "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Screenshot copied", 11, "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Screenshot copied", true));
+        // Same notification ID repeated is suppressed.
+        assert!(suppress_duplicate_toast(10, "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Screenshot copied", 10, "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Screenshot copied", true));
+        // Tray balloon (id 0) echoed as Windows toast (id 12) is suppressed.
+        assert!(suppress_duplicate_toast(0, "Discord", "Hi", 12, "Discord", "Hi", true));
+        // Phone Link + desktop app duplicate (different AUMID) is suppressed.
+        assert!(suppress_duplicate_toast(10, "Discord", "Hi", 12, "Microsoft.YourPhone_8wekyb3d8bbwe!App", "Hi", true));
+        // Outside window is never suppressed.
+        assert!(!suppress_duplicate_toast(0, "Discord", "Hi", 12, "Discord", "Hi", false));
     }
     #[test]
     fn finds_where_a_click_leads() {

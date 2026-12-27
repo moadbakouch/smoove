@@ -196,6 +196,13 @@ impl App {
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
+                    Some(n) if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
+                        if let Some(path) = self.recent_shot_path() {
+                            self.draw_on(path);
+                        } else {
+                            self.show(&self.st.sender(&n));
+                        }
+                    }
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                     _ => {}
                 }
@@ -207,6 +214,13 @@ impl App {
                 match t.to {
                     To::Sender => match t.note {
                         notify::Note { link: Some(l), .. } => self.act(Act::Url(l), at),
+                        n if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
+                            if let Some(path) = self.recent_shot_path() {
+                                self.draw_on(path);
+                            } else {
+                                self.show(&self.st.sender(&n));
+                            }
+                        }
                         n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                         _ => {}
                     },

@@ -711,6 +711,9 @@ pub fn watch(post: Post<Change>) {
                     crate::taskbar::suppress_now(h);
                     let Some(c) = notify_taskbar() else { return };
                     c
+                } else if crate::notify::suppress_toast_now(h) {
+                    watch_bar_thread(h);
+                    return;
                 } else {
                     if !FOLLOW.load(Relaxed) {
                         return;
@@ -730,6 +733,9 @@ pub fn watch(post: Post<Change>) {
                     crate::taskbar::suppress_now(h);
                     let Some(c) = notify_taskbar() else { return };
                     c
+                } else if crate::notify::suppress_toast_now(h) {
+                    watch_bar_thread(h);
+                    return;
                 } else if ev == EVENT_OBJECT_UNCLOAKED {
                     Change::List
                 } else {
@@ -771,9 +777,15 @@ pub fn watch(post: Post<Change>) {
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
-        // Watch Explorer's taskbar threads directly for slide-in location changes (zero overhead on other apps).
+        // Watch Explorer's taskbar and Windows' toast banner threads directly for slide-in location changes (zero overhead on other apps).
         for bar in crate::taskbar::explorer_bars() {
             watch_bar_thread(bar);
+        }
+        for toast in crate::notify::toast_windows() {
+            watch_bar_thread(toast);
+            if crate::notify::suppress_banners() {
+                crate::notify::suppress_toast_now(toast);
+            }
         }
         follow(GetForegroundWindow());
         let mut m = MSG::default();

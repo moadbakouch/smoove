@@ -219,8 +219,8 @@ pub struct App {
     visible: bool,
     listening: bool,
     used: (String, i64),
-    /// The last notification shown, and when.
-    said: (String, Instant),
+    /// The last notification shown (id, aumid, text, when).
+    said: (u32, String, String, Instant),
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -276,6 +276,9 @@ impl App {
         // Hide Explorer's taskbar immediately before building anything so there is zero flash at boot.
         if !run.trial && cfg.general.replace_taskbar {
             taskbar::hide();
+        }
+        if !run.trial && !run.hands_off && cfg.alerts.place != AlertPlace::Off {
+            notify::set_suppress_banners(true);
         }
         let look = util::system_look();
         win::register()?;
@@ -350,7 +353,7 @@ impl App {
             visible: true,
             listening: false,
             used: (String::new(), util::now()),
-            said: (String::new(), Instant::now()),
+            said: (0, String::new(), String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -923,6 +926,7 @@ impl App {
                 if !self.run.trial {
                     taskbar::cover_again();
                 }
+                self.sync_banners();
                 for s in &mut self.screens {
                     s.forget_strip();
                 }
@@ -2194,7 +2198,13 @@ impl App {
 
     // Things that happen to the user.
 
+    fn sync_banners(&self) {
+        let on = !self.run.trial && !self.run.hands_off && self.st.cfg.alerts.place != AlertPlace::Off && !self.st.notes_denied;
+        notify::set_suppress_banners(on);
+    }
+
     fn notes(&mut self, e: notify::Event) {
+        let was_denied = self.st.notes_denied;
         match e {
             notify::Event::Denied => self.st.notes_denied = true,
             notify::Event::All(v, new) => {
@@ -2209,6 +2219,9 @@ impl App {
                 }
             }
         }
+        if self.st.notes_denied != was_denied {
+            self.sync_banners();
+        }
         self.dirty |= topic::NOTES;
     }
     pub fn quiet(&self) -> bool {
@@ -2217,10 +2230,10 @@ impl App {
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
-        // turns into a notification.
+        // turns into a notification — without swallowing distinct same-app alerts like back-to-back screenshots.
         let text = format!("{}\n{}", n.title, n.body);
-        let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
-        self.said = (text, Instant::now());
+        let again = smooth_core::toast::suppress_duplicate_toast(self.said.0, &self.said.1, &self.said.2, n.id, &n.aumid, &text, self.said.3.elapsed() < Duration::from_secs(4));
+        self.said = (n.id, n.aumid.clone(), text, Instant::now());
         if again || self.told_by_shot(&n.aumid) {
             return;
         }
@@ -2594,6 +2607,9 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
+        if was.alerts.place != now.alerts.place {
+            self.sync_banners();
+        }
         if was.weather.town != now.weather.town {
             self.st.weather = None;
             self.st.towns.clear();
@@ -2700,6 +2716,7 @@ impl App {
         self.screens.clear();
         self.replaced.clear();
         if !self.run.trial {
+            notify::restore_banners();
             taskbar::give_back(Duration::from_secs(2));
         }
     }

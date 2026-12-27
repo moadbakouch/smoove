@@ -36,6 +36,7 @@ Needs Windows 11 on x64.
 - **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
 - **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
+- **Controls on hover.** Hover over a running app for its Windows media controls (when available), per-app mute, and close.
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
 - **Clipboard history** with pictures, and screenshots you can drag straight into a chat.
 - **Your own look**: colours, corners from round to square, spacing, size and motion.

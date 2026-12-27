@@ -324,3 +324,40 @@ pub fn who(name: &str) -> &str {
         name
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// `SMOOVE_HOME=<a folder with owner.key> cargo test -p smooth-shell -- --ignored a_report_there_and_back`
+    #[test]
+    #[ignore = "writes to the real service, and needs its key"]
+    fn a_report_there_and_back() {
+        let (link, rx) = Link::new(0);
+        let next = || loop {
+            match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Msg::Mail(Mail::Sent(_)) => {}
+                Msg::Mail(m) => return m,
+                _ => {}
+            }
+        };
+        let path = std::env::temp_dir().join(format!("smoove-test-{}.png", std::process::id()));
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let files = vec![Attachment { path: path.to_string_lossy().into(), name: "test.png".into(), size: bytes.len() as u64 }];
+        let text = format!("Test, please ignore.\nzażółć 🎉 {}", util::now());
+        send(&link, reports::letter("Smoove", &text, &["A test".into()], &files), files);
+        assert_eq!(next(), Mail::Done(Ok(true)));
+        let _ = std::fs::remove_file(&path);
+
+        look(&link, None);
+        let Mail::Batch(Ok(b), false) = next() else { panic!("no list") };
+        let r = b.reports.iter().find(|r| r.text == text).expect("it is on the list");
+        assert!(!r.seen && r.name == "Smoove" && r.files[0].arrived);
+        assert_eq!(ask("GET", &format!("/reports/{}/files/0", r.id), reports::FILE as usize).unwrap(), bytes);
+        ask("POST", &format!("/reports/{}/seen", r.id), ANSWER).unwrap();
+        ask("DELETE", &format!("/reports/{}", r.id), ANSWER).unwrap();
+        assert!(ask("GET", &format!("/reports/{}/files/0", r.id), ANSWER).is_err());
+        // Nobody without the key.
+        assert_eq!(web::send("GET", &format!("{SERVICE}/reports"), "", &[], ANSWER, |_| {}).unwrap().0, 401);
+    }
+}

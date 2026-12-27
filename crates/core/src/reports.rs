@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Where reports go. Empty in a copy that somebody built without one: then the form on GitHub is used.
-pub const SERVICE: &str = "";
+pub const SERVICE: &str = "https://smoove-reports.lucidlucid.workers.dev";
 
 pub const NAME: usize = 80;
 pub const TEXT: usize = 8000;

@@ -50,7 +50,7 @@ fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
     ]
 }
 
-fn island_icon(i: Island) -> char {
+pub fn island_icon(i: Island) -> char {
     match i {
         Island::Status => g::CLOCK,
         Island::Pill => g::HOME,

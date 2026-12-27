@@ -130,6 +130,16 @@ impl Side {
     }
 }
 
+pub fn other_name(i: Island, a: Island, b: Island) -> Island {
+    if i == a {
+        b
+    } else if i == b {
+        a
+    } else {
+        i
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
@@ -494,6 +504,12 @@ impl Overlay {
         self.strip_at = None;
     }
 
+    /// The pill `a` is `b` from now on, and the other way round. The glass stays, so what is on it changes in place.
+    pub fn rename(&mut self, a: Island, b: Island) {
+        for i in self.bar.iter_mut().map(|x| &mut x.0).chain(self.carriers.iter_mut().map(|x| &mut x.0)) {
+            *i = other_name(*i, a, b);
+        }
+    }
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();

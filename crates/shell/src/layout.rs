@@ -26,6 +26,16 @@ pub fn guide(st: &State, ctx: Ctx) -> Rect {
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
     with_panel(st, sh, ctx, None)
 }
+/// Freely placed islands that were never moved stand where the row has them. Give them that place for good, before the row changes
+/// and takes them along.
+pub fn settle(st: &mut State, sh: &Shared, mut ctx: Ctx) {
+    st.cfg.bar.free = false;
+    let row = islands(st, sh, &mut ctx);
+    st.cfg.bar.free = true;
+    for (i, r) in row {
+        st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, ctx.w, MARGIN));
+    }
+}
 /// An island that has turned into a panel.
 #[derive(Clone, Copy)]
 struct Grown {

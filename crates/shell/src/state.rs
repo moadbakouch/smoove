@@ -81,6 +81,9 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// One that only tells something: the menu of the bar, and a way to have another one in its place.
+    Pill(Island),
+    SwitchPill(Island),
     Folder(u64),
     /// Where to put a folder.
     FolderInto(u64),
@@ -398,6 +401,8 @@ pub enum Act {
     AskLogin(smooth_core::ask::Tool),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Turn a pill into another one, or let them change places.
+    SwitchPill(Island, Island),
     ReportBug,
     ReportAttach,
     ReportDetach(usize),

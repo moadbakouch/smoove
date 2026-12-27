@@ -172,6 +172,59 @@ fn opens_out_of_its_pill_with_any_settings() {
     bad.end(tries);
 }
 
+/// A pill that turns into another one: nobody else moves further than its new width makes them.
+#[test]
+fn a_switched_pill_stands_where_the_other_stood() {
+    let (sh, mut d, mut bad) = (layout::tests::shared(), Dice(0xfeed), Wrong::default());
+    let (tries, mut switched, mut swapped) = (6000, 0, 0);
+    for _ in 0..tries {
+        let (mut st, mut ctx, _) = any(&mut d);
+        if st.cfg.bar.free {
+            layout::settle(&mut st, &sh, ctx);
+        }
+        let old = layout::islands(&st, &sh, &mut ctx);
+        let Some((a, was)) = old.iter().find(|p| p.0.info()).copied() else { continue };
+        let b = d.of(&Island::INFO);
+        let both = st.cfg.bar.order.contains(&b);
+        let before = st.cfg.bar.clone();
+        if !st.cfg.bar.switch(a, b) {
+            bad.check(a == b, "it did not switch", || format!("{a:?} -> {b:?}"));
+            continue;
+        }
+        switched += 1;
+        swapped += both as usize;
+        let new = layout::islands(&st, &sh, &mut ctx);
+        let (screen, free) = ((ctx.w, ctx.h), st.cfg.bar.free);
+        let say = || format!("{a:?} -> {b:?} on {screen:?}, free {free}: {old:?} -> {new:?}");
+        bad.check(new.iter().all(|p| p.1.x >= -0.5 && p.1.right() <= ctx.w + 0.5), "something leaves the screen", say);
+        let mut line: Vec<Rect> = new.iter().map(|p| p.1).collect();
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        bad.check(line.windows(2).all(|w| w[0].right() <= w[1].x + 1.0), "pills lie on each other", say);
+        // With everybody still there, they stand in the same row, and it is where the other one was.
+        let row = |v: &[(Island, Rect)]| {
+            let mut v = v.to_vec();
+            v.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+            v.into_iter().map(|p| p.0).collect::<Vec<_>>()
+        };
+        let named: Vec<Island> = row(&old).into_iter().map(|i| crate::overlay::other_name(i, a, b)).collect();
+        if new.len() == old.len() && named.iter().all(|i| new.iter().any(|p| p.0 == *i)) {
+            bad.check(row(&new) == named, "the row is a different one", say);
+            let now = new.iter().find(|p| p.0 == b).unwrap().1;
+            let widths = |v: &[(Island, Rect)]| v.iter().map(|p| p.1.w).sum::<f32>();
+            let room = (widths(&new) - widths(&old)).abs() + (now.w - was.w).abs() + 2.0;
+            // In a tight free row the others may still push it along.
+            bad.check(free || (now.cx() - was.cx()).abs() <= room, "it stands somewhere else", say);
+        }
+        // Back again, it is as it was.
+        st.cfg.bar.switch(b, a);
+        if both || !before.spots.contains_key(&b) && !before.placed.contains(&b) {
+            bad.check(layout::islands(&st, &sh, &mut ctx) == old, "there and back is not the same", say);
+        }
+    }
+    assert!(switched > 2000 && swapped > 500, "{switched} {swapped}");
+    bad.end(tries);
+}
+
 #[test]
 fn every_page_of_every_grid_can_be_used() {
     let gfx = views::switcher::tests::test_gfx();

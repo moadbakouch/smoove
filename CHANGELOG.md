@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.0
+
+### New
+
+- Turn one pill into another: right click memory, processor, disks, network, AI limits, screen time, wallpaper or workspaces, and choose *Switch pill…*. The new one takes the same place, and the old one is switched off in the settings by itself. If the one you choose is on the bar already, the two change places.
+
+### Fixed
+
+- Freely placed pills on a full bar no longer trade places because one of them has more to say.
+
 ## 0.5.1
 
 ### Better

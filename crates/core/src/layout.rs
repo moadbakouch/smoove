@@ -60,7 +60,7 @@ pub struct Pinned<K> {
     pub kind: K,
     pub at: f32,
     pub w: f32,
-    /// Its width while it is no panel: that decides who is left of whom.
+    /// Its width while it is no panel: that decides who is nearest to whom.
     pub rest: f32,
     /// Who was put in place later has the higher number, and gives way to nobody with a lower one.
     pub firm: u8,
@@ -117,7 +117,9 @@ pub fn pull(x: f32, w: f32, width: f32, margin: f32) -> Pull {
 pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let centre = |i: &Pinned<K>| unpin(i.at, i.rest, width, margin) + i.rest / 2.0;
     let mut list = items.to_vec();
-    list.sort_by(|a, b| centre(a).total_cmp(&centre(b)));
+    // Not by their middles: those move with the width, and two neighbours would trade places because one of them has more to
+    // say. `at` orders islands that stand next to each other the same way, whatever they are as wide as.
+    list.sort_by(|a, b| a.at.total_cmp(&b.at));
     let total = |l: &[Pinned<K>]| l.iter().map(|i| i.w + gap).sum::<f32>() - gap;
     let room = width - 2.0 * margin;
     while list.len() > 1 && total(&list) > room {
@@ -215,6 +217,26 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn neighbours_never_trade_places_because_of_their_width() {
+        // Side by side with these widths, and then with any others.
+        let (width, margin) = (1000.0, 8.0);
+        for old in [[40.0, 300.0, 60.0], [300.0, 40.0, 40.0], [90.0, 90.0, 500.0]] {
+            for start in [8.0, 200.0, 400.0] {
+                let mut x = start;
+                let ats = old.map(|w| {
+                    let at = pin(x, w, width, margin);
+                    x += w;
+                    at
+                });
+                for new in [[40.0; 3], [400.0, 30.0, 30.0], [30.0, 400.0, 30.0], [30.0, 30.0, 400.0]] {
+                    let items: Vec<_> = (0..3).map(|i| Pinned { kind: i, at: ats[i], w: new[i], rest: new[i], firm: 0 }).collect();
+                    let p = free(&items, None, width, 0.0, margin);
+                    assert_eq!(p.iter().map(|p| p.kind).collect::<Vec<_>>(), [0, 1, 2], "{old:?} at {start} -> {new:?}");
+                }
+            }
+        }
+    }
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);

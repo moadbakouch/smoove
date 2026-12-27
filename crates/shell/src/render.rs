@@ -326,6 +326,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-bar" => What::Menu(Menu::Bar),
         "menu-home" => What::Menu(Menu::Home),
+        "menu-pill" => What::Menu(Menu::Pill(Island::Cpu)),
+        "menu-switch" => What::Menu(Menu::SwitchPill(Island::Cpu)),
         "menu-folder" => What::Menu(Menu::Folder(1)),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),

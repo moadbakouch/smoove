@@ -964,8 +964,7 @@ impl App {
         }
         self.keep_config();
         let Some(((i, x), n)) = held.zip(n) else { return };
-        let mut ctx = self.screens[n].ctx;
-        let w = ctx.w;
+        let w = self.screens[n].ctx.w;
         if let Some(r) = self.screens[n].island(i) {
             let to = pull(x - r.w / 2.0, r.w, w, MARGIN);
             // A hair beside the middle, so that whoever was there stays on the side it went to.
@@ -974,13 +973,7 @@ impl App {
         }
         self.st.cfg.bar.placed.retain(|p| *p != i);
         self.st.cfg.bar.placed.push(i);
-        // Who was never moved stands where the row had it, and that must not change with the row.
-        self.st.cfg.bar.free = false;
-        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx);
-        self.st.cfg.bar.free = true;
-        for (i, r) in row {
-            self.st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, w, MARGIN));
-        }
+        crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
     }
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {

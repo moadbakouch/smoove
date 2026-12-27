@@ -154,6 +154,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.glow = Some(round);
         s.alt = Act::Open(What::Menu(match i {
             Island::Folders => only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
+            i if i.info() => Menu::Pill(i),
             _ => Menu::Bar,
         }));
         if i == Island::Folders && !st.cfg.bar.icon_hover {

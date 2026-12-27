@@ -1,0 +1,241 @@
+//! A program without a window that is asked something, and that can be stopped at any time: it and whatever it has
+//! started, but nothing else, whatever that may be called.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::Duration;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// Holds one program and its helpers. They end when it is cut, and with Smoove at the latest.
+pub struct Leash {
+    job: isize,
+    cut: AtomicBool,
+}
+impl Leash {
+    pub fn new() -> Option<Arc<Leash>> {
+        unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let leash = Arc::new(Leash { job: job.0 as isize, cut: AtomicBool::new(false) });
+            let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &i as *const _ as _, size_of_val(&i) as u32).ok()?;
+            Some(leash)
+        }
+    }
+    fn job(&self) -> HANDLE {
+        HANDLE(self.job as _)
+    }
+    pub fn cut(&self) {
+        self.cut.store(true, SeqCst);
+        unsafe {
+            let _ = TerminateJobObject(self.job(), 1);
+        }
+    }
+    pub fn is_cut(&self) -> bool {
+        self.cut.load(SeqCst)
+    }
+}
+impl Drop for Leash {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.job());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum End {
+    /// It has said all it had to say, or `line` had heard enough. With the last of what it complained about.
+    Done(String),
+    Late,
+    Cut,
+}
+
+/// Start `exe`, hand it `input` and pass on what it writes line by line, until `line` returns `false`.
+pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: &str, time: Duration, mut line: impl FnMut(&str) -> bool) -> std::io::Result<End> {
+    let mut p = Command::new(exe).args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    // Before it has read the question it has no reason to start anything.
+    if let Err(e) = unsafe { AssignProcessToJobObject(leash.job(), HANDLE(p.as_raw_handle())) } {
+        let _ = p.kill();
+        let _ = p.wait();
+        return Err(e.into());
+    }
+    // Cut while it was being started.
+    if leash.is_cut() {
+        leash.cut();
+    }
+    let (mut to, out, err) = (p.stdin.take(), p.stdout.take(), p.stderr.take());
+    let input = input.to_string();
+    // On threads of their own, so that nobody waits for a pipe that is full.
+    std::thread::spawn(move || to.take().map(|mut i| i.write_all(input.as_bytes())));
+    let complaint = std::thread::spawn(move || {
+        let mut all = vec![];
+        let _ = err.map(|e| e.take(1 << 20).read_to_end(&mut all));
+        let s = String::from_utf8_lossy(&all).trim().to_string();
+        let from = s.char_indices().rev().nth(2000).map_or(0, |c| c.0);
+        s[from..].to_string()
+    });
+    let (over, wait) = channel::<()>();
+    let l = leash.clone();
+    let clock = std::thread::spawn(move || {
+        let late = wait.recv_timeout(time) == Err(RecvTimeoutError::Timeout);
+        if late && !l.is_cut() {
+            unsafe {
+                let _ = TerminateJobObject(l.job(), 1);
+            }
+            return true;
+        }
+        false
+    });
+    let mut out = BufReader::new(out.expect("piped"));
+    let mut b = vec![];
+    while out.read_until(b'\n', &mut b).is_ok_and(|n| n > 0) {
+        let more = line(String::from_utf8_lossy(&b).trim());
+        b.clear();
+        if !more {
+            break;
+        }
+    }
+    let _ = over.send(());
+    let late = clock.join().unwrap_or(false);
+    // What it leaves behind goes too, and with it the last hand on the pipes.
+    unsafe {
+        let _ = TerminateJobObject(leash.job(), 1);
+    }
+    let _ = p.wait();
+    let said = complaint.join().unwrap_or_default();
+    Ok(if leash.is_cut() {
+        End::Cut
+    } else if late {
+        End::Late
+    } else {
+        End::Done(said)
+    })
+}
+
+/// Where a command line tool is: where Windows looks for programs, or in one of `also`.
+pub fn find(name: &str, also: &[PathBuf]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).chain(also.iter().cloned()).collect();
+    // The program itself before a script that starts it.
+    ["exe", "cmd"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| f.is_file()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+    fn shell() -> PathBuf {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    }
+    fn args(script: &str) -> Vec<String> {
+        ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from).to_vec()
+    }
+    fn runs(pid: u32) -> bool {
+        unsafe {
+            let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+            let r = WaitForSingleObject(p, 0).0 != 0;
+            let _ = CloseHandle(p);
+            r
+        }
+    }
+    fn gone(pid: u32) -> bool {
+        let since = Instant::now();
+        while runs(pid) && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !runs(pid)
+    }
+    /// Starts a program that starts another one, and tells the numbers of both.
+    const FAMILY: &str = "$c = Start-Process ping -ArgumentList '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru; \"$PID $($c.Id)\"; Start-Sleep 60";
+    fn pids(l: &str) -> Vec<u32> {
+        l.split_whitespace().filter_map(|n| n.parse().ok()).collect()
+    }
+
+    #[test]
+    fn it_hears_the_question_and_answers() {
+        let mut said = vec![];
+        let e = talk(
+            &Leash::new().unwrap(),
+            &shell(),
+            &args("$i = [Console]::In.ReadToEnd(); \"got $i\"; [Console]::Error.WriteLine('hm')"),
+            &std::env::temp_dir(),
+            "a question",
+            Duration::from_secs(60),
+            |l| {
+                said.push(l.to_string());
+                true
+            },
+        );
+        assert_eq!((said, e.unwrap()), (vec!["got a question".to_string()], End::Done("hm".into())));
+    }
+    #[test]
+    fn cutting_one_leaves_everything_else_running() {
+        // The same program, started by somebody else, as an editor with its own copy of the tool would be.
+        let mut other = Command::new(shell()).args(args("Start-Sleep 60")).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        // Another question that is being answered.
+        let second = Leash::new().unwrap();
+        let (tell, told) = channel();
+        let (s, t) = (second.clone(), tell.clone());
+        let busy = std::thread::spawn(move || {
+            talk(&s, &shell(), &args(FAMILY), &std::env::temp_dir(), "", Duration::from_secs(60), |l| {
+                t.send((2, pids(l))).unwrap();
+                true
+            })
+        });
+        let first = Leash::new().unwrap();
+        let f = first.clone();
+        let asked = std::thread::spawn(move || {
+            talk(&f, &shell(), &args(FAMILY), &std::env::temp_dir(), "", Duration::from_secs(60), |l| {
+                tell.send((1, pids(l))).unwrap();
+                true
+            })
+        });
+        let mut got = [told.recv_timeout(Duration::from_secs(40)).unwrap(), told.recv_timeout(Duration::from_secs(40)).unwrap()];
+        got.sort();
+        let [(_, mine), (_, theirs)] = got;
+        assert!(mine.len() == 2 && theirs.len() == 2 && mine.iter().chain(&theirs).all(|p| runs(*p)));
+        first.cut();
+        assert_eq!(asked.join().unwrap().unwrap(), End::Cut);
+        assert!(mine.iter().all(|p| gone(*p)), "it and its helper");
+        assert!(theirs.iter().all(|p| runs(*p)), "another question goes on");
+        assert!(runs(other.id()), "a program of somebody else goes on");
+        second.cut();
+        assert_eq!(busy.join().unwrap().unwrap(), End::Cut);
+        assert!(theirs.iter().all(|p| gone(*p)) && runs(other.id()));
+        let _ = other.kill();
+        let _ = other.wait();
+    }
+    #[test]
+    fn it_does_not_wait_forever() {
+        let since = Instant::now();
+        let e = talk(&Leash::new().unwrap(), &shell(), &args("Start-Sleep 60"), &std::env::temp_dir(), "", Duration::from_millis(300), |_| true);
+        assert_eq!(e.unwrap(), End::Late);
+        assert!(since.elapsed() < Duration::from_secs(20));
+        // Given up before it began.
+        let l = Leash::new().unwrap();
+        l.cut();
+        let since = Instant::now();
+        assert_eq!(talk(&l, &shell(), &args("Start-Sleep 60"), &std::env::temp_dir(), "", Duration::from_secs(60), |_| true).unwrap(), End::Cut);
+        assert!(since.elapsed() < Duration::from_secs(20));
+    }
+    #[test]
+    fn tools_are_found_where_windows_looks() {
+        let dir = shell().parent().unwrap().to_path_buf();
+        assert!(find("powershell", &[dir]).is_some_and(|p| p.is_absolute() && p.ends_with("powershell.exe")));
+        assert_eq!(find("no-such-tool-here", &[]), None);
+    }
+}

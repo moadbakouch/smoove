@@ -1117,6 +1117,14 @@ impl App {
         crate::uia::publish(self);
         self.point_clip();
     }
+    fn scroll_panel(&mut self, by: f32) {
+        let Some((n, slot)) = self.front() else { return };
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let what = s.what.clone();
+            s.page.scroll(cx, &what, by)
+        });
+        crate::uia::publish(self);
+    }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
         let _ = self.to.audio.send(audio::Cmd::Step(steps));
@@ -1215,6 +1223,8 @@ impl App {
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
         match f {
+            // Here it is the next question, not something to look for.
+            Field::Search if self.st.chatting => self.dirty |= topic::VIEW,
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
@@ -1268,7 +1278,8 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
+        let chatting = self.st.chatting && self.panel() == Some(&What::Start) && !menu;
+        let searching = self.panel() == Some(&What::Start) && !chatting && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
@@ -1278,6 +1289,7 @@ impl App {
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
                     }
+                    _ if chatting => self.ask_leave(),
                     Some(Field::SpaceRename) => {
                         self.space_rename(None);
                     }
@@ -1310,6 +1322,11 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if chatting && self.focus.is_none() => {
+                let by = if matches!(k, VK_UP | VK_DOWN) { NOTCH * 0.6 } else { NOTCH * 3.0 };
+                return self.scroll_panel(if matches!(k, VK_UP | VK_PRIOR) { -by } else { by });
+            }
+            VK_C if chatting && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);

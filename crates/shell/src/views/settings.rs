@@ -1060,6 +1060,20 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
                 );
+                let ai = l.tags("ai ask codex chatgpt openai claude anthropic question answer chat /ai");
+                match st.ai.as_slice() {
+                    [] => {
+                        ai.row(tr("Ask an AI"), tr("Install Codex or Claude Code, then type /ai and a question in the search"), 0.0);
+                    }
+                    [one] => {
+                        ai.row(tr("Ask an AI"), &tr("Type /ai and a question in the search. {} answers, with your own account.").replace("{}", one.name()), 0.0);
+                    }
+                    _ => ai.pick(
+                        tr("Who answers /ai"),
+                        tr("With your own account there; /codex and /claude ask one of them"),
+                        picks!(cfg.search.ai, search.ai; "Codex" => smooth_core::ask::Tool::Codex, "Claude" => smooth_core::ask::Tool::Claude),
+                    ),
+                };
                 l.tags("files index windows search documents folders").toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             });
             l.group(tr("Tips"), |l| {

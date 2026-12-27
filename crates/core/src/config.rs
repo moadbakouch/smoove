@@ -392,6 +392,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Who answers `/ai`.
+    pub ai: crate::ask::Tool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -545,7 +547,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: Default::default() }
     }
 }
 impl Default for Alerts {

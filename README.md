@@ -35,6 +35,7 @@ Needs Windows 11 on x64.
 - **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
 - **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
+- **Ask an AI** in the search with `/ai` and a question. Codex or Claude Code answers, with the account you have there.
 - **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
 - **Clipboard history** with pictures, and screenshots you can drag straight into a chat.
@@ -80,7 +81,8 @@ The program is then `target\release\smoove.exe`. [docs/DESIGN.md](docs/DESIGN.md
 ## Privacy
 
 Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. Weather and calendars use
-the network only once you set them up. Everything else stays on your computer.
+the network only once you set them up. A question after `/ai` goes to Codex or Claude
+when you press <kbd>Enter</kbd>, without anything else from your computer. Everything else stays on your computer.
 
 ## Licence
 

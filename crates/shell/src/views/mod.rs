@@ -166,6 +166,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Notifications => ("notes".into(), format!("{:?}", st.cfg.alerts.sort)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
+        // One answer is a list like any other: a new question brings a new one.
+        What::Start if st.chatting => ("ask".into(), st.chat.as_ref().map_or(String::new(), |c| format!("{:?}{}", c.tool, c.turns.last().map_or("", |t| &t.question)))),
         What::Start => (format!("start{:?}{}", st.cfg.search.style, st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),
@@ -184,7 +186,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Home => home::size(st, ctx),
         What::PillApps | What::BarApps => home::choose_size(ctx),
         What::Notifications => notes::size(st, sh, ctx),
-        What::Start => start::size(st, ctx),
+        What::Start => start::size(st, sh, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),

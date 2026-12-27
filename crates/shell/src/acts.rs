@@ -474,6 +474,16 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::Ask(tool, q) => self.ask_new(tool, &q),
+            Act::AskShow => self.ask_show(),
+            Act::AskAgain => self.ask_again(),
+            Act::AskStop => self.ask_stop(),
+            Act::AskCopy => self.ask_copy(),
+            Act::AskLeave => self.ask_leave(),
+            Act::AskLogin(tool) => {
+                self.close(false);
+                jobs::ai_login(tool);
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
@@ -1126,6 +1136,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::Search if self.st.chatting => self.ask_next(&text),
             Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {

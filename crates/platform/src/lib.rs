@@ -4,6 +4,7 @@
 //! Nothing here knows about the interface.
 pub mod apps;
 pub mod audio;
+pub mod child;
 pub mod clipboard;
 pub mod files;
 pub mod icon;

@@ -364,6 +364,16 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    /// Ask an AI, or only get ready to when there is no question yet.
+    Ask(smooth_core::ask::Tool, String),
+    /// Back to what it said last.
+    AskShow,
+    AskAgain,
+    AskStop,
+    AskCopy,
+    /// Back to the search.
+    AskLeave,
+    AskLogin(smooth_core::ask::Tool),
     /// Ask for a new version now.
     LookForUpdate,
     ReportBug,
@@ -448,6 +458,21 @@ pub struct Hit {
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+}
+
+/// What is being talked about with an AI in the search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub tool: smooth_core::ask::Tool,
+    /// The last one is the one being asked, unless `stage` is `Ready`.
+    pub turns: Vec<smooth_core::ask::Turn>,
+    pub stage: Asked,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    Ready,
+    Thinking,
+    Failed(smooth_core::ask::Why),
 }
 
 #[derive(Clone, Debug)]
@@ -691,6 +716,11 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// The AI tools on this computer.
+    pub ai: Vec<smooth_core::ask::Tool>,
+    pub chat: Option<Chat>,
+    /// The search shows the chat instead of results.
+    pub chatting: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -818,6 +848,9 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            ai: vec![],
+            chat: None,
+            chatting: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -1143,6 +1176,7 @@ engine = "bing"
 files = false
 recent = false
 all_apps = false
+ai = "claude"
 [alerts]
 do_not_disturb = true
 place = "top-right"

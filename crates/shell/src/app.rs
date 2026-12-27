@@ -235,6 +235,9 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub bringing: Option<crate::spaces::Bringing>,
+    /// The number of the last question to an AI, and what holds the tool while it answers.
+    pub asked: u64,
+    pub asking: Option<std::sync::Arc<os::child::Leash>>,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -379,6 +382,8 @@ impl App {
             tray_click: None,
             starting: vec![],
             bringing: None,
+            asked: 0,
+            asking: None,
             switch_all: vec![],
             pasting: None,
             flight: None,
@@ -792,7 +797,8 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
+                let ask = self.st.chatting || smooth_core::ask::command(&q, self.st.cfg.search.ai, &self.st.ai).is_some();
+                if self.st.cfg.search.files && q.chars().count() >= 2 && !ask {
                     jobs::files(&self.link, q);
                 }
             }
@@ -1269,6 +1275,13 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
+            Msg::AiTools(v) => {
+                if st.ai != v {
+                    st.ai = v;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::Asked(id, h) => self.answered(id, h),
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
@@ -2169,6 +2182,9 @@ impl App {
             s.island(island).or_else(|| s.island(home))
         });
         let fresh = self.panel() != Some(&what);
+        if fresh {
+            self.ask_drop();
+        }
         let was = std::mem::take(&mut self.soft);
         self.sync_folder_menu(&what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -2209,6 +2225,8 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.st.chatting = false;
+                jobs::ai_tools(&self.link);
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -2301,6 +2319,9 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Start {
+            self.ask_drop();
+        }
         if matches!(p.what, What::FolderMenu(_)) {
             self.st.active_folder = None;
             self.st.folder_at = None;

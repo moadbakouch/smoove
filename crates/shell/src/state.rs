@@ -45,6 +45,10 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    /// A custom app folder menu on the bar.
+    FolderMenu(u64),
+    /// Custom app folders manager.
+    Folders,
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -75,6 +79,9 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    Folder(u64),
+    FoldersBar,
+    FolderItem(u64, u64),
     Power,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
@@ -216,6 +223,11 @@ pub enum Field {
     /// The search among all apps, for those in the pill.
     PillApps,
     SpaceRename,
+    FolderName,
+    FolderItemName,
+    FolderItemTarget,
+    FolderItemArgs,
+    FolderAppSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,6 +380,25 @@ pub enum Act {
     /// And whether the question has been answered.
     SpaceDelete(u64, bool),
     SpaceKeep,
+    FolderPage(usize),
+    FolderLaunch(u64, u64, bool),
+    FolderCreate,
+    FoldersShowOnBar,
+    FolderSelect(u64),
+    FolderDelete(u64),
+    FolderMove(u64, isize),
+    FolderView(u64, smooth_core::folders::FolderView),
+    FolderIcon(u64, String),
+    FolderChooseIcon(u64),
+    FolderItemStartAdd(bool),
+    FolderItemAddApp(u64, String),
+    FolderItemBrowse(u64),
+    FolderItemEdit(u64, Option<u64>),
+    FolderItemSave(u64),
+    FolderItemMove(u64, u64, isize),
+    FolderItemRemove(u64, u64),
+    FolderItemChooseIcon(u64, u64),
+    FolderItemResetIcon(u64, u64),
     Quit,
     RestartExplorer,
 }
@@ -587,6 +618,13 @@ pub struct State {
     /// The one being renamed, and the one about to be deleted.
     pub space_edit: Option<u64>,
     pub space_doomed: Option<u64>,
+    pub folders: Vec<smooth_core::folders::Folder>,
+    pub active_folder: Option<u64>,
+    pub folder_page: usize,
+    pub folder_selected: Option<usize>,
+    pub folder_edit: Option<u64>,
+    pub folder_item_edit: Option<u64>,
+    pub folder_adding_item: bool,
     /// The settings from before a part of them went back to default, the last ones at the end.
     pub before_reset: HashMap<Part, Vec<Config>>,
     /// Since when it is being asked whether to reset everything.
@@ -697,6 +735,13 @@ impl State {
             space_now: None,
             space_edit: None,
             space_doomed: None,
+            folders: vec![],
+            active_folder: None,
+            folder_page: 0,
+            folder_selected: None,
+            folder_edit: None,
+            folder_item_edit: None,
+            folder_adding_item: false,
             before_reset: HashMap::new(),
             reset_ask: None,
             stash: Default::default(),
@@ -790,6 +835,18 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    pub fn folder(&self, id: u64) -> Option<&smooth_core::folders::Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+    pub fn folder_item_name(&self, item: &smooth_core::folders::FolderItem) -> String {
+        if !item.name.trim().is_empty() {
+            return item.name.clone();
+        }
+        if let Some(a) = self.app(&item.target) {
+            return a.name.clone();
+        }
+        smooth_core::folders::display_name_from_target(&item.target)
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)

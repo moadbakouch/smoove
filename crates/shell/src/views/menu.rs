@@ -123,6 +123,40 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Folder(id) => {
+            let Some(pos) = st.folders.iter().position(|f| f.id == *id) else { return vec![] };
+            let mut v = vec![i(g::FOLDER, tr("Open folder"), Act::Open(What::FolderMenu(*id))), i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), None];
+            if pos > 0 {
+                v.push(i(g::LEFT, tr("Move left"), Act::FolderMove(*id, -1)));
+            }
+            if pos + 1 < st.folders.len() {
+                v.push(i(g::RIGHT, tr("Move right"), Act::FolderMove(*id, 1)));
+            }
+            if pos > 0 || pos + 1 < st.folders.len() {
+                v.push(None);
+            }
+            v.push(bad(g::DELETE, tr("Delete folder"), Act::FolderDelete(*id)));
+            v
+        }
+        Menu::FoldersBar => vec![i(g::FOLDER, tr("Manage folders…"), Act::Open(What::Folders)), i(g::ADD, tr("New folder"), Act::FolderCreate)],
+        Menu::FolderItem(fid, iid) => {
+            let Some(item) = st.folder(*fid).and_then(|f| f.items.iter().find(|x| x.id == *iid)) else { return vec![] };
+            let target = &item.target;
+            let is_web_or_steam = smooth_core::folders::classify_target(target) == smooth_core::folders::TargetKind::Url || target.to_ascii_lowercase().starts_with("steam:");
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::FolderLaunch(*fid, *iid, false))];
+            if !is_web_or_steam {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::FolderLaunch(*fid, *iid, true)));
+            }
+            if target.contains(":\\") || target.starts_with("\\\\") {
+                v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(target.clone())));
+            } else if let Some((gl, label, act)) = search::place(st, target) {
+                v.push(i(gl, label, act));
+            }
+            v.push(None);
+            v.push(i(g::EDIT, tr("Edit…"), Act::FolderItemEdit(*fid, Some(*iid))));
+            v.push(bad(g::DELETE, tr("Remove"), Act::FolderItemRemove(*fid, *iid)));
+            v
+        }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),

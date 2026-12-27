@@ -42,14 +42,22 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = match &w {
+                    What::Windows(_) => Some(at.from),
+                    What::FolderMenu(_) if matches!(at.slot, Slot::Bar(_)) => Some(at.from),
+                    _ => None,
+                };
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps)).then_some(at.from);
+                    let from = match &w {
+                        What::Widget(smooth_core::config::Island::Apps) => Some(at.from),
+                        What::FolderMenu(_) if matches!(at.slot, Slot::Bar(_)) => Some(at.from),
+                        _ => None,
+                    };
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -524,6 +532,219 @@ impl App {
                 self.st.space_doomed = None;
                 self.dirty |= topic::VIEW;
             }
+            Act::FolderPage(page) => {
+                self.st.folder_page = page;
+                self.st.folder_selected = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::FolderLaunch(fid, iid, admin) => {
+                if let Some(item) = self.st.folder(fid).and_then(|f| f.items.iter().find(|i| i.id == iid)).cloned() {
+                    self.expect();
+                    self.close(false);
+                    util::thread("launch", move || {
+                        apps::launch_item(&item.target, &item.args, admin);
+                    });
+                }
+            }
+            Act::FolderCreate => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                let base = tr("New folder");
+                let name = if !self.st.folders.iter().any(|f| f.name == base) {
+                    base.to_string()
+                } else {
+                    (2..).map(|n| format!("{base} {n}")).find(|cand| !self.st.folders.iter().any(|f| f.name == *cand)).unwrap()
+                };
+                let id = smooth_core::folders::add_folder(&mut self.st.folders, &name);
+                if !self.st.cfg.bar.order.contains(&smooth_core::config::Island::Folders) {
+                    self.set(|c| {
+                        if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
+                            let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+                            c.bar.order.insert(pos, smooth_core::config::Island::Folders);
+                        }
+                    });
+                }
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.st.folder_edit = Some(id);
+                self.st.folder_item_edit = None;
+                self.st.folder_adding_item = false;
+                self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                self.set_field(Some(Field::FolderName));
+                self.folders_changed();
+            }
+            Act::FoldersShowOnBar => {
+                self.set(|c| {
+                    if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
+                        let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+                        c.bar.order.insert(pos, smooth_core::config::Island::Folders);
+                    }
+                });
+            }
+            Act::FolderSelect(id) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.set_field(None);
+                self.st.folder_edit = Some(id);
+                self.st.folder_item_edit = None;
+                self.st.folder_adding_item = false;
+                let name = self.st.folder(id).map_or(String::new(), |f| f.name.clone());
+                self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderDelete(id) => {
+                if smooth_core::folders::delete_folder(&mut self.st.folders, id) {
+                    if self.st.folder_edit == Some(id) {
+                        self.st.folder_edit = self.st.folders.first().map(|f| f.id);
+                        self.st.folder_item_edit = None;
+                        self.st.folder_adding_item = false;
+                        if matches!(self.st.field, Some(Field::FolderName | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs | Field::FolderAppSearch)) {
+                            self.set_field(None);
+                        }
+                        let name = self.st.folder_edit.and_then(|fid| self.st.folder(fid)).map_or(String::new(), |f| f.name.clone());
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                    }
+                    if self.st.active_folder == Some(id) {
+                        self.st.active_folder = None;
+                        if self.panel() == Some(&What::FolderMenu(id)) {
+                            self.close(false);
+                        }
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderMove(id, delta) => {
+                if let Some(pos) = self.st.folders.iter().position(|f| f.id == id) {
+                    let to = (pos as isize + delta).clamp(0, self.st.folders.len().saturating_sub(1) as isize) as usize;
+                    if smooth_core::folders::move_folder(&mut self.st.folders, pos, to) {
+                        self.folders_changed();
+                    }
+                }
+            }
+            Act::FolderView(id, view) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                if smooth_core::folders::set_folder_view(&mut self.st.folders, id, view) {
+                    if self.st.folder_edit == Some(id) {
+                        let name = self.st.folder(id).map_or(String::new(), |f| f.name.clone());
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderIcon(id, icon) => {
+                if smooth_core::folders::set_folder_icon(&mut self.st.folders, id, &icon) {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderChooseIcon(id) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_icon(&self.link, id, None);
+            }
+            Act::FolderItemStartAdd(on) => {
+                self.st.folder_adding_item = on;
+                self.st.folder_item_edit = None;
+                if on {
+                    self.st.drafts.insert(Field::FolderAppSearch, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+                    self.refresh_apps();
+                    self.set_field(Some(Field::FolderAppSearch));
+                } else if matches!(self.st.field, Some(Field::FolderAppSearch | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderItemAddApp(fid, app_id) => {
+                let name = self.st.app(&app_id).map(|a| a.name.clone()).unwrap_or_else(|| self.st.app_name(&app_id));
+                let item = smooth_core::folders::FolderItem { id: 0, name, target: app_id, args: String::new(), icon: String::new() };
+                if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemBrowse(fid) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_item(&self.link, fid);
+            }
+            Act::FolderItemEdit(fid, item_id) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                let switched = self.st.folder_edit != Some(fid);
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.st.folder_edit = Some(fid);
+                self.st.folder_item_edit = item_id;
+                if let Some(folder_name) = self.st.folder(fid).map(|f| f.name.clone()) {
+                    if switched || self.st.draft(Field::FolderName) != folder_name {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder_name));
+                    }
+                }
+                let existing = item_id.and_then(|iid| self.st.folder(fid).and_then(|f| f.items.iter().find(|i| i.id == iid))).cloned();
+                match existing {
+                    Some(item) => {
+                        self.st.folder_adding_item = false;
+                        self.st.drafts.insert(Field::FolderItemName, TextBox::new(&item.name));
+                        self.st.drafts.insert(Field::FolderItemTarget, TextBox::new(&item.target));
+                        self.st.drafts.insert(Field::FolderItemArgs, TextBox::new(&item.args));
+                        self.set_field(Some(Field::FolderItemName));
+                    }
+                    None => {
+                        self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+                        self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+                        self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+                        if self.st.folder_adding_item {
+                            self.set_field(Some(Field::FolderItemName));
+                        } else if matches!(self.st.field, Some(Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                            self.set_field(None);
+                        }
+                    }
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderItemSave(fid) => self.save_folder_item(fid),
+            Act::FolderItemMove(fid, iid, delta) => {
+                if let Some(f) = self.st.folder(fid) {
+                    if let Some(pos) = f.items.iter().position(|i| i.id == iid) {
+                        let to = (pos as isize + delta).clamp(0, f.items.len().saturating_sub(1) as isize) as usize;
+                        if smooth_core::folders::move_item_in_folder(&mut self.st.folders, fid, pos, to) {
+                            self.folders_changed();
+                        }
+                    }
+                }
+            }
+            Act::FolderItemRemove(fid, iid) => {
+                if smooth_core::folders::remove_item(&mut self.st.folders, fid, iid) {
+                    if self.st.folder_item_edit == Some(iid) {
+                        self.st.folder_item_edit = None;
+                        if matches!(self.st.field, Some(Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                            self.set_field(None);
+                        }
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemChooseIcon(fid, iid) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_icon(&self.link, fid, Some(iid));
+            }
+            Act::FolderItemResetIcon(fid, iid) => {
+                if smooth_core::folders::set_item_icon(&mut self.st.folders, fid, iid, "") {
+                    self.folders_changed();
+                }
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -693,7 +914,23 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::FolderName => {
+                if let Some(id) = self.st.folder_edit {
+                    if !text.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &text) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&text));
+                        self.folders_changed();
+                    } else if let Some(folder) = self.st.folder(id) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder.name));
+                    }
+                }
+                self.set_field(None);
+            }
+            Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs => {
+                if let Some(fid) = self.st.folder_edit {
+                    self.save_folder_item(fid);
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -815,7 +1052,40 @@ impl App {
                 self.st.drafts.insert(Field::GlassColour, TextBox::new(&hex));
                 self.set(|c| c.look.glass_colour = hex);
             }
+            Field::FolderName => {
+                if let Some(id) = self.st.folder_edit {
+                    if !t.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &t) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&t));
+                        self.folders_changed();
+                    } else if let Some(folder) = self.st.folder(id) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder.name));
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn save_folder_item(&mut self, fid: u64) {
+        let name = self.st.draft(Field::FolderItemName).trim().to_string();
+        let target = smooth_core::folders::normalize_target(self.st.draft(Field::FolderItemTarget));
+        let args = self.st.draft(Field::FolderItemArgs).trim().to_string();
+        if target.is_empty() {
+            self.say(tr("Enter a target path or address"), "");
+            return;
+        }
+        let saved = match self.st.folder_item_edit {
+            Some(iid) => smooth_core::folders::update_item(&mut self.st.folders, fid, iid, &name, &target, &args),
+            None => smooth_core::folders::add_item(&mut self.st.folders, fid, smooth_core::folders::FolderItem { id: 0, name, target, args, icon: String::new() }).is_some(),
+        };
+        if saved {
+            self.st.folder_item_edit = None;
+            self.st.folder_adding_item = false;
+            self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+            self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+            self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+            self.set_field(None);
+            self.folders_changed();
         }
     }
 

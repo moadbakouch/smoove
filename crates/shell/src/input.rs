@@ -352,10 +352,10 @@ impl App {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
             }
         }
-        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
+        let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
+        win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
+        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
@@ -363,24 +363,52 @@ impl App {
                 }
             }
         }
-        self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        let mon = self.screens[n].m.id;
+        self.previews(hit, spot.map(|(s, r)| (s.act, s.tip, r)), mon);
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
-    fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
+    fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>, Rect)>, mon: isize) {
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
+        let folder_hover = match (&hit, &spot) {
+            (Some((_, Slot::Bar(Island::Folders), _)), Some((Act::Toggle(What::FolderMenu(fid)), _, r))) => Some((*fid, *r)),
+            _ => None,
+        };
+        let can_hover_folder = self.shown.panel.is_none() || (self.soft && matches!(self.panel(), Some(What::FolderMenu(_) | What::Windows(_) | What::Shot)));
+        if let Some((fid, r)) = folder_hover.filter(|_| can_hover_folder) {
+            if self.soft && self.panel() == Some(&What::FolderMenu(fid)) {
+                self.cancel(Tick::Folder);
+                self.pending_folder = None;
+            } else {
+                let delay = if self.soft && matches!(self.panel(), Some(What::FolderMenu(_))) { 40 } else { 120 };
+                if self.pending_folder != Some((fid, mon, r)) || !self.waiting(Tick::Folder) {
+                    self.pending_folder = Some((fid, mon, r));
+                    self.later(Tick::Folder, delay);
+                }
+            }
+        } else {
+            self.cancel(Tick::Folder);
+            self.pending_folder = None;
+        }
         let windows = match &spot {
-            Some((Act::App(id), _)) if !self.st.cfg.bar.launcher && matches!(hit, Some((_, Slot::Bar(_), _))) => {
+            Some((Act::App(id), _, _)) if !self.st.cfg.bar.launcher && matches!(hit, Some((_, Slot::Bar(_), _))) => {
                 self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone())
             }
             _ => None,
         };
+        let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some()) && !(folder_hover.is_some() && can_hover_folder);
         if self.soft {
-            let over_it =
-                matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i))));
+            let folder_soft = matches!(self.panel(), Some(What::FolderMenu(_)));
+            let over_it = matches!(
+                hit,
+                Some((_, s, _)) if s == Slot::Pop
+                    || (folder_soft && s == Slot::Bar(Island::Folders))
+                    || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i)))
+            );
+            let unhover_ms = if folder_soft { 220 } else { 140 };
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
@@ -389,15 +417,15 @@ impl App {
                     self.after(Tick::Tip, 60);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
-                _ => self.after(Tick::Unhover, 140),
+                _ => self.after(Tick::Unhover, unhover_ms),
             }
-            if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
+            if windows.is_none() && wants_tip {
                 self.after(Tick::Tip, rest);
             }
-        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
+        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _, _))) {
             // Long enough for a pointer that only passes by.
             self.after(Tick::Tip, 140);
-        } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
+        } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && wants_tip {
             self.after(Tick::Tip, rest);
         }
     }
@@ -428,6 +456,9 @@ impl App {
             return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
+            if self.soft && matches!(self.panel(), Some(What::FolderMenu(_))) && matches!(s.act, Act::Toggle(What::FolderMenu(_))) {
+                return;
+            }
             if self.soft {
                 self.close(false);
             }
@@ -471,7 +502,8 @@ impl App {
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+                let menu = if slot == Slot::Bar(Island::Folders) { Menu::FoldersBar } else { Menu::Bar };
+                self.open_menu(What::Menu(menu), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
             }
@@ -483,7 +515,7 @@ impl App {
             self.resume_tray_input(h);
         }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
-        if self.soft && button == Button::Left && matches!(spot.act, Act::Field(_)) {
+        if self.soft && (button == Button::Left && matches!(spot.act, Act::Field(_)) || button == Button::Right && slot == Slot::Pop) {
             self.keep_open(h);
         }
         win::capture(Some(h));
@@ -580,7 +612,7 @@ impl App {
                             self.dirty |= topic::SEARCH;
                         }
                         let act = match (&spot.alt, slot) {
-                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
+                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(if slot == Slot::Bar(Island::Folders) { Menu::FoldersBar } else { Menu::Bar })),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
                                 Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
                                 _ => spot.alt,
@@ -982,6 +1014,29 @@ impl App {
             }
             return;
         }
+        if slot == Slot::Pop {
+            if let Some(What::FolderMenu(fid)) = self.panel().cloned() {
+                if let Some(folder) = self.st.folder(fid) {
+                    let total = folder.items.len();
+                    let per_page = crate::views::folders::folder_menu_capacity(&self.screens[n].ctx, total);
+                    let slice = smooth_core::folders::paginate(total, self.st.folder_page, per_page);
+                    if slice.total_pages > 1 {
+                        self.turned += delta;
+                        let steps = self.turned / 120;
+                        if steps != 0 {
+                            self.turned -= steps * 120;
+                            let next = smooth_core::folders::step_page(slice.page, -steps as isize, slice.total_pages);
+                            if next != self.st.folder_page {
+                                self.st.folder_page = next;
+                                self.st.folder_selected = None;
+                                self.dirty |= topic::VIEW;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
@@ -1115,7 +1170,7 @@ impl App {
             }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
-            Field::SettingsSearch => self.dirty |= topic::VIEW,
+            Field::SettingsSearch | Field::FolderAppSearch => self.dirty |= topic::VIEW,
             _ => {}
         }
     }
@@ -1135,7 +1190,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
@@ -1199,6 +1254,59 @@ impl App {
             }
             if !matches!(k, VK_UP | VK_DOWN) {
                 return;
+            }
+        }
+        if !menu {
+            if let Some(What::FolderMenu(fid)) = self.panel().cloned() {
+                if let Some(folder) = self.st.folder(fid).cloned() {
+                    if !folder.items.is_empty() {
+                        let ctx = self
+                            .shown
+                            .panel
+                            .as_ref()
+                            .and_then(|p| self.screen(p.monitor))
+                            .or_else(|| self.screen(self.st.monitor))
+                            .or(self.screens.first())
+                            .map_or(crate::ui::Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 }, |s| s.ctx);
+                        let cap = crate::views::folders::folder_menu_capacity(&ctx, folder.items.len());
+                        let slice = smooth_core::folders::paginate(folder.items.len(), self.st.folder_page, cap);
+                        let page_len = slice.end.saturating_sub(slice.start);
+                        match k {
+                            VK_UP | VK_DOWN if page_len > 0 => {
+                                self.show_focus(None);
+                                let next = match self.st.folder_selected {
+                                    Some(i) if k == VK_UP => (i + page_len - 1) % page_len,
+                                    Some(i) => (i + 1) % page_len,
+                                    None if k == VK_UP => page_len - 1,
+                                    None => 0,
+                                };
+                                self.st.folder_selected = Some(next);
+                                self.dirty |= topic::VIEW;
+                                return;
+                            }
+                            VK_LEFT | VK_RIGHT if slice.total_pages > 1 => {
+                                self.show_focus(None);
+                                let next_page = smooth_core::folders::step_page(slice.page, if k == VK_LEFT { -1 } else { 1 }, slice.total_pages);
+                                if next_page != self.st.folder_page {
+                                    self.st.folder_page = next_page;
+                                    let new_slice = smooth_core::folders::paginate(folder.items.len(), next_page, cap);
+                                    let new_len = new_slice.end.saturating_sub(new_slice.start);
+                                    self.st.folder_selected = self.st.folder_selected.map(|i| i.min(new_len.saturating_sub(1)));
+                                    self.dirty |= topic::VIEW;
+                                }
+                                return;
+                            }
+                            VK_RETURN | VK_SPACE if self.focus.is_none() => {
+                                let idx_on_page = self.st.folder_selected.unwrap_or(0);
+                                if let Some(item) = folder.items.get(slice.start + idx_on_page) {
+                                    self.act(Act::FolderLaunch(fid, item.id, ctrl), self.keyboard());
+                                    return;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
         match k {

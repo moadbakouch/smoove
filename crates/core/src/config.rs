@@ -190,6 +190,7 @@ pub enum Island {
     Pill,
     Notifications,
     Apps,
+    Folders,
     Memory,
     Cpu,
     Disk,
@@ -206,6 +207,7 @@ impl Island {
         Island::Pill,
         Island::Notifications,
         Island::Apps,
+        Island::Folders,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -471,7 +473,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,

@@ -65,6 +65,8 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     ChosenMediaBlock(Option<String>),
+    ChosenFolderItem(u64, Option<String>),
+    ChosenFolderIcon(u64, Option<u64>, Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -475,5 +477,19 @@ pub fn choose_media_block(link: &Link) {
     let link = link.clone();
     thread("media exe", move || {
         link.send(Msg::ChosenMediaBlock(crate::pick::exe()));
+    });
+}
+/// Let the user choose an executable, shortcut, or link to add to a custom folder.
+pub fn choose_folder_item(link: &Link, folder_id: u64) {
+    let link = link.clone();
+    thread("folder item", move || {
+        link.send(Msg::ChosenFolderItem(folder_id, crate::pick::app_or_shortcut()));
+    });
+}
+/// Let the user choose a custom icon picture for a folder or one of its items.
+pub fn choose_folder_icon(link: &Link, folder_id: u64, item_id: Option<u64>) {
+    let link = link.clone();
+    thread("folder icon", move || {
+        link.send(Msg::ChosenFolderIcon(folder_id, item_id, crate::pick::file()));
     });
 }

@@ -366,6 +366,33 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
+/// Launch a custom folder item: URLs/Steam via `util::open` (without admin), `.lnk` shortcuts
+/// resolved via `behind()` when `admin` is true, filesystem/executable targets via `util::run`,
+/// and AUMIDs via `launch`.
+pub fn launch_item(target: &str, args: &str, admin: bool) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("steam:") || lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ms-settings:") || lower.starts_with("mailto:") {
+        return crate::util::open(target);
+    }
+    let args = args.trim();
+    if admin && lower.ends_with(".lnk") {
+        let (resolved_target, resolved_args) = behind(target);
+        if !resolved_target.is_empty() {
+            let effective_args = if args.is_empty() { resolved_args.as_str() } else { args };
+            return crate::util::run(&resolved_target, effective_args, true);
+        }
+        return crate::util::run(target, args, true);
+    }
+    if target.contains(":\\") || target.starts_with("\\\\") || [".exe", ".bat", ".cmd", ".com", ".msi"].iter().any(|ext| lower.ends_with(ext)) {
+        return crate::util::run(target, args, admin);
+    }
+    launch(target, admin)
+}
+
 /// What is pinned to the Windows taskbar, in its order.
 pub fn taskbar_pins() -> Vec<Shortcut> {
     let blob = reg_bytes(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites").unwrap_or_default();

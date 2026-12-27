@@ -91,6 +91,11 @@ pub mod g {
     pub const SAVE: char = '\u{E74E}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const WRENCH: char = '\u{E90F}';
+    pub const CODE: char = '\u{E943}';
+    pub const MUSIC: char = '\u{E8D6}';
+    pub const STAR: char = '\u{E734}';
+    pub const TERMINAL: char = '\u{E756}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -473,4 +478,43 @@ pub fn door(p: &Painter, c: &Palette, r: Rect) {
 /// `1,5 GB` style, short.
 pub fn bytes(n: u64) -> String {
     smooth_core::stats::format_bytes(n, smooth_core::i18n::polish())
+}
+
+pub const FOLDER_GLYPHS: &[(&str, char)] = &[
+    ("glyph:folder", g::FOLDER),
+    ("glyph:apps", g::APPS),
+    ("glyph:game", g::GAME),
+    ("glyph:globe", g::GLOBE),
+    ("glyph:wrench", g::WRENCH),
+    ("glyph:code", g::CODE),
+    ("glyph:music", g::MUSIC),
+    ("glyph:star", g::STAR),
+    ("glyph:bolt", g::BOLT),
+    ("glyph:terminal", g::TERMINAL),
+    ("glyph:file", g::FILE),
+    ("glyph:home", g::HOME),
+];
+
+pub fn folder_glyph(icon: &str) -> char {
+    FOLDER_GLYPHS.iter().find(|(k, _)| *k == icon).map_or(g::FOLDER, |(_, ch)| *ch)
+}
+
+pub fn icon_for_folder(icon: &str) -> IconRef {
+    if icon.contains(":\\") || icon.starts_with("\\\\") {
+        IconRef::File(icon.to_string())
+    } else {
+        IconRef::Glyph(folder_glyph(icon))
+    }
+}
+
+pub fn icon_for_folder_item(item: &smooth_core::folders::FolderItem) -> IconRef {
+    if item.icon.starts_with("glyph:") {
+        IconRef::Glyph(folder_glyph(&item.icon))
+    } else if item.icon.contains(":\\") || item.icon.starts_with("\\\\") {
+        IconRef::File(item.icon.clone())
+    } else if smooth_core::folders::classify_target(&item.target) == smooth_core::folders::TargetKind::Url {
+        IconRef::Glyph(g::GLOBE)
+    } else {
+        IconRef::App(item.target.clone())
+    }
 }

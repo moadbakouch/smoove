@@ -260,4 +260,23 @@ mod tests {
         assert!(apps.w > bar::SLOT + 20.0, "apps island embeds inline pill segment");
         assert!(apps.y >= 0.0 && apps.bottom() <= ctx.h);
     }
+    #[test]
+    fn folders_island_fits_on_bar_on_both_edges() {
+        let sh = shared();
+        for populated in [false, true] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.cfg.bar.edge = edge;
+                if populated {
+                    smooth_core::folders::add_folder(&mut st.folders, "Work");
+                    smooth_core::folders::add_folder(&mut st.folders, "Games");
+                }
+                let placed = islands(&st, &sh, &mut ctx, None);
+                let folders = placed.iter().find(|i| i.0 == Island::Folders).unwrap().1;
+                assert!(folders.w > 0.0 && folders.h == bar::H);
+                assert!(folders.x >= MARGIN && folders.right() <= ctx.w - MARGIN);
+                assert!(folders.y >= 0.0 && folders.bottom() <= ctx.h);
+            }
+        }
+    }
 }

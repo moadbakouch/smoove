@@ -47,6 +47,8 @@ pub enum Tick {
     /// Fallback cursor-at-edge watcher while hidden (immune to Z-order hijacking).
     Edge,
     Tip,
+    /// The pointer rests on a bar folder pill.
+    Folder,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -124,6 +126,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub folders: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -258,6 +261,10 @@ pub struct App {
     pub picker_target: Option<ColorKind>,
     /// The settings page to return to after picking a file or a colour.
     pub reopen_settings: Option<Page>,
+    /// Return to `What::Folders` after picking an item or custom icon.
+    pub reopen_folders: bool,
+    /// Folder hover-open waiting on `Tick::Folder`: `(folder_id, monitor, pill_rect)`.
+    pub pending_folder: Option<(u64, isize, Rect)>,
     /// For double and triple clicks in text fields.
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
@@ -290,6 +297,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.spaces = store::load(&file("spaces.json"));
+        st.folders = smooth_core::folders::load(&file("folders.json"));
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         // Older versions wrote login codes down.
@@ -376,6 +384,8 @@ impl App {
             pins_were: vec![],
             picker_target: None,
             reopen_settings: None,
+            reopen_folders: false,
+            pending_folder: None,
             last_text_click: None,
             stats_warming: false,
             quit: false,
@@ -712,6 +722,7 @@ impl App {
                 }
             }
             Tick::Tip => self.show_tip(),
+            Tick::Folder => fire_folder_tick(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, &mut self.pending_folder, &self.grab),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1300,6 +1311,53 @@ impl App {
                 }
                 if let Some(page) = self.reopen_settings.take() {
                     self.open(What::Settings(page), None, None);
+                }
+            }
+            Msg::ChosenFolderItem(fid, path) => {
+                if let Some(path) = path {
+                    let target = smooth_core::folders::normalize_target(&path);
+                    if !target.is_empty() {
+                        if self.st.folder_item_edit.is_some() {
+                            self.st.drafts.insert(Field::FolderItemTarget, TextBox::new(&target));
+                            if self.st.draft(Field::FolderItemName).trim().is_empty() {
+                                let name = smooth_core::folders::display_name_from_target(&target);
+                                self.st.drafts.insert(Field::FolderItemName, TextBox::new(&name));
+                            }
+                            self.dirty |= topic::EDIT | topic::VIEW;
+                        } else {
+                            let draft_name = if self.st.folder_adding_item { self.st.draft(Field::FolderItemName).trim().to_string() } else { String::new() };
+                            let draft_args = if self.st.folder_adding_item { self.st.draft(Field::FolderItemArgs).trim().to_string() } else { String::new() };
+                            let name = if draft_name.is_empty() { smooth_core::folders::display_name_from_target(&target) } else { draft_name };
+                            let item = smooth_core::folders::FolderItem { id: 0, name, target, args: draft_args, icon: String::new() };
+                            if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
+                                self.st.folder_edit = Some(fid);
+                                self.st.folder_adding_item = false;
+                                self.st.folder_item_edit = None;
+                                self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+                                self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+                                self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+                                self.folders_changed();
+                            }
+                        }
+                    }
+                }
+                if std::mem::take(&mut self.reopen_folders) {
+                    self.open(What::Folders, None, None);
+                }
+            }
+            Msg::ChosenFolderIcon(fid, item_id, path) => {
+                if let Some(path) = path {
+                    let icon = smooth_core::folders::normalize_target(&path);
+                    let ok = match item_id {
+                        Some(iid) => smooth_core::folders::set_item_icon(&mut self.st.folders, fid, iid, &icon),
+                        None => smooth_core::folders::set_folder_icon(&mut self.st.folders, fid, &icon),
+                    };
+                    if ok {
+                        self.folders_changed();
+                    }
+                }
+                if std::mem::take(&mut self.reopen_folders) {
+                    self.open(What::Folders, None, None);
                 }
             }
             Msg::Picked(p) => self.picked(p),
@@ -2016,6 +2074,8 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
+        self.cancel(Tick::Folder);
+        self.pending_folder = None;
         // A screen that has just lost its bar cannot show anything, and there is none in the window of the settings.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
             Some(p) => p.monitor,
@@ -2027,15 +2087,24 @@ impl App {
             What::Notifications => Island::Notifications,
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
+            What::FolderMenu(_) => Island::Folders,
             What::Start if crate::overlay::start_over_apps(&self.st) => Island::Apps,
             _ => home,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
+            if let What::FolderMenu(fid) = &what {
+                if let Some(surf) = s.surface(Slot::Bar(Island::Folders)) {
+                    if let Some(spot) = surf.page.out.spots.iter().find(|sp| matches!(sp.act, Act::Toggle(What::FolderMenu(id)) if id == *fid)) {
+                        return Some(spot.r.offset(surf.rect.x, surf.rect.y));
+                    }
+                }
+            }
             s.island(island).or_else(|| s.island(home))
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
+        self.sync_folder_menu(&what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
         self.shown.tip = None;
@@ -2063,10 +2132,10 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
-        self.shown.tip = None;
-        self.soft = true;
-        self.dirty |= topic::VIEW;
+        prepare_open_soft(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, &mut self.pending_folder, what, monitor, from);
+    }
+    fn sync_folder_menu(&mut self, what: &What) {
+        sync_folder_menu_state(&mut self.st, what);
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
@@ -2086,6 +2155,28 @@ impl App {
             What::Widget(Island::Spaces) => {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);
                 self.st.drafts.insert(Field::SpaceName, TextBox::default());
+            }
+            What::Folders => {
+                let valid = self.st.folder_edit.filter(|id| self.st.folder(*id).is_some());
+                let switched = valid != self.st.folder_edit || valid.is_none();
+                self.st.folder_edit = valid.or_else(|| self.st.folders.first().map(|f| f.id));
+                if switched {
+                    self.st.folder_item_edit = None;
+                    self.st.folder_adding_item = false;
+                } else if let (Some(fid), Some(iid)) = (self.st.folder_edit, self.st.folder_item_edit) {
+                    if self.st.folder(fid).is_none_or(|f| !f.items.iter().any(|i| i.id == iid)) {
+                        self.st.folder_item_edit = None;
+                    }
+                }
+                if let Some(f) = self.st.folder_edit.and_then(|id| self.st.folder(id)) {
+                    let sync_name = switched || !self.st.drafts.contains_key(&Field::FolderName) || (self.st.field != Some(Field::FolderName) && self.st.draft(Field::FolderName).is_empty());
+                    if sync_name {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&f.name));
+                    }
+                } else {
+                    self.st.drafts.remove(&Field::FolderName);
+                }
+                self.refresh_apps();
             }
             What::PillApps | What::BarApps => {
                 self.st.drafts.insert(Field::PillApps, TextBox::default());
@@ -2135,9 +2226,15 @@ impl App {
     pub fn close(&mut self, back: bool) {
         self.clear_tray_menu();
         self.close_menu();
+        self.cancel(Tick::Folder);
+        self.pending_folder = None;
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if matches!(p.what, What::FolderMenu(_)) {
+            self.st.active_folder = None;
+            self.st.folder_selected = None;
+        }
         self.commit_field();
         self.set_field(None);
         self.forget_password();
@@ -2174,11 +2271,7 @@ impl App {
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.clear_tray_menu();
-        self.shown.tip = None;
-        self.cancel(Tick::Tip);
-        self.focus = None;
-        self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
-        self.dirty |= topic::VIEW;
+        prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, &mut self.pending_folder, what, monitor, x, y);
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
@@ -2554,6 +2647,19 @@ impl App {
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
     }
+    pub fn folders_changed(&mut self) {
+        self.unsaved.folders = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::VIEW | topic::ICONS | topic::APPS;
+        if self.st.active_folder.is_some_and(|id| self.st.folder(id).is_none()) {
+            self.st.active_folder = None;
+            self.st.folder_selected = None;
+        }
+        if self.st.folder_edit.is_some_and(|id| self.st.folder(id).is_none()) {
+            self.st.folder_edit = None;
+            self.st.folder_item_edit = None;
+        }
+    }
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
@@ -2694,6 +2800,9 @@ impl App {
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
         }
+        if u.folders {
+            ok &= smooth_core::folders::save(&file("folders.json"), &st.folders).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -2732,6 +2841,86 @@ impl App {
     }
 }
 
+fn sync_folder_menu_state(st: &mut State, what: &What) {
+    match what {
+        What::FolderMenu(id) => {
+            if st.active_folder != Some(*id) {
+                st.active_folder = Some(*id);
+                st.folder_page = 0;
+                st.folder_selected = None;
+            }
+        }
+        _ => {
+            st.active_folder = None;
+            st.folder_selected = None;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_open_soft(
+    st: &mut State,
+    shown: &mut Shown,
+    soft: &mut bool,
+    dirty: &mut u32,
+    timers: &mut Vec<(Tick, Instant)>,
+    pending_folder: &mut Option<(u64, isize, Rect)>,
+    what: What,
+    monitor: isize,
+    from: Rect,
+) {
+    timers.retain(|x| x.0 != Tick::Unhover);
+    if !matches!(what, What::FolderMenu(_)) {
+        timers.retain(|x| x.0 != Tick::Folder);
+        *pending_folder = None;
+    }
+    sync_folder_menu_state(st, &what);
+    shown.panel = Some(Panel { what, monitor, from });
+    shown.tip = None;
+    *soft = true;
+    *dirty |= topic::VIEW;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_open_menu(
+    shown: &mut Shown,
+    focus: &mut Option<(isize, Slot, Place)>,
+    dirty: &mut u32,
+    timers: &mut Vec<(Tick, Instant)>,
+    pending_folder: &mut Option<(u64, isize, Rect)>,
+    what: What,
+    monitor: isize,
+    x: f32,
+    y: f32,
+) {
+    shown.tip = None;
+    timers.retain(|t| t.0 != Tick::Tip && t.0 != Tick::Folder);
+    *pending_folder = None;
+    *focus = None;
+    shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
+    *dirty |= topic::VIEW;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fire_folder_tick(
+    st: &mut State,
+    shown: &mut Shown,
+    soft: &mut bool,
+    dirty: &mut u32,
+    timers: &mut Vec<(Tick, Instant)>,
+    pending_folder: &mut Option<(u64, isize, Rect)>,
+    grab: &crate::input::Grab,
+) {
+    if let Some((fid, mon, from)) = pending_folder.take() {
+        let can = matches!(grab, crate::input::Grab::None)
+            && shown.menu.is_none()
+            && (shown.panel.is_none() || (*soft && matches!(shown.panel.as_ref().map(|p| &p.what), Some(What::FolderMenu(_) | What::Windows(_) | What::Shot))));
+        if can && st.folder(fid).is_some() {
+            prepare_open_soft(st, shown, soft, dirty, timers, pending_folder, What::FolderMenu(fid), mon, from);
+        }
+    }
+}
+
 fn last_crash() -> Option<String> {
     smooth_core::release::crash_place(&std::fs::read_to_string(file("crash.txt")).ok()?, Version::own())
 }
@@ -2746,4 +2935,100 @@ pub fn start(run: Run) -> Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     App::new(run)?.main_loop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_soft_cancels_pending_unhover_and_clears_folder_state_when_non_folder() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Config::default(), look);
+        let mut shown = Shown::default();
+        let mut soft = false;
+        let mut dirty = 0;
+        let now = Instant::now();
+        let mut timers = vec![(Tick::Unhover, now + Duration::from_millis(140))];
+        let mut pending_folder = None;
+        let anchor = rect(100.0, 1000.0, 60.0, 32.0);
+
+        prepare_open_soft(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, What::FolderMenu(1), 1, anchor);
+        assert!(soft);
+        assert!(!timers.iter().any(|x| x.0 == Tick::Unhover));
+        assert_eq!(st.active_folder, Some(1));
+        assert_eq!(st.folder_page, 0);
+        assert_eq!(st.folder_selected, None);
+
+        st.folder_page = 2;
+        st.folder_selected = Some(1);
+        prepare_open_soft(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, What::FolderMenu(2), 1, anchor);
+        assert_eq!(st.active_folder, Some(2));
+        assert_eq!(st.folder_page, 0);
+        assert_eq!(st.folder_selected, None);
+
+        timers.push((Tick::Unhover, now + Duration::from_millis(220)));
+        timers.push((Tick::Folder, now + Duration::from_millis(120)));
+        pending_folder = Some((3, 1, anchor));
+        prepare_open_soft(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, What::Windows("Notes".into()), 1, anchor);
+        assert!(!timers.iter().any(|x| x.0 == Tick::Unhover || x.0 == Tick::Folder));
+        assert_eq!(pending_folder, None);
+        assert_eq!(st.active_folder, None);
+        assert_eq!(st.folder_selected, None);
+    }
+
+    #[test]
+    fn open_menu_cancels_folder_tick_and_clears_pending_folder() {
+        let anchor = rect(100.0, 1000.0, 60.0, 32.0);
+        let now = Instant::now();
+        let mut shown = Shown { tip: Some(Panel { what: What::Tip("Work".into()), monitor: 1, from: anchor }), ..Default::default() };
+        let mut focus = Some((1, Slot::Bar(Island::Folders), Place::Body(0)));
+        let mut dirty = 0;
+        let mut timers = vec![(Tick::Tip, now + Duration::from_millis(200)), (Tick::Folder, now + Duration::from_millis(120)), (Tick::Minute, now + Duration::from_secs(60))];
+        let mut pending_folder = Some((1, 1, anchor));
+
+        prepare_open_menu(&mut shown, &mut focus, &mut dirty, &mut timers, &mut pending_folder, What::Menu(Menu::Folder(1)), 1, 120.0, 1010.0);
+
+        assert!(shown.tip.is_none());
+        assert!(focus.is_none());
+        assert_eq!(pending_folder, None);
+        assert!(!timers.iter().any(|x| x.0 == Tick::Tip || x.0 == Tick::Folder));
+        assert!(timers.iter().any(|x| x.0 == Tick::Minute));
+        assert_eq!(shown.menu.as_ref().map(|p| &p.what), Some(&What::Menu(Menu::Folder(1))));
+        assert_ne!(dirty & topic::VIEW, 0);
+    }
+
+    #[test]
+    fn folder_tick_ignores_fire_when_menu_is_open_or_grab_is_active() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Config::default(), look);
+        st.folders.push(smooth_core::folders::Folder { id: 1, name: "Work".into(), ..Default::default() });
+        let anchor = rect(100.0, 1000.0, 60.0, 32.0);
+
+        let mut shown = Shown { menu: Some(Panel { what: What::Menu(Menu::Folder(1)), monitor: 1, from: rect(120.0, 1010.0, 0.0, 0.0) }), ..Default::default() };
+        let mut soft = false;
+        let mut dirty = 0;
+        let mut timers = vec![];
+        let mut pending_folder = Some((1, 1, anchor));
+
+        fire_folder_tick(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, &crate::input::Grab::None);
+        assert!(shown.panel.is_none());
+        assert_eq!(pending_folder, None);
+        assert!(!soft);
+        assert_eq!(st.active_folder, None);
+
+        shown.menu = None;
+        pending_folder = Some((1, 1, anchor));
+        fire_folder_tick(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, &crate::input::Grab::Desktop(1));
+        assert!(shown.panel.is_none());
+        assert_eq!(pending_folder, None);
+        assert!(!soft);
+        assert_eq!(st.active_folder, None);
+
+        pending_folder = Some((1, 1, anchor));
+        fire_folder_tick(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, &mut pending_folder, &crate::input::Grab::None);
+        assert_eq!(shown.panel.as_ref().map(|p| &p.what), Some(&What::FolderMenu(1)));
+        assert!(soft);
+        assert_eq!(st.active_folder, Some(1));
+    }
 }

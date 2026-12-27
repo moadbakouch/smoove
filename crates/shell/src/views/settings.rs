@@ -54,6 +54,7 @@ fn island_icon(i: Island) -> char {
         Island::Pill => g::HOME,
         Island::Notifications => g::BELL,
         Island::Apps => g::APPS,
+        Island::Folders => g::FOLDER,
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
         Island::Disk => g::DISK,
@@ -71,6 +72,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Pill => tr("Pill"),
         Island::Notifications => tr("Notifications"),
         Island::Apps => tr("Apps"),
+        Island::Folders => tr("App folders"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -814,6 +816,7 @@ fn rows(l: &mut List, p: Page) {
                         Island::ScreenTime => "screen time usage tracker widget",
                         Island::Spaces => "workspace workspaces windows layout arrange save restore",
                         Island::Wallpaper => "wallpaper background switcher widget",
+                        Island::Folders => "app folders custom menu shortcuts droptop",
                         _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
@@ -954,6 +957,11 @@ fn rows(l: &mut List, p: Page) {
                     |c| c.bar.launcher ^= true,
                 );
                 l.tags("choose pin apps bar dock launcher favourites").button(tr("Apps on the bar"), tr("Drag them there to arrange them"), tr("Choose apps"), Act::Open(What::BarApps));
+            });
+            l.group(tr("Custom folders"), |l| {
+                let n = st.folders.len();
+                let sub = if n == 0 { tr("Group apps, shortcuts, and links into bar menus").to_string() } else { plural(n as u64, "folder", "folders", ["folder", "foldery", "folderów"]) };
+                l.tags("custom folders app folder menu bar shortcuts droptop manage").button(tr("App folders"), &sub, tr("Manage folders…"), Act::Open(What::Folders));
             });
             l.group(tr("Icons on the bar"), |l| {
                 l.tags("magnify zoom dock hover grow float macos").toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);

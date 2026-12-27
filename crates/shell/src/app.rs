@@ -48,6 +48,8 @@ pub enum Tick {
     /// Fallback cursor-at-edge watcher while hidden (immune to Z-order hijacking).
     Edge,
     Tip,
+    /// Show the tour, if nothing speaks against it.
+    Tour,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -126,6 +128,8 @@ const CODE: Duration = Duration::from_secs(45);
 const LOOK: u64 = 6 * 60 * 60_000;
 /// Seconds without the mouse and the keyboard after which nobody is at the computer.
 const AWAY: u32 = 60;
+/// How long the tour waits after a game, or while something else is open, in milliseconds.
+const TOUR_AFTER_GAME: u64 = 20_000;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -290,6 +294,8 @@ pub struct App {
     stats_warming: bool,
     /// Snoozed notifications waiting to return.
     pub snoozed: Vec<(Instant, notify::Note)>,
+    /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
+    tour_due: bool,
     quit: bool,
 }
 
@@ -421,6 +427,7 @@ impl App {
             stats_warming: false,
             snoozed: vec![],
             quit: false,
+            tour_due: false,
         };
         a.tidy();
         a.look();
@@ -768,6 +775,7 @@ impl App {
                 }
             }
             Tick::Tip => self.show_tip(),
+            Tick::Tour => self.begin_tour(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1866,6 +1874,7 @@ impl App {
         self.game_win_override = None;
         if game {
             (self.revealed, self.revealed_left) = (None, None);
+            self.tour_due |= matches!(self.panel(), Some(What::Tour(_)));
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -1878,6 +1887,9 @@ impl App {
             }
         } else {
             self.take_over();
+            if self.tour_due {
+                self.later(Tick::Tour, TOUR_AFTER_GAME);
+            }
         }
         self.dirty |= topic::CLOCK;
     }
@@ -2283,6 +2295,10 @@ impl App {
         if fresh {
             self.ask_drop();
         }
+        self.tour_due &= !matches!(what, What::Tour(_));
+        if let Some(was) = self.panel().cloned() {
+            self.introduced(&was, Some(&what));
+        }
         if what != What::Start {
             self.st.here = false;
         }
@@ -2449,12 +2465,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
-        if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
-            self.set(|c| c.general.welcomed = true);
-        }
-        if matches!(p.what, What::Tour(_)) {
-            self.mark_toured();
-        }
+        self.introduced(&p.what, None);
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
@@ -2780,12 +2791,32 @@ impl App {
         match news {
             Some(News::Updated) => {
                 self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8);
-                if self.st.cfg.general.welcomed && !self.run.hands_off && self.memory.needs_tour(own_ver) {
-                    self.open(What::Tour(0), None, None);
+                if self.st.cfg.general.welcomed && self.memory.needs_tour(own_ver) {
+                    self.tour_due = true;
+                    // By then it is known whether a game is in front.
+                    self.after(Tick::Tour, 1500);
                 }
             }
             Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
             None => self.after_a_crash(),
+        }
+    }
+    /// Open the tour if it is still to come. The end of a game asks again, and an open panel is not pushed aside.
+    fn begin_tour(&mut self) {
+        if !self.tour_due || self.game {
+            return;
+        }
+        if self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.desk != 0 {
+            return self.later(Tick::Tour, TOUR_AFTER_GAME);
+        }
+        self.open(What::Tour(0), None, None);
+    }
+    /// The first run and the tour are over once something else takes their place, or nothing does.
+    fn introduced(&mut self, was: &What, next: Option<&What>) {
+        match was {
+            What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => self.set(|c| c.general.welcomed = true),
+            What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => self.mark_toured(),
+            _ => {}
         }
     }
     /// Record that the current version's feature tour has been seen or skipped.

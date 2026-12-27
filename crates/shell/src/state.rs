@@ -497,10 +497,8 @@ pub enum Act {
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
     TourSkip,
-    /// Open Folders from the tour (`true` opens Add Item smart search directly).
-    TourTryFolders(bool),
-    /// Open Workspaces from the tour.
-    TourTrySpaces,
+    /// Open the folders from the tour, with a first one to fill.
+    TourTryFolders,
     Quit,
     RestartExplorer,
 }

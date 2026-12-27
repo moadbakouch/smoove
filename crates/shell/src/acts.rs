@@ -907,25 +907,14 @@ impl App {
                     self.folders_changed();
                 }
             }
-            Act::TourSkip => {
-                self.mark_toured();
-                self.close(true);
-            }
-            Act::TourTryFolders(start_search) => {
-                self.mark_toured();
+            Act::TourSkip => self.close(true),
+            Act::TourTryFolders => {
                 if self.st.folders.is_empty() {
                     let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
                     self.st.folder_edit = Some(id);
                     self.folders_changed();
                 }
                 self.open(What::Folders, Some(at.monitor), None);
-                if start_search {
-                    self.act(Act::FolderItemStartAdd(true), at);
-                }
-            }
-            Act::TourTrySpaces => {
-                self.mark_toured();
-                self.open(What::Widget(smooth_core::config::Island::Spaces), Some(at.monitor), None);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

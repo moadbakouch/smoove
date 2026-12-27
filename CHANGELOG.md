@@ -18,6 +18,8 @@ those who use Smoove: what they will notice, in plain words.
 - Drag apps out of the box behind the dots onto the bar, and the other way round. The last app on the bar takes the free place in the box. Inside the box you can arrange them too. Holding an app over the dots opens the box.
 - The search pill can open large, with your apps and recent files, or small, with only the field. Large is the choice for new users; whoever had it small keeps it small.
 
+- A new tour shows what is new and the tricks that are easy to miss, like the volume of one app by scrolling over it. It opens once after this update, new users can start it at the end of the first setup, and it is always under *Settings → About*.
+
 ### Better
 
 - The settings open out of the pill and go back into it, with the motion, speed, size, corners and colours you chose. Pages glide from one to the next.

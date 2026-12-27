@@ -1436,9 +1436,9 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Help"), |l| {
-                l.tags("tour tutorial guide introduction whats new folders workspaces 0.4").button(
+                l.tags("tour tutorial guide introduction whats new hidden tips tricks gestures").button(
                     tr("Feature tour"),
-                    tr("Replay the interactive introduction to App Folders and Workspaces"),
+                    tr("What is new, and what is easy to miss"),
                     tr("Start tour"),
                     Act::Open(What::Tour(0)),
                 );

@@ -33,6 +33,7 @@ Needs Windows 11 on x64.
 
 - **A bar of pills** for apps, clock, weather, network, memory, processor and more. In one row, or each one where you drop it.
 - **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
+- **Shaped by hand.** Pull the edges of the app pill and the main pill to resize them, drag apps between the bar and the box behind the dots, and turn one pill into another with a right click.
 - **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
 - **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking. Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (beta). Choose who in the settings, or ask one directly with `/codex`, `/claude` or `/gemini`.
@@ -42,6 +43,7 @@ Needs Windows 11 on x64.
 - **Clipboard history** with pictures, and screenshots you can drag straight into a chat.
 - **Your own look**: colours, corners from round to square, spacing, size and motion.
 - **Settings with search** that forgives typos.
+- **A short tour** of what is new and what is easy to miss, under *Settings → About*.
 - **Show Desktop** in the bottom right corner, which puts every window back where it was.
 - **Out of the way in games.** No overlays, no shortcuts and no handles to anti-cheats while you play. Only the Windows key still opens Start; switch that off under *Settings → Games* and there is no keyboard hook either.
 

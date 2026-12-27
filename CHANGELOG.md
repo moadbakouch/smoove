@@ -15,6 +15,7 @@ those who use Smoove: what they will notice, in plain words.
 - Go on asking about an answer, and find earlier questions again: in the search, under *Asked before*. They stay on this PC. You can delete them one by one or all at once, or switch them off.
 - The main pill has a search field when it is open. You can also just start typing there.
 - Drag an edge of the app pill to make it wider or narrower. Narrower puts the last apps behind the button with the dots, wider spreads the icons. Near its usual width it snaps back. The main pill can be resized the same way.
+- Drag apps out of the box behind the dots onto the bar, and the other way round. The last app on the bar takes the free place in the box. Inside the box you can arrange them too. Holding an app over the dots opens the box.
 - The search pill can open large, with your apps and recent files, or small, with only the field. Large is the choice for new users; whoever had it small keeps it small.
 
 ### Better

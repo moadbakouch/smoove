@@ -387,6 +387,8 @@ pub struct Page {
     visit: Visit,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
+    /// Where its middle is, on this page.
+    held_at: Cell<Option<(f32, f32)>>,
     pub out: Out,
 }
 
@@ -423,6 +425,7 @@ impl Page {
             gone: vec![],
             visit: Visit::default(),
             held: None,
+            held_at: Cell::new(None),
             out: Out::default(),
         })
     }
@@ -715,10 +718,14 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, reach * k, GROWTH, focused)?;
                         }
                     }
-                    if self.held.as_deref() != Some(&s.key) {
-                        glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
+                    // One that is held and new here has come over from another page: it is where the pointer is.
+                    let held = self.held.as_deref() == Some(&s.key);
+                    match self.held_at.get().filter(|_| held && fresh) {
+                        Some((x, y)) => glide(holder, (x * k - r.w / 2.0).round(), (y * k - r.h / 2.0).round(), None)?,
+                        None if held => {}
+                        None => glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?,
                     }
-                    if fresh && !first {
+                    if fresh && !first && !held {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }
@@ -728,8 +735,13 @@ impl Page {
             self.sprites.insert(s.key.clone(), live);
         }
         let out = cx.motion.popover();
-        for (_, l) in old {
+        for (key, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
+                // It has gone over to another page, and is there already.
+                (Some((holder, _)), _) if self.held.as_ref() == Some(&key) => {
+                    kids.Remove(holder)?;
+                    continue;
+                }
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
                     holder.cast()?
@@ -745,6 +757,7 @@ impl Page {
     }
     /// The same in both directions, and above the others.
     pub fn carry_to(&self, key: &str, (x, y): (f32, f32), k: f32) -> Result<()> {
+        self.held_at.set(Some((x, y)));
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
             if let Ok(p) = l.0.Parent() {
                 p.Children()?.Remove(&l.0)?;

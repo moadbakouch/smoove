@@ -36,7 +36,7 @@ pub enum Event {
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     Remove(u32),
     Clear,
@@ -200,8 +200,9 @@ fn ask(n: &UserNotification) -> Result<Note> {
     })
 }
 
-/// How often to see whether there is something new, and how often to ask even if it does not look like it.
-const LOOK: Duration = Duration::from_millis(1500);
+/// How often to check the WAL file's size/mtime (cheap metadata only; WinRT/SQLite are skipped when unchanged),
+/// and how often to ask Windows anyway as a safety net.
+const LOOK: Duration = Duration::from_millis(250);
 const ANYWAY: Duration = Duration::from_secs(60);
 
 /// Removing or clearing a notification through the listener does not always take: Windows keeps handing
@@ -221,6 +222,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
     if let Ok(mut guard) = WAKE.lock() {
         *guard = Some((tx.clone(), None));
     }
+    let file = list_file();
     crate::util::thread("notifications", move || {
         let Ok(l) = UserNotificationListener::Current() else { return post(Event::Denied) };
         let allowed = |s: Result<UserNotificationListenerAccessStatus>| s.is_ok_and(|s| s == UserNotificationListenerAccessStatus::Allowed);
@@ -233,45 +235,75 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
         let mut gone: HashSet<u32> = HashSet::new();
-        let file = list_file();
         let (mut stamped, mut asked) = (None, Instant::now());
-        // Until a look has succeeded they are still to be done.
-        let (mut cleared, mut forced, mut retries) = (false, false, 0u32);
+        // `refresh`: re-apply local removals even if Windows returns the same IDs.
+        // `check`: query Windows right away without waiting on the stamp cache.
+        let (mut cleared, mut refresh, mut check, mut retries) = (false, false, true, 0u32);
         loop {
-            // The change event only works for packaged apps, so wait quietly and retry quickly right after a wake or late write.
-            let wait = if late > 0 || retries > 0 { Duration::from_millis(150) } else { LOOK };
+            let wait = if check {
+                Duration::ZERO
+            } else if late > 0 || retries > 0 {
+                Duration::from_millis(120)
+            } else {
+                LOOK
+            };
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
-                    forced = true;
+                    refresh = true;
+                    check = true;
                 }
                 Ok(Cmd::Clear) => {
                     let _ = l.ClearNotifications();
                     cleared = true;
-                    forced = true;
+                    refresh = true;
+                    check = true;
                 }
                 Ok(Cmd::Wake) => {
-                    forced = true;
-                    retries = 4;
+                    check = true;
+                    retries = 3;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
+            // Drain any queued bursts so we run one clean query.
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    Cmd::Remove(id) => {
+                        let _ = l.RemoveNotification(id);
+                        gone.insert(id);
+                        refresh = true;
+                        check = true;
+                    }
+                    Cmd::Clear => {
+                        let _ = l.ClearNotifications();
+                        cleared = true;
+                        refresh = true;
+                        check = true;
+                    }
+                    Cmd::Wake => {
+                        check = true;
+                        retries = 3;
+                    }
+                }
+            }
             // Asking Windows takes some 30 ms of work each time, and most of the time there is nothing new.
             let now = file.as_deref().and_then(stamp);
-            if !forced && late == 0 && retries == 0 && now.is_some() && now == stamped && asked.elapsed() < ANYWAY {
+            let do_check = std::mem::take(&mut check);
+            if !do_check && !refresh && late == 0 && retries == 0 && now.is_some() && now == stamped && asked.elapsed() < ANYWAY {
                 continue;
             }
             if !allowed(l.GetAccessStatus()) {
+                retries = 0;
                 continue;
             }
             let Ok(list) = l.GetNotificationsAsync(NotificationKinds::Toast).and_then(|a| a.join()) else { continue };
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
             (stamped, asked) = (now, Instant::now());
             still_gone(&mut gone, &ids, std::mem::take(&mut cleared));
-            let was_forced = std::mem::take(&mut forced);
-            if !was_forced && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
+            let do_refresh = std::mem::take(&mut refresh);
+            if !do_refresh && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
                 retries = retries.saturating_sub(1);
                 continue;
             }
@@ -371,8 +403,11 @@ mod tests {
         restore_banners();
         assert!(!suppress_banners());
         for &(h, orig) in &was_visible {
-            if orig {
-                assert!(unsafe { IsWindowVisible(h).as_bool() }, "native toast window should be restored");
+            assert!(unsafe { IsWindowVisible(h).as_bool() }, "native toast window should be restored");
+            if !orig {
+                unsafe {
+                    let _ = ShowWindow(h, SW_HIDE);
+                }
             }
         }
     }

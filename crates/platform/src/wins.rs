@@ -293,43 +293,69 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
         Some(Landing { monitor: id_of(to), seen: if maximized { from(new.rcWork) } else { seen }, place, maximized })
     }
 }
+/// Work-area offset `(rcWork.left - rcMonitor.left, rcWork.top - rcMonitor.top)` for the monitor containing `r`.
+fn work_offset_for_monitor(m: HMONITOR) -> (f32, f32) {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(m, &mut i).as_bool() } {
+        ((i.rcWork.left - i.rcMonitor.left) as f32, (i.rcWork.top - i.rcMonitor.top) as f32)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 /// Move it there. `false` when Windows does not allow it, because the program
 /// runs as administrator. A program that hangs moves when it is back.
 pub fn move_to(h: isize, l: &Landing) -> bool {
     unsafe {
         let (w, r) = (hwnd(h), l.place);
-        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+        let target_mon = MonitorFromPoint(POINT { x: r.cx() as i32, y: r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+        let work_r = smooth_core::spaces::work_rect_from_screen(r, work_offset_for_monitor(target_mon));
+        let was_iconic = IsIconic(w).as_bool();
+        if was_iconic || IsZoomed(w).as_bool() {
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
                 flags: WPF_ASYNCWINDOWPLACEMENT,
                 showCmd: SW_SHOWNOACTIVATE.0 as u32,
-                rcNormalPosition: RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 },
+                rcNormalPosition: RECT { left: work_r.x as i32, top: work_r.y as i32, right: work_r.right() as i32, bottom: work_r.bottom() as i32 },
                 ..Default::default()
             };
             if SetWindowPlacement(w, &p).is_err() {
                 return false;
             }
         }
-        // On a screen with another scale it changes its size by itself, so it is told twice.
-        for _ in 0..2 {
-            if SetWindowPos(w, None, r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
-                return false;
+        // Only apply synchronous-style SetWindowPos immediately when not restoring from minimized
+        // (an iconic window applies rcNormalPosition asynchronously and `settle` verifies it).
+        if !was_iconic {
+            // On a screen with another scale it changes its size by itself, so it is told twice.
+            for _ in 0..2 {
+                if SetWindowPos(w, None, r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
+                    return false;
+                }
             }
         }
-        if l.maximized {
+        if l.maximized && !was_iconic {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         }
         true
     }
 }
 /// Where a window is, or would be if it were not maximised, and whether it is.
+/// Always returns screen coordinates anchored on the window's active monitor.
 pub fn place_of(h: isize) -> Option<(Rect, bool)> {
     unsafe {
         let w = hwnd(h);
         if IsZoomed(w).as_bool() {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             GetWindowPlacement(w, &mut p).ok()?;
-            return Some((from(p.rcNormalPosition), true));
+            let active_m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(active_m, &mut mi).as_bool() {
+                return Some((from(p.rcNormalPosition), true));
+            }
+            let norm = from(p.rcNormalPosition);
+            let norm_m = MonitorFromPoint(POINT { x: norm.cx() as i32, y: norm.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+            let screen_norm = smooth_core::spaces::normal_rect_from_work(norm, work_offset_for_monitor(norm_m), from(mi.rcMonitor));
+            return Some((screen_norm, true));
         }
         let mut r = RECT::default();
         GetWindowRect(w, &mut r).ok()?;
@@ -349,7 +375,9 @@ pub fn settle(h: isize, place: Rect, maximized: bool) {
         if in_place(h, place, maximized) {
             return;
         }
-        if maximized && !IsZoomed(w).as_bool() && !IsIconic(w).as_bool() {
+        let target_mon = MonitorFromPoint(POINT { x: place.cx() as i32, y: place.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+        let on_target = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == target_mon;
+        if maximized && on_target && !IsZoomed(w).as_bool() && !IsIconic(w).as_bool() {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         } else {
             put(h, place, maximized);
@@ -364,11 +392,12 @@ fn in_place(h: isize, place: Rect, maximized: bool) -> bool {
             return false;
         }
         if !maximized {
-            return from(r) == place;
+            let cur = from(r);
+            return (cur.x - place.x).abs() <= 8.0 && (cur.y - place.y).abs() <= 8.0 && (cur.w - place.w).abs() <= 8.0 && (cur.h - place.h).abs() <= 8.0;
         }
         let there = MonitorFromPoint(POINT { x: place.cx() as i32, y: place.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        GetMonitorInfoW(there, &mut i).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == there && r.right - r.left >= i.rcWork.right - i.rcWork.left
+        GetMonitorInfoW(there, &mut i).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == there && r.right - r.left >= i.rcWork.right - i.rcWork.left - 16
     }
 }
 /// Above the other windows, without the keyboard.

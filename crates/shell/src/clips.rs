@@ -100,17 +100,28 @@ impl App {
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {
         let ours = file("stash");
+        let ours_real = std::fs::canonicalize(&ours).ok();
         for p in gone {
             let path = std::path::Path::new(&p);
-            if path.starts_with(&ours) {
-                let mut icons = self.st.icons.borrow_mut();
-                icons.remove(&format!("preview:{p}"));
-                icons.remove(&format!("{BIG}{p}"));
-                let _ = std::fs::remove_file(path);
-                // Its folder goes with it; one that is not empty stays by itself.
-                if let Some(dir) = path.parent().filter(|d| *d != ours) {
-                    let _ = std::fs::remove_dir(dir);
+            if !smooth_core::stash::safe_stash_path(&ours, path) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(path) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let (Some(root), Some(parent)) = (&ours_real, path.parent().and_then(|d| std::fs::canonicalize(d).ok())) {
+                if !parent.starts_with(root) {
+                    continue;
                 }
+            }
+            let mut icons = self.st.icons.borrow_mut();
+            icons.remove(&format!("preview:{p}"));
+            icons.remove(&format!("{BIG}{p}"));
+            let _ = std::fs::remove_file(path);
+            // Its folder goes with it; one that is not empty stays by itself.
+            if let Some(dir) = path.parent().filter(|d| *d != ours) {
+                let _ = std::fs::remove_dir(dir);
             }
         }
         if self.st.shot.is_some_and(|s| self.st.stash.get(s.id).is_none()) {

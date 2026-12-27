@@ -38,6 +38,10 @@ choice!(
     NotesPlace { Pill, Home }
 );
 choice!(
+    /// How notifications in the centre are arranged: grouped by app and time, or strictly by time.
+    NotesSort { ByApp, ByTime }
+);
+choice!(
     /// How far the growing of an icon spreads to its neighbours.
     MagnifyStyle { Focused, Wide }
 );
@@ -190,6 +194,7 @@ pub enum Island {
     Pill,
     Notifications,
     Apps,
+    Folders,
     Memory,
     Cpu,
     Disk,
@@ -206,6 +211,7 @@ impl Island {
         Island::Pill,
         Island::Notifications,
         Island::Apps,
+        Island::Folders,
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -305,6 +311,8 @@ pub struct Bar {
     pub icon_hover: bool,
     pub labels: bool,
     pub show_desktop: bool,
+    /// When opening a workspace, minimize windows that are not part of it.
+    pub space_hide_others: bool,
     /// The wheel over a running app changes its volume.
     pub app_scroll_volume: bool,
     /// 0.8 – 1.35.
@@ -387,6 +395,7 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub place: AlertPlace,
     pub center: NotesPlace,
+    pub sort: NotesSort,
     pub swipe: bool,
     pub codes: bool,
     pub seconds: u32,
@@ -471,7 +480,7 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -480,6 +489,7 @@ impl Default for Bar {
             icon_hover: true,
             labels: true,
             show_desktop: true,
+            space_hide_others: true,
             app_scroll_volume: true,
             pill_size: 1.0,
             pill_width: 0.0,
@@ -534,7 +544,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, sort: NotesSort::ByApp, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {

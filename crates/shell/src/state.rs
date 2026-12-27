@@ -45,6 +45,10 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
+    /// A custom app folder menu on the bar.
+    FolderMenu(u64),
+    /// Custom app folders manager.
+    Folders,
     /// One of them, taken from there by the pointer.
     Carried(isize),
     Menu(Menu),
@@ -54,6 +58,8 @@ pub enum What {
     Banner(u64),
     Settings(Page),
     Welcome(u8),
+    /// Interactive post-update feature tour (`0..tour::STEPS`).
+    Tour(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +81,12 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    Folder(u64),
+    FoldersBar,
+    FolderItem(u64, u64),
     Power,
     Stash(u64),
+    Note(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
 }
@@ -113,7 +123,7 @@ impl Page {
                 // Where the apps are is asked on their own page.
                 let apps = to.bar.order.contains(&Island::Apps);
                 (to.bar.order, to.bar.spots, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.free, c.bar.gap);
-                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
+                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop, to.bar.space_hide_others) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop, c.bar.space_hide_others);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 if !apps {
                     to.bar.order.retain(|i| *i != Island::Apps);
@@ -216,6 +226,13 @@ pub enum Field {
     /// The search among all apps, for those in the pill.
     PillApps,
     SpaceRename,
+    FolderName,
+    FolderItemName,
+    FolderItemTarget,
+    FolderItemArgs,
+    FolderAppSearch,
+    /// Inline text reply box inside a notification (`note.uid`, input index).
+    NoteReply(u64, u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,8 +318,12 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
-    NoteOpen(u32),
-    NoteDismiss(u32),
+    NoteOpen(u64),
+    NoteDismiss(u64),
+    NoteAction(u64, usize),
+    NotePick(u64, String, String),
+    NotesClearApp(String),
+    NotesGroupToggle(String),
     ToastOpen(u64),
     ToastDismiss(u64),
     NotesClear,
@@ -368,6 +389,36 @@ pub enum Act {
     /// And whether the question has been answered.
     SpaceDelete(u64, bool),
     SpaceKeep,
+    SpaceCancel,
+    SpacesShowOnBar,
+    FolderPage(usize),
+    FolderLaunch(u64, u64, bool),
+    FolderCreate,
+    FoldersShowOnBar,
+    FolderSelect(u64),
+    FolderDelete(u64),
+    FolderMove(u64, isize),
+    FolderView(u64, smooth_core::folders::FolderView),
+    FolderIcon(u64, String),
+    FolderChooseIcon(u64),
+    FolderItemStartAdd(bool),
+    FolderItemAddApp(u64, String),
+    FolderItemAddTarget(u64, String, String),
+    FolderItemToggleManual,
+    FolderSearchMode(smooth_core::folder_search::SearchMode),
+    FolderIndexRefresh,
+    FolderItemBrowse(u64),
+    FolderItemEdit(u64, Option<u64>),
+    FolderItemSave(u64),
+    FolderItemMove(u64, u64, isize),
+    FolderItemRemove(u64, u64),
+    FolderItemChooseIcon(u64, u64),
+    FolderItemResetIcon(u64, u64),
+    TourSkip,
+    /// Open Folders from the tour (`true` opens Add Item smart search directly).
+    TourTryFolders(bool),
+    /// Open Workspaces from the tour.
+    TourTrySpaces,
     Quit,
     RestartExplorer,
 }
@@ -552,8 +603,11 @@ pub struct State {
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
 
+    pub note_store: smooth_core::notes::NoteStore,
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
+    pub note_picks: HashMap<(u64, String), String>,
+    pub notes_collapsed: HashSet<String>,
     pub toasts: Vec<Toast>,
     toast_seq: u64,
     pub code: Option<Code>,
@@ -584,9 +638,26 @@ pub struct State {
     pub spaces: Vec<smooth_core::spaces::Space>,
     /// The workspace that was opened or saved last.
     pub space_now: Option<u64>,
+    /// Live workspace restore progress: `(space_id, placed, total)`.
+    pub space_bringing: Option<(u64, usize, usize)>,
     /// The one being renamed, and the one about to be deleted.
     pub space_edit: Option<u64>,
     pub space_doomed: Option<u64>,
+    pub folders: Vec<smooth_core::folders::Folder>,
+    pub active_folder: Option<u64>,
+    pub folder_page: usize,
+    pub folder_selected: Option<usize>,
+    pub folder_edit: Option<u64>,
+    pub folder_item_edit: Option<u64>,
+    pub folder_adding_item: bool,
+    pub folder_manual_form: bool,
+    pub folder_search_mode: smooth_core::folder_search::SearchMode,
+    pub folder_index: Vec<smooth_core::folder_search::IndexedEntry>,
+    pub folder_index_at: i64,
+    pub folder_indexing: bool,
+    pub folder_search_extra: Vec<smooth_core::folder_search::IndexedEntry>,
+    pub folder_search_query: String,
+    pub folder_search_selected: usize,
     /// The settings from before a part of them went back to default, the last ones at the end.
     pub before_reset: HashMap<Part, Vec<Config>>,
     /// Since when it is being asked whether to reset everything.
@@ -670,8 +741,11 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            note_store: Default::default(),
             notes: vec![],
             notes_denied: false,
+            note_picks: Default::default(),
+            notes_collapsed: Default::default(),
             toasts: vec![],
             toast_seq: 0,
             code: None,
@@ -695,8 +769,24 @@ impl State {
             todos: vec![],
             spaces: vec![],
             space_now: None,
+            space_bringing: None,
             space_edit: None,
             space_doomed: None,
+            folders: vec![],
+            active_folder: None,
+            folder_page: 0,
+            folder_selected: None,
+            folder_edit: None,
+            folder_item_edit: None,
+            folder_adding_item: false,
+            folder_manual_form: false,
+            folder_search_mode: smooth_core::folder_search::SearchMode::ProgramsOnly,
+            folder_index: vec![],
+            folder_index_at: 0,
+            folder_indexing: false,
+            folder_search_extra: vec![],
+            folder_search_query: String::new(),
+            folder_search_selected: 0,
             before_reset: HashMap::new(),
             reset_ask: None,
             stash: Default::default(),
@@ -791,6 +881,18 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
+    pub fn folder(&self, id: u64) -> Option<&smooth_core::folders::Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+    pub fn folder_item_name(&self, item: &smooth_core::folders::FolderItem) -> String {
+        if !item.name.trim().is_empty() {
+            return item.name.clone();
+        }
+        if let Some(a) = self.app(&item.target) {
+            return a.name.clone();
+        }
+        smooth_core::folders::display_name_from_target(&item.target)
+    }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
@@ -806,6 +908,15 @@ impl State {
     }
     pub fn toast_by_seq(&self, seq: u64) -> Option<&Toast> {
         self.toasts.iter().find(|t| t.seq == seq)
+    }
+    pub fn note_by_uid(&self, uid: u64) -> Option<&os::notify::Note> {
+        self.notes.iter().find(|n| n.uid == uid).or_else(|| self.toasts.iter().find(|t| t.note.uid == uid).map(|t| &t.note))
+    }
+    pub fn note_pick(&self, uid: u64, input_id: &str, default: &str) -> String {
+        self.note_picks.get(&(uid, input_id.to_string())).cloned().unwrap_or_else(|| default.to_string())
+    }
+    pub fn sync_notes_view(&mut self) {
+        self.notes = self.note_store.items.clone();
     }
     /// What can be done about it right there, the most likely first.
     pub fn answers(&self, t: &Toast) -> Vec<(&'static str, Act)> {
@@ -943,6 +1054,7 @@ magnify_style = "focused"
 icon_hover = false
 labels = false
 show_desktop = false
+space_hide_others = false
 app_scroll_volume = false
 pill_size = 1.2
 pill_width = 300.0
@@ -989,6 +1101,7 @@ all_apps = false
 do_not_disturb = true
 place = "top-right"
 center = "pill"
+sort = "by-time"
 swipe = false
 codes = false
 seconds = 10
@@ -1102,7 +1215,7 @@ warn = false
         let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         let mut st = State::new(Config::default(), look);
         let soon = Instant::now() + Duration::from_secs(10);
-        let note = |id| os::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: format!("Msg {id}"), body: "Hi".into(), at: 0, face: None, link: None };
+        let note = |id| os::notify::Note { id, uid: id as u64, app: "Mail".into(), title: format!("Msg {id}"), body: "Hi".into(), ..Default::default() };
         for id in 1..=5 {
             st.push_toast(note(id), soon, To::Sender);
         }

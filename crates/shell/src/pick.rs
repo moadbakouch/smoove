@@ -20,6 +20,26 @@ pub fn file() -> Option<String> {
 pub fn exe() -> Option<String> {
     open_file(tr("Application"), w!("*.exe"))
 }
+/// Blocks, so call it on its own thread. Keeps `.lnk` paths intact instead of resolving their targets.
+pub fn app_or_shortcut() -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(opts) = d.GetOptions() {
+            let _ = d.SetOptions(opts | FOS_NODEREFERENCELINKS);
+        }
+        let app_name = HSTRING::from(tr("Apps & shortcuts"));
+        let all_name = HSTRING::from(tr("All files"));
+        d.SetFileTypes(&[
+            COMDLG_FILTERSPEC { pszName: PCWSTR(app_name.as_ptr()), pszSpec: w!("*.exe;*.lnk;*.bat;*.cmd;*.url") },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(all_name.as_ptr()), pszSpec: w!("*.*") },
+        ])
+        .ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
 fn open_file(label: &str, spec: PCWSTR) -> Option<String> {
     unsafe {
         CoUninitialize();

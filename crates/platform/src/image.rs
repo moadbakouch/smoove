@@ -6,6 +6,22 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Upper bounds for decoded bitmaps (covers 8K/16K ultrawide screenshots while blocking image bombs).
+pub(crate) const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_PIXELS: u64 = 64_000_000;
+
+/// Byte length of an RGBA/BGRA buffer if dimensions are non-zero and within safe limits.
+pub(crate) fn checked_buf_len(w: u32, h: u32) -> Option<usize> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return None;
+    }
+    let pixels = (w as u64).checked_mul(h as u64)?;
+    if pixels > MAX_PIXELS {
+        return None;
+    }
+    usize::try_from(pixels.checked_mul(4)?).ok()
+}
+
 /// Premultiplied BGRA.
 #[derive(Clone, PartialEq)]
 pub struct Pixels {
@@ -26,20 +42,31 @@ impl Pixels {
     /// Shrink by averaging; used for colour extraction and blurring.
     pub fn shrink(&self, w: u32, h: u32) -> Pixels {
         let (w, h) = (w.clamp(1, self.w.max(1)), h.clamp(1, self.h.max(1)));
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let (y0, y1) = (y * self.h / h, ((y + 1) * self.h / h).max(y * self.h / h + 1));
-            for x in 0..w {
-                let (x0, x1) = (x * self.w / w, ((x + 1) * self.w / w).max(x * self.w / w + 1));
-                let mut s = [0u32; 4];
+        let Some(cap) = checked_buf_len(w, h) else {
+            return Pixels { w: 1, h: 1, bgra: vec![0; 4] };
+        };
+        let mut out = Vec::with_capacity(cap);
+        let (sw, sh) = (self.w as usize, self.h as usize);
+        let (dw, dh) = (w as usize, h as usize);
+        for y in 0..dh {
+            let y0 = y * sh / dh;
+            let y1 = ((y + 1) * sh / dh).max(y0 + 1).min(sh);
+            for x in 0..dw {
+                let x0 = x * sw / dw;
+                let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
+                let mut s = [0u64; 4];
                 for yy in y0..y1 {
-                    for p in self.bgra[((yy * self.w + x0) * 4) as usize..((yy * self.w + x1) * 4) as usize].as_chunks::<4>().0 {
-                        for i in 0..4 {
-                            s[i] += p[i] as u32;
+                    let row_start = (yy * sw + x0) * 4;
+                    let row_end = (yy * sw + x1) * 4;
+                    if let Some(slice) = self.bgra.get(row_start..row_end) {
+                        for p in slice.as_chunks::<4>().0 {
+                            for i in 0..4 {
+                                s[i] += p[i] as u64;
+                            }
                         }
                     }
                 }
-                let n = (y1 - y0) * (x1 - x0);
+                let n = ((y1 - y0) * (x1 - x0)).max(1) as u64;
                 out.extend(s.map(|v| (v / n) as u8));
             }
         }
@@ -79,7 +106,7 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
     unsafe {
         let (mut w, mut h) = (0, 0);
         src.GetSize(&mut w, &mut h)?;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || (w as u64).saturating_mul(h as u64) > MAX_PIXELS {
             return Err(E_FAIL.into());
         }
         let mut src = src.clone();
@@ -90,10 +117,11 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
             s.Initialize(&src, w, h, WICBitmapInterpolationModeFant)?;
             src = s.cast()?;
         }
+        let len = checked_buf_len(w, h).ok_or_else(|| Error::from(E_FAIL))?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
-        c.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
+        let mut bgra = vec![0u8; len];
+        c.CopyPixels(std::ptr::null(), w.checked_mul(4).ok_or_else(|| Error::from(E_FAIL))?, &mut bgra)?;
         Ok(Pixels { w, h, bgra })
     }
 }
@@ -155,16 +183,18 @@ pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
         if GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut m as *mut _ as _)) == 0 || m.bmWidth <= 0 || m.bmHeight == 0 {
             return None;
         }
-        let (w, h) = (m.bmWidth, m.bmHeight.abs());
+        let (w, h) = (m.bmWidth, m.bmHeight.unsigned_abs());
+        let h_i32 = i32::try_from(h).ok()?;
+        let len = checked_buf_len(w as u32, h)?;
         let mut bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h_i32, biPlanes: 1, biBitCount: 32, ..Default::default() },
             ..Default::default()
         };
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = vec![0u8; len];
         let dc = GetDC(None);
-        let n = GetDIBits(dc, b, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+        let n = GetDIBits(dc, b, 0, h, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
+        (n != 0).then_some(Pixels { w: w as u32, h, bgra })
     }
 }
 fn premultiply(p: &mut Pixels) {
@@ -244,6 +274,15 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    #[test]
+    fn image_bounds_block_bombs() {
+        assert_eq!(checked_buf_len(3840, 2160), Some(3840 * 2160 * 4));
+        assert_eq!(checked_buf_len(7680, 4320), Some(7680 * 4320 * 4));
+        assert_eq!(checked_buf_len(0, 100), None);
+        assert_eq!(checked_buf_len(MAX_SIDE + 1, 10), None);
+        assert_eq!(checked_buf_len(16_384, 16_384), None);
+        assert_eq!(checked_buf_len(u32::MAX, u32::MAX), None);
     }
     #[test]
     fn blur_keeps_brightness() {

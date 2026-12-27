@@ -35,24 +35,65 @@ fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }
 
-/// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+/// Parse and validate an HTTPS URL without risking null/out-of-bounds pointer arithmetic.
+fn crack_https(url: &str) -> Result<(HSTRING, HSTRING, u16)> {
+    if url.is_empty() || url.chars().any(char::is_control) {
+        return Err(E_INVALIDARG.into());
+    }
+    let wide: Vec<u16> = url.encode_utf16().collect();
+    let mut u = URL_COMPONENTS {
+        dwStructSize: size_of::<URL_COMPONENTS>() as u32,
+        dwHostNameLength: u32::MAX,
+        dwUserNameLength: u32::MAX,
+        dwPasswordLength: u32::MAX,
+        dwUrlPathLength: u32::MAX,
+        dwExtraInfoLength: u32::MAX,
+        ..Default::default()
+    };
     unsafe {
-        let wide: Vec<u16> = url.encode_utf16().collect();
-        let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
         WinHttpCrackUrl(&wide, 0, &mut u)?;
-        // Nothing the shell fetches has a reason to travel unencrypted.
-        if u.nScheme != WINHTTP_INTERNET_SCHEME_HTTPS {
+        // Nothing the shell fetches has a reason to travel unencrypted or carry embedded credentials.
+        if u.nScheme != WINHTTP_INTERNET_SCHEME_HTTPS || u.dwUserNameLength > 0 || u.dwPasswordLength > 0 {
             return Err(E_INVALIDARG.into());
         }
-        let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
-        let path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
+        let range = wide.as_ptr_range();
+        let slice_of = |ptr: *const u16, len: usize| -> Option<&[u16]> {
+            if ptr.is_null() || ptr < range.start || ptr > range.end {
+                return None;
+            }
+            let avail = range.end.offset_from(ptr) as usize;
+            (len <= avail).then(|| std::slice::from_raw_parts(ptr, len))
+        };
+        let host_slice = slice_of(u.lpszHostName.0, u.dwHostNameLength as usize).filter(|s| !s.is_empty()).ok_or_else(|| Error::from(E_INVALIDARG))?;
+        let host = HSTRING::from_wide(host_slice);
+        let path_ptr = u.lpszUrlPath.0.cast_const();
+        let path = if !path_ptr.is_null() && path_ptr >= range.start && path_ptr < range.end {
+            let tail = range.end.offset_from(path_ptr) as usize;
+            if tail == 0 {
+                HSTRING::from("/")
+            } else {
+                HSTRING::from_wide(std::slice::from_raw_parts(path_ptr, tail))
+            }
+        } else {
+            HSTRING::from("/")
+        };
+        Ok((host, path, u.nPort))
+    }
+}
+
+/// Not more than `limit` bytes. `so_far` hears how many there are.
+pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    let (host, path, port) = crack_https(url)?;
+    unsafe {
         let agent = HSTRING::from(concat!("Smoove/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
-        let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
+        let c = Handle::new(WinHttpConnect(s.0, &host, port, 0))?;
         let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        // Never allow redirects to downgrade an HTTPS request to plaintext HTTP.
+        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        let _ = WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&policy.to_ne_bytes()));
         WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
@@ -65,12 +106,31 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         loop {
             let mut n = 0;
             WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
-            if n == 0 || out.len() > limit {
+            if n == 0 {
                 break;
+            }
+            if out.len().saturating_add(n as usize) > limit {
+                return Err(Error::new(E_INVALIDARG, "response exceeds size limit"));
             }
             out.extend_from_slice(&b[..n as usize]);
             so_far(out.len());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_cracking_rejects_unsafe_inputs_and_handles_bare_origins() {
+        let (h, p, port) = crack_https("https://example.com").unwrap();
+        assert_eq!((h.to_string(), p.to_string(), port), ("example.com".into(), "/".into(), 443));
+        let (h, p, port) = crack_https("https://api.github.com:8443/repos/a/b?x=1").unwrap();
+        assert_eq!((h.to_string(), p.to_string(), port), ("api.github.com".into(), "/repos/a/b?x=1".into(), 8443));
+        for bad in ["", "http://example.com/a", "file:///C:/a", "https://user:pass@example.com/a", "https://example.com/\r\nX: 1", "not a url"] {
+            assert!(crack_https(bad).is_err(), "{bad}");
+        }
     }
 }

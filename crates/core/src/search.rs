@@ -145,7 +145,7 @@ fn canon(word: &str) -> String {
 }
 
 /// Damerau-Levenshtein distance, given up on above `max_dist`.
-fn edit_dist(a: &[char], b: &[char], max_dist: usize) -> usize {
+pub(crate) fn edit_dist(a: &[char], b: &[char], max_dist: usize) -> usize {
     let (m, n) = (a.len(), b.len());
     if m.abs_diff(n) > max_dist {
         return max_dist + 1;

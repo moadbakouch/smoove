@@ -214,7 +214,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Spaces => w("Workspaces"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps => None,
+        Island::Status | Island::Apps | Island::Folders => None,
     }
 }
 
@@ -328,6 +328,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
+        Island::Folders => return folders(f, st),
         Island::Notifications => {
             let dnd = st.cfg.alerts.do_not_disturb;
             let n = st.unread();
@@ -482,11 +483,16 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Spaces => {
-            let name = st.spaces.iter().find(|s| Some(s.id) == st.space_now).map_or(tr("Workspaces"), |s| &s.name);
-            f.icon(g::SPACES, 15.0, c.dim);
+            let label = if let Some((bid, done, total)) = st.space_bringing {
+                let name = st.spaces.iter().find(|s| s.id == bid).map_or(tr("Workspaces"), |s| &s.name);
+                format!("{name} {done}/{total}")
+            } else {
+                st.spaces.iter().find(|s| Some(s.id) == st.space_now).map_or(tr("Workspaces"), |s| &s.name).to_string()
+            };
+            f.icon(g::SPACES, 15.0, if st.space_bringing.is_some() { c.accent } else { c.dim });
             f.gap(8.0);
-            let w = f.sh.measure(name, 13.0, 600, None).0.min(150.0).ceil() + 1.0;
-            f.add(w, |ui, r| ui.text(name, r, 13.0, 600, c.text));
+            let w = f.sh.measure(&label, 13.0, 600, None).0.min(160.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&label, r, 13.0, 600, c.text));
         }
         Island::Wallpaper => {
             f.x = 5.0;
@@ -508,6 +514,70 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
 /// Seconds since 1970 in UTC; the state keeps local time.
 pub fn utc(_: &State) -> i64 {
     smooth_platform::util::now()
+}
+
+fn folders(f: &mut Flow, st: &State) {
+    let c = f.c;
+    if st.folders.is_empty() {
+        f.add(38.0, |ui, r| {
+            let hit = r.center(34.0, 32.0);
+            ui.p.icon(g::FOLDER, hit, 15.0, c.dim);
+            let s = ui.spot(hit, tr("App folders"), 11.0, Act::Open(What::Folders));
+            s.alt = Act::Open(What::Menu(Menu::FoldersBar));
+            s.tip = Some(tr("App folders").into());
+        });
+        return;
+    }
+    f.gap(5.0);
+    for (idx, folder) in st.folders.iter().enumerate() {
+        if idx > 0 {
+            f.gap(3.0);
+        }
+        let active = st.active_folder == Some(folder.id);
+        let weight = if active { 600 } else { 400 };
+        let fg = if active { c.text } else { c.dim.mix(c.text, 0.72) };
+        let icon_fg = if active { c.text } else { c.dim.mix(c.text, 0.55) };
+        let label = if folder.name.trim().is_empty() { tr("Folder") } else { folder.name.as_str() };
+        let text_w = f.sh.measure(label, 13.0, weight, None).0.min(120.0).ceil() + 1.0;
+        let pill_w = match folder.view {
+            smooth_core::folders::FolderView::Icon => 34.0,
+            smooth_core::folders::FolderView::Label => 12.0 + text_w + 12.0,
+            smooth_core::folders::FolderView::Both => 10.0 + 16.0 + 6.0 + text_w + 11.0,
+        };
+        f.add(pill_w, |ui, r| {
+            let pill_r = rect(r.x, (r.h - 32.0) / 2.0, r.w, 32.0);
+            if active {
+                ui.p.fill(pill_r, 11.0, c.raised);
+                ui.p.stroke(pill_r, 11.0, 1.0, c.line);
+            }
+            let s = ui.spot(pill_r, label, 11.0, Act::Toggle(What::FolderMenu(folder.id)));
+            s.alt = Act::Open(What::Menu(Menu::Folder(folder.id)));
+            s.role = Role::Radio(active);
+            if folder.view == smooth_core::folders::FolderView::Icon {
+                s.tip = Some(label.to_string());
+            }
+            match folder.view {
+                smooth_core::folders::FolderView::Icon => match icon_for_folder(&folder.icon) {
+                    IconRef::Glyph(gl) => ui.p.icon(gl, pill_r, 15.0, icon_fg),
+                    other => ui.picture(&other, pill_r.center(18.0, 18.0)),
+                },
+                smooth_core::folders::FolderView::Label => {
+                    ui.center(label, pill_r.inset(10.0, 0.0), 13.0, weight, fg);
+                }
+                smooth_core::folders::FolderView::Both => {
+                    let mut inner = pill_r.inset(10.0, 0.0);
+                    let icon_box = inner.cut_left(16.0).center(16.0, 16.0);
+                    match icon_for_folder(&folder.icon) {
+                        IconRef::Glyph(gl) => ui.p.icon(gl, icon_box, 14.0, icon_fg),
+                        other => ui.picture(&other, icon_box),
+                    }
+                    inner.cut_left(6.0);
+                    ui.text(label, inner, 13.0, weight, fg);
+                }
+            }
+        });
+    }
+    f.gap(5.0);
 }
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {

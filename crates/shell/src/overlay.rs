@@ -70,11 +70,12 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
         // They can be opened from a menu too, without an island of their own.
         What::Widget(Island::Spaces) if !st.cfg.bar.order.contains(&Island::Spaces) => None,
         What::Widget(i) if *i != Island::Apps => Some(*i),
+        What::FolderMenu(_) | What::Folders => None,
         _ => None,
     }
 }
 pub fn in_the_middle(st: &State, w: &What) -> bool {
-    matches!(w, What::Welcome(_) | What::Switcher) || (matches!(w, What::Start | What::Clips) && st.cfg.search.style == StartStyle::Pill)
+    matches!(w, What::Welcome(_) | What::Tour(_) | What::Switcher | What::Folders) || (matches!(w, What::Start | What::Clips) && st.cfg.search.style == StartStyle::Pill)
 }
 
 /// Whether a panel keeps to itself in the middle and leaves the bar where it is. Over a game and whatever else is full
@@ -576,6 +577,11 @@ impl Overlay {
                 What::Start if st.cfg.search.style == StartStyle::Pill => layout::spotlight(cx.ctx, s),
                 w if in_the_middle(st, w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
+                What::FolderMenu(_) => {
+                    let bar_h = views::bar::pill_h(st).max(views::bar::H);
+                    let anchor = if p.from == Rect::default() { rect(cx.ctx.w / 2.0, if bottom { cx.ctx.h - layout::MARGIN - bar_h } else { layout::MARGIN }, 0.0, bar_h) } else { p.from };
+                    smooth_core::folders::menu_rect(st.cfg.bar.edge, cx.ctx.w, cx.ctx.h, layout::MARGIN, bar_h, anchor, s, 4.0)
+                }
                 // Magnified apps reach above the bar.
                 What::Tip(_) | What::AppVolume => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
@@ -1100,7 +1106,7 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
-        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
+        let Some(s) = self.surface(Slot::Bar(i)).filter(|s| !matches!(i, Island::Apps | Island::Folders) && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }

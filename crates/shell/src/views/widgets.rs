@@ -33,7 +33,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
-            Island::Spaces => (400.0, (PAD * 2.0 + 30.0 + 48.0 + if st.spaces.is_empty() { 110.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(560.0)),
+            Island::Spaces => {
+                let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
+                (416.0, (PAD * 2.0 + 34.0 + 34.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(580.0))
+            }
             Island::Apps => {
                 let n = st.dock().len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -154,7 +157,37 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
         Island::Spaces => {
-            title(ui, &mut a, tr("Workspaces"), "");
+            let mut head = a.cut_top(28.0);
+            a.cut_top(6.0);
+            if !st.cfg.bar.order.contains(&Island::Spaces) {
+                let lbl = tr("Show on bar");
+                let w = ui.p.measure(lbl, 13.0, 600) + 30.0;
+                ui.button(head.cut_right(w).center(w, 26.0), None, lbl, Kind::Normal, Act::SpacesShowOnBar);
+                head.cut_right(6.0);
+            }
+            ui.text(tr("Workspaces"), head, 15.0, 600, c.text);
+
+            // Compact option row: optionally minimize unrelated windows when switching workspaces.
+            let opt_r = a.cut_top(28.0);
+            a.cut_top(6.0);
+            let hide_others = st.cfg.bar.space_hide_others;
+            ui.text(tr("Minimize other windows when switching"), rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
+            ui.toggle(opt_r, 0.0, 12.0, hide_others, tr("Minimize other windows when switching"), Act::Set(std::rc::Rc::new(|c| c.bar.space_hide_others ^= true)));
+
+            if let Some((bid, done, total)) = st.space_bringing {
+                let prog_r = a.cut_top(38.0);
+                a.cut_top(6.0);
+                ui.p.fill(prog_r, 11.0, c.accent.alpha(0.14));
+                ui.p.stroke(prog_r, 11.0, 1.0, c.accent.alpha(0.45));
+                let mut pr = prog_r.inset(10.0, 0.0);
+                let cw = ui.p.measure(tr("Cancel"), 13.0, 600) + 26.0;
+                ui.button(pr.cut_right(cw).center(cw, 26.0), None, tr("Cancel"), Kind::Normal, Act::SpaceCancel);
+                pr.cut_right(8.0);
+                let name = st.spaces.iter().find(|s| s.id == bid).map_or(tr("Workspace"), |s| s.name.as_str());
+                let msg = format!("{} {} ({done}/{total})", tr("Opening"), name);
+                ui.text(&msg, pr, 12.5, 600, c.text);
+            }
+
             let mut foot = a.cut_bottom(48.0);
             foot.cut_top(12.0);
             let label = tr("Save what is open");
@@ -191,6 +224,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
 fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let (st, c) = (ui.st, ui.c);
     ui.card(r);
+    if st.space_now == Some(s.id) && st.space_edit != Some(s.id) && st.space_doomed != Some(s.id) {
+        ui.p.stroke(r, 16.0, 1.2, c.accent.alpha(0.65));
+    }
     let mut a = r.inset(14.0, 0.0);
     if st.space_edit == Some(s.id) {
         ui.icon_button(a.cut_right(32.0).center(32.0, 32.0), g::CHECK, tr("Save"), Act::Submit(Field::SpaceRename));

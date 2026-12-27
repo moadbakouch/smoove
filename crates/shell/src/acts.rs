@@ -42,14 +42,22 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = match &w {
+                    What::Windows(_) => Some(at.from),
+                    What::FolderMenu(_) if matches!(at.slot, Slot::Bar(_)) => Some(at.from),
+                    _ => None,
+                };
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps)).then_some(at.from);
+                    let from = match &w {
+                        What::Widget(smooth_core::config::Island::Apps) => Some(at.from),
+                        What::FolderMenu(_) if matches!(at.slot, Slot::Bar(_)) => Some(at.from),
+                        _ => None,
+                    };
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -191,49 +199,59 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or_else(|| self.st.toasts.iter().find(|t| t.note.id == id).map(|t| &t.note)).cloned();
-                self.dismiss(id);
-                match note {
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
-                    Some(n) if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
-                        if let Some(path) = self.recent_shot_path() {
-                            self.draw_on(path);
-                        } else {
-                            self.show(&self.st.sender(&n));
-                        }
-                    }
-                    Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {}
+            Act::NoteOpen(uid) => {
+                let note = self.st.note_by_uid(uid).cloned();
+                self.dismiss_note(uid);
+                if let Some(n) = note {
+                    self.open_note(n, at);
                 }
             }
-            Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NoteDismiss(uid) => self.dismiss_note(uid),
+            Act::NoteAction(uid, action_idx) => self.run_note_action(uid, action_idx, at),
+            Act::NotePick(uid, input_id, opt_id) => {
+                self.st.note_picks.insert((uid, input_id), opt_id);
+                self.dirty |= topic::NOTES;
+            }
+            Act::NotesClearApp(key) => {
+                let win_ids = self.st.note_store.clear_app(&key, util::now());
+                if !win_ids.is_empty() {
+                    let _ = self.to.notes.send(notify::Cmd::RemoveMany(win_ids));
+                }
+                let norm = key.trim().to_ascii_lowercase();
+                self.st.toasts.retain(|t| t.note.app_key() != norm);
+                self.st.sync_notes_view();
+                self.notes_changed();
+            }
+            Act::NotesGroupToggle(key) => {
+                if !self.st.notes_collapsed.remove(&key) {
+                    self.st.notes_collapsed.insert(key);
+                }
+                self.dirty |= topic::NOTES | topic::VIEW;
+            }
             Act::ToastOpen(seq) => {
                 let Some(t) = self.st.toast_by_seq(seq).cloned() else { return };
-                self.dismiss_toast(seq);
+                self.hide_toast(seq);
+                if t.note.uid != 0 {
+                    self.dismiss_note(t.note.uid);
+                }
                 match t.to {
-                    To::Sender => match t.note {
-                        notify::Note { link: Some(l), .. } => self.act(Act::Url(l), at),
-                        n if smooth_core::toast::is_snipping_aumid(&n.aumid) => {
-                            if let Some(path) = self.recent_shot_path() {
-                                self.draw_on(path);
-                            } else {
-                                self.show(&self.st.sender(&n));
-                            }
-                        }
-                        n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                        _ => {}
-                    },
+                    To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
                 }
             }
-            Act::ToastDismiss(seq) => self.dismiss_toast(seq),
+            Act::ToastDismiss(seq) => self.hide_toast(seq),
             Act::NotesClear => {
-                let _ = self.to.notes.send(notify::Cmd::Clear);
-                self.st.notes.clear();
+                let win_ids = self.st.note_store.clear_all(util::now());
+                let _ = self.to.notes.send(notify::Cmd::Clear(win_ids));
+                self.st.sync_notes_view();
                 self.st.toasts.clear();
-                self.dirty |= topic::NOTES;
+                self.st.note_picks.clear();
+                self.st.drafts.retain(|k, _| !matches!(k, Field::NoteReply(_, _)));
+                if matches!(self.st.field, Some(Field::NoteReply(_, _))) {
+                    self.set_field(None);
+                }
+                self.notes_changed();
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -524,6 +542,286 @@ impl App {
                 self.st.space_doomed = None;
                 self.dirty |= topic::VIEW;
             }
+            Act::SpaceCancel => self.space_cancel(),
+            Act::SpacesShowOnBar => {
+                self.set(|c| {
+                    if !c.bar.order.contains(&smooth_core::config::Island::Spaces) {
+                        c.bar.order.push(smooth_core::config::Island::Spaces);
+                    }
+                });
+            }
+            Act::FolderPage(page) => {
+                self.st.folder_page = page;
+                self.st.folder_selected = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::FolderLaunch(fid, iid, admin) => {
+                if let Some(item) = self.st.folder(fid).and_then(|f| f.items.iter().find(|i| i.id == iid)).cloned() {
+                    self.expect();
+                    self.close(false);
+                    util::thread("launch", move || {
+                        apps::launch_item(&item.target, &item.args, admin);
+                    });
+                }
+            }
+            Act::FolderCreate => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                let base = tr("New folder");
+                let name = if !self.st.folders.iter().any(|f| f.name == base) {
+                    base.to_string()
+                } else {
+                    (2..).map(|n| format!("{base} {n}")).find(|cand| !self.st.folders.iter().any(|f| f.name == *cand)).unwrap()
+                };
+                let id = smooth_core::folders::add_folder(&mut self.st.folders, &name);
+                if !self.st.cfg.bar.order.contains(&smooth_core::config::Island::Folders) {
+                    self.set(|c| {
+                        if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
+                            let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+                            c.bar.order.insert(pos, smooth_core::config::Island::Folders);
+                        }
+                    });
+                }
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.st.folder_edit = Some(id);
+                self.st.folder_item_edit = None;
+                self.st.folder_adding_item = false;
+                self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                self.set_field(Some(Field::FolderName));
+                self.folders_changed();
+            }
+            Act::FoldersShowOnBar => {
+                self.set(|c| {
+                    if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
+                        let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+                        c.bar.order.insert(pos, smooth_core::config::Island::Folders);
+                    }
+                });
+            }
+            Act::FolderSelect(id) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.set_field(None);
+                self.st.folder_edit = Some(id);
+                self.st.folder_item_edit = None;
+                self.st.folder_adding_item = false;
+                let name = self.st.folder(id).map_or(String::new(), |f| f.name.clone());
+                self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderDelete(id) => {
+                if smooth_core::folders::delete_folder(&mut self.st.folders, id) {
+                    if self.st.folder_edit == Some(id) {
+                        self.st.folder_edit = self.st.folders.first().map(|f| f.id);
+                        self.st.folder_item_edit = None;
+                        self.st.folder_adding_item = false;
+                        if matches!(self.st.field, Some(Field::FolderName | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs | Field::FolderAppSearch)) {
+                            self.set_field(None);
+                        }
+                        let name = self.st.folder_edit.and_then(|fid| self.st.folder(fid)).map_or(String::new(), |f| f.name.clone());
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                    }
+                    if self.st.active_folder == Some(id) {
+                        self.st.active_folder = None;
+                        if self.panel() == Some(&What::FolderMenu(id)) {
+                            self.close(false);
+                        }
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderMove(id, delta) => {
+                if let Some(pos) = self.st.folders.iter().position(|f| f.id == id) {
+                    let to = (pos as isize + delta).clamp(0, self.st.folders.len().saturating_sub(1) as isize) as usize;
+                    if smooth_core::folders::move_folder(&mut self.st.folders, pos, to) {
+                        self.folders_changed();
+                    }
+                }
+            }
+            Act::FolderView(id, view) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                if smooth_core::folders::set_folder_view(&mut self.st.folders, id, view) {
+                    if self.st.folder_edit == Some(id) {
+                        let name = self.st.folder(id).map_or(String::new(), |f| f.name.clone());
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderIcon(id, icon) => {
+                if smooth_core::folders::set_folder_icon(&mut self.st.folders, id, &icon) {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderChooseIcon(id) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_icon(&self.link, id, None);
+            }
+            Act::FolderItemStartAdd(on) => {
+                self.st.folder_adding_item = on;
+                self.st.folder_item_edit = None;
+                self.st.folder_manual_form = false;
+                self.st.folder_search_selected = 0;
+                self.st.folder_search_extra.clear();
+                self.st.folder_search_query.clear();
+                if on {
+                    self.st.folder_search_mode = smooth_core::folder_search::SearchMode::ProgramsOnly;
+                    self.st.drafts.insert(Field::FolderAppSearch, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+                    self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+                    self.refresh_apps();
+                    self.ensure_folder_index(false);
+                    self.set_field(Some(Field::FolderAppSearch));
+                } else if matches!(self.st.field, Some(Field::FolderAppSearch | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderItemAddApp(fid, app_id) => {
+                let name = self.st.app(&app_id).map(|a| a.name.clone()).unwrap_or_else(|| self.st.app_name(&app_id));
+                let item = smooth_core::folders::FolderItem { id: 0, name, target: app_id, args: String::new(), icon: String::new() };
+                if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemAddTarget(fid, name, target) => {
+                let item = smooth_core::folders::FolderItem { id: 0, name, target, args: String::new(), icon: String::new() };
+                if smooth_core::folders::add_item(&mut self.st.folders, fid, item).is_some() {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemToggleManual => {
+                self.st.folder_manual_form ^= true;
+                if self.st.folder_manual_form {
+                    self.set_field(Some(Field::FolderItemTarget));
+                } else {
+                    self.set_field(Some(Field::FolderAppSearch));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderSearchMode(mode) => {
+                if self.st.folder_search_mode != mode {
+                    self.st.folder_search_mode = mode;
+                    self.st.folder_search_selected = 0;
+                    self.st.folder_search_extra.clear();
+                    self.st.folder_search_query.clear();
+                    let q = self.st.draft(Field::FolderAppSearch).trim().to_string();
+                    if q.chars().count() >= 2 {
+                        jobs::folder_search(&self.link, q, mode);
+                    }
+                    self.set_field(Some(Field::FolderAppSearch));
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::FolderIndexRefresh => {
+                self.st.folder_indexing = false;
+                self.ensure_folder_index(true);
+            }
+            Act::FolderItemBrowse(fid) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_item(&self.link, fid);
+            }
+            Act::FolderItemEdit(fid, item_id) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
+                let switched = self.st.folder_edit != Some(fid);
+                if self.panel() != Some(&What::Folders) {
+                    self.open(What::Folders, Some(at.monitor), None);
+                }
+                self.st.folder_edit = Some(fid);
+                self.st.folder_item_edit = item_id;
+                if let Some(folder_name) = self.st.folder(fid).map(|f| f.name.clone()) {
+                    if switched || self.st.draft(Field::FolderName) != folder_name {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder_name));
+                    }
+                }
+                let existing = item_id.and_then(|iid| self.st.folder(fid).and_then(|f| f.items.iter().find(|i| i.id == iid))).cloned();
+                match existing {
+                    Some(item) => {
+                        self.st.folder_adding_item = false;
+                        self.st.drafts.insert(Field::FolderItemName, TextBox::new(&item.name));
+                        self.st.drafts.insert(Field::FolderItemTarget, TextBox::new(&item.target));
+                        self.st.drafts.insert(Field::FolderItemArgs, TextBox::new(&item.args));
+                        self.set_field(Some(Field::FolderItemName));
+                    }
+                    None => {
+                        self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+                        self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+                        self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+                        if self.st.folder_adding_item {
+                            self.set_field(Some(Field::FolderItemName));
+                        } else if matches!(self.st.field, Some(Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                            self.set_field(None);
+                        }
+                    }
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::FolderItemSave(fid) => self.save_folder_item(fid),
+            Act::FolderItemMove(fid, iid, delta) => {
+                if let Some(f) = self.st.folder(fid) {
+                    if let Some(pos) = f.items.iter().position(|i| i.id == iid) {
+                        let to = (pos as isize + delta).clamp(0, f.items.len().saturating_sub(1) as isize) as usize;
+                        if smooth_core::folders::move_item_in_folder(&mut self.st.folders, fid, pos, to) {
+                            self.folders_changed();
+                        }
+                    }
+                }
+            }
+            Act::FolderItemRemove(fid, iid) => {
+                if smooth_core::folders::remove_item(&mut self.st.folders, fid, iid) {
+                    if self.st.folder_item_edit == Some(iid) {
+                        self.st.folder_item_edit = None;
+                        if matches!(self.st.field, Some(Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                            self.set_field(None);
+                        }
+                    }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderItemChooseIcon(fid, iid) => {
+                self.reopen_folders = self.panel() == Some(&What::Folders);
+                self.close(false);
+                jobs::choose_folder_icon(&self.link, fid, Some(iid));
+            }
+            Act::FolderItemResetIcon(fid, iid) => {
+                if smooth_core::folders::set_item_icon(&mut self.st.folders, fid, iid, "") {
+                    self.folders_changed();
+                }
+            }
+            Act::TourSkip => {
+                self.mark_toured();
+                self.close(true);
+            }
+            Act::TourTryFolders(start_search) => {
+                self.mark_toured();
+                if self.st.folders.is_empty() {
+                    let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
+                    self.st.folder_edit = Some(id);
+                    self.folders_changed();
+                }
+                self.open(What::Folders, Some(at.monitor), None);
+                if start_search {
+                    self.act(Act::FolderItemStartAdd(true), at);
+                }
+            }
+            Act::TourTrySpaces => {
+                self.mark_toured();
+                self.open(What::Widget(smooth_core::config::Island::Spaces), Some(at.monitor), None);
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -573,7 +871,7 @@ impl App {
         }
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
-    fn show(&mut self, id: &str) {
+    pub fn show(&mut self, id: &str) {
         let Some(w) = smooth_core::tasks::to_show(&self.windows_of(id), self.st.active) else {
             return self.launch(id.to_string(), false);
         };
@@ -638,22 +936,111 @@ impl App {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+    /// Permanently dismiss a notification from Smoove's history and Windows Action Center.
+    fn dismiss_note(&mut self, uid: u64) {
+        if let Some(win_id) = self.st.note_store.dismiss_uid(uid, util::now()) {
+            let _ = self.to.notes.send(notify::Cmd::Remove(win_id));
         }
-        self.st.toasts.retain(|t| t.note.id != id);
-        self.dirty |= topic::NOTES;
+        self.st.sync_notes_view();
+        self.st.toasts.retain(|t| t.note.uid != uid);
+        self.st.drafts.retain(|k, _| !matches!(k, Field::NoteReply(u, _) if *u == uid));
+        self.st.note_picks.retain(|(u, _), _| *u != uid);
+        if matches!(self.st.field, Some(Field::NoteReply(u, _)) if u == uid) {
+            self.set_field(None);
+        }
+        self.notes_changed();
     }
-    fn dismiss_toast(&mut self, seq: u64) {
-        let note_id = self.st.toast_by_seq(seq).map(|t| t.note.id).unwrap_or(0);
-        if note_id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(note_id));
-            self.st.notes.retain(|n| n.id != note_id);
+    /// Hide a popup banner only, keeping the notification in Notification Center history (like Windows 11).
+    fn hide_toast(&mut self, seq: u64) {
+        if let Some(uid) = self.st.toast_by_seq(seq).map(|t| t.note.uid) {
+            if self.shown.panel.is_none() && matches!(self.st.field, Some(Field::NoteReply(u, _)) if u == uid) {
+                self.set_field(None);
+            }
         }
-        self.st.toasts.retain(|t| t.seq != seq && (note_id == 0 || t.note.id != note_id));
-        self.dirty |= topic::NOTES;
+        self.st.toasts.retain(|t| t.seq != seq);
+        self.dirty |= topic::NOTES | topic::PILL;
+    }
+    fn open_note(&mut self, n: notify::Note, at: At) {
+        if let Some(l) = n.link {
+            self.act(Act::Url(l), at);
+            return;
+        }
+        if smooth_core::toast::is_snipping_aumid(&n.aumid) {
+            if let Some(path) = self.recent_shot_path() {
+                self.draw_on(path);
+                return;
+            }
+        }
+        let sender = self.st.sender(&n);
+        if !n.launch.is_empty() && !n.aumid.is_empty() {
+            if self.shown.panel.is_some() {
+                self.close(false);
+            }
+            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation: n.launch_type, inputs: vec![] }, sender);
+            return;
+        }
+        if !n.aumid.is_empty() {
+            self.show(&sender);
+        }
+    }
+    fn run_note_action(&mut self, uid: u64, action_idx: usize, at: At) {
+        use smooth_core::toast::{ActivationType, ToastInput};
+        let Some(note) = self.st.note_by_uid(uid).cloned() else { return };
+        let Some(action) = note.actions.get(action_idx).cloned() else { return };
+
+        // Collect all inputs (text replies + dropdown selections) from the notification.
+        let mut inputs = vec![];
+        for (i, inp) in note.inputs.iter().enumerate() {
+            match inp {
+                ToastInput::Text { id, default, .. } => {
+                    let f = Field::NoteReply(uid, i as u8);
+                    let raw = if self.st.drafts.contains_key(&f) { self.st.draft(f).to_string() } else { default.clone() };
+                    if action.input_id.as_deref() == Some(id.as_str()) && raw.trim().is_empty() {
+                        // Don't submit an empty quick reply; focus the input so the user can type.
+                        self.set_field(Some(f));
+                        self.dirty |= topic::EDIT | topic::NOTES;
+                        return;
+                    }
+                    inputs.push((id.clone(), raw));
+                }
+                ToastInput::Selection { id, default, options, .. } => {
+                    let fallback = if !default.is_empty() { default.as_str() } else { options.first().map_or("", |o| o.id.as_str()) };
+                    let val = self.st.note_pick(uid, id, fallback);
+                    inputs.push((id.clone(), val));
+                }
+            }
+        }
+
+        match action.activation {
+            ActivationType::System => {
+                if action.arguments.eq_ignore_ascii_case("snooze") {
+                    let mins = action.input_id.as_deref().and_then(|id| inputs.iter().find(|(k, _)| k == id)).or_else(|| inputs.first()).and_then(|(_, v)| v.trim().parse::<u64>().ok()).unwrap_or(9);
+                    self.dismiss_note(uid);
+                    self.schedule_snooze(note, mins);
+                } else {
+                    self.dismiss_note(uid);
+                }
+            }
+            ActivationType::Protocol => {
+                self.dismiss_note(uid);
+                if smooth_core::toast::is_safe_link(&action.arguments) {
+                    self.act(Act::Url(action.arguments), at);
+                }
+            }
+            ActivationType::Background => {
+                let fallback = String::new();
+                self.dismiss_note(uid);
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Background, inputs }, fallback);
+            }
+            ActivationType::Foreground => {
+                let sender = self.st.sender(&note);
+                self.dismiss_note(uid);
+                if self.shown.panel.is_some() {
+                    self.close(false);
+                }
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Foreground, inputs }, sender);
+            }
+        }
     }
     pub fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
@@ -693,7 +1080,32 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::NoteReply(uid, idx) => {
+                if let Some(note) = self.st.note_by_uid(uid).cloned() {
+                    let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());
+                    let action_idx = input_id.as_deref().and_then(|id| note.input_action(id).map(|(i, _)| i)).or_else(|| note.visible_actions().first().map(|(i, _)| *i));
+                    if let Some(ai) = action_idx {
+                        self.run_note_action(uid, ai, self.keyboard());
+                    }
+                }
+            }
+            Field::FolderName => {
+                if let Some(id) = self.st.folder_edit {
+                    if !text.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &text) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&text));
+                        self.folders_changed();
+                    } else if let Some(folder) = self.st.folder(id) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder.name));
+                    }
+                }
+                self.set_field(None);
+            }
+            Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs => {
+                if let Some(fid) = self.st.folder_edit {
+                    self.save_folder_item(fid);
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -815,7 +1227,40 @@ impl App {
                 self.st.drafts.insert(Field::GlassColour, TextBox::new(&hex));
                 self.set(|c| c.look.glass_colour = hex);
             }
+            Field::FolderName => {
+                if let Some(id) = self.st.folder_edit {
+                    if !t.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &t) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&t));
+                        self.folders_changed();
+                    } else if let Some(folder) = self.st.folder(id) {
+                        self.st.drafts.insert(Field::FolderName, TextBox::new(&folder.name));
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn save_folder_item(&mut self, fid: u64) {
+        let name = self.st.draft(Field::FolderItemName).trim().to_string();
+        let target = smooth_core::folders::normalize_target(self.st.draft(Field::FolderItemTarget));
+        let args = self.st.draft(Field::FolderItemArgs).trim().to_string();
+        if target.is_empty() {
+            self.say(tr("Enter a target path or address"), "");
+            return;
+        }
+        let saved = match self.st.folder_item_edit {
+            Some(iid) => smooth_core::folders::update_item(&mut self.st.folders, fid, iid, &name, &target, &args),
+            None => smooth_core::folders::add_item(&mut self.st.folders, fid, smooth_core::folders::FolderItem { id: 0, name, target, args, icon: String::new() }).is_some(),
+        };
+        if saved {
+            self.st.folder_item_edit = None;
+            self.st.folder_adding_item = false;
+            self.st.drafts.insert(Field::FolderItemName, TextBox::default());
+            self.st.drafts.insert(Field::FolderItemTarget, TextBox::default());
+            self.st.drafts.insert(Field::FolderItemArgs, TextBox::default());
+            self.set_field(None);
+            self.folders_changed();
         }
     }
 

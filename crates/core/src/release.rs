@@ -98,10 +98,17 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    let api_prefix = format!("https://api.github.com/repos/{REPO}/releases/assets/");
+    let ours = safe_url(&r.url, &format!("https://github.com/{REPO}/releases/download/"))
+        && safe_url(&r.api, &api_prefix)
+        && r.api[api_prefix.len()..].bytes().all(|b| b.is_ascii_digit())
+        && safe_url(&r.page, &format!("https://github.com/{REPO}/releases/"));
     (ours && whole(&r)).then_some(r)
+}
+/// A GitHub release URL that stays strictly under `prefix` without path traversal, userinfo, queries, or control chars.
+fn safe_url(url: &str, prefix: &str) -> bool {
+    let Some(rest) = url.strip_prefix(prefix) else { return false };
+    !rest.is_empty() && !rest.contains("..") && !rest.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\'))
 }
 /// Can what arrives be checked?
 fn whole(r: &Release) -> bool {
@@ -190,6 +197,9 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
     place.contains(".rs:").then(|| place.into())
 }
 
+/// Major version whose post-update interactive feature tour is shown once after updating.
+pub const TOUR_VERSION: Version = Version(0, 4, 0);
+
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -204,6 +214,8 @@ pub struct Memory {
     pub refused: String,
     /// When the last crash that was spoken about happened, in seconds since 1970.
     pub crash: i64,
+    /// The newest version whose feature tour was already shown or skipped.
+    pub toured: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -230,6 +242,20 @@ impl Memory {
             self.told = v.to_string();
         }
         new
+    }
+    /// Whether the major-update feature tour should be opened for `own`.
+    pub fn needs_tour(&self, own: Version) -> bool {
+        own >= TOUR_VERSION && Version::parse(&self.toured).is_none_or(|t| t < TOUR_VERSION)
+    }
+    /// Record that the user has seen or skipped the tour for `own`.
+    pub fn mark_toured(&mut self, own: Version) -> bool {
+        let s = own.to_string();
+        if self.toured != s {
+            self.toured = s;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -303,6 +329,11 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth/releases/download/v0.3.0/smoove.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove-shell/releases/download/v0.3.0/smoove.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/moadbakouch/smoove/releases/download/v0.3.0/smoove.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove/releases/download/v0.3.0/../../evil/smoove.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/moadbakouch/smoove/releases/download/v0.3.0/smoove.exe?x=1".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/moadbakouch/smoove/releases/assets/1/../2".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/moadbakouch/smoove/releases/assets/1?foo=bar".into()), None);
+        assert_eq!(answer(|v| v["html_url"] = "https://github.com/moadbakouch/smoove/releases/tag/v0.3.0\r\n".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]
@@ -340,5 +371,18 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
         assert_eq!(m.refused, "0.3.1");
         assert_eq!(m.begin(Version(0, 2, 0)), None);
+    }
+    #[test]
+    fn tour_triggers_once_after_updating_to_0_4() {
+        let mut m = Memory { ran: "0.3.3".into(), ..Default::default() };
+        assert_eq!(m.begin(Version(0, 4, 0)), Some(News::Updated));
+        assert!(m.needs_tour(Version(0, 4, 0)));
+        assert!(m.mark_toured(Version(0, 4, 0)));
+        assert!(!m.needs_tour(Version(0, 4, 0)));
+        assert!(!m.needs_tour(Version(0, 4, 1)));
+        assert!(!m.mark_toured(Version(0, 4, 0)));
+        // Older versions do not trigger the 0.4.0 tour.
+        let fresh = Memory::default();
+        assert!(!fresh.needs_tour(Version(0, 3, 3)));
     }
 }

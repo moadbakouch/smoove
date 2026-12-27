@@ -1,7 +1,13 @@
-//! Finding files through the index Windows already keeps. Nothing is indexed here.
+//! Finding files through the index Windows already keeps, plus on-demand executable & shortcut indexing for App Folders.
+use smooth_core::folder_search::{self, EntryKind, IndexedEntry};
+use std::collections::HashSet;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Storage::Search::*;
 use windows::Storage::*;
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -19,12 +25,247 @@ pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {
 /// nothing to say, and says so at once.
 pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
     let Some((home, names)) = home().zip(names(query)) else { return vec![] };
+    let home = home.replace('"', "");
     let filter = format!("{names} AND NOT System.ItemPathDisplay:~<\"{home}\\\"");
     let mut out = vec![];
     for disk in crate::stats::fixed() {
         if out.len() < max {
             out.extend(find(&format!("{disk}:\\"), &filter, max - out.len()).unwrap_or_default());
         }
+    }
+    out
+}
+
+/// Query Windows Search specifically for executables and shortcuts matching `query`.
+pub fn search_indexed_programs(query: &str, max: usize) -> Vec<IndexedEntry> {
+    let Some(names) = names(query) else { return vec![] };
+    let ext = "(System.FileExtension:=.exe OR System.FileExtension:=.lnk OR System.FileExtension:=.url OR System.FileExtension:=.bat OR System.FileExtension:=.cmd)";
+    let filter = format!("{names} AND {ext}");
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    fn push_hits(hits: Vec<Hit>, seen: &mut HashSet<String>, out: &mut Vec<IndexedEntry>) {
+        for h in hits {
+            if h.folder || h.path.is_empty() {
+                continue;
+            }
+            let Some(kind) = folder_search::program_kind(&h.path) else { continue };
+            if seen.insert(h.path.to_ascii_lowercase()) {
+                out.push(folder_search::entry_from_path(&h.path, kind));
+            }
+        }
+    }
+    if let Some(home) = home() {
+        push_hits(find(&home, &filter, max).unwrap_or_default(), &mut seen, &mut out);
+    }
+    if out.len() < max {
+        for disk in crate::stats::fixed() {
+            if out.len() >= max {
+                break;
+            }
+            let need = max - out.len();
+            push_hits(find(&format!("{disk}:\\"), &filter, need).unwrap_or_default(), &mut seen, &mut out);
+        }
+    }
+    out
+}
+
+/// Search across all files (documents, folders, scripts, etc.) for the App Folders "All files" fallback.
+pub fn search_all_files(query: &str, max: usize) -> Vec<IndexedEntry> {
+    let mut hits = search(query, max).unwrap_or_default();
+    if hits.len() < max {
+        hits.extend(elsewhere(query, max - hits.len()));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for h in hits {
+        if h.path.is_empty() || !seen.insert(h.path.to_ascii_lowercase()) {
+            continue;
+        }
+        let kind = if h.folder { EntryKind::File } else { folder_search::program_kind(&h.path).unwrap_or(EntryKind::File) };
+        let mut entry = folder_search::entry_from_path(&h.path, kind);
+        if kind == EntryKind::File && !h.name.is_empty() {
+            entry.name = h.name;
+        }
+        out.push(entry);
+    }
+    out
+}
+
+/// On-demand Flow-Launcher-style scan of local executables (`.exe`, `.bat`, `.cmd`) and shortcuts (`.lnk`, `.url`, `.appref-ms`)
+/// across shortcuts folders, game libraries, program directories, and secondary drives.
+pub fn index_programs() -> Vec<IndexedEntry> {
+    const MAX_ENTRIES: usize = 6_000;
+    const MAX_DIRS: usize = 12_000;
+
+    let mut entries = Vec::with_capacity(512);
+    let mut seen_paths = HashSet::new();
+    let mut visited_dirs = HashSet::new();
+    let mut dir_budget = MAX_DIRS;
+
+    fn add_entry(entry: IndexedEntry, entries: &mut Vec<IndexedEntry>, seen_paths: &mut HashSet<String>) {
+        if entries.len() >= MAX_ENTRIES {
+            return;
+        }
+        let key = entry.path.to_ascii_lowercase();
+        if !key.is_empty() && seen_paths.insert(key) {
+            entries.push(entry);
+        }
+    }
+
+    // 1. Epic Games manifests (exact launch executables & friendly names).
+    for e in epic_games() {
+        add_entry(e, &mut entries, &mut seen_paths);
+    }
+
+    // 2. Build prioritized roots: `(dir, max_depth, shortcuts_only)`.
+    let mut roots: Vec<(PathBuf, usize, bool)> = Vec::new();
+    if let Some(h) = home() {
+        let hp = PathBuf::from(&h);
+        roots.push((hp.join("Desktop"), 2, false));
+        roots.push((hp.join("Games"), 4, false));
+        roots.push((hp.join("Downloads"), 2, false));
+        roots.push((hp.join("Documents"), 2, true));
+        roots.push((hp.join(r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs"), 4, true));
+        roots.push((hp.join(r"AppData\Local\Programs"), 3, false));
+    }
+    if let Ok(pub_dir) = std::env::var("PUBLIC") {
+        roots.push((PathBuf::from(pub_dir).join("Desktop"), 2, false));
+    }
+    if let Ok(pd) = std::env::var("ProgramData") {
+        roots.push((PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"), 4, true));
+    }
+    // Steam library `steamapps\common` folders.
+    for lib in crate::apps::steam_library_paths() {
+        roots.push((lib.join(r"steamapps\common"), 3, false));
+    }
+
+    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).chars().next().unwrap_or('C').to_ascii_uppercase();
+    let common_roots = [
+        "Games",
+        "Game",
+        "XboxGames",
+        "GOG Games",
+        "Epic Games",
+        "Riot Games",
+        "Battle.net",
+        "Ubisoft",
+        "EA Games",
+        "SteamLibrary",
+        "Steam",
+        "Apps",
+        "Tools",
+        "Programs",
+        "Portable",
+        "Program Files",
+        "Program Files (x86)",
+    ];
+    for disk in crate::stats::fixed() {
+        let drive = PathBuf::from(format!("{disk}:\\"));
+        for sub in common_roots {
+            let p = drive.join(sub);
+            if p.is_dir() {
+                let depth = if sub.starts_with("Program Files") { 3 } else { 4 };
+                roots.push((p, depth, false));
+            }
+        }
+        // On secondary drives (e.g. D:\, E:\), also scan non-system top-level directories
+        // so user-organized game/tool folders are found automatically.
+        if disk.to_ascii_uppercase() != sys_drive {
+            if let Ok(rd) = std::fs::read_dir(&drive) {
+                for ent in rd.flatten().take(48) {
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    let full = p.to_string_lossy().into_owned();
+                    if p.is_dir() && !is_reparse(&ent) && !folder_search::should_skip_dir(&name, &full) {
+                        roots.push((p, 4, false));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Walk each root with bounded depth & directory budget.
+    for (root, max_depth, shortcuts_only) in roots {
+        if entries.len() >= MAX_ENTRIES || dir_budget == 0 {
+            break;
+        }
+        walk_programs(&root, max_depth, shortcuts_only, &mut visited_dirs, &mut dir_budget, &mut |entry| {
+            add_entry(entry, &mut entries, &mut seen_paths);
+        });
+    }
+
+    entries
+}
+
+fn is_reparse(ent: &std::fs::DirEntry) -> bool {
+    ent.metadata().is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+}
+
+fn walk_programs(dir: &Path, depth_left: usize, shortcuts_only: bool, visited: &mut HashSet<String>, dir_budget: &mut usize, emit: &mut impl FnMut(IndexedEntry)) {
+    if *dir_budget == 0 {
+        return;
+    }
+    let key = dir.to_string_lossy().to_ascii_lowercase();
+    if !visited.insert(key) {
+        return;
+    }
+    *dir_budget = dir_budget.saturating_sub(1);
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut subdirs = Vec::new();
+    for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else { continue };
+        let path = ent.path();
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if ft.is_dir() {
+            if depth_left > 0 && !is_reparse(&ent) {
+                let full = path.to_string_lossy();
+                if !folder_search::should_skip_dir(&name, &full) {
+                    subdirs.push(path);
+                }
+            }
+        } else if ft.is_file() {
+            let full = path.to_string_lossy();
+            let Some(kind) = folder_search::program_kind(&full) else { continue };
+            if shortcuts_only && kind != EntryKind::Shortcut {
+                continue;
+            }
+            if kind == EntryKind::Executable && folder_search::is_noise_binary(&name) {
+                continue;
+            }
+            emit(folder_search::entry_from_path(&full, kind));
+        }
+    }
+    if depth_left > 0 {
+        for sub in subdirs {
+            if *dir_budget == 0 {
+                break;
+            }
+            walk_programs(&sub, depth_left - 1, shortcuts_only, visited, dir_budget, emit);
+        }
+    }
+}
+
+/// Read installed Epic Games manifests so their launch executables & titles are indexed cleanly.
+fn epic_games() -> Vec<IndexedEntry> {
+    let Ok(pd) = std::env::var("ProgramData") else { return vec![] };
+    let dir = PathBuf::from(pd).join(r"Epic\EpicGamesLauncher\Data\Manifests");
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut out = Vec::new();
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("item")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Some((display, full_str)) = folder_search::parse_epic_manifest(&text) else { continue };
+        if !Path::new(&full_str).is_file() {
+            continue;
+        }
+        let mut entry = folder_search::entry_from_path(&full_str, EntryKind::Executable);
+        if !display.is_empty() {
+            entry.name = display;
+        }
+        out.push(entry);
     }
     out
 }

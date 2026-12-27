@@ -54,6 +54,7 @@ fn island_icon(i: Island) -> char {
         Island::Pill => g::HOME,
         Island::Notifications => g::BELL,
         Island::Apps => g::APPS,
+        Island::Folders => g::FOLDER,
         Island::Memory => g::MEMORY,
         Island::Cpu => g::CPU,
         Island::Disk => g::DISK,
@@ -71,6 +72,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Pill => tr("Pill"),
         Island::Notifications => tr("Notifications"),
         Island::Apps => tr("Apps"),
+        Island::Folders => tr("App folders"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
@@ -766,6 +768,12 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.show_desktop,
                     |c| c.bar.show_desktop ^= true,
                 );
+                l.tags("workspaces minimize hide other windows switch clean").toggle(
+                    tr("Minimize other windows when switching"),
+                    tr("Keep your screen clean when opening a saved workspace"),
+                    cfg.bar.space_hide_others,
+                    |c| c.bar.space_hide_others ^= true,
+                );
             });
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
@@ -814,6 +822,7 @@ fn rows(l: &mut List, p: Page) {
                         Island::ScreenTime => "screen time usage tracker widget",
                         Island::Spaces => "workspace workspaces windows layout arrange save restore",
                         Island::Wallpaper => "wallpaper background switcher widget",
+                        Island::Folders => "app folders custom menu shortcuts droptop",
                         _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
@@ -955,6 +964,11 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("choose pin apps bar dock launcher favourites").button(tr("Apps on the bar"), tr("Drag them there to arrange them"), tr("Choose apps"), Act::Open(What::BarApps));
             });
+            l.group(tr("Custom folders"), |l| {
+                let n = st.folders.len();
+                let sub = if n == 0 { tr("Group apps, shortcuts, and links into bar menus").to_string() } else { plural(n as u64, "folder", "folders", ["folder", "foldery", "folderów"]) };
+                l.tags("custom folders app folder menu bar shortcuts droptop manage").button(tr("App folders"), &sub, tr("Manage folders…"), Act::Open(What::Folders));
+            });
             l.group(tr("Icons on the bar"), |l| {
                 l.tags("magnify zoom dock hover grow float macos").toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
                 if cfg.bar.magnify {
@@ -1065,6 +1079,11 @@ fn rows(l: &mut List, p: Page) {
                     tr("Notification centre"),
                     "",
                     picks!(cfg.alerts.center, alerts.center; tr("Own pill") => NotesPlace::Pill, tr("In home panel") => NotesPlace::Home),
+                );
+                l.tags("notification sort group filter order app time chronological").pick(
+                    tr("Order notifications"),
+                    "",
+                    picks!(cfg.alerts.sort, alerts.sort; tr("By app") => NotesSort::ByApp, tr("By time") => NotesSort::ByTime),
                 );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             });
@@ -1271,6 +1290,12 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Help"), |l| {
+                l.tags("tour tutorial guide introduction whats new folders workspaces 0.4").button(
+                    tr("Feature tour"),
+                    tr("Replay the interactive introduction to App Folders and Workspaces"),
+                    tr("Start tour"),
+                    Act::Open(What::Tour(0)),
+                );
                 l.tags("soft patch patches softpatch list changes fixes history github").button(
                     tr("Soft patches"),
                     tr("Every small fix that came by itself is listed on GitHub"),

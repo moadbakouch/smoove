@@ -153,6 +153,30 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(&w.name, "", IconRef::Glyph(g::SPACES), tr("Workspace"), Act::SpaceOpen(w.id), s + 20));
         }
     }
+    let folders = [tr("App folders"), "App folders"].iter().filter_map(|w| search::score(q, w)).max();
+    if let Some(s) = folders {
+        v.push(hit(tr("App folders"), smooth_core::APP, IconRef::Glyph(g::FOLDER), tr("Command"), Act::Open(What::Folders), s - 30));
+    }
+    for f in &st.folders {
+        let icon = crate::ui::icon_for_folder(&f.icon);
+        if let Some(s) = search::score(q, &f.name).or(folders.map(|s| s - 35)) {
+            let mut h = hit(&f.name, "", icon, tr("App folder"), Act::Open(What::FolderMenu(f.id)), s + 20);
+            h.more = vec![(g::EDIT, tr("Edit folder…"), Act::FolderSelect(f.id))];
+            v.push(h);
+        }
+        for item in &f.items {
+            let name = st.folder_item_name(item);
+            let dup = item.args.is_empty() && st.apps.iter().any(|a| a.id.eq_ignore_ascii_case(&item.target) && a.name.eq_ignore_ascii_case(&name));
+            if dup {
+                continue;
+            }
+            if let Some(s) = search::score(q, &name) {
+                let mut h = hit(&name, &f.name, crate::ui::icon_for_folder_item(item), tr("App folder"), Act::FolderLaunch(f.id, item.id, false), s + 10);
+                h.more = vec![(g::EDIT, tr("Edit…"), Act::FolderItemEdit(f.id, Some(item.id)))];
+                v.push(h);
+            }
+        }
+    }
     for (name, url, glyph) in PAGES {
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
             v.push(hit(tr(name), tr("Windows settings"), IconRef::Glyph(*glyph), tr("Settings"), Act::Url(url.to_string()), s - 45));
@@ -267,5 +291,33 @@ mod tests {
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));
         assert!(after.iter().any(|h| matches!(&h.icon, IconRef::File(p) if p == r"C:\notes.txt")));
+    }
+    #[test]
+    fn finds_app_folders_and_custom_items() {
+        let mut st = state();
+        let fid = smooth_core::folders::add_folder(&mut st.folders, "Dev Tools");
+        smooth_core::folders::add_item(
+            &mut st.folders,
+            fid,
+            smooth_core::folders::FolderItem { id: 0, name: "Docs".into(), target: "https://docs.rs".into(), args: String::new(), icon: String::new() },
+        );
+        assert!(results(&st, "app folders").iter().any(|h| matches!(h.act, Act::Open(What::Folders))));
+        assert!(results(&st, "dev tools").iter().any(|h| matches!(h.act, Act::Open(What::FolderMenu(id)) if id == fid)));
+        assert!(results(&st, "docs").iter().any(|h| matches!(h.act, Act::FolderLaunch(f, _, false) if f == fid)));
+    }
+    #[test]
+    fn folder_hits_use_custom_glyph_icons() {
+        let mut st = state();
+        let fid = smooth_core::folders::add_folder(&mut st.folders, "Arcade");
+        smooth_core::folders::set_folder_icon(&mut st.folders, fid, "glyph:game");
+        smooth_core::folders::add_item(
+            &mut st.folders,
+            fid,
+            smooth_core::folders::FolderItem { id: 0, name: "Scratch".into(), target: r"C:\Tools\scratch.exe".into(), args: String::new(), icon: "glyph:code".into() },
+        );
+        let folder_hit = results(&st, "arcade").into_iter().find(|h| matches!(h.act, Act::Open(What::FolderMenu(id)) if id == fid)).unwrap();
+        assert_eq!(folder_hit.icon, IconRef::Glyph(g::GAME));
+        let item_hit = results(&st, "scratch").into_iter().find(|h| matches!(h.act, Act::FolderLaunch(f, _, false) if f == fid)).unwrap();
+        assert_eq!(item_hit.icon, IconRef::Glyph(g::CODE));
     }
 }

@@ -145,6 +145,18 @@ impl StashItem {
     }
 }
 
+/// Whether `candidate` is strictly inside `root` with no `.` or `..` traversal segments.
+pub fn safe_stash_path(root: &std::path::Path, candidate: &std::path::Path) -> bool {
+    use std::path::Component;
+    if candidate == root || !candidate.starts_with(root) {
+        return false;
+    }
+    if candidate.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    !candidate.to_string_lossy().split(['\\', '/']).any(|seg| seg == "." || seg == "..")
+}
+
 /// Is this file a picture, by its name?
 pub fn is_picture(path: &str) -> bool {
     let end = path.rsplit(['\\', '/']).next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
@@ -405,6 +417,24 @@ mod tests {
             ("msedge.exe", Some(5), false),
         ] {
             assert_eq!(is_shot(program, keys), is, "{program}");
+        }
+    }
+    #[test]
+    fn stash_path_rejects_traversal() {
+        use std::path::Path;
+        let root = Path::new(r"C:\Users\demo\AppData\Local\Smoove\stash");
+        assert!(safe_stash_path(root, Path::new(r"C:\Users\demo\AppData\Local\Smoove\stash\0123456789abcdef\shot.png")));
+        assert!(safe_stash_path(root, Path::new(r"C:\Users\demo\AppData\Local\Smoove\stash\0123456789abcdef.png")));
+        for bad in [
+            r"C:\Users\demo\AppData\Local\Smoove\stash",
+            r"C:\Users\demo\AppData\Local\Smoove\stash\..\config.toml",
+            r"C:\Users\demo\AppData\Local\Smoove\stash\abc\..\..\important.txt",
+            r"C:\Users\demo\AppData\Local\Smoove\stash\.\shot.png",
+            r"C:\Users\demo\AppData\Local\Smoove\stash2\shot.png",
+            r"C:\Windows\System32\cmd.exe",
+            r"relative\shot.png",
+        ] {
+            assert!(!safe_stash_path(root, Path::new(bad)), "{bad}");
         }
     }
     #[test]

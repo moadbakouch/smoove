@@ -135,7 +135,7 @@ fn entries() -> Vec<Entry> {
                 continue;
             }
             let mut command = removal::msi(&text("UninstallString"));
-            if command.is_empty() && on("WindowsInstaller") {
+            if command.is_empty() && on("WindowsInstaller") && k.starts_with('{') && k.ends_with('}') && k[1..k.len() - 1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
                 command = format!("MsiExec.exe /X{k}");
             }
             if !command.is_empty() {
@@ -177,6 +177,9 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 }
 
 const STEAM: &str = "steam://rungameid/";
+pub fn steam_library_paths() -> Vec<PathBuf> {
+    steam_libs()
+}
 fn steam_libs() -> Vec<PathBuf> {
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
@@ -200,6 +203,9 @@ pub fn steam() -> Vec<App> {
             }
             let Ok(t) = std::fs::read_to_string(f.path()) else { continue };
             if let (Some(id), Some(name)) = (vdf(&t, "appid").first(), vdf(&t, "name").first()) {
+                if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
                 let place = vdf(&t, "installdir").first().map(|d| l.join("steamapps/common").join(d).to_string_lossy().replace('/', "\\")).unwrap_or_default();
                 let remove = Remove::Steam(id.to_string());
                 let id = format!("{STEAM}{id}");
@@ -332,6 +338,9 @@ pub fn sender_icon(id: &str) -> Option<Pixels> {
     image::load(&path, 128).ok()
 }
 fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
+    if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
     let dir = root.join("appcache/librarycache").join(app);
     // Newer Steam keeps the square icon under a hashed name.
@@ -345,10 +354,14 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
+    let direct = id.contains(":\\") || id.starts_with("\\\\");
     if admin && !direct {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
@@ -358,6 +371,33 @@ pub fn launch(id: &str, admin: bool) -> bool {
         return crate::util::run(&format!("shell:AppsFolder\\{id}"), "", true);
     }
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
+}
+
+/// Launch a custom folder item: URLs/Steam via `util::open` (without admin), `.lnk` shortcuts
+/// resolved via `behind()` when `admin` is true, filesystem/executable targets via `util::run`,
+/// and AUMIDs via `launch`.
+pub fn launch_item(target: &str, args: &str, admin: bool) -> bool {
+    let target = target.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("steam:") || lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ms-settings:") || lower.starts_with("mailto:") {
+        return crate::util::open(target);
+    }
+    let args = args.trim();
+    if admin && lower.ends_with(".lnk") {
+        let (resolved_target, resolved_args) = behind(target);
+        if !resolved_target.is_empty() {
+            let effective_args = if args.is_empty() { resolved_args.as_str() } else { args };
+            return crate::util::run(&resolved_target, effective_args, true);
+        }
+        return crate::util::run(target, args, true);
+    }
+    if target.contains(":\\") || target.starts_with("\\\\") || [".exe", ".bat", ".cmd", ".com", ".msi"].iter().any(|ext| lower.ends_with(ext)) {
+        return crate::util::run(target, args, admin);
+    }
+    launch(target, admin)
 }
 
 /// What is pinned to the Windows taskbar, in its order.

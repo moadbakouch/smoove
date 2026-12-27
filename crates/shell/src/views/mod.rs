@@ -2,6 +2,7 @@
 pub mod banner;
 pub mod bar;
 pub mod clips;
+pub mod folders;
 pub mod home;
 pub mod menu;
 pub mod notes;
@@ -9,6 +10,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod tour;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -61,9 +63,12 @@ pub fn title(st: &State, w: &What) -> String {
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
+        What::FolderMenu(id) => st.folder(*id).map_or_else(|| tr("App folders").into(), |f| if f.name.trim().is_empty() { tr("Folder").into() } else { f.name.clone() }),
+        What::Folders => tr("App folders").into(),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
+        What::Tour(_) => tr("What's new in 0.4").into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
@@ -90,11 +95,14 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Spaces) => VIEW | LISTS,
+        What::Island(I::Folders) => VIEW | ICONS,
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
         What::Widget(_) => VIEW,
+        What::FolderMenu(_) => VIEW | ICONS | APPS,
+        What::Folders => VIEW | ICONS | APPS | EDIT,
         What::PillApps | What::BarApps => APPS | ICONS | EDIT | VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | APPS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
-        What::Notifications => NOTES | ICONS | CLOCK | VIEW,
+        What::Notifications => NOTES | ICONS | CLOCK | VIEW | EDIT,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
@@ -107,8 +115,8 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
-        What::Banner(_) => NOTES | ICONS | UPDATE,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
+        What::Settings(_) | What::Welcome(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -154,12 +162,15 @@ pub fn key(st: &State, w: &What) -> Key {
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::PillApps | What::BarApps => (format!("{w:?}"), st.draft(Field::PillApps).to_string()),
-        What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Home => ("home".into(), format!("{:?}{:?}", st.tab, st.cfg.alerts.sort)),
+        What::Notifications => ("notes".into(), format!("{:?}", st.cfg.alerts.sort)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{:?}{}", st.cfg.search.style, st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),
+        What::FolderMenu(id) => (format!("fm{id}"), String::new()),
+        What::Folders => ("folders".into(), String::new()),
         What::Banner(seq) => (st.toast_by_seq(*seq).map_or_else(|| format!("b{seq}"), |t| format!("b{}{}", t.seq, t.note.title)), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
@@ -172,7 +183,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
         What::PillApps | What::BarApps => home::choose_size(ctx),
-        What::Notifications => notes::size(st, ctx),
+        What::Notifications => notes::size(st, sh, ctx),
         What::Start => start::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -181,6 +192,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
+        What::FolderMenu(id) => folders::menu_size(st, sh, ctx, *id),
+        What::Folders => folders::manage_size(st, ctx),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
@@ -188,12 +201,13 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Banner(seq) => banner::size(st, sh, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
+        What::Tour(_) => tour::SIZE,
     }
 }
 
 /// Whether rows come and go in its list while it stays as it is.
 pub fn settles(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Quick(_))
+    matches!(w, What::Settings(_) | What::Quick(_) | What::Folders)
 }
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
@@ -213,7 +227,7 @@ pub fn radius(st: &State, w: &What, h: f32) -> f32 {
     }
     let round = match w {
         What::Island(_) => (h / 2.0).min(24.0),
-        What::Menu(_) => 18.0,
+        What::Menu(_) | What::FolderMenu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
         What::AppVolume => 22.0,
@@ -241,6 +255,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
+        What::FolderMenu(id) => folders::menu_draw(ui, *id),
+        What::Folders => folders::manage_draw(ui),
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();
@@ -254,6 +270,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Banner(seq) => banner::draw(ui, *seq),
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Tour(n) => tour::draw(ui, *n),
     }
 }
 
@@ -269,6 +286,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Folders => folders::manage_body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }

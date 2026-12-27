@@ -122,6 +122,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "notes" => What::Notifications,
+        "notes-time" => {
+            st.cfg.alerts.sort = smooth_core::config::NotesSort::ByTime;
+            What::Notifications
+        }
+        "menu-note" => What::Menu(Menu::Note(1)),
         "quick-edit" => {
             st.quick_edit = true;
             What::Quick(Quick::Main)
@@ -205,6 +210,53 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "folder-menu" => {
+            st.active_folder = Some(1);
+            st.folder_selected = Some(1);
+            What::FolderMenu(1)
+        }
+        "bar-folder-open" => {
+            st.cfg.bar.edge = smooth_core::config::Edge::Bottom;
+            st.active_folder = Some(1);
+            st.folder_selected = Some(1);
+            return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
+        }
+        "bar-folder-open-top" => {
+            st.cfg.bar.edge = smooth_core::config::Edge::Top;
+            st.active_folder = Some(1);
+            st.folder_selected = Some(1);
+            return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
+        }
+        "folders" => What::Folders,
+        "folders-search" => {
+            st.folder_edit = Some(1);
+            st.folder_adding_item = true;
+            st.field = Some(Field::FolderAppSearch);
+            st.drafts.insert(Field::FolderAppSearch, TextBox::new("elden"));
+            st.folder_index = vec![
+                smooth_core::folder_search::entry_from_path(r"D:\Games\Elden Ring\Game\eldenring.exe", smooth_core::folder_search::EntryKind::Executable),
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Desktop\Elden Ring.lnk", smooth_core::folder_search::EntryKind::Shortcut),
+                smooth_core::folder_search::entry_from_path(r"D:\Games\Hollow Knight\hollow_knight.exe", smooth_core::folder_search::EntryKind::Executable),
+            ];
+            What::Folders
+        }
+        "folders-search-files" => {
+            st.folder_edit = Some(1);
+            st.folder_adding_item = true;
+            st.folder_search_mode = smooth_core::folder_search::SearchMode::AllFiles;
+            st.field = Some(Field::FolderAppSearch);
+            st.drafts.insert(Field::FolderAppSearch, TextBox::new("guide"));
+            st.folder_search_query = "guide".into();
+            st.folder_search_extra = vec![
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Documents\Elden Ring Guide.pdf", smooth_core::folder_search::EntryKind::File),
+                smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Documents\Workspace Setup.md", smooth_core::folder_search::EntryKind::File),
+            ];
+            What::Folders
+        }
+        "widget-spaces-bringing" => {
+            st.space_bringing = Some((1, 2, 4));
+            What::Widget(Island::Spaces)
+        }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
         "wifi" => What::Quick(Quick::Wifi),
@@ -214,6 +266,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-bar" => What::Menu(Menu::Bar),
+        "menu-folder" => What::Menu(Menu::Folder(1)),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -232,13 +285,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "banner-fetching" {
                 st.update.stage = Stage::Fetching(0.4);
             }
-            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, ..st.notes[0].clone() };
-            let n = os::notify::Note { aumid: String::new(), face: None, ..n };
+            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, at: os::util::now(), ..Default::default() };
             What::Banner(st.push_toast(n, Instant::now() + Duration::from_secs(60), to).seq)
         }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
+        "tour0" => What::Tour(0),
+        "tour1" => What::Tour(1),
+        "tour2" => What::Tour(2),
+        "tour3" => What::Tour(3),
+        "tour4" => What::Tour(4),
         "settings-search" => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);
@@ -517,9 +574,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
-    let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
-        Some(x) => {
+    let (w, h) = match list {
+        [] => (1920.0, 130.0),
+        [_, _] => (1920.0, 380.0),
+        [x, ..] => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)
         }
@@ -530,8 +588,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
         }
-        match list.first() {
-            None => {
+        match list {
+            [] => {
                 let all = layout::islands(st, sh, &mut ctx, None);
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
@@ -540,7 +598,28 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                     view(p, st, ctx, &what, r);
                 }
             }
-            Some(x) => {
+            [_, menu_what] => {
+                let dy = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { h - ctx.h } else { 0.0 };
+                let all = layout::islands(st, sh, &mut ctx, None);
+                let mut anchor = None;
+                for (i, r) in all {
+                    let drawn_r = r.offset(0.0, dy);
+                    let what = What::Island(i);
+                    glass(p, st, drawn_r, views::radius(st, &what, drawn_r.h));
+                    let out = view(p, st, ctx, &what, drawn_r);
+                    if i == Island::Folders {
+                        anchor = out.spots.iter().find(|sp| matches!(sp.act, Act::Toggle(What::FolderMenu(fid)) if Some(fid) == st.active_folder)).map(|sp| sp.r.offset(r.x, r.y)).or(Some(r));
+                    }
+                }
+                if let Some(anchor) = anchor {
+                    let menu_size = views::size(st, sh, ctx, menu_what);
+                    let bar_h = views::bar::pill_h(st).max(views::bar::H);
+                    let menu_r = smooth_core::folders::menu_rect(st.cfg.bar.edge, ctx.w, ctx.h, layout::MARGIN, bar_h, anchor, menu_size, 4.0).offset(0.0, dy);
+                    glass(p, st, menu_r, views::radius(st, menu_what, menu_r.h));
+                    view(p, st, ctx, menu_what, menu_r);
+                }
+            }
+            [x, ..] => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(st, x, r.h));
                 view(p, st, ctx, x, r);
@@ -554,7 +633,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
@@ -599,6 +678,41 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         space(2, "Drawing", &["Microsoft.Paint_8wekyb3d8bbwe!App", "Microsoft.Windows.Explorer"]),
     ];
     st.space_now = Some(1);
+    {
+        use smooth_core::folders::{add_folder, add_item, set_folder_icon, set_folder_view, FolderItem, FolderView};
+        let apps_fid = add_folder(&mut st.folders, "Apps");
+        set_folder_view(&mut st.folders, apps_fid, FolderView::Both);
+        set_folder_icon(&mut st.folders, apps_fid, "glyph:apps");
+        for (name, target) in [
+            ("Excel", r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"),
+            ("Microsoft Edge", "MSEdge"),
+            ("OneDrive", r"C:\Program Files\Microsoft OneDrive\OneDrive.exe"),
+            ("Word", r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"),
+            ("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+            ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            ("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+        ] {
+            add_item(&mut st.folders, apps_fid, FolderItem { id: 0, name: name.into(), target: target.into(), args: String::new(), icon: String::new() });
+        }
+        let games_fid = add_folder(&mut st.folders, "Games");
+        set_folder_view(&mut st.folders, games_fid, FolderView::Both);
+        set_folder_icon(&mut st.folders, games_fid, "glyph:game");
+        for (name, target) in [("Steam", "steam://open/main"), ("Paint", "Microsoft.Paint_8wekyb3d8bbwe!App")] {
+            add_item(&mut st.folders, games_fid, FolderItem { id: 0, name: name.into(), target: target.into(), args: String::new(), icon: String::new() });
+        }
+        let tools_fid = add_folder(&mut st.folders, "Tools");
+        set_folder_view(&mut st.folders, tools_fid, FolderView::Icon);
+        set_folder_icon(&mut st.folders, tools_fid, "glyph:wrench");
+        for (name, target) in [
+            ("Smoove Docs", "https://github.com/moadbakouch/smoove"),
+            ("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            ("Explorer", "Microsoft.Windows.Explorer"),
+        ] {
+            add_item(&mut st.folders, tools_fid, FolderItem { id: 0, name: name.into(), target: target.into(), args: String::new(), icon: String::new() });
+        }
+        st.folder_edit = Some(apps_fid);
+        st.drafts.insert(Field::FolderName, TextBox::new("Apps"));
+    }
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
         app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad", ""),
@@ -700,20 +814,71 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
-    let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
-        id,
-        app: app.into(),
-        aumid: aumid.into(),
-        title: title.into(),
-        body: body.into(),
-        at: utc - ago,
-        face: None,
-        link: None,
+    let wa_note = os::notify::Note {
+        id: 1,
+        uid: 1,
+        app: "WhatsApp".into(),
+        aumid: "MSEdge".into(),
+        title: "Olek Kowal".into(),
+        body: "Are we still on for tomorrow? I can bring the prints.".into(),
+        at: utc - 240,
+        active: true,
+        inputs: vec![smooth_core::toast::ToastInput::Text { id: "quickReplyInputBoxId".into(), title: String::new(), placeholder: "Type a reply".into(), default: String::new() }],
+        actions: vec![
+            smooth_core::toast::ToastAction {
+                content: "Send".into(),
+                arguments: "action=Reply".into(),
+                activation: smooth_core::toast::ActivationType::Background,
+                input_id: Some("quickReplyInputBoxId".into()),
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+            smooth_core::toast::ToastAction {
+                content: "Mute chat for 8 hours".into(),
+                arguments: "action=Mute".into(),
+                activation: smooth_core::toast::ActivationType::Background,
+                input_id: None,
+                context_menu: true,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+        ],
+        ..Default::default()
     };
-    st.notes = vec![
-        note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
-        note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
-    ];
+    let cal_note = os::notify::Note {
+        id: 2,
+        uid: 2,
+        app: "Calendar".into(),
+        aumid: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into(),
+        title: "Design review".into(),
+        body: "Starts in 15 minutes in the small room".into(),
+        at: utc - 3000,
+        active: true,
+        actions: vec![
+            smooth_core::toast::ToastAction {
+                content: "Join".into(),
+                arguments: "https://example.com".into(),
+                activation: smooth_core::toast::ActivationType::Protocol,
+                input_id: None,
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Success,
+                tooltip: String::new(),
+            },
+            smooth_core::toast::ToastAction {
+                content: "Snooze".into(),
+                arguments: "snooze".into(),
+                activation: smooth_core::toast::ActivationType::System,
+                input_id: None,
+                context_menu: false,
+                style: smooth_core::toast::ButtonStyle::Normal,
+                tooltip: String::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    st.note_store.sync(vec![wa_note, cal_note], false, utc);
+    st.sync_notes_view();
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

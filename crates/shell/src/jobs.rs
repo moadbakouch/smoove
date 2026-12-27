@@ -29,6 +29,7 @@ pub enum Msg {
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
+    NoteActivated(String, os::notify::ActivateResult),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Top),
@@ -48,6 +49,12 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
+    /// Local executable & shortcut index for App Folders (`entries`, `updated_at` unix secs).
+    FolderIndex(Vec<smooth_core::folder_search::IndexedEntry>, i64),
+    /// Live supplemental program or all-files search hits for App Folders.
+    FolderSearchHits(String, smooth_core::folder_search::SearchMode, Vec<smooth_core::folder_search::IndexedEntry>),
+    /// A workspace app launch returned failure immediately.
+    SpaceLaunchFailed(u64, String),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -65,6 +72,8 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     ChosenMediaBlock(Option<String>),
+    ChosenFolderItem(u64, Option<String>),
+    ChosenFolderIcon(u64, Option<u64>, Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
 }
@@ -314,6 +323,55 @@ pub fn files(link: &Link, query: String) {
     });
 }
 
+static FOLDER_INDEX: AtomicU64 = AtomicU64::new(0);
+/// Load cached executable/shortcut index and refresh in the background when missing, stale, or forced.
+pub fn index_folder_programs(link: &Link, force: bool) {
+    let link = link.clone();
+    let turn = FOLDER_INDEX.fetch_add(1, SeqCst) + 1;
+    thread("folder-index", move || {
+        let cache_path = data_dir().join("folder_index.json");
+        let now = os::util::now();
+        let mut stale = force;
+        if !force {
+            let cached: smooth_core::folder_search::IndexCache = smooth_core::store::load(&cache_path);
+            if !cached.entries.is_empty() {
+                let age = now.saturating_sub(cached.updated_at);
+                if FOLDER_INDEX.load(SeqCst) == turn {
+                    link.send(Msg::FolderIndex(cached.entries, cached.updated_at));
+                }
+                stale = age > 15 * 60;
+            } else {
+                stale = true;
+            }
+        }
+        if stale && FOLDER_INDEX.load(SeqCst) == turn {
+            let entries = os::files::index_programs();
+            let updated_at = os::util::now();
+            let cache = smooth_core::folder_search::IndexCache { updated_at, entries: entries.clone() };
+            let _ = smooth_core::store::save(&cache_path, &cache);
+            if FOLDER_INDEX.load(SeqCst) == turn {
+                link.send(Msg::FolderIndex(entries, updated_at));
+            }
+        }
+    });
+}
+
+static FOLDER_QUERY: AtomicU64 = AtomicU64::new(0);
+/// Live Windows Search query for App Folders (supplemental programs in ProgramsOnly mode, or all files in AllFiles mode).
+pub fn folder_search(link: &Link, query: String, mode: smooth_core::folder_search::SearchMode) {
+    let link = link.clone();
+    let turn = FOLDER_QUERY.fetch_add(1, SeqCst) + 1;
+    thread("folder-search", move || {
+        let hits = match mode {
+            smooth_core::folder_search::SearchMode::ProgramsOnly => os::files::search_indexed_programs(&query, 16),
+            smooth_core::folder_search::SearchMode::AllFiles => os::files::search_all_files(&query, 24),
+        };
+        if FOLDER_QUERY.load(SeqCst) == turn {
+            link.send(Msg::FolderSearchHits(query, mode, hits));
+        }
+    });
+}
+
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
@@ -362,6 +420,16 @@ pub fn claude_file() -> PathBuf {
 fn age(p: &std::path::Path) -> Option<i64> {
     Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
+fn read_small(p: &std::path::Path, max: u64) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(p).ok()?;
+    if f.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(max).read_to_string(&mut text).ok()?;
+    Some(text)
+}
 /// What the search for limits came upon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
@@ -382,7 +450,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
                 true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
+                false => read_small(s.as_ref(), 2 << 20).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
             };
             found.own.push(own.len());
             all.extend(own);
@@ -465,5 +533,27 @@ pub fn choose_media_block(link: &Link) {
     let link = link.clone();
     thread("media exe", move || {
         link.send(Msg::ChosenMediaBlock(crate::pick::exe()));
+    });
+}
+/// Let the user choose an executable, shortcut, or link to add to a custom folder.
+pub fn choose_folder_item(link: &Link, folder_id: u64) {
+    let link = link.clone();
+    thread("folder item", move || {
+        link.send(Msg::ChosenFolderItem(folder_id, crate::pick::app_or_shortcut()));
+    });
+}
+/// Let the user choose a custom icon picture for a folder or one of its items.
+pub fn choose_folder_icon(link: &Link, folder_id: u64, item_id: Option<u64>) {
+    let link = link.clone();
+    thread("folder icon", move || {
+        link.send(Msg::ChosenFolderIcon(folder_id, item_id, crate::pick::file()));
+    });
+}
+/// Invoke a notification body, button, or inline reply through Windows' native COM/Shell activator.
+pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: String) {
+    let link = link.clone();
+    thread("note activate", move || {
+        let res = os::notify::activate(req);
+        link.send(Msg::NoteActivated(fallback_app, res));
     });
 }

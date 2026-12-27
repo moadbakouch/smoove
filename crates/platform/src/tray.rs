@@ -11,6 +11,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, PAGE_WRITECOPY};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -99,6 +100,7 @@ const ADD: u32 = 0;
 const MODIFY: u32 = 1;
 const DELETE: u32 = 2;
 const SETVERSION: u32 = 4;
+const MAX_ICONS: usize = 256;
 
 /// Apply a request. Returns whether the list changed, or `None` if there was no such icon.
 fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixels>, removed: impl FnOnce(Icon)) -> Option<bool> {
@@ -116,6 +118,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
         }),
         ADD | MODIFY => {
             if r.what == MODIFY && at.is_none() {
+                return None;
+            }
+            if at.is_none() && list.len() >= MAX_ICONS {
                 return None;
             }
             let i = at.unwrap_or_else(|| {
@@ -296,7 +301,7 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
         return raw();
     }
     let mut msg = unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) };
-    if !appbar_needs_remarshal(c.cbData, &msg) {
+    if !appbar_needs_remarshal(c.cbData, &msg) || msg.source_pid == std::process::id() {
         return raw();
     }
     let (Some(eh), Some(sh)) = (explorer(), sh_shared()) else {
@@ -309,6 +314,16 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     }
     let old = unsafe { (sh.lock)(msg.shared as *mut c_void, msg.source_pid) };
     if old.is_null() {
+        return raw();
+    }
+    // Verify the mapped shared region is writable and large enough before reading or writing back.
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    let queried = unsafe { VirtualQuery(Some(old), &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    let writable = matches!(mbi.Protect, PAGE_READWRITE | PAGE_WRITECOPY);
+    if queried == 0 || mbi.RegionSize < size_of::<AppBarDataV2>() || !writable {
+        unsafe {
+            let _ = (sh.unlock)(old);
+        }
         return raw();
     }
     let new_h = unsafe { (sh.alloc)(old, size_of::<AppBarDataV2>() as u32, explorer_pid) };
@@ -360,12 +375,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         match m {
             WM_COPYDATA => {
+                if l.0 == 0 {
+                    return LRESULT(0);
+                }
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
-                if c.dwData != 1 || c.lpData.is_null() {
+                if c.dwData != 1 || c.lpData.is_null() || c.cbData == 0 {
                     return through;
                 }
-                let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
+                let bytes = std::slice::from_raw_parts(c.lpData as *const u8, (c.cbData as usize).min(4096));
                 let Some(r) = parse(bytes) else { return through };
                 let mut ok = through;
                 let mut events = vec![];

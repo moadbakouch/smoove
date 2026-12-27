@@ -182,7 +182,7 @@ mod tests {
         let sh = shared();
         let (ctx, mut st) = screen(1920.0, 1080.0);
         let soon = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let note = |id, body: &str| smooth_platform::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: "Olek".into(), body: body.into(), at: 0, face: None, link: None };
+        let note = |id, body: &str| smooth_platform::notify::Note { id, uid: id as u64, app: "Mail".into(), title: "Olek".into(), body: body.into(), ..Default::default() };
         let a = st.push_toast(note(1, "Short"), soon, crate::state::To::Sender).seq;
         let b = st.push_toast(note(2, "A longer message that wraps cleanly across two lines in the banner."), soon, crate::state::To::Sender).seq;
         let placed = banners(&st, &sh, ctx, &[b, a]);
@@ -259,5 +259,24 @@ mod tests {
         let apps = placed.iter().find(|i| i.0 == Island::Apps).unwrap().1;
         assert!(apps.w > bar::SLOT + 20.0, "apps island embeds inline pill segment");
         assert!(apps.y >= 0.0 && apps.bottom() <= ctx.h);
+    }
+    #[test]
+    fn folders_island_fits_on_bar_on_both_edges() {
+        let sh = shared();
+        for populated in [false, true] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.cfg.bar.edge = edge;
+                if populated {
+                    smooth_core::folders::add_folder(&mut st.folders, "Work");
+                    smooth_core::folders::add_folder(&mut st.folders, "Games");
+                }
+                let placed = islands(&st, &sh, &mut ctx, None);
+                let folders = placed.iter().find(|i| i.0 == Island::Folders).unwrap().1;
+                assert!(folders.w > 0.0 && folders.h == bar::H);
+                assert!(folders.x >= MARGIN && folders.right() <= ctx.w - MARGIN);
+                assert!(folders.y >= 0.0 && folders.bottom() <= ctx.h);
+            }
+        }
     }
 }

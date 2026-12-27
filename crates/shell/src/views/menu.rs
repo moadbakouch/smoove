@@ -123,6 +123,40 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Folder(id) => {
+            let Some(pos) = st.folders.iter().position(|f| f.id == *id) else { return vec![] };
+            let mut v = vec![i(g::FOLDER, tr("Open folder"), Act::Open(What::FolderMenu(*id))), i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), None];
+            if pos > 0 {
+                v.push(i(g::LEFT, tr("Move left"), Act::FolderMove(*id, -1)));
+            }
+            if pos + 1 < st.folders.len() {
+                v.push(i(g::RIGHT, tr("Move right"), Act::FolderMove(*id, 1)));
+            }
+            if pos > 0 || pos + 1 < st.folders.len() {
+                v.push(None);
+            }
+            v.push(bad(g::DELETE, tr("Delete folder"), Act::FolderDelete(*id)));
+            v
+        }
+        Menu::FoldersBar => vec![i(g::FOLDER, tr("Manage folders…"), Act::Open(What::Folders)), i(g::ADD, tr("New folder"), Act::FolderCreate)],
+        Menu::FolderItem(fid, iid) => {
+            let Some(item) = st.folder(*fid).and_then(|f| f.items.iter().find(|x| x.id == *iid)) else { return vec![] };
+            let target = &item.target;
+            let is_web_or_steam = smooth_core::folders::classify_target(target) == smooth_core::folders::TargetKind::Url || target.to_ascii_lowercase().starts_with("steam:");
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::FolderLaunch(*fid, *iid, false))];
+            if !is_web_or_steam {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::FolderLaunch(*fid, *iid, true)));
+            }
+            if target.contains(":\\") || target.starts_with("\\\\") {
+                v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(target.clone())));
+            } else if let Some((gl, label, act)) = search::place(st, target) {
+                v.push(i(gl, label, act));
+            }
+            v.push(None);
+            v.push(i(g::EDIT, tr("Edit…"), Act::FolderItemEdit(*fid, Some(*iid))));
+            v.push(bad(g::DELETE, tr("Remove"), Act::FolderItemRemove(*fid, *iid)));
+            v
+        }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -132,6 +166,24 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Note(uid) => {
+            let Some(n) = st.note_by_uid(*uid) else { return vec![] };
+            let mut v = vec![];
+            for (ai, action) in n.context_actions() {
+                v.push(i(g::BOLT, &action.content, Act::NoteAction(*uid, ai)));
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            if !n.aumid.is_empty() {
+                let muted = st.cfg.alerts.muted.contains(&n.aumid);
+                v.push(i(if muted { g::BELL } else { g::MUTE }, if muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(n.aumid.clone(), !muted)));
+                v.push(i(g::DELETE, tr("Clear all from this app"), Act::NotesClearApp(n.app_key())));
+                v.push(None);
+            }
+            v.push(bad(g::CLOSE, tr("Dismiss"), Act::NoteDismiss(*uid)));
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![

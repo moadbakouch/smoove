@@ -2,7 +2,6 @@
 use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::Align;
 use smooth_core::config::{Block, Island, NotesPlace};
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
@@ -154,6 +153,13 @@ fn lists(ui: &mut Ui, mut a: Rect) {
         ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
         list.cut_bottom(6.0);
     }
+    if on == Tab::Notes && !st.notes.is_empty() {
+        super::notes::draw_sort_bar(ui, list.cut_top(30.0));
+        list.cut_top(8.0);
+        let foot = list.cut_bottom(34.0);
+        ui.button(rect(foot.x, foot.y + 4.0, foot.w, 28.0), Some(g::DELETE), tr("Clear all notifications"), Kind::Normal, Act::NotesClear);
+        list.cut_bottom(4.0);
+    }
     let rows = rows(st, on);
     if rows == 0 {
         match on {
@@ -166,6 +172,8 @@ fn lists(ui: &mut Ui, mut a: Rect) {
             }
             Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
         }
+    } else if on == Tab::Notes {
+        ui.out.body = Some((list, super::notes::list_height(st, ui.p.shared(), list.w)));
     } else {
         let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
         ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
@@ -525,20 +533,7 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Notes => {
-            for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
-                r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
-                r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
-            }
-            ui.button(a.center(210.0, 28.0), None, tr("Clear all notifications"), Kind::Quiet, Act::NotesClear);
+            super::notes::draw_list(ui, a);
         }
     }
 }

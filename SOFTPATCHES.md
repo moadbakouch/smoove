@@ -8,4 +8,7 @@ the computer, and is back after a few seconds. Each one is listed here before it
 - They start with version 0.3.1. New things only ever come with a [release](https://github.com/moadbakouch/smoove/releases), which has all soft
   patches before it.
 
-There are none yet.
+## 0.4.0+1
+
+- Clicking a notification banner or Notification Center entry reliably activates and brings the sender app to the front.
+- Fullscreen games and apps now hide Smoove completely per monitor (zero overlay, edge hover, or polling over fullscreen, while secondary monitors remain usable like the default Windows taskbar).

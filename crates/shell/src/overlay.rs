@@ -141,6 +141,8 @@ pub struct Shown {
     pub banner_monitor: Option<isize>,
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
+    /// The screen where it is held by the middle, and a hair to the side it came from.
+    pub centred: Option<(isize, f32)>,
     /// The panel was here before, scrolled that far: it does not come in again.
     pub still: Option<f32>,
     pub cargo: Option<Cargo>,
@@ -277,6 +279,8 @@ pub struct Overlay {
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
+    /// The line that marks the middle for a dragged island.
+    guide: Option<Frame>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
@@ -368,6 +372,7 @@ impl Overlay {
             tip: None,
             cargo: None,
             target: None,
+            guide: None,
             leaving: vec![],
             fading_drags: vec![],
             shot_flight: None,
@@ -442,6 +447,9 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
+        if let Some(g) = self.guide.take() {
+            self.bars.Children()?.Remove(&g.visual)?;
+        }
         Ok(())
     }
 
@@ -564,6 +572,21 @@ impl Overlay {
             s.glass.pop_out(motion.popover())?;
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
             self.leaving.push((s, c));
+        }
+
+        // Not when the others leave no room for it there.
+        let arrived = |i: Island| places.iter().any(|p| p.0 == i && (p.1.cx() - self.ctx.w / 2.0).abs() <= 1.0);
+        if shown.centred.is_some_and(|c| c.0 == self.m.id) && shown.held.is_some_and(|h| arrived(h.0)) {
+            if self.guide.is_none() {
+                let g = Frame::new(&self.gfx, size, 0.0, st.pal.accent)?;
+                self.bars.Children()?.InsertAtBottom(&g.visual)?;
+                self.guide = Some(g);
+            }
+            if let Some(g) = &self.guide {
+                g.go(px(layout::guide(st, self.ctx), self.scale), self.scale, None, motion.popover())?;
+            }
+        } else if let Some(g) = &self.guide {
+            g.hide(motion.popover())?;
         }
 
         if first && !std::mem::take(&mut self.still) {

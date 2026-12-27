@@ -76,6 +76,40 @@ fn unpin(at: f32, w: f32, width: f32, margin: f32) -> f32 {
     margin + at * (width - 2.0 * margin - w).max(0.0)
 }
 
+/// How near an island has to come to an end of the bar to be drawn there.
+const END_PULL: f32 = 12.0;
+/// The middle reaches further, and holds an island still while it is within `MIDDLE_HOLD`.
+const MIDDLE_PULL: f32 = 36.0;
+const MIDDLE_HOLD: f32 = 20.0;
+
+/// Where a dragged island is drawn, and where it goes when it is let go there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pull {
+    pub x: f32,
+    /// The end or the middle it is close enough to.
+    pub to: Option<f32>,
+    pub middle: bool,
+}
+
+/// The ends and the middle of the bar attract an island of width `w` whose left side the pointer has
+/// at `x`. It never jumps on the way: the nearer it is, the less it leaves them.
+pub fn pull(x: f32, w: f32, width: f32, margin: f32) -> Pull {
+    let (first, middle, last) = (margin, (width - w) / 2.0, width - margin - w);
+    // An island nearly as wide as the bar has its ends close to each other, so they share what is between them.
+    let ends = END_PULL.min(middle - first);
+    if let Some(end) = [first, last].into_iter().find(|e| (e - x).abs() < ends) {
+        return Pull { x: end + (x - end) * (x - end).abs() / ends, to: Some(end), middle: false };
+    }
+    let reach = MIDDLE_PULL.min(middle - first - ends);
+    let (off, hold) = (x - middle, reach * MIDDLE_HOLD / MIDDLE_PULL);
+    if off.abs() >= reach {
+        return Pull { x, to: None, middle: false };
+    }
+    let left = ((off.abs() - hold).max(0.0) * reach / (reach - hold)).copysign(off);
+    let near = left.abs() < END_PULL;
+    Pull { x: middle + left, to: near.then_some(middle), middle: near }
+}
+
 /// Every island at its own place, moved no further than it takes to keep `gap` between them. `first`
 /// stays and the others step aside. Who does not fit is left out, the furthest from it first.
 pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
@@ -248,6 +282,29 @@ mod tests {
         let p = free(&items, Some('a'), 1000.0, 8.0, 8.0);
         assert!(p.len() == 1 && p[0].kind == 'a');
         assert_eq!(free::<char>(&[], None, 1000.0, 8.0, 8.0), []);
+    }
+    #[test]
+    fn the_middle_holds_what_comes_near() {
+        let at = |x: f32| pull(x, 200.0, 1920.0, 8.0);
+        for off in [-20.0, -7.0, 0.0, 13.0, 20.0] {
+            assert_eq!(at(860.0 + off), Pull { x: 860.0, to: Some(860.0), middle: true }, "{off}");
+        }
+        // Let go a little further out it still goes there, and beyond that it stays where it is.
+        assert!(at(884.0).x > 860.0 && at(884.0).to == Some(860.0));
+        assert!(at(890.0).to.is_none());
+        assert_eq!(at(897.0), Pull { x: 897.0, to: None, middle: false });
+        assert_eq!((at(8.0).to, at(1715.0).to, at(8.0).middle), (Some(8.0), Some(1712.0), false));
+    }
+    #[test]
+    fn a_pulled_island_never_jumps_or_turns_back() {
+        for w in [60.0, 200.0, 1500.0, 1850.0, 1890.0, 1904.0] {
+            let mut was = pull(-20.0, w, 1920.0, 8.0).x;
+            for step in 1..19400 {
+                let x = pull(-20.0 + step as f32 / 10.0, w, 1920.0, 8.0).x;
+                assert!(x >= was - 0.01 && x - was < 0.5, "{was} to {x}, {w} wide");
+                was = x;
+            }
+        }
     }
     #[test]
     fn overflow_keeps_room_for_more() {

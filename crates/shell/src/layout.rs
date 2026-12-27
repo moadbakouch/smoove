@@ -14,6 +14,14 @@ pub fn strip(st: &State) -> f32 {
     bar::pill_h(st).max(bar::H) + MARGIN * 2.0 - 4.0
 }
 
+/// The line that shows where the middle is while a pill snaps to it: past the bar, on the side of the screen.
+pub fn guide(st: &State, ctx: Ctx) -> Rect {
+    const LONG: f32 = 28.0;
+    let beside = MARGIN + bar::pill_h(st).max(bar::H) + 6.0;
+    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - beside - LONG } else { beside };
+    rect(ctx.w / 2.0 - 1.0, y, 2.0, LONG)
+}
+
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
@@ -248,6 +256,19 @@ mod tests {
         // A panel at the left end opens to the right, and the others stay.
         let open = islands(&st, &sh, &mut ctx, Some((Island::Status, (384.0, 500.0))));
         assert_eq!((open[0].1.x, open[0].1.w, open[1].1, open[2].1), (MARGIN, 384.0, v[1].1, v[2].1));
+    }
+    #[test]
+    fn the_guide_stands_over_the_middle_beside_the_bar() {
+        let sh = shared();
+        for edge in [Edge::Bottom, Edge::Top] {
+            let (mut ctx, mut st) = screen(1920.0, 1080.0);
+            st.cfg.bar.edge = edge;
+            let g = guide(&st, ctx);
+            assert!(g.cx() == ctx.w / 2.0 && g.y >= 0.0 && g.bottom() <= ctx.h);
+            for (_, r) in islands(&st, &sh, &mut ctx, None) {
+                assert!(g.bottom() <= r.y || g.y >= r.bottom(), "{edge:?} {g:?} {r:?}");
+            }
+        }
     }
     #[test]
     fn bar_works_cleanly_without_separate_pill() {

@@ -12,7 +12,7 @@ use crate::win::{self, Button, Ev};
 use smooth_core::config::{Island, MAX_GAP, PILL_WIDTH};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item, pin};
+use smooth_core::layout::{drop_index, move_item, pin, pull};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -65,18 +65,11 @@ pub enum Grab {
 const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const BANNER_DRAG: f32 = 8.0;
-/// How near an island has to come to the middle or an end to go there.
-const SNAP: f32 = 12.0;
 const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
-
-/// The end or the middle that something of width `w` with its left side at `left` is close to.
-fn near(left: f32, w: f32, width: f32) -> Option<f32> {
-    [MARGIN, (width - w) / 2.0, width - MARGIN - w].into_iter().find(|s| (s - left).abs() < SNAP)
-}
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
@@ -879,11 +872,12 @@ impl App {
         if self.st.cfg.bar.free {
             let Some(r) = self.screens[n].island(i) else { return };
             let (w, left) = (self.screens[n].ctx.w, x - r.w / 2.0);
-            // The ends and the middle attract it: the nearer it is, the less it leaves them.
-            let at = match near(left, r.w, w) {
-                Some(s) => s + (left - s) * (left - s).abs() / SNAP,
-                None => left,
-            };
+            let to = pull(left, r.w, w, MARGIN);
+            // Whoever is in the middle already makes way to the side this one does not come from, and stays there
+            // while it is held. So the two are never quite level.
+            let side = self.shown.centred.map_or(0.01f32.copysign(x - w / 2.0), |c| c.1);
+            self.shown.centred = to.middle.then_some((self.screens[n].m.id, side));
+            let at = if to.middle { to.x + side } else { to.x };
             self.st.lead = Some(i);
             // Not through `set`: that looks at every setting and paints everything, for each step of the mouse.
             self.st.cfg.bar.spots.insert(i, pin(at, r.w, w, MARGIN));
@@ -903,6 +897,7 @@ impl App {
     /// Whoever had to step aside for the dropped island stays there.
     fn drop_island(&mut self, n: Option<usize>) {
         let held = self.shown.held.take();
+        let centred = self.shown.centred.take();
         self.dirty |= topic::VIEW;
         if self.st.lead.is_none() {
             return;
@@ -914,7 +909,9 @@ impl App {
         };
         let w = ctx.w;
         if let Some(((i, x), r)) = held.and_then(|h| Some((h, self.screens[n].island(h.0)?))) {
-            if let Some(s) = near(x - r.w / 2.0, r.w, w) {
+            let to = pull(x - r.w / 2.0, r.w, w, MARGIN);
+            if let Some(s) = to.to {
+                let s = s + centred.filter(|_| to.middle).map_or(0.0, |c| c.1);
                 self.st.cfg.bar.spots.insert(i, pin(s, r.w, w, MARGIN));
             }
         }
@@ -927,6 +924,10 @@ impl App {
             if self.st.cfg.bar.spots.get(&i).is_none_or(|old| moved(*old)) {
                 self.st.cfg.bar.spots.insert(i, at);
             }
+        }
+        // Now that the others are out of the way it is in the very middle, if there was room.
+        if let Some(at) = held.and_then(|h| self.st.cfg.bar.spots.get_mut(&h.0)).filter(|at| (**at - 0.5).abs() < 1e-3) {
+            *at = 0.5;
         }
     }
 

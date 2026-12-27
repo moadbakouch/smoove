@@ -865,6 +865,7 @@ This goes along = To zostanie dołączone
 Sending… = Wysyłanie…
 Nothing is sent until you press Send = Nic nie zostanie wysłane, dopóki nie naciśniesz Wyślij
 Reports = Zgłoszenia
+No new reports = Brak nowych zgłoszeń
 Nobody has written yet = Nikt jeszcze nie napisał
 Only this computer has the key to read them = Tylko ten komputer ma klucz, by je odczytać
 Looking… = Sprawdzanie…

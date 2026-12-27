@@ -87,6 +87,8 @@ pub fn users(l: &mut List) {
     l.group(tr("Reports"), |l| {
         let title = if b.all.is_empty() && !b.busy {
             tr("Nobody has written yet").to_string()
+        } else if b.unseen == 0 {
+            tr("No new reports").to_string()
         } else {
             plural(b.unseen as u64, "new report", "new reports", ["nowe zgłoszenie", "nowe zgłoszenia", "nowych zgłoszeń"])
         };

@@ -86,6 +86,8 @@ pub enum Menu {
     FolderInto(u64),
     FoldersBar,
     FolderItem(u64, u64),
+    /// What the home icon offers: the settings, and everything of `Power`.
+    Home,
     Power,
     Stash(u64),
     Note(u64),

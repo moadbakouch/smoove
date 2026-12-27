@@ -177,14 +177,18 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.push(bad(g::DELETE, tr("Remove"), Act::FolderItemRemove(*fid, *iid)));
             v
         }
-        Menu::Power => vec![
-            i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
-            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
-            i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
-            None,
-            i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
-            i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
-        ],
+        Menu::Home | Menu::Power => {
+            let mut v = if *m == Menu::Home { vec![i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), None] } else { vec![] };
+            v.extend([
+                i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
+                i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
+                i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
+                None,
+                i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
+                i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+            ]);
+            v
+        }
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
         Menu::Note(uid) => {
             let Some(n) = st.note_by_uid(*uid) else { return vec![] };

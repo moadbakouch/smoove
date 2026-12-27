@@ -225,7 +225,7 @@ fn apps(ui: &mut Ui, r: Rect) {
         let q = rect(r.x + 8.0, r.y, CELL, r.h).center(44.0, 44.0);
         ui.out.sprites.push(Sprite { key: "start:".into(), r: q.center(34.0, 34.0), draw: Drawn::Mark, magnify: false });
         let s = ui.spot(q, tr("Start"), 11.0, Act::Open(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::Home));
         s.tip = Some(tr("Start").into());
         s.pic = Some("start:".into());
     }

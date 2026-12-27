@@ -7,20 +7,27 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
+- Folders in folders: an app folder can hold others, and opens as a list or as a grid of icons, 3×3, 4×4 or your own size. Drag things in it to arrange them, or into another folder. It suggests the games on this PC and the apps you use most.
+- Ask right in the search: `/ai` and a question, or `/codex` and `/claude`. The answer comes from Codex or Claude Code, if you have one of them and are signed in there.
 - Controls on hover: point at a running app on the bar to play, pause or skip what it plays, mute it, or close it, right above its windows. Made by T3NSHO.
 - Buttons that programs bring themselves are there too, under the picture of their window: mute, deafen and hang up in Discord, for example. A program that was running before Smoove has to be started again once.
 - The cover in the pill leads to the app that plays: Spotify, or the browser window with the video. The names next to it do the same once the pill is open.
-
 - Report a bug without leaving Smoove, under *Settings → About*: write what happened, add up to three pictures, videos or logs, and send it. No account is needed, your name can stay empty, and you see everything that goes along. Only the maker of Smoove can read it.
 
 ### Better
 
 - A single folder on the bar is a pill like all the others. It rises to the pointer, opens out of itself, and no longer shows its name in a bubble.
+- Folders on the bar open with a click, not by pointing at them.
+- A right click on the home icon leads to the settings too, not only to shutting down.
+- Pills that were pushed aside while you arrange the bar go back to their own place.
+- The grey behind an icon you point at is off, unless you switch it on in the settings.
+- Icons of games and other programs are sharper.
 
 ### Fixed
 
-- The Windows key opens Start of Smoove also while a program that runs as administrator is in front, many games among them. Windows kept the key from Smoove there and opened its own Start menu.
-- The Windows key no longer stops working in a game after the computer was very busy.
+- Smoove asks Windows itself for the Windows key now. While a program that runs as administrator is in front, as some games do, Smoove did not get to see the key before, and the Start menu of Windows opened.
+- Smoove listens for the Windows key anew with every game, so it does not stay deaf after the computer was very busy.
+- *End task* leaves other apps alone that share the same program.
 
 ## 0.4.0
 

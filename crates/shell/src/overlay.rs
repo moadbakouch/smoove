@@ -610,7 +610,7 @@ impl Overlay {
                 g.go(px(layout::guide(st, self.ctx), self.scale), self.scale, None, motion.popover())?;
             }
         } else if let Some(g) = &self.guide {
-            g.hide(motion.popover())?;
+            g.hide(motion.popover(), Duration::ZERO)?;
         }
 
         if first && !std::mem::take(&mut self.still) {
@@ -911,7 +911,7 @@ impl Overlay {
             }
             (None, Some(t)) => {
                 for f in t {
-                    f.hide(motion.popover())?;
+                    f.hide(motion.popover(), Duration::ZERO)?;
                 }
             }
             (None, None) => {}

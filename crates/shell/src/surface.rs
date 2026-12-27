@@ -910,19 +910,15 @@ impl Page {
         self.over = p;
         self.light(cx, p, cx.motion.content_in().mul_f32(0.6))
     }
-    /// Light up a place, or nothing.
+    /// Light up a place, or nothing. The highlight glides from place to place, also over the gaps between them.
     fn light(&mut self, cx: &Cx, p: Option<Place>, time: Duration) -> Result<()> {
         let near = p.and_then(|p| self.spot(p)).and_then(|s| s.pic.as_ref()).is_some_and(|key| self.is_mark(key));
         self.visit(cx, Visit { near, ..self.visit })?;
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
-        let spring = cx.motion.feedback();
-        // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        let spring = cx.motion.follow();
+        // Between two places the pointer is on nothing for a moment.
+        let wait = if glow.is_none() { time.mul_f32(0.7) } else { Duration::ZERO };
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -932,37 +928,37 @@ impl Page {
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
-                let r = px(r, k);
-                f.go(r, q * k, near(f, r), time)?;
+                f.go(px(r, k), q * k, spring, time)?;
                 done[0] = true;
             }
             Some((Place::Body(_), r, q)) => {
                 if let Some(b) = &self.body {
-                    let r = px(r, k);
-                    b.hover.go(r, q * k, near(&b.hover, r), time)?;
+                    b.hover.go(px(r, k), q * k, spring, time)?;
                     done[1] = true;
                 }
             }
             None => {}
         }
         if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
-            f.hide(time)?;
+            f.hide(time, wait)?;
         }
         if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {
-            b.hover.hide(time)?;
+            b.hover.hide(time, wait)?;
         }
         Ok(())
     }
 
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
-        if let Some(f) = &self.focus {
-            f.hide(Duration::ZERO)?;
+        let to = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0))));
+        if let Some(f) = self.focus.as_ref().filter(|_| !matches!(to, Some((Place::Chrome(_), ..)))) {
+            f.hide(Duration::ZERO, Duration::ZERO)?;
         }
-        if let Some(f) = self.body.as_ref().and_then(|b| b.focus.as_ref()) {
-            f.hide(Duration::ZERO)?;
+        if let Some(f) = self.body.as_ref().and_then(|b| b.focus.as_ref()).filter(|_| !matches!(to, Some((Place::Body(_), ..)))) {
+            f.hide(Duration::ZERO, Duration::ZERO)?;
         }
-        let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
+        let Some((p, r, q)) = to else { return Ok(()) };
+        let spring = cx.motion.follow();
         let k = cx.scale;
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {
@@ -972,7 +968,7 @@ impl Page {
                     self.root.Children()?.InsertAtTop(&f.visual)?;
                     self.focus = Some(f);
                 }
-                self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
+                self.focus.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)
             }
             Place::Body(_) => {
                 let Some(b) = &mut self.body else { return Ok(()) };
@@ -981,7 +977,7 @@ impl Page {
                     b.scroller.Children()?.InsertAtTop(&f.visual)?;
                     b.focus = Some(f);
                 }
-                b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
+                b.focus.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)?;
                 b.show(cx, w, r)
             }
         }

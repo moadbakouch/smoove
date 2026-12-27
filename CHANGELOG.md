@@ -20,6 +20,7 @@ those who use Smoove: what they will notice, in plain words.
 ### Better
 
 - The settings open out of the pill and go back into it, with the motion, speed, size, corners and colours you chose. Pages glide from one to the next.
+- The grey highlight under the pointer glides from one item to the next everywhere: menus, settings, folders, search and the bar. It no longer blinks at the lines and gaps between them. The outline for the keyboard glides too.
 - The settings and the search have room on small screens.
 
 ### Fixed

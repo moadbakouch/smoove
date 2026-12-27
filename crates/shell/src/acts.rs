@@ -555,6 +555,17 @@ impl App {
                 self.st.folder_selected = None;
                 self.dirty |= topic::VIEW;
             }
+            Act::FolderEnter(id) => {
+                if let Some(root) = self.st.active_folder {
+                    self.st.folder_at = Some(id).filter(|id| *id != root);
+                    self.st.folder_page = 0;
+                    // The keyboard goes on with the first one there.
+                    self.st.folder_selected = self.st.folder_selected.map(|_| 0);
+                    self.hide_tip();
+                    (self.pending_folder, self.folder_rest) = (None, Some(self.last));
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::FolderLaunch(fid, iid, admin) => {
                 if let Some(item) = self.st.folder(fid).and_then(|f| f.items.iter().find(|i| i.id == iid)).cloned() {
                     self.expect();
@@ -564,7 +575,8 @@ impl App {
                     });
                 }
             }
-            Act::FolderCreate => {
+            Act::FolderCreate | Act::FolderCreateIn(_) => {
+                let parent = if let Act::FolderCreateIn(p) = a { p } else { 0 };
                 if self.st.field == Some(Field::FolderName) {
                     self.commit_field();
                 }
@@ -575,6 +587,11 @@ impl App {
                     (2..).map(|n| format!("{base} {n}")).find(|cand| !self.st.folders.iter().any(|f| f.name == *cand)).unwrap()
                 };
                 let id = smooth_core::folders::add_folder(&mut self.st.folders, &name);
+                if let Some((layout, (cols, rows))) = self.st.folder(parent).map(|f| (f.layout, f.grid())) {
+                    // It starts out looking like the one it is in.
+                    smooth_core::folders::set_parent(&mut self.st.folders, id, parent);
+                    smooth_core::folders::set_layout(&mut self.st.folders, id, layout, cols, rows);
+                }
                 if !self.st.cfg.bar.order.contains(&smooth_core::config::Island::Folders) {
                     self.set(|c| {
                         if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
@@ -617,9 +634,10 @@ impl App {
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
             Act::FolderDelete(id) => {
+                let parent = self.st.folder(id).map_or(0, |f| f.parent);
                 if smooth_core::folders::delete_folder(&mut self.st.folders, id) {
                     if self.st.folder_edit == Some(id) {
-                        self.st.folder_edit = self.st.folders.first().map(|f| f.id);
+                        self.st.folder_edit = self.st.folder(parent).or(self.st.folders.first()).map(|f| f.id);
                         self.st.folder_item_edit = None;
                         self.st.folder_adding_item = false;
                         if matches!(self.st.field, Some(Field::FolderName | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs | Field::FolderAppSearch)) {
@@ -638,11 +656,22 @@ impl App {
                 }
             }
             Act::FolderMove(id, delta) => {
-                if let Some(pos) = self.st.folders.iter().position(|f| f.id == id) {
-                    let to = (pos as isize + delta).clamp(0, self.st.folders.len().saturating_sub(1) as isize) as usize;
-                    if smooth_core::folders::move_folder(&mut self.st.folders, pos, to) {
-                        self.folders_changed();
+                if smooth_core::folders::shift_folder(&mut self.st.folders, id, delta) {
+                    self.folders_changed();
+                }
+            }
+            Act::FolderParent(id, parent) => {
+                if smooth_core::folders::set_parent(&mut self.st.folders, id, parent) {
+                    // Its pill is gone from the bar, and the menu below that with it.
+                    if self.panel() == Some(&What::FolderMenu(id)) {
+                        self.close(false);
                     }
+                    self.folders_changed();
+                }
+            }
+            Act::FolderLayout(id, layout, cols, rows) => {
+                if smooth_core::folders::set_layout(&mut self.st.folders, id, layout, cols, rows) {
+                    self.folders_changed();
                 }
             }
             Act::FolderView(id, view) => {
@@ -771,14 +800,10 @@ impl App {
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
             Act::FolderItemSave(fid) => self.save_folder_item(fid),
-            Act::FolderItemMove(fid, iid, delta) => {
-                if let Some(f) = self.st.folder(fid) {
-                    if let Some(pos) = f.items.iter().position(|i| i.id == iid) {
-                        let to = (pos as isize + delta).clamp(0, f.items.len().saturating_sub(1) as isize) as usize;
-                        if smooth_core::folders::move_item_in_folder(&mut self.st.folders, fid, pos, to) {
-                            self.folders_changed();
-                        }
-                    }
+            Act::FolderEntryMove(fid, id, by) => {
+                let at = smooth_core::folders::entries(&self.st.folders, fid).iter().position(|e| e.id() == id);
+                if at.and_then(|at| at.checked_add_signed(by)).is_some_and(|to| smooth_core::folders::move_entry(&mut self.st.folders, fid, id, to)) {
+                    self.folders_changed();
                 }
             }
             Act::FolderItemRemove(fid, iid) => {

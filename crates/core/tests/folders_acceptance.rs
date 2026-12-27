@@ -209,9 +209,10 @@ fn persistence_round_trip_atomic_overwrite_and_recovery() {
                 FolderItem { id: 5, name: "B".into(), target: "https://b.example".into(), args: String::new(), icon: String::new() },
                 FolderItem { id: 5, name: "".into(), target: r#" "C:\Tools\c.lnk" "#.into(), args: String::new(), icon: String::new() },
             ],
+            ..Default::default()
         },
-        Folder { id: 3, name: "Second".into(), view: FolderView::Label, icon: String::new(), items: vec![] },
-        Folder { id: 3, name: "  ".into(), view: FolderView::Label, icon: String::new(), items: vec![] },
+        Folder { id: 3, name: "Second".into(), view: FolderView::Label, icon: String::new(), items: vec![], ..Default::default() },
+        Folder { id: 3, name: "  ".into(), view: FolderView::Label, icon: String::new(), items: vec![], ..Default::default() },
     ];
     repair(&mut broken);
     save(&tmp.path, &broken).unwrap();
@@ -334,6 +335,7 @@ fn add_folder_and_add_item_survive_u64_max_id() {
         view: FolderView::Both,
         icon: String::new(),
         items: vec![FolderItem { id: u64::MAX, name: "MaxItem".into(), target: r"C:\a.exe".into(), args: String::new(), icon: String::new() }],
+        ..Default::default()
     }];
     repair(&mut folders);
 

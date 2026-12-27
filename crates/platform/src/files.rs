@@ -265,6 +265,7 @@ fn epic_games() -> Vec<IndexedEntry> {
         if !display.is_empty() {
             entry.name = display;
         }
+        entry.game = true;
         out.push(entry);
     }
     out

@@ -139,7 +139,7 @@ fn draw_folders(ui: &mut Ui, mut a: Rect) {
     bullets(
         ui,
         inner,
-        &[(g::FOLDER, tr("Hover or click any folder on the bar")), (g::BRUSH, tr("Display as Icon, Label, or Both with custom icons")), (g::KEYBOARD, tr("Scroll or use arrow keys across pages"))],
+        &[(g::FOLDER, tr("Click any folder on the bar")), (g::BRUSH, tr("Display as Icon, Label, or Both with custom icons")), (g::KEYBOARD, tr("Scroll or use arrow keys across pages"))],
     );
 
     a.cut_top(14.0);

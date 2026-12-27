@@ -44,6 +44,18 @@ fn main() {
                 println!("pins: {:#?}", apps::taskbar_pins());
                 println!("recent: {}", apps::recent(8).len());
             }
+            // The pictures of all games as files, to look at: `game-icons`, into the folder in ICONS.
+            "game-icons" => {
+                let to = std::path::PathBuf::from(std::env::var("ICONS").expect("a folder in ICONS"));
+                for a in apps::steam() {
+                    let t = Instant::now();
+                    let p = apps::icon(&a.id, 64);
+                    println!("{}: {p:?} {:?}", a.id, t.elapsed());
+                    if let Some(p) = p {
+                        let _ = image::save_png(&to.join(format!("{}.png", a.id.rsplit('/').next().unwrap_or("x"))), &p);
+                    }
+                }
+            }
             "icons" => {
                 for id in
                     apps::taskbar_pins().into_iter().map(|p| p.id).chain(apps::installed().into_iter().rev().take(std::env::var("ICONS").ok().and_then(|n| n.parse().ok()).unwrap_or(24)).map(|a| a.id))

@@ -56,7 +56,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             .map(|p| {
                 let at = st.cfg.bar.spots.get(&p.kind).copied().unwrap_or_else(|| pin(p.x, p.w, ctx.w, MARGIN));
                 let w = grown.filter(|g| g.0 == p.kind).map_or(p.w, |g| g.1 .0);
-                Pinned { kind: p.kind, at, w, rest: p.w }
+                let firm = st.cfg.bar.placed.iter().position(|i| *i == p.kind).map_or(0, |n| n as u8 + 1);
+                Pinned { kind: p.kind, at, w, rest: p.w, firm }
             })
             .collect();
         placed = free(&own, grown.map(|g| g.0).or(st.lead), ctx.w, gap, MARGIN);
@@ -131,14 +132,14 @@ pub fn desktop(ctx: Ctx) -> Rect {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
-    fn shared() -> Shared {
+    pub fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
     #[test]
@@ -256,6 +257,23 @@ mod tests {
         // A panel at the left end opens to the right, and the others stay.
         let open = islands(&st, &sh, &mut ctx, Some((Island::Status, (384.0, 500.0))));
         assert_eq!((open[0].1.x, open[0].1.w, open[1].1, open[2].1), (MARGIN, 384.0, v[1].1, v[2].1));
+    }
+    #[test]
+    fn a_crowded_display_does_not_move_the_others() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.free = true;
+        st.cfg.bar.spots = [(Island::Status, 0.62), (Island::Pill, 0.5), (Island::Apps, 0.3)].into();
+        st.cfg.bar.placed = vec![Island::Apps, Island::Status, Island::Pill];
+        let before = islands(&st, &sh, &mut ctx, None);
+        // Something large opens, and there is a narrow display too.
+        let (mut narrow, _) = screen(1080.0, 1920.0);
+        islands(&st, &sh, &mut narrow, None);
+        let open = islands(&st, &sh, &mut ctx, Some((Island::Pill, (900.0, 500.0))));
+        let of = |v: &[(Island, Rect)], i: Island| v.iter().find(|p| p.0 == i).unwrap().1;
+        assert!(of(&open, Island::Status).x > of(&before, Island::Status).x + 50.0);
+        assert!((of(&open, Island::Pill).cx() - 960.0).abs() <= 1.0, "it stays in the middle");
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
     }
     #[test]
     fn the_guide_stands_over_the_middle_beside_the_bar() {

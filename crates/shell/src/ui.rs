@@ -149,6 +149,10 @@ pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
+    /// A sign of the icon font, its size and colour.
+    Glyph(char, f32, Color),
+    /// A folder: its own icon, or small pictures of what is in it. `true`: something is about to be dropped into it.
+    Folder(Option<Box<Drawn>>, Vec<Drawn>, bool),
     Dot(Color),
     /// The mark of Start.
     Mark,
@@ -158,6 +162,8 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
+            (Drawn::Glyph(a, x, p), Drawn::Glyph(b, y, q)) => a == b && x == y && p == q,
+            (Drawn::Folder(a, x, p), Drawn::Folder(b, y, q)) => a == b && x == y && p == q,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -450,6 +456,22 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
+        Drawn::Glyph(gl, size, col) => p.icon(*gl, r, *size, *col),
+        Drawn::Folder(own, small, chosen) => {
+            let q = r.w * 0.29;
+            p.fill(r, q, if *chosen { c.accent.alpha(0.35) } else { c.track });
+            if *chosen {
+                p.stroke(r, q, 1.6, c.accent);
+            }
+            if let Some(d) = own {
+                return draw_sprite(p, c, d, r.center(r.w * 0.65, r.h * 0.65));
+            }
+            let (gap, side) = (r.w * 0.09, r.w * 0.38);
+            for (i, d) in small.iter().take(4).enumerate() {
+                let at = |n: usize| gap + n as f32 * (side + r.w * 0.06);
+                draw_sprite(p, c, d, rect(r.x + at(i % 2), r.y + at(i / 2), side, side));
+            }
+        }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Mark => {
             house(p, c, r);

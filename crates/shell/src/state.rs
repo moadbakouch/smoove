@@ -82,6 +82,8 @@ pub enum Menu {
     File(String),
     Bar,
     Folder(u64),
+    /// Where to put a folder.
+    FolderInto(u64),
     FoldersBar,
     FolderItem(u64, u64),
     Power,
@@ -122,7 +124,7 @@ impl Page {
             Page::Bar => {
                 // Where the apps are is asked on their own page.
                 let apps = to.bar.order.contains(&Island::Apps);
-                (to.bar.order, to.bar.spots, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.free, c.bar.gap);
+                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap);
                 (to.bar.edge, to.bar.all_screens, to.bar.show_desktop, to.bar.space_hide_others) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop, c.bar.space_hide_others);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 if !apps {
@@ -392,8 +394,13 @@ pub enum Act {
     SpaceCancel,
     SpacesShowOnBar,
     FolderPage(usize),
+    /// In the open menu, go to this folder.
+    FolderEnter(u64),
     FolderLaunch(u64, u64, bool),
     FolderCreate,
+    FolderCreateIn(u64),
+    FolderParent(u64, u64),
+    FolderLayout(u64, smooth_core::folders::FolderLayout, u8, u8),
     FoldersShowOnBar,
     FolderSelect(u64),
     FolderDelete(u64),
@@ -410,7 +417,8 @@ pub enum Act {
     FolderItemBrowse(u64),
     FolderItemEdit(u64, Option<u64>),
     FolderItemSave(u64),
-    FolderItemMove(u64, u64, isize),
+    /// Up or down among everything in the folder.
+    FolderEntryMove(u64, smooth_core::folders::EntryId, isize),
     FolderItemRemove(u64, u64),
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
@@ -645,6 +653,10 @@ pub struct State {
     pub space_doomed: Option<u64>,
     pub folders: Vec<smooth_core::folders::Folder>,
     pub active_folder: Option<u64>,
+    /// The folder in `active_folder` whose contents its menu shows, if not its own.
+    pub folder_at: Option<u64>,
+    /// The folder that what is being dragged would go into.
+    pub folder_into: Option<u64>,
     pub folder_page: usize,
     pub folder_selected: Option<usize>,
     pub folder_edit: Option<u64>,
@@ -774,6 +786,8 @@ impl State {
             space_doomed: None,
             folders: vec![],
             active_folder: None,
+            folder_at: None,
+            folder_into: None,
             folder_page: 0,
             folder_selected: None,
             folder_edit: None,
@@ -910,6 +924,10 @@ impl State {
     }
     pub fn folder(&self, id: u64) -> Option<&smooth_core::folders::Folder> {
         self.folders.iter().find(|f| f.id == id)
+    }
+    /// The folder that the menu of `root` shows: itself, or the one in it that was opened.
+    pub fn folder_shown(&self, root: u64) -> u64 {
+        self.folder_at.filter(|id| self.folder(*id).is_some() && smooth_core::folders::is_within(&self.folders, *id, root)).unwrap_or(root)
     }
     pub fn folder_item_name(&self, item: &smooth_core::folders::FolderItem) -> String {
         if !item.name.trim().is_empty() {
@@ -1078,7 +1096,7 @@ hide = "always"
 reserve_space = false
 magnify = false
 magnify_style = "focused"
-icon_hover = false
+icon_highlight = true
 labels = false
 show_desktop = false
 space_hide_others = false
@@ -1087,6 +1105,7 @@ pill_size = 1.2
 pill_width = 300.0
 gap = 20.0
 free = true
+placed = ["pill"]
 launcher = true
 pins = ["a"]
 hidden_apps = ["b"]

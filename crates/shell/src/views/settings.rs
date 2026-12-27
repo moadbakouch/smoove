@@ -799,7 +799,15 @@ fn rows(l: &mut List, p: Page) {
                 );
                 if cfg.bar.free {
                     if !cfg.bar.spots.is_empty() {
-                        l.tags("reset position row middle").button(tr("Back to one row"), tr("Forgets where each pill was put"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.spots.clear())));
+                        l.tags("reset position row middle").button(
+                            tr("Back to one row"),
+                            tr("Forgets where each pill was put"),
+                            tr("Reset"),
+                            Act::Set(Rc::new(|c| {
+                                c.bar.spots.clear();
+                                c.bar.placed.clear()
+                            })),
+                        );
                     }
                     l.note(tr("They stick to both ends and snap to the middle, where a line shows up. Take the apps by the house to move them."));
                 }

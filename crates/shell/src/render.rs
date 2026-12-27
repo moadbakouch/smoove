@@ -227,6 +227,33 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.folder_selected = Some(1);
             return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
         }
+        // One folder with others in it, as icons only, and one of them opened.
+        "folder-grid" | "folder-grid-inside" | "folder-list" | "folder-list-inside" | "folders-grid" => {
+            use smooth_core::folders::{set_layout, set_parent, FolderLayout};
+            let layout = if name.contains("grid") { FolderLayout::Grid } else { FolderLayout::List };
+            for (id, cols, rows) in [(1, 4, 4), (2, 3, 3), (3, 3, 3)] {
+                set_layout(&mut st.folders, id, layout, cols, rows);
+            }
+            for id in [2, 3] {
+                set_parent(&mut st.folders, id, 1);
+            }
+            st.folders[1].icon = String::new();
+            (st.active_folder, st.folder_selected) = (Some(1), Some(2));
+            if name.ends_with("inside") {
+                (st.folder_at, st.folder_selected) = (Some(3), None);
+            }
+            if name == "folders-grid" {
+                What::Folders
+            } else {
+                What::FolderMenu(1)
+            }
+        }
+        "folders-suggest" => {
+            (st.folder_edit, st.folder_adding_item, st.field) = (Some(2), true, Some(Field::FolderAppSearch));
+            st.drafts.insert(Field::FolderName, TextBox::new("Games"));
+            st.often = ["MSEdge", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"].map(String::from).into();
+            What::Folders
+        }
         "folders" => What::Folders,
         "folders-search" => {
             st.folder_edit = Some(1);

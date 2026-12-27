@@ -261,6 +261,13 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         x.GetIconLocation(GIL_FORSHELL, &mut path, &mut index, &mut flags).ok()?;
         let mut h = HICON::default();
         if flags & GIL_NOTFILENAME == 0 {
+            let file = crate::util::text(&path);
+            if file.to_ascii_lowercase().ends_with(".ico") {
+                return image::load(&file, px as u32).ok();
+            }
+            if let Some((p, _)) = crate::icon::from_program(&file, index, px as u32) {
+                return Some(p);
+            }
             SHDefExtractIconW(PCWSTR(path.as_ptr()), index, 0, Some(&mut h), None, px as u32).ok().ok()?;
         } else {
             x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, px as u32).ok()?;
@@ -337,11 +344,24 @@ pub fn sender_icon(id: &str) -> Option<Pixels> {
     let path = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "IconUri"))?;
     image::load(&path, 128).ok()
 }
+/// The folder and the name of an installed game.
+fn steam_game(app: &str) -> Option<(PathBuf, String)> {
+    use smooth_core::feeds::vdf;
+    steam_libs().into_iter().find_map(|l| {
+        let t = std::fs::read_to_string(l.join(format!("steamapps/appmanifest_{app}.acf"))).ok()?;
+        let dir = l.join("steamapps/common").join(vdf(&t, "installdir").first().filter(|d| !d.is_empty())?);
+        Some((dir, vdf(&t, "name").first()?.to_string()))
+    })
+}
 fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     if app.is_empty() || !app.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let root = PathBuf::from(reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?);
+    // What Steam shows in its list is tiny. For the desktop it has a better one, and so has the game itself.
+    if let Some(p) = crate::icon::of_steam(&root, app, px as u32).or_else(|| steam_game(app).and_then(|(dir, name)| crate::icon::of_game(&dir, &name, px as u32))) {
+        return Some(image::trim(p));
+    }
     let dir = root.join("appcache/librarycache").join(app);
     // Newer Steam keeps the square icon under a hashed name.
     let hashed = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| e == "jpg") && p.file_stem().is_some_and(|s| s.len() == 40));

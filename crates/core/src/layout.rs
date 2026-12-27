@@ -62,6 +62,8 @@ pub struct Pinned<K> {
     pub w: f32,
     /// Its width while it is no panel: that decides who is left of whom.
     pub rest: f32,
+    /// Who was put in place later has the higher number, and gives way to nobody with a lower one.
+    pub firm: u8,
 }
 
 pub fn pin(x: f32, w: f32, width: f32, margin: f32) -> f32 {
@@ -127,10 +129,10 @@ pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f
     // With the widths taken out, "do not overlap" becomes "do not go back", and those that would are
     // drawn together at their mean.
     let mut before = 0.0;
-    let mut runs: Vec<(f32, f32, usize)> = vec![];
+    let mut runs: Vec<(f64, f64, usize)> = vec![];
     for i in &list {
-        let weight = if Some(i.kind) == first { 1e5 } else { 1.0 };
-        let mut run = (unpin(i.at, i.w, width, margin) - before, weight, 1);
+        let weight = 1e3f64.powi(if Some(i.kind) == first { 40 } else { i.firm.min(39) as i32 });
+        let mut run = ((unpin(i.at, i.w, width, margin) - before) as f64, weight, 1);
         while let Some(p) = runs.last().copied().filter(|p| p.0 > run.0) {
             runs.pop();
             run = ((p.0 * p.1 + run.0 * run.1) / (p.1 + run.1), p.1 + run.1, p.2 + run.2);
@@ -139,7 +141,7 @@ pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f
         before += i.w + gap;
     }
     let last = (margin + room - total(&list)).max(margin);
-    let starts = runs.iter().flat_map(|r| std::iter::repeat_n(r.0.clamp(margin, last).round(), r.2));
+    let starts = runs.iter().flat_map(|r| std::iter::repeat_n((r.0 as f32).clamp(margin, last).round(), r.2));
     let mut before = 0.0;
     list.iter()
         .zip(starts)
@@ -255,7 +257,33 @@ mod tests {
         assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "spa", "the outermost gives way");
     }
     fn own(kind: char, at: f32, w: f32) -> Pinned<char> {
-        Pinned { kind, at, w, rest: w }
+        Pinned { kind, at, w, rest: w, firm: 0 }
+    }
+    #[test]
+    fn who_was_pushed_goes_back() {
+        let x = |items: &[Pinned<char>], width: f32| free(items, None, width, 8.0, 8.0).iter().map(|p| (p.kind, p.x)).collect::<Vec<_>>();
+        let mut items = [own('l', 0.36, 180.0), own('m', 0.5, 200.0), own('r', 0.62, 160.0)];
+        items[1].firm = 1;
+        let before = x(&items, 1920.0);
+        // The middle one shows a song: it stays in the middle and pushes both, as far as it takes.
+        items[1].w = 520.0;
+        let wide = x(&items, 1920.0);
+        assert_eq!((wide[0].1, wide[1].1, wide[2].1), (700.0 - 8.0 - 180.0, 700.0, 1228.0));
+        // A display too narrow for them changes nothing for the others.
+        let _ = x(&items, 700.0);
+        items[1].w = 200.0;
+        assert_eq!(x(&items, 1920.0), before);
+    }
+    #[test]
+    fn who_was_put_there_last_stays() {
+        let mut items = [own('a', 0.5, 200.0), own('b', 0.50001, 200.0), own('c', 0.55, 200.0)];
+        (items[0].firm, items[1].firm, items[2].firm) = (1, 2, 3);
+        let p = free(&items, None, 1920.0, 8.0, 8.0);
+        let c = unpin(0.55, 200.0, 1920.0, 8.0).round();
+        assert_eq!((p[2].kind, p[2].x, p[1].x, p[0].x), ('c', c, c - 208.0, c - 416.0));
+        items[2].at = 0.9;
+        let p = free(&items, None, 1920.0, 8.0, 8.0);
+        assert_eq!((p[1].kind, p[1].x, p[0].x), ('b', 860.0, 652.0), "and it is back in the middle");
     }
     #[test]
     fn everyone_stays_where_it_was_put() {

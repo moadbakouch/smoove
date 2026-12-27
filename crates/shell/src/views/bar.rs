@@ -529,7 +529,7 @@ fn folders(f: &mut Flow, st: &State) {
         return;
     }
     f.gap(5.0);
-    for (idx, folder) in st.folders.iter().enumerate() {
+    for (idx, folder) in smooth_core::folders::inside(&st.folders, 0).enumerate() {
         if idx > 0 {
             f.gap(3.0);
         }
@@ -553,6 +553,9 @@ fn folders(f: &mut Flow, st: &State) {
             let s = ui.spot(pill_r, label, 11.0, Act::Toggle(What::FolderMenu(folder.id)));
             s.alt = Act::Open(What::Menu(Menu::Folder(folder.id)));
             s.role = Role::Radio(active);
+            if !st.cfg.bar.icon_hover {
+                s.glow = None;
+            }
             if folder.view == smooth_core::folders::FolderView::Icon {
                 s.tip = Some(label.to_string());
             }

@@ -720,6 +720,17 @@ impl Page {
         self.out.sprites = list;
         Ok(())
     }
+    /// The same in both directions, and above the others.
+    pub fn carry_to(&self, key: &str, (x, y): (f32, f32), k: f32) -> Result<()> {
+        if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
+            if let Ok(p) = l.0.Parent() {
+                p.Children()?.Remove(&l.0)?;
+                p.Children()?.InsertAtTop(&l.0)?;
+            }
+            glide(&l.0, ((x - s.r.w / 2.0) * k).round(), ((y - s.r.h / 2.0) * k).round(), None)?;
+        }
+        Ok(())
+    }
     /// Put a held sprite under the pointer.
     pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {

@@ -225,6 +225,18 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         Some(p)
     }
 }
+/// Shrink a picture so that its longer side is at most `max`, smoothly.
+pub fn fit(p: Pixels, max: u32) -> Pixels {
+    if p.w.max(p.h) <= max {
+        return p;
+    }
+    let small = || unsafe {
+        let f = wic()?;
+        let b = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        copy_out(&f, &b.cast()?, max)
+    };
+    small().unwrap_or(p)
+}
 /// Trim transparent margins, so icons from different sources end up the same size.
 pub fn trim(p: Pixels) -> Pixels {
     let (w, h) = (p.w as usize, p.h as usize);

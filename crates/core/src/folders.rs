@@ -17,6 +17,22 @@ pub enum FolderView {
     Both,
 }
 
+/// How the menu of a folder shows what is in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderLayout {
+    /// Icons with their names, one below the other.
+    #[default]
+    List,
+    /// Only icons, in `cols` by `rows`.
+    Grid,
+}
+
+/// The smallest and largest grid, and the usual one, as columns and rows.
+pub const MIN_GRID: (u8, u8) = (2, 1);
+pub const MAX_GRID: (u8, u8) = (8, 8);
+pub const USUAL_GRID: (u8, u8) = (3, 3);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FolderItem {
@@ -36,7 +52,206 @@ pub struct Folder {
     pub view: FolderView,
     /// Built-in glyph (`"glyph:<name>"`), custom image path (`:\` or `\\`), or empty (`""` = `"glyph:folder"`).
     pub icon: String,
+    /// The folder it is in; 0 for one on the bar.
+    pub parent: u64,
+    pub layout: FolderLayout,
+    pub cols: u8,
+    pub rows: u8,
+    /// How folders and items follow each other in here. Who is not in it comes after the others.
+    pub order: Vec<EntryId>,
     pub items: Vec<FolderItem>,
+}
+
+impl Folder {
+    /// Columns and rows of the grid, also when none was ever chosen.
+    pub fn grid(&self) -> (u8, u8) {
+        let or = |v: u8, usual: u8, least: u8, most: u8| if v == 0 { usual } else { v.clamp(least, most) };
+        (or(self.cols, USUAL_GRID.0, MIN_GRID.0, MAX_GRID.0), or(self.rows, USUAL_GRID.1, MIN_GRID.1, MAX_GRID.1))
+    }
+}
+
+/// Something in a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EntryId {
+    Folder(u64),
+    Item(u64),
+}
+
+/// What the menu of a folder lists: the folders in it, then its items, unless they were arranged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Entry<'a> {
+    Folder(&'a Folder),
+    Item(&'a FolderItem),
+}
+
+impl Entry<'_> {
+    pub fn id(&self) -> EntryId {
+        match self {
+            Entry::Folder(f) => EntryId::Folder(f.id),
+            Entry::Item(i) => EntryId::Item(i.id),
+        }
+    }
+}
+
+/// The folders right inside `id`, or those on the bar for 0, in the order they are shown.
+pub fn inside(folders: &[Folder], id: u64) -> impl Iterator<Item = &Folder> {
+    let v: Vec<&Folder> = match id {
+        0 => folders.iter().filter(|f| f.parent == 0).collect(),
+        _ => entries(folders, id).into_iter().filter_map(|e| if let Entry::Folder(f) = e { Some(f) } else { None }).collect(),
+    };
+    v.into_iter()
+}
+
+pub fn entries(folders: &[Folder], id: u64) -> Vec<Entry<'_>> {
+    let Some(top) = folders.iter().find(|f| f.id == id && id != 0) else { return vec![] };
+    let mut v: Vec<Entry> = folders.iter().filter(|f| f.parent == id).map(Entry::Folder).chain(top.items.iter().map(Entry::Item)).collect();
+    v.sort_by_key(|e| top.order.iter().position(|o| *o == e.id()).unwrap_or(usize::MAX));
+    v
+}
+
+/// Give an entry of a folder the place `to` among the others.
+pub fn move_entry(folders: &mut [Folder], folder: u64, id: EntryId, to: usize) -> bool {
+    let mut order: Vec<EntryId> = entries(folders, folder).iter().map(Entry::id).collect();
+    let Some(from) = order.iter().position(|e| *e == id) else { return false };
+    let to = to.min(order.len() - 1);
+    if from == to {
+        return false;
+    }
+    move_item(&mut order, from, to);
+    if let Some(f) = folders.iter_mut().find(|f| f.id == folder) {
+        f.order = order;
+    }
+    true
+}
+
+/// Take an entry out of `folder` and put it into the folder `to`, after what is there.
+pub fn move_into(folders: &mut [Folder], folder: u64, id: EntryId, to: u64) -> bool {
+    let item = match id {
+        EntryId::Folder(f) => {
+            let mut order: Vec<EntryId> = entries(folders, to).iter().map(Entry::id).collect();
+            if !folders.iter().any(|x| x.id == f && x.parent == folder) || !set_parent(folders, f, to) {
+                return false;
+            }
+            order.push(id);
+            if let Some(t) = folders.iter_mut().find(|x| x.id == to) {
+                t.order = order;
+            }
+            return true;
+        }
+        EntryId::Item(i) => i,
+    };
+    if folder == to || !folders.iter().any(|f| f.id == to) {
+        return false;
+    }
+    let Some(from) = folders.iter_mut().find(|f| f.id == folder) else { return false };
+    let Some(at) = from.items.iter().position(|i| i.id == item) else { return false };
+    let mut item = from.items.remove(at);
+    if let Some(f) = folders.iter_mut().find(|f| f.id == to) {
+        if f.items.iter().any(|i| i.id == item.id) {
+            item.id = next_id(f.items.iter().map(|i| i.id));
+        }
+        f.items.push(item);
+    }
+    true
+}
+
+/// Whether `id` is `top` or somewhere in it.
+pub fn is_within(folders: &[Folder], id: u64, top: u64) -> bool {
+    let mut at = id;
+    // No way up is longer than there are folders, so a circle ends too.
+    for _ in 0..=folders.len() {
+        if at == top {
+            return true;
+        }
+        match folders.iter().find(|f| f.id == at) {
+            Some(f) if f.parent != 0 => at = f.parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// All of them with how deep they are, each followed by what is in it.
+pub fn tree(folders: &[Folder]) -> Vec<(usize, &Folder)> {
+    fn add<'a>(all: &'a [Folder], id: u64, depth: usize, out: &mut Vec<(usize, &'a Folder)>) {
+        for f in inside(all, id) {
+            if out.len() < all.len() {
+                out.push((depth, f));
+                add(all, f.id, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(folders.len());
+    add(folders, 0, 0, &mut out);
+    out
+}
+
+/// Put a folder into another one, or on the bar with 0. It cannot go into itself or what is in it.
+pub fn set_parent(folders: &mut [Folder], id: u64, parent: u64) -> bool {
+    if parent != 0 && (!folders.iter().any(|f| f.id == parent) || is_within(folders, parent, id)) {
+        return false;
+    }
+    match folders.iter_mut().find(|f| f.id == id) {
+        Some(f) if f.parent != parent => {
+            f.parent = parent;
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn set_layout(folders: &mut [Folder], id: u64, layout: FolderLayout, cols: u8, rows: u8) -> bool {
+    let Some(f) = folders.iter_mut().find(|f| f.id == id) else {
+        return false;
+    };
+    (f.layout, f.cols, f.rows) = (layout, cols, rows);
+    (f.cols, f.rows) = f.grid();
+    true
+}
+
+/// Change places with the one before or after it in the same folder, or on the bar.
+pub fn shift_folder(folders: &mut [Folder], id: u64, by: isize) -> bool {
+    let Some(parent) = folders.iter().find(|f| f.id == id).map(|f| f.parent) else {
+        return false;
+    };
+    let row: Vec<u64> = inside(folders, parent).map(|f| f.id).collect();
+    let at = row.iter().position(|i| *i == id).unwrap_or(0);
+    let Some(other) = at.checked_add_signed(by).and_then(|to| row.get(to)).copied().filter(|o| *o != id) else {
+        return false;
+    };
+    if parent != 0 {
+        let to = entries(folders, parent).iter().position(|e| e.id() == EntryId::Folder(other)).unwrap_or(0);
+        return move_entry(folders, parent, EntryId::Folder(id), to);
+    }
+    let place = |id: u64| folders.iter().position(|f| f.id == id);
+    if let (Some(a), Some(b)) = (place(id), place(other)) {
+        folders.swap(a, b);
+    }
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where the arrow keys lead in a grid of `cols` by `rows` on several pages, from entry `at` of
+/// `total`. Past the edge of a page comes the next one.
+pub fn step_in_grid(at: Option<usize>, step: Step, cols: usize, total: usize) -> usize {
+    let (cols, last) = (cols.max(1), total.saturating_sub(1));
+    let Some(at) = at.map(|a| a.min(last)) else { return 0 };
+    match step {
+        Step::Left => at.saturating_sub(1),
+        Step::Right => (at + 1).min(last),
+        Step::Up => at.checked_sub(cols).unwrap_or(at),
+        // Into a last row that is not full.
+        Step::Down if at / cols < last / cols => (at + cols).min(last),
+        Step::Down => at,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +329,19 @@ pub fn repair(folders: &mut [Folder]) {
                 item.name = display_name_from_target(&item.target);
             }
         }
+        (f.cols, f.rows) = f.grid();
+    }
+    // Whose folder is gone, or is in itself by a detour, comes back to the bar.
+    for i in 0..folders.len() {
+        let (id, parent) = (folders[i].id, folders[i].parent);
+        if parent != 0 && (!folders.iter().any(|f| f.id == parent) || is_within(folders, parent, id)) {
+            folders[i].parent = 0;
+        }
+    }
+    for i in 0..folders.len() {
+        let there: HashSet<EntryId> = entries(folders, folders[i].id).iter().map(Entry::id).collect();
+        let mut seen = HashSet::new();
+        folders[i].order.retain(|e| there.contains(e) && seen.insert(*e));
     }
 }
 
@@ -131,7 +359,8 @@ pub fn add_folder(folders: &mut Vec<Folder>, name: &str) -> u64 {
     let id = next_id(folders.iter().map(|f| f.id));
     let clean = name.trim();
     let name = if clean.is_empty() { "Folder".to_string() } else { clean.to_string() };
-    folders.push(Folder { id, name, view: FolderView::Both, icon: String::new(), items: vec![] });
+    let (cols, rows) = USUAL_GRID;
+    folders.push(Folder { id, name, view: FolderView::Both, cols, rows, ..Default::default() });
     id
 }
 
@@ -166,11 +395,15 @@ pub fn set_folder_icon(folders: &mut [Folder], id: u64, icon: &str) -> bool {
     true
 }
 
+/// The folders in it are not lost: they take its place in the folder it was in, or on the bar.
 pub fn delete_folder(folders: &mut Vec<Folder>, id: u64) -> bool {
     let Some(pos) = folders.iter().position(|f| f.id == id) else {
         return false;
     };
-    folders.remove(pos);
+    let parent = folders.remove(pos).parent;
+    for f in folders.iter_mut().filter(|f| f.parent == id) {
+        f.parent = parent;
+    }
     true
 }
 
@@ -382,6 +615,116 @@ pub fn display_name_from_target(target: &str) -> String {
 mod tests {
     use super::*;
 
+    /// On the bar: 1 with 2 and 3 in it, 4 in 2, and 5.
+    fn nested() -> Vec<Folder> {
+        let mut v = vec![];
+        for (name, parent) in [("Work", 0), ("Design", 1), ("Code", 1), ("Fonts", 2), ("Games", 0)] {
+            let id = add_folder(&mut v, name);
+            assert!(parent == 0 || set_parent(&mut v, id, parent));
+        }
+        v
+    }
+    fn ids<'a>(v: impl Iterator<Item = &'a Folder>) -> Vec<u64> {
+        v.map(|f| f.id).collect()
+    }
+
+    #[test]
+    fn folders_go_into_folders_but_never_into_themselves() {
+        let mut v = nested();
+        assert_eq!((ids(inside(&v, 0)), ids(inside(&v, 1)), ids(inside(&v, 2))), (vec![1, 5], vec![2, 3], vec![4]));
+        assert_eq!(tree(&v).iter().map(|(d, f)| (*d, f.id)).collect::<Vec<_>>(), [(0, 1), (1, 2), (2, 4), (1, 3), (0, 5)]);
+        assert!(is_within(&v, 4, 1) && is_within(&v, 1, 1) && !is_within(&v, 1, 4) && !is_within(&v, 5, 1));
+        for (id, parent) in [(1, 1), (1, 2), (1, 4), (2, 4), (3, 99), (99, 1), (2, 1)] {
+            assert!(!set_parent(&mut v, id, parent), "{id} into {parent}");
+        }
+        add_item(&mut v, 1, FolderItem { target: "a.exe".into(), ..Default::default() });
+        let kinds: Vec<_> = entries(&v, 1).iter().map(|e| matches!(e, Entry::Folder(_))).collect();
+        assert_eq!(kinds, [true, true, false], "folders come first");
+        assert!(set_parent(&mut v, 2, 0) && ids(inside(&v, 0)) == [1, 2, 5]);
+        assert_eq!(entries(&v, 0), []);
+    }
+    #[test]
+    fn a_folder_can_be_arranged_as_one_likes() {
+        use EntryId::{Folder as F, Item as I};
+        let mut v = nested();
+        for n in ["a.exe", "b.exe"] {
+            add_item(&mut v, 1, FolderItem { target: n.into(), ..Default::default() });
+        }
+        let order = |v: &[Folder]| entries(v, 1).iter().map(Entry::id).collect::<Vec<_>>();
+        assert_eq!(order(&v), [F(2), F(3), I(1), I(2)]);
+        // An app between two folders, and a folder to the end.
+        assert!(move_entry(&mut v, 1, I(2), 1) && order(&v) == [F(2), I(2), F(3), I(1)]);
+        assert!(move_entry(&mut v, 1, F(2), 99) && order(&v) == [I(2), F(3), I(1), F(2)]);
+        assert!(!move_entry(&mut v, 1, F(2), 3) && !move_entry(&mut v, 1, I(7), 0) && !move_entry(&mut v, 9, I(1), 0));
+        // The buttons in the list of folders follow the same order.
+        assert!(shift_folder(&mut v, 2, -1) && ids(inside(&v, 1)) == [2, 3]);
+        // What is new comes last, and what is gone is forgotten.
+        add_item(&mut v, 1, FolderItem { target: "c.exe".into(), ..Default::default() });
+        assert_eq!(order(&v).last(), Some(&I(3)));
+        remove_item(&mut v, 1, 2);
+        repair(&mut v);
+        assert!(v[0].order.len() == 3 && order(&v).len() == 4);
+        let kept: Vec<Folder> = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(kept, v);
+    }
+    #[test]
+    fn things_can_be_dropped_into_a_folder_and_out_of_it() {
+        use EntryId::{Folder as F, Item as I};
+        let mut v = nested();
+        for (id, n) in [(1, "a.exe"), (2, "b.exe")] {
+            add_item(&mut v, id, FolderItem { target: n.into(), ..Default::default() });
+        }
+        // Both have the number 1, and only one can keep it.
+        assert!(move_into(&mut v, 1, I(1), 2) && v[0].items.is_empty());
+        assert_eq!(v[1].items.iter().map(|i| (i.id, i.target.as_str())).collect::<Vec<_>>(), [(1, "b.exe"), (2, "a.exe")]);
+        assert!(move_into(&mut v, 2, I(1), 1) && v[0].items[0].target == "b.exe");
+        assert!(move_into(&mut v, 1, F(3), 2) && ids(inside(&v, 2)) == [4, 3]);
+        for (from, id, to) in [(1, F(2), 4), (1, F(2), 2), (1, I(1), 1), (1, I(1), 99), (1, I(9), 2), (5, F(2), 1)] {
+            assert!(!move_into(&mut v, from, id, to), "{id:?} from {from} to {to}");
+        }
+    }
+    #[test]
+    fn what_is_in_a_deleted_folder_moves_up() {
+        let mut v = nested();
+        assert!(delete_folder(&mut v, 2) && ids(inside(&v, 1)) == [3, 4]);
+        assert!(delete_folder(&mut v, 1) && ids(inside(&v, 0)) == [3, 4, 5]);
+    }
+    #[test]
+    fn folders_change_places_only_with_their_neighbours() {
+        let mut v = nested();
+        assert!(shift_folder(&mut v, 5, -1) && ids(inside(&v, 0)) == [5, 1] && ids(inside(&v, 1)) == [2, 3]);
+        assert!(shift_folder(&mut v, 2, 1) && ids(inside(&v, 1)) == [3, 2]);
+        assert!(!shift_folder(&mut v, 2, 1) && !shift_folder(&mut v, 5, -1) && !shift_folder(&mut v, 4, 1) && !shift_folder(&mut v, 99, 1));
+    }
+    #[test]
+    fn a_broken_file_loses_no_folder() {
+        let mut v = nested();
+        (v[0].parent, v[4].parent) = (4, 77);
+        repair(&mut v);
+        assert_eq!(tree(&v).len(), 5, "everyone can be reached: {v:?}");
+        assert_eq!(v[4].parent, 0);
+        // Files from before had none of this.
+        let mut old: Vec<Folder> = serde_json::from_str(r#"[{"id":7,"name":"Old","view":"both","icon":"","items":[]}]"#).unwrap();
+        repair(&mut old);
+        assert_eq!((old[0].parent, old[0].layout, old[0].cols, old[0].rows), (0, FolderLayout::List, 3, 3));
+    }
+    #[test]
+    fn grids_keep_within_their_limits() {
+        let mut v = nested();
+        assert!(set_layout(&mut v, 3, FolderLayout::Grid, 4, 4) && v[2].grid() == (4, 4));
+        assert!(set_layout(&mut v, 3, FolderLayout::Grid, 1, 200) && v[2].grid() == (2, 8));
+        assert!(!set_layout(&mut v, 99, FolderLayout::Grid, 3, 3));
+    }
+    #[test]
+    fn arrows_walk_through_a_grid() {
+        use Step::*;
+        // Three columns, eight entries: the last row has two.
+        let go = |at, s| step_in_grid(Some(at), s, 3, 8);
+        assert_eq!((go(0, Left), go(0, Right), go(7, Right), go(0, Up), go(4, Up)), (0, 1, 7, 0, 1));
+        assert_eq!((go(1, Down), go(4, Down), go(5, Down), go(6, Down)), (4, 7, 7, 6));
+        assert_eq!((step_in_grid(None, Down, 3, 8), step_in_grid(Some(9), Left, 3, 0)), (0, 0));
+    }
+
     fn test_path(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("smoove-folders-{name}-{}.json", std::process::id()))
     }
@@ -399,8 +742,9 @@ mod tests {
                     FolderItem { id: 1, name: "Custom".into(), target: "https://example.com".into(), args: "".into(), icon: " glyph:globe ".into() },
                     FolderItem { id: 1, name: "Dup".into(), target: "notepad.exe".into(), args: "".into(), icon: "".into() },
                 ],
+                ..Default::default()
             },
-            Folder { id: 1, name: " Games ".into(), view: FolderView::Icon, icon: "".into(), items: vec![] },
+            Folder { id: 1, name: " Games ".into(), view: FolderView::Icon, icon: "".into(), items: vec![], ..Default::default() },
         ];
         repair(&mut folders);
         assert_eq!(folders[0].id, 2);
@@ -556,8 +900,9 @@ mod tests {
                     FolderItem { id: u64::MAX, name: "B".into(), target: "b.exe".into(), args: String::new(), icon: String::new() },
                     FolderItem { id: 0, name: "C".into(), target: "c.exe".into(), args: String::new(), icon: String::new() },
                 ],
+                ..Default::default()
             },
-            Folder { id: u64::MAX, name: "Second".into(), view: FolderView::Both, icon: String::new(), items: vec![] },
+            Folder { id: u64::MAX, name: "Second".into(), view: FolderView::Both, icon: String::new(), items: vec![], ..Default::default() },
         ];
         repair(&mut folders);
 
@@ -582,8 +927,9 @@ mod tests {
                     FolderItem { id: u64::MAX, name: "A".into(), target: "a.exe".into(), args: String::new(), icon: String::new() },
                     FolderItem { id: 1, name: "B".into(), target: "b.exe".into(), args: String::new(), icon: String::new() },
                 ],
+                ..Default::default()
             },
-            Folder { id: 1, name: "One".into(), view: FolderView::Both, icon: String::new(), items: vec![] },
+            Folder { id: 1, name: "One".into(), view: FolderView::Both, icon: String::new(), items: vec![], ..Default::default() },
         ];
 
         let fid = add_folder(&mut folders, "Next");

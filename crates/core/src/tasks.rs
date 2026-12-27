@@ -38,6 +38,36 @@ pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
     windows.iter().find(|w| **w == active).or(windows.first()).copied()
 }
 
+/// How to end an app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// Nothing else lives in it: stop the program.
+    Program(u32),
+    /// Its program also shows windows of other apps: ask only this window to close.
+    Window(isize),
+}
+/// A window as far as ending its app is concerned.
+pub struct Living<'a> {
+    pub window: isize,
+    pub app: &'a str,
+    pub pid: u32,
+    pub exe: &'a str,
+}
+/// What to stop for the app `id`, and nothing that belongs to another one. The profiles and web apps of a browser
+/// are apps of their own in one program, and Windows keeps the frames of all store apps in another.
+pub fn to_end(id: &str, windows: &[Living]) -> Vec<End> {
+    let mut out = vec![];
+    for w in windows.iter().filter(|w| w.app == id) {
+        let frame = w.exe.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe"));
+        let shared = frame || windows.iter().any(|o| o.pid == w.pid && o.app != id);
+        let end = if shared { End::Window(w.window) } else { End::Program(w.pid) };
+        if !out.contains(&end) {
+            out.push(end);
+        }
+    }
+    out
+}
+
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
 pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
@@ -166,6 +196,19 @@ mod tests {
         // Already in front: that one stays, instead of the next one coming or it being put away.
         assert_eq!(to_show(&[1], 1), Some(1));
         assert_eq!(to_show(&[1, 2], 2), Some(2));
+    }
+    #[test]
+    fn ending_an_app_leaves_the_others_alone() {
+        let w = |window, app, pid, exe| Living { window, app, pid, exe };
+        let (b, f) = (r"C:\B\browser.exe", r"C:\Windows\System32\ApplicationFrameHost.exe");
+        let all =
+            [w(1, "Browser", 10, b), w(2, "Browser.Work", 10, b), w(3, "Notes", 20, "n.exe"), w(4, "Notes", 20, "n.exe"), w(5, "Notes", 21, "n.exe"), w(6, "Work.App", 10, b), w(7, "Store", 30, f)];
+        assert_eq!(to_end("Browser", &all), [End::Window(1)], "a profile does not take the other one with it");
+        assert_eq!(to_end("Work.App", &all), [End::Window(6)]);
+        assert_eq!(to_end("Notes", &all), [End::Program(20), End::Program(21)], "each program once");
+        assert_eq!(to_end("Store", &all), [End::Window(7)], "the frame of store apps is never stopped, even if this is the only one seen");
+        assert_eq!(to_end("Browser", &all[..1]), [End::Program(10)], "alone in its program");
+        assert!(to_end("Gone", &all).is_empty());
     }
     #[test]
     fn pins_first_then_open_ones() {

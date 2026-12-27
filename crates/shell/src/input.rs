@@ -59,6 +59,8 @@ pub enum Grab {
     /// A window hanging on the pointer by its picture.
     Window,
     Desktop(isize),
+    /// Something in the menu of a folder, by the key of its picture.
+    FolderEntry(String, Slot),
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -66,6 +68,8 @@ const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const BANNER_DRAG: f32 = 8.0;
 const TAKE_DRAG: f32 = 6.0;
+/// How long the pointer rests on a folder in a menu until it opens, in milliseconds.
+const FOLDER_REST: u64 = 350;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
@@ -176,6 +180,18 @@ impl App {
                             }
                         }
                     }
+                    (Slot::Pop, Some(key)) if crate::views::folders::entry_of(&key).is_some() => {
+                        if far > APP_DRAG {
+                            let (slot, place) = (*slot, *place);
+                            self.hide_tip();
+                            self.cancel(Tick::Folder);
+                            self.pending_folder = None;
+                            self.feel(n, slot, place, None);
+                            let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                            self.grab = Grab::FolderEntry(key, slot);
+                            self.drag_folder_entry(n, x, y);
+                        }
+                    }
                     (_, Some(key)) if key.starts_with(PILL_APP) => {
                         if far > APP_DRAG {
                             let (slot, place) = (*slot, *place);
@@ -242,6 +258,7 @@ impl App {
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::PillApp(..) => self.drag_pill_app(n, x),
+            Grab::FolderEntry(..) => self.drag_folder_entry(n, x, y),
             Grab::Island(i, off) => {
                 let (i, off) = (*i, *off);
                 self.drag_island(n, i, x - off);
@@ -356,50 +373,41 @@ impl App {
                 }
             }
         }
-        let mon = self.screens[n].m.id;
-        self.previews(hit, spot.map(|(s, r)| (s.act, s.tip, r)), mon);
+        self.previews(hit, spot.map(|(s, _)| (s.act, s.tip)));
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
-    fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>, Rect)>, mon: isize) {
+    fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
-        let folder_hover = match (&hit, &spot) {
-            (Some((_, Slot::Bar(Island::Folders), _)), Some((Act::Toggle(What::FolderMenu(fid)), _, r))) => Some((*fid, *r)),
+        // A folder in a folder opens by pointing at it, and the way back does too.
+        // Once the pointer has been elsewhere, it may come back to the same place.
+        self.folder_rest = self.folder_rest.filter(|r| (self.last.0 - r.0).abs().max((self.last.1 - r.1).abs()) < 10);
+        let still = self.folder_rest.is_some();
+        let enter = match (&hit, &spot) {
+            (Some((_, Slot::Pop, _)), Some((Act::FolderEnter(id), _))) if !still && self.shown.menu.is_none() && matches!(self.grab, Grab::None) => Some(*id),
             _ => None,
         };
-        let can_hover_folder = self.shown.panel.is_none() || (self.soft && matches!(self.panel(), Some(What::FolderMenu(_) | What::Windows(_) | What::Shot)));
-        if let Some((fid, r)) = folder_hover.filter(|_| can_hover_folder) {
-            if self.soft && self.panel() == Some(&What::FolderMenu(fid)) {
-                self.cancel(Tick::Folder);
-                self.pending_folder = None;
-            } else {
-                let delay = if self.soft && matches!(self.panel(), Some(What::FolderMenu(_))) { 40 } else { 120 };
-                if self.pending_folder != Some((fid, mon, r)) || !self.waiting(Tick::Folder) {
-                    self.pending_folder = Some((fid, mon, r));
-                    self.later(Tick::Folder, delay);
-                }
-            }
-        } else {
+        if enter.is_none() || enter != self.pending_folder {
             self.cancel(Tick::Folder);
-            self.pending_folder = None;
+            self.pending_folder = enter;
+            if enter.is_some() {
+                self.later(Tick::Folder, FOLDER_REST);
+            }
         }
         let windows = match &spot {
-            Some((Act::App(id), _, _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
-        let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some()) && !(folder_hover.is_some() && can_hover_folder);
+        let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some());
         if self.soft {
-            let folder_soft = matches!(self.panel(), Some(What::FolderMenu(_)));
             let over_it = matches!(
                 hit,
                 Some((_, s, _)) if s == Slot::Pop
-                    || (folder_soft && s == Slot::Bar(Island::Folders))
                     || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i)))
             );
-            let unhover_ms = if folder_soft { 220 } else { 140 };
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
@@ -408,19 +416,19 @@ impl App {
                     self.after(Tick::Tip, 60);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
-                _ => self.after(Tick::Unhover, unhover_ms),
+                _ => self.after(Tick::Unhover, 140),
             }
             if windows.is_none() && wants_tip {
                 self.after(Tick::Tip, rest);
             }
-        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _, _))) {
+        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
             // Long enough for a pointer that only passes by.
             self.after(Tick::Tip, 140);
         } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && wants_tip {
             self.after(Tick::Tip, rest);
         }
     }
-    fn hide_tip(&mut self) {
+    pub(crate) fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
         if self.shown.tip.take().is_some() {
             self.dirty |= topic::VIEW;
@@ -447,9 +455,6 @@ impl App {
             return self.open_soft(What::Shot, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
-            if self.soft && matches!(self.panel(), Some(What::FolderMenu(_))) && matches!(s.act, Act::Toggle(What::FolderMenu(_))) {
-                return;
-            }
             if self.soft {
                 self.close(false);
             }
@@ -633,6 +638,7 @@ impl App {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
                 self.dirty |= topic::VIEW;
             }
+            Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, true),
             Grab::Island(..) => self.drop_island(Some(n)),
             Grab::Banner { seq, width, dx, .. } => {
                 if dx > width * 0.28 {
@@ -674,6 +680,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
+            Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, false),
             Grab::Island(..) => self.drop_island(None),
             Grab::Banner { seq, win, .. } => {
                 if let Some(n) = self.index(win) {
@@ -834,6 +841,77 @@ impl App {
             self.set(|c| c.home.app_pins = pins);
         }
     }
+    /// The pointer has rested on a folder in the menu.
+    pub fn enter_pointed(&mut self) {
+        let Some(id) = self.pending_folder.take() else { return };
+        if matches!(self.grab, Grab::None) && self.shown.menu.is_none() && matches!(self.panel(), Some(What::FolderMenu(_))) {
+            self.act(Act::FolderEnter(id), self.keyboard());
+        }
+    }
+    /// Among the others it takes the place of the one under the pointer. In the middle of a folder, or on the way
+    /// back, it would go in there instead.
+    fn drag_folder_entry(&mut self, n: usize, x: f32, y: f32) {
+        use smooth_core::folders::{is_within, move_entry, EntryId};
+        let (Grab::FolderEntry(key, slot), Some(What::FolderMenu(root))) = (&self.grab, self.panel()) else { return };
+        let (key, slot, root, scale) = (key.clone(), *slot, *root, self.screens[n].scale);
+        let Some(id) = crate::views::folders::entry_of(&key) else { return };
+        let under = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+            let (x, y) = (x - s.rect.x, y - s.rect.y);
+            s.page.held = Some(key.clone());
+            let _ = s.page.carry_to(&key, (x, y), scale);
+            s.page.out.spots.iter().find(|p| p.r.contains(x, y)).map(|p| (p.act.clone(), p.drag.clone(), ((x - p.r.x) / p.r.w, (y - p.r.y) / p.r.h)))
+        });
+        let ctx = self.screens[n].ctx;
+        let Some(page) = crate::views::folders::menu_page(&self.st, &ctx, root) else { return };
+        let (folder, slice, per_page, grid) = (page.folder.id, page.slice, page.per_page, page.cols.is_some());
+        let order: Vec<EntryId> = page.entries.iter().map(|e| e.id()).collect();
+        let Some(from) = order.iter().position(|e| *e == id) else { return };
+        let (mut into, mut to) = (None, None);
+        match under.flatten() {
+            Some((Act::FolderPage(p), ..)) if p != slice.page => {
+                self.st.folder_page = p;
+                to = Some(p * per_page);
+            }
+            Some((Act::FolderEnter(back), None, _)) => into = Some(back),
+            Some((_, Some(other), at)) if other != key => {
+                let place = crate::views::folders::entry_of(&other).and_then(|o| order.iter().position(|e| *e == o));
+                let along = if grid { at.0 } else { at.1 };
+                match (place, crate::views::folders::entry_of(&other)) {
+                    // Only past the middle of a folder, or nothing could ever be dropped into it.
+                    (Some(at), Some(EntryId::Folder(f))) => {
+                        if along > 0.75 && at > from || along < 0.25 && at < from {
+                            to = Some(at);
+                        } else if (0.2..=0.8).contains(&along) {
+                            into = Some(f);
+                        }
+                    }
+                    (at, _) => to = at,
+                }
+            }
+            _ => {}
+        }
+        // Not into itself or what is in it.
+        let into = into.filter(|f| !matches!(id, EntryId::Folder(own) if is_within(&self.st.folders, *f, own)));
+        if into != self.st.folder_into {
+            self.st.folder_into = into;
+            self.dirty |= topic::VIEW;
+        }
+        if to.is_some_and(|to| move_entry(&mut self.st.folders, folder, id, to)) {
+            self.st.folder_selected = None;
+            self.folders_changed();
+        }
+    }
+    fn drop_folder_entry(&mut self, slot: Slot, done: bool) {
+        let (into, key) = (self.st.folder_into.take(), self.screens.iter_mut().find_map(|s| s.with(&self.st, self.motion, slot, |_, s| s.page.held.take()).flatten()));
+        self.dirty |= topic::VIEW;
+        let (Some(What::FolderMenu(root)), Some(id)) = (self.panel(), key.and_then(|k| crate::views::folders::entry_of(&k))) else { return };
+        let folder = self.st.folder_shown(*root);
+        if into.filter(|_| done).is_some_and(|to| smooth_core::folders::move_into(&mut self.st.folders, folder, id, to)) {
+            self.folders_changed();
+        }
+        // What is under it now was not pointed at.
+        self.folder_rest = Some(self.last);
+    }
     fn drop_app(&mut self, n: usize, _id: &str) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
         self.dirty |= topic::APPS;
@@ -892,40 +970,33 @@ impl App {
         }
     }
 
-    /// Whoever had to step aside for the dropped island stays there.
+    /// Only the dropped island gets a new place. Whoever steps aside for it, or for one that has grown, keeps
+    /// its own and goes back there when there is room, and a narrow display does not move them on the others.
     fn drop_island(&mut self, n: Option<usize>) {
         let held = self.shown.held.take();
         let centred = self.shown.centred.take();
         self.dirty |= topic::VIEW;
-        if self.st.lead.is_none() {
+        if self.st.lead.take().is_none() {
             return;
         }
         self.keep_config();
-        let Some((mut ctx, n)) = n.map(|n| (self.screens[n].ctx, n)) else {
-            self.st.lead = None;
-            return;
-        };
+        let Some(((i, x), n)) = held.zip(n) else { return };
+        let mut ctx = self.screens[n].ctx;
         let w = ctx.w;
-        if let Some(((i, x), r)) = held.and_then(|h| Some((h, self.screens[n].island(h.0)?))) {
+        if let Some(r) = self.screens[n].island(i) {
             let to = pull(x - r.w / 2.0, r.w, w, MARGIN);
-            if let Some(s) = to.to {
-                let s = s + centred.filter(|_| to.middle).map_or(0.0, |c| c.1);
-                self.st.cfg.bar.spots.insert(i, pin(s, r.w, w, MARGIN));
-            }
+            // A hair beside the middle, so that whoever was there stays on the side it went to.
+            let at = to.to.unwrap_or(to.x) + centred.filter(|_| to.middle).map_or(0.0, |c| c.1);
+            self.st.cfg.bar.spots.insert(i, pin(at, r.w, w, MARGIN));
         }
-        // Not where they are on the screen: that is a step behind the pointer.
-        let now = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx, None);
-        self.st.lead = None;
-        for (i, r) in now {
-            let at = pin(r.x, r.w, w, MARGIN);
-            let moved = |old: f32| ((old - at) * (w - 2.0 * MARGIN - r.w)).abs() > 1.5;
-            if self.st.cfg.bar.spots.get(&i).is_none_or(|old| moved(*old)) {
-                self.st.cfg.bar.spots.insert(i, at);
-            }
-        }
-        // Now that the others are out of the way it is in the very middle, if there was room.
-        if let Some(at) = held.and_then(|h| self.st.cfg.bar.spots.get_mut(&h.0)).filter(|at| (**at - 0.5).abs() < 1e-3) {
-            *at = 0.5;
+        self.st.cfg.bar.placed.retain(|p| *p != i);
+        self.st.cfg.bar.placed.push(i);
+        // Who was never moved stands where the row had it, and that must not change with the row.
+        self.st.cfg.bar.free = false;
+        let row = crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx, None);
+        self.st.cfg.bar.free = true;
+        for (i, r) in row {
+            self.st.cfg.bar.spots.entry(i).or_insert_with(|| pin(r.x, r.w, w, MARGIN));
         }
     }
 
@@ -1017,22 +1088,18 @@ impl App {
             return;
         }
         if slot == Slot::Pop {
-            if let Some(What::FolderMenu(fid)) = self.panel().cloned() {
-                if let Some(folder) = self.st.folder(fid) {
-                    let total = folder.items.len();
-                    let per_page = crate::views::folders::folder_menu_capacity(&self.screens[n].ctx, total);
-                    let slice = smooth_core::folders::paginate(total, self.st.folder_page, per_page);
-                    if slice.total_pages > 1 {
-                        self.turned += delta;
-                        let steps = self.turned / 120;
-                        if steps != 0 {
-                            self.turned -= steps * 120;
-                            let next = smooth_core::folders::step_page(slice.page, -steps as isize, slice.total_pages);
-                            if next != self.st.folder_page {
-                                self.st.folder_page = next;
-                                self.st.folder_selected = None;
-                                self.dirty |= topic::VIEW;
-                            }
+            if let Some(What::FolderMenu(root)) = self.panel().cloned() {
+                let slice = crate::views::folders::menu_page(&self.st, &self.screens[n].ctx, root).map(|p| p.slice);
+                if let Some(slice) = slice.filter(|s| s.total_pages > 1) {
+                    self.turned += delta;
+                    let steps = self.turned / 120;
+                    if steps != 0 {
+                        self.turned -= steps * 120;
+                        let next = smooth_core::folders::step_page(slice.page, -steps as isize, slice.total_pages);
+                        if next != self.st.folder_page {
+                            self.st.folder_page = next;
+                            self.st.folder_selected = None;
+                            self.dirty |= topic::VIEW;
                         }
                     }
                 }
@@ -1047,6 +1114,14 @@ impl App {
         self.point(n, Some((x, y)));
         crate::uia::publish(self);
         self.point_clip();
+    }
+    fn scroll_panel(&mut self, by: f32) {
+        let Some((n, slot)) = self.front() else { return };
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let what = s.what.clone();
+            s.page.scroll(cx, &what, by)
+        });
+        crate::uia::publish(self);
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
@@ -1146,6 +1221,8 @@ impl App {
     /// The text of a field is different now.
     pub fn edited(&mut self, f: Field) {
         match f {
+            // Here it is the next question, not something to look for.
+            Field::Search if self.st.chatting => self.dirty |= topic::VIEW,
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
@@ -1199,7 +1276,8 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
+        let chatting = self.st.chatting && self.panel() == Some(&What::Start) && !menu;
+        let searching = self.panel() == Some(&What::Start) && !chatting && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
@@ -1209,6 +1287,7 @@ impl App {
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
                     }
+                    _ if chatting => self.ask_leave(),
                     Some(Field::SpaceRename) => {
                         self.space_rename(None);
                     }
@@ -1241,6 +1320,11 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT if chatting && self.focus.is_none() => {
+                let by = if matches!(k, VK_UP | VK_DOWN) { NOTCH * 0.6 } else { NOTCH * 3.0 };
+                return self.scroll_panel(if matches!(k, VK_UP | VK_PRIOR) { -by } else { by });
+            }
+            VK_C if chatting && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
@@ -1296,6 +1380,8 @@ impl App {
                     }
                 } else if let Some(f) = self.st.field {
                     self.submit(f);
+                } else if let Some(What::FolderMenu(root)) = self.panel().cloned().filter(|_| !menu) {
+                    self.folder_key(root, k, ctrl);
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
                     self.act(next, self.keyboard());
@@ -1318,55 +1404,9 @@ impl App {
             }
         }
         if !menu {
-            if let Some(What::FolderMenu(fid)) = self.panel().cloned() {
-                if let Some(folder) = self.st.folder(fid).cloned() {
-                    if !folder.items.is_empty() {
-                        let ctx = self
-                            .shown
-                            .panel
-                            .as_ref()
-                            .and_then(|p| self.screen(p.monitor))
-                            .or_else(|| self.screen(self.st.monitor))
-                            .or(self.screens.first())
-                            .map_or(crate::ui::Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 }, |s| s.ctx);
-                        let cap = crate::views::folders::folder_menu_capacity(&ctx, folder.items.len());
-                        let slice = smooth_core::folders::paginate(folder.items.len(), self.st.folder_page, cap);
-                        let page_len = slice.end.saturating_sub(slice.start);
-                        match k {
-                            VK_UP | VK_DOWN if page_len > 0 => {
-                                self.show_focus(None);
-                                let next = match self.st.folder_selected {
-                                    Some(i) if k == VK_UP => (i + page_len - 1) % page_len,
-                                    Some(i) => (i + 1) % page_len,
-                                    None if k == VK_UP => page_len - 1,
-                                    None => 0,
-                                };
-                                self.st.folder_selected = Some(next);
-                                self.dirty |= topic::VIEW;
-                                return;
-                            }
-                            VK_LEFT | VK_RIGHT if slice.total_pages > 1 => {
-                                self.show_focus(None);
-                                let next_page = smooth_core::folders::step_page(slice.page, if k == VK_LEFT { -1 } else { 1 }, slice.total_pages);
-                                if next_page != self.st.folder_page {
-                                    self.st.folder_page = next_page;
-                                    let new_slice = smooth_core::folders::paginate(folder.items.len(), next_page, cap);
-                                    let new_len = new_slice.end.saturating_sub(new_slice.start);
-                                    self.st.folder_selected = self.st.folder_selected.map(|i| i.min(new_len.saturating_sub(1)));
-                                    self.dirty |= topic::VIEW;
-                                }
-                                return;
-                            }
-                            VK_RETURN | VK_SPACE if self.focus.is_none() => {
-                                let idx_on_page = self.st.folder_selected.unwrap_or(0);
-                                if let Some(item) = folder.items.get(slice.start + idx_on_page) {
-                                    self.act(Act::FolderLaunch(fid, item.id, ctrl), self.keyboard());
-                                    return;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+            if let Some(What::FolderMenu(root)) = self.panel().cloned() {
+                if self.folder_key(root, k, ctrl) {
+                    return;
                 }
             }
         }
@@ -1706,6 +1746,61 @@ impl App {
         if self.waiting(Tick::Switcher) {
             self.later(Tick::Switcher, 0);
         }
+    }
+
+    /// A key while the menu of a folder is open. Says whether it was for the menu.
+    fn folder_key(&mut self, root: u64, k: VIRTUAL_KEY, admin: bool) -> bool {
+        use smooth_core::folders::{paginate, step_in_grid, step_page, Step};
+        let screen = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).or_else(|| self.screen(self.st.monitor)).or(self.screens.first());
+        let ctx = screen.map_or(crate::ui::Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 }, |s| s.ctx);
+        let selected = self.st.folder_selected;
+        let Some(p) = crate::views::folders::menu_page(&self.st, &ctx, root) else { return false };
+        let (slice, per_page, total, cols, back) = (p.slice, p.per_page, p.entries.len(), p.cols, p.back);
+        let chosen = p.act(selected.unwrap_or(0), admin);
+        let here = slice.end - slice.start;
+        match k {
+            VK_BACK => {
+                let Some(back) = back else { return false };
+                self.act(Act::FolderEnter(back), self.keyboard());
+            }
+            VK_RETURN | VK_SPACE if self.focus.is_none() => {
+                let Some(act) = chosen else { return false };
+                // So that the keyboard goes on inside a folder.
+                self.st.folder_selected = Some(selected.unwrap_or(0));
+                self.act(act, self.keyboard());
+            }
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if cols.is_some() && total > 0 => {
+                self.show_focus(None);
+                let step = match k {
+                    VK_UP => Step::Up,
+                    VK_DOWN => Step::Down,
+                    VK_LEFT => Step::Left,
+                    _ => Step::Right,
+                };
+                let next = selected.map_or(slice.start, |i| step_in_grid(Some(slice.start + i), step, cols.unwrap_or(1), total));
+                (self.st.folder_page, self.st.folder_selected) = (next / per_page, Some(next % per_page));
+                self.dirty |= topic::VIEW;
+            }
+            VK_UP | VK_DOWN if here > 0 => {
+                self.show_focus(None);
+                self.st.folder_selected = Some(match selected {
+                    Some(i) if k == VK_UP => (i + here - 1) % here,
+                    Some(i) => (i + 1) % here,
+                    None if k == VK_UP => here - 1,
+                    None => 0,
+                });
+                self.dirty |= topic::VIEW;
+            }
+            VK_LEFT | VK_RIGHT if slice.total_pages > 1 => {
+                self.show_focus(None);
+                let next = paginate(total, step_page(slice.page, if k == VK_LEFT { -1 } else { 1 }, slice.total_pages), per_page);
+                self.st.folder_page = next.page;
+                self.st.folder_selected = selected.map(|i| i.min((next.end - next.start).saturating_sub(1)));
+                self.dirty |= topic::VIEW;
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Put a panel that opened by itself under the user's control.

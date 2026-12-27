@@ -90,7 +90,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::ADD, tr("Choose apps"), Act::Open(What::PillApps)));
             if open {
                 v.push(None);
-                v.push(i(g::CLOSE, tr("Close"), Act::CloseApp(id.clone())));
+                let many = st.tasks.iter().any(|t| t.id == *id && t.windows.len() > 1);
+                v.push(i(g::CLOSE, if many { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
             }
             v
         }
@@ -124,18 +125,37 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::Folder(id) => {
-            let Some(pos) = st.folders.iter().position(|f| f.id == *id) else { return vec![] };
-            let mut v = vec![i(g::FOLDER, tr("Open folder"), Act::Open(What::FolderMenu(*id))), i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), None];
-            if pos > 0 {
-                v.push(i(g::LEFT, tr("Move left"), Act::FolderMove(*id, -1)));
+            let Some(folder) = st.folder(*id) else { return vec![] };
+            let row: Vec<u64> = smooth_core::folders::inside(&st.folders, folder.parent).map(|f| f.id).collect();
+            let on_bar = folder.parent == 0;
+            let mut v = vec![];
+            if on_bar {
+                v.push(i(g::FOLDER, tr("Open folder"), Act::Open(What::FolderMenu(*id))));
             }
-            if pos + 1 < st.folders.len() {
-                v.push(i(g::RIGHT, tr("Move right"), Act::FolderMove(*id, 1)));
+            v.extend([i(g::EDIT, tr("Edit folder…"), Act::FolderSelect(*id)), None]);
+            let (back, on) = if on_bar { ((g::LEFT, tr("Move left")), (g::RIGHT, tr("Move right"))) } else { ((g::UP, tr("Move up")), (g::DOWN, tr("Move down"))) };
+            if row.first() != Some(id) {
+                v.push(i(back.0, back.1, Act::FolderMove(*id, -1)));
             }
-            if pos > 0 || pos + 1 < st.folders.len() {
+            if row.last() != Some(id) {
+                v.push(i(on.0, on.1, Act::FolderMove(*id, 1)));
+            }
+            if st.folders.len() > 1 {
+                v.push(i(g::FOLDER, tr("Put into…"), Act::Open(What::Menu(Menu::FolderInto(*id)))));
                 v.push(None);
             }
             v.push(bad(g::DELETE, tr("Delete folder"), Act::FolderDelete(*id)));
+            v
+        }
+        Menu::FolderInto(id) => {
+            use smooth_core::folders::{is_within, tree};
+            let Some(folder) = st.folder(*id) else { return vec![] };
+            let here = |at: u64| if folder.parent == at { g::CHECK } else { g::FOLDER };
+            let mut v = vec![i(if folder.parent == 0 { g::CHECK } else { g::DOCK }, tr("On the bar"), Act::FolderParent(*id, 0))];
+            // More would not fit on a small screen; the others can be reached step by step.
+            for (depth, f) in tree(&st.folders).into_iter().filter(|(_, f)| !is_within(&st.folders, f.id, *id)).take(16) {
+                v.push(i(here(f.id), &format!("{}{}", "    ".repeat(depth.min(4)), crate::views::folders::folder_name(f)), Act::FolderParent(*id, f.id)));
+            }
             v
         }
         Menu::FoldersBar => vec![i(g::FOLDER, tr("Manage folders…"), Act::Open(What::Folders)), i(g::ADD, tr("New folder"), Act::FolderCreate)],

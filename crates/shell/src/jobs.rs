@@ -1,4 +1,5 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
+use smooth_core::ask::{Heard, Tool, Why};
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
@@ -55,6 +56,10 @@ pub enum Msg {
     FolderSearchHits(String, smooth_core::folder_search::SearchMode, Vec<smooth_core::folder_search::IndexedEntry>),
     /// A workspace app launch returned failure immediately.
     SpaceLaunchFailed(u64, String),
+    /// The AI tools that are here.
+    AiTools(Vec<Tool>),
+    /// What has come of the question with this number.
+    Asked(u64, Heard),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -302,6 +307,56 @@ pub fn wallpapers(link: &Link) {
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
+/// Where a tool puts itself, for when it was installed after Windows told us where to look.
+fn ai_program(t: Tool) -> Option<PathBuf> {
+    let at = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
+    let also = match t {
+        Tool::Codex => at("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
+        Tool::Claude => at("USERPROFILE", r".local\bin"),
+    };
+    let also: Vec<PathBuf> = [also, at("APPDATA", "npm")].into_iter().flatten().collect();
+    os::child::find(t.program(), &also)
+}
+pub fn ai_tools(link: &Link) {
+    let link = link.clone();
+    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect())));
+}
+/// Ask, and pass on the answer as it comes. Nothing is told any more once the leash is cut.
+pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, tool: Tool, prompt: String) {
+    const PATIENCE: Duration = Duration::from_secs(150);
+    let link = link.clone();
+    thread("ask", move || {
+        let mut h = Heard::default();
+        let Some(exe) = ai_program(tool) else {
+            h.end = Some(Err(Why::Other(String::new())));
+            return link.send(Msg::Asked(id, h));
+        };
+        // A folder with nothing in it, because these tools look at the one they are in.
+        let dir = data_dir().join("ask");
+        let _ = std::fs::create_dir_all(&dir);
+        let end = os::child::talk(&leash, &exe, &tool.args(), &dir, &prompt, PATIENCE, |l| {
+            if h.line(tool, l) && h.end.is_none() && !leash.is_cut() {
+                link.send(Msg::Asked(id, h.clone()));
+            }
+            h.end.is_none()
+        });
+        match end {
+            Ok(os::child::End::Cut) => return,
+            Ok(os::child::End::Late) => h.end = h.end.or(Some(Err(Why::Late))),
+            Ok(os::child::End::Done(complaint)) => h.over(&complaint),
+            Err(e) => h.end = Some(Err(Why::Other(e.to_string()))),
+        }
+        link.send(Msg::Asked(id, h));
+    });
+}
+/// Sign in to a tool in a window of its own.
+pub fn ai_login(tool: Tool) {
+    thread("ai login", move || {
+        if let Some(exe) = ai_program(tool) {
+            os::util::run(&exe.to_string_lossy(), tool.login(), false);
+        }
+    });
+}
 pub fn files(link: &Link, query: String) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;

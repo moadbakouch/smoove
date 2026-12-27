@@ -2,6 +2,7 @@
 //!
 //! Prioritizes installed apps, executables (`.exe`, `.bat`, `.cmd`), and shortcuts (`.lnk`, `.url`, `.appref-ms`),
 //! with parent-folder-aware fuzzy matching, noise filtering, deduplication, and an explicit fallback to all files.
+use crate::anticheat::{is_anticheat, is_desktop_app, is_game_exe};
 use crate::search::{edit_dist, fold, score};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -35,6 +36,8 @@ pub struct IndexedEntry {
     pub path: String,
     pub parent: String,
     pub kind: EntryKind,
+    /// A shop said it is a game.
+    pub game: bool,
 }
 
 /// On-disk cache of indexed executables and shortcuts (`folder_index.json`).
@@ -328,7 +331,7 @@ pub fn parse_epic_manifest(json: &str) -> Option<(String, String)> {
 pub fn entry_from_path(path: &str, kind: EntryKind) -> IndexedEntry {
     let parent = meaningful_parent(path);
     let name = display_name(path, kind);
-    IndexedEntry { name, path: path.to_string(), parent, kind }
+    IndexedEntry { name, path: path.to_string(), parent, kind, game: false }
 }
 
 /// Splits camelCase, underscores, hyphens, dots, and digit transitions into searchable words.
@@ -455,6 +458,76 @@ fn kind_rank(kind: EntryKind) -> u8 {
     }
 }
 
+/// What to offer before anything was typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Suggestions {
+    pub games: Vec<SearchHit>,
+    pub often: Vec<SearchHit>,
+}
+
+/// Steam lists these among the games, but nobody plays them.
+fn is_steam_extra(name: &str) -> bool {
+    let low = name.to_lowercase();
+    low.starts_with("proton ") || ["steam linux runtime", "steamworks", "redistributable", "dedicated server", "soundtrack", "steamvr"].iter().any(|w| low.contains(w))
+}
+
+fn is_game_app(id: &str, name: &str, target: &str) -> bool {
+    let low = target.replace('/', "\\").to_ascii_lowercase();
+    if name.to_lowercase().contains("uninstall") {
+        return false;
+    }
+    if id.starts_with("steam:") {
+        return !is_steam_extra(name);
+    }
+    // All games of Riot are started by the same program.
+    if low.ends_with("\\riotclientservices.exe") {
+        return !name.to_lowercase().starts_with("riot");
+    }
+    is_game_file(&low)
+}
+fn is_game_file(path: &str) -> bool {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    is_game_exe(path, &[]) && !is_desktop_app(path) && !is_anticheat(path) && !is_noise_binary(file)
+}
+
+/// The games on this computer and the programs used the most, without what is in the folder already.
+/// Programs that merely lie on the disk are not among them. `often`: ids and paths, the most used first.
+pub fn suggest(apps: &[(&str, &str, &str)], indexed: &[IndexedEntry], often: &[String], existing: &HashSet<String>, limit: usize) -> Suggestions {
+    let hit = |name: &str, target: &str, place: &str, kind| SearchHit { name: name.into(), sub: parent_display(place), target: target.into(), kind, score: 0, added: false };
+    let mut seen = HashSet::new();
+    let mut out = Suggestions::default();
+    let used = |keys: [&str; 2]| often.iter().position(|o| keys.iter().any(|k| !k.is_empty() && norm_key(o) == norm_key(k))).unwrap_or(usize::MAX);
+    let mut games: Vec<(usize, SearchHit)> = vec![];
+    for &(id, name, target) in apps.iter().filter(|a| is_game_app(a.0, a.1, a.2)) {
+        if seen.insert(alnum_folded(name)) {
+            games.push((used([id, target]), hit(name, id, target, EntryKind::App)));
+        }
+    }
+    for e in indexed.iter().filter(|e| e.kind == EntryKind::Executable) {
+        let low = e.path.replace('/', "\\").to_ascii_lowercase();
+        // Steam and Riot start theirs themselves, and of other folders only the program named like the game is one.
+        let own = || !low.contains("\\steamapps\\") && !low.contains("\\riot games\\") && e.name == e.parent && is_game_file(&low);
+        if (e.game || own()) && seen.insert(alnum_folded(&e.name)) {
+            games.push((used([&e.path, ""]), hit(&e.name, &e.path, &e.path, e.kind)));
+        }
+    }
+    games.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+    let there = |h: &SearchHit, target: &str| [h.target.as_str(), target].iter().any(|t| !t.is_empty() && existing.contains(&norm_key(t)));
+    out.games = games.into_iter().map(|g| g.1).filter(|h| !there(h, "")).take(limit).collect();
+    for id in often {
+        let app = apps.iter().find(|a| norm_key(a.0) == norm_key(id));
+        let (h, target) = match app {
+            Some((id, name, target)) => (hit(name, id, target, EntryKind::App), *target),
+            None if is_noise_binary(id.rsplit(['\\', '/']).next().unwrap_or(id)) => continue,
+            None => (hit(&display_name(id, EntryKind::Executable), id, id, EntryKind::Executable), ""),
+        };
+        if out.often.len() < limit && !there(&h, target) && seen.insert(alnum_folded(&h.name)) {
+            out.often.push(h);
+        }
+    }
+    out
+}
+
 /// Search installed apps, indexed executables, and shortcuts (Flow-Launcher mode).
 ///
 /// `apps` entries are `(id, name, resolved_target)`.
@@ -483,6 +556,9 @@ pub fn search_programs(query: &str, apps: &[(&str, &str, &str)], indexed: &[Inde
         }
     }
 
+    // A program that is found as an app does not come again as a file.
+    let app_names: HashSet<String> = out.iter().map(|h| alnum_folded(&h.name)).collect();
+
     // 2. Indexed + live-supplement executables and shortcuts.
     for entry in indexed.iter().chain(extra_programs.iter()) {
         if !matches!(entry.kind, EntryKind::Executable | EntryKind::Shortcut) {
@@ -507,6 +583,9 @@ pub fn search_programs(query: &str, apps: &[(&str, &str, &str)], indexed: &[Inde
             continue;
         }
 
+        if entry.kind == EntryKind::Executable && app_names.contains(&alnum_folded(&entry.name)) {
+            continue;
+        }
         let Some(mut s) = smart_score(q, &entry.name, &entry.path, &entry.parent) else {
             continue;
         };
@@ -562,6 +641,39 @@ pub fn search_files(query: &str, files: &[IndexedEntry], existing_targets: &Hash
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_games_and_what_is_used_but_no_loose_programs() {
+        let apps = [
+            ("steam://rungameid/292030", "The Witcher 3", ""),
+            ("steam://rungameid/228980", "Steamworks Common Redistributables", ""),
+            ("steam://rungameid/1493710", "Proton Experimental", ""),
+            ("Riot.League", "League of Legends", r"C:\Riot Games\Riot Client\RiotClientServices.exe"),
+            ("Riot.Client", "Riot Client", r"C:\Riot Games\Riot Client\RiotClientServices.exe"),
+            ("Valve.Steam", "Steam", r"C:\Steam\steam.exe"),
+            ("Brave", "Brave", r"C:\Brave\brave.exe"),
+            ("Notepad", "Notepad", r"C:\Windows\notepad.exe"),
+        ];
+        let epic = IndexedEntry { game: true, name: "RocketLeague".into(), ..entry_from_path(r"D:\Epic\rocketleague\Binaries\Win64\RocketLeague.exe", EntryKind::Executable) };
+        let exe = |p: &str| entry_from_path(p, EntryKind::Executable);
+        let indexed = [
+            epic,
+            exe(r"D:\GOG Galaxy\Games\Stardew Valley\Stardew Valley.exe"),
+            exe(r"D:\GOG Galaxy\Games\Stardew Valley\StardewModdingAPI.exe"),
+            exe(r"D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64\witcher3.exe"),
+            exe(r"C:\Riot Games\League of Legends\Game\League of Legends.exe"),
+            exe(r"C:\Tools\random.exe"),
+        ];
+        let often: Vec<String> = ["Brave", r"D:\Epic\rocketleague\Binaries\Win64\RocketLeague.exe", r"C:\Mine\Paint Thing\paintthing.exe", "Valve.Steam"].map(String::from).into();
+        let names = |v: &[SearchHit]| v.iter().map(|h| h.name.clone()).collect::<Vec<_>>();
+        let s = suggest(&apps, &indexed, &often, &HashSet::new(), 10);
+        assert_eq!(names(&s.games), ["RocketLeague", "League of Legends", "Stardew Valley", "The Witcher 3"]);
+        assert_eq!(names(&s.often), ["Brave", "Paint Thing", "Steam"]);
+        // What is in the folder is not offered again, also when it was added by its path.
+        let there = HashSet::from(["steam://rungameid/292030".replace('/', "\\"), r"c:\brave\brave.exe".to_string()]);
+        let s = suggest(&apps, &indexed, &often, &there, 2);
+        assert_eq!((names(&s.games), names(&s.often)), (vec!["RocketLeague".to_string(), "League of Legends".into()], vec!["Paint Thing".to_string(), "Steam".into()]));
+    }
 
     #[test]
     fn classifies_programs_and_shortcuts_only() {

@@ -167,6 +167,38 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.results = crate::search::results(st, "no");
             What::Start
         }
+        "ask" | "ask-new" | "ask-thinking" | "ask-signed-out" | "ask-limit" | "ask-long" | "ask-pill" => {
+            use smooth_core::ask::{Tool, Turn, Why};
+            let t = |q: &str, a: &str| Turn { question: q.into(), answer: a.into() };
+            let shot = "Press Win + Shift + S and choose the window icon at the top, then click the window. The picture is on the clipboard, ready to paste.";
+            let mut turns = vec![
+                t("How do I screenshot one window?", shot),
+                t(
+                    "And where is it saved?",
+                    "In Pictures, in the folder Screenshots. If it is not there:\n• Open the Snipping Tool\n• Go to its settings\n• Turn on “Automatically save original screenshots”",
+                ),
+            ];
+            let mut stage = Asked::Ready;
+            match name {
+                "ask-new" => turns.clear(),
+                "ask-long" => turns[1].answer = [shot; 14].join("\n\n"),
+                "ask-thinking" | "ask-signed-out" | "ask-limit" => {
+                    turns[1].answer.clear();
+                    stage = match name {
+                        "ask-thinking" => Asked::Thinking,
+                        "ask-limit" => Asked::Failed(Why::Limit),
+                        _ => Asked::Failed(Why::SignedOut),
+                    };
+                }
+                _ => {}
+            }
+            if name == "ask-pill" {
+                st.cfg.search.style = smooth_core::config::StartStyle::Pill;
+            }
+            st.chat = Some(Chat { tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, turns, stage });
+            (st.chatting, st.field) = (true, Some(Field::Search));
+            What::Start
+        }
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
@@ -226,6 +258,33 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.active_folder = Some(1);
             st.folder_selected = Some(1);
             return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
+        }
+        // One folder with others in it, as icons only, and one of them opened.
+        "folder-grid" | "folder-grid-inside" | "folder-list" | "folder-list-inside" | "folders-grid" => {
+            use smooth_core::folders::{set_layout, set_parent, FolderLayout};
+            let layout = if name.contains("grid") { FolderLayout::Grid } else { FolderLayout::List };
+            for (id, cols, rows) in [(1, 4, 4), (2, 3, 3), (3, 3, 3)] {
+                set_layout(&mut st.folders, id, layout, cols, rows);
+            }
+            for id in [2, 3] {
+                set_parent(&mut st.folders, id, 1);
+            }
+            st.folders[1].icon = String::new();
+            (st.active_folder, st.folder_selected) = (Some(1), Some(2));
+            if name.ends_with("inside") {
+                (st.folder_at, st.folder_selected) = (Some(3), None);
+            }
+            if name == "folders-grid" {
+                What::Folders
+            } else {
+                What::FolderMenu(1)
+            }
+        }
+        "folders-suggest" => {
+            (st.folder_edit, st.folder_adding_item, st.field) = (Some(2), true, Some(Field::FolderAppSearch));
+            st.drafts.insert(Field::FolderName, TextBox::new("Games"));
+            st.often = ["MSEdge", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"].map(String::from).into();
+            What::Folders
         }
         "folders" => What::Folders,
         "folders-search" => {
@@ -433,6 +492,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 st.switch.truncate(6);
             }
             ("search", _) if !value.is_empty() => {
+                st.ai = smooth_core::ask::Tool::ALL.into();
                 st.drafts.insert(Field::Search, TextBox::new(value));
                 st.results = crate::search::results(&st, value);
                 st.selected = 0;

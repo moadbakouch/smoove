@@ -308,6 +308,9 @@ pub struct Bar {
     pub reserve_space: bool,
     pub magnify: bool,
     pub magnify_style: MagnifyStyle,
+    /// The grey behind what the pointer is on. Until 0.4.0 it was called `icon_hover` and was on: under a new
+    /// name it is off for everybody once, and stays as it is chosen from then on.
+    #[serde(rename = "icon_highlight")]
     pub icon_hover: bool,
     pub labels: bool,
     pub show_desktop: bool,
@@ -325,6 +328,8 @@ pub struct Bar {
     pub free: bool,
     /// Where that is, from 0 at the left end to 1 at the right one.
     pub spots: BTreeMap<Island, f32>,
+    /// In which order they were put there. When there is not enough room, the last one stays and the others step aside.
+    pub placed: Vec<Island>,
     /// Only what is pinned, and nothing about what is open.
     pub launcher: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -387,6 +392,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Who answers `/ai`.
+    pub ai: crate::ask::Tool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -486,7 +493,7 @@ impl Default for Bar {
             reserve_space: true,
             magnify: true,
             magnify_style: MagnifyStyle::Wide,
-            icon_hover: true,
+            icon_hover: false,
             labels: true,
             show_desktop: true,
             space_hide_others: true,
@@ -496,6 +503,7 @@ impl Default for Bar {
             gap: 8.0,
             free: false,
             spots: BTreeMap::new(),
+            placed: vec![],
             launcher: false,
             pins: None,
             hidden_apps: vec![],
@@ -539,7 +547,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: Default::default() }
     }
 }
 impl Default for Alerts {
@@ -630,6 +638,12 @@ impl Config {
         self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
         self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
         self.bar.spots.retain(|_, at| at.is_finite());
+        let mut seen_placed = std::collections::HashSet::new();
+        self.bar.placed.retain(|i| seen_placed.insert(*i));
+        // Places from before this was known: the pill is what the others were put around.
+        if self.bar.placed.is_empty() && self.bar.spots.contains_key(&Island::Pill) {
+            self.bar.placed.push(Island::Pill);
+        }
         self.bar.spots.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
         self.look.corners = if self.look.corners.is_finite() { self.look.corners.clamp(0.0, 1.0) } else { 1.0 };
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
@@ -741,14 +755,17 @@ mod tests {
         assert_eq!(c.bar.spots, BTreeMap::from([(Island::Pill, 0.5), (Island::Apps, 1.0)]));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         assert_eq!(Config::parse("[bar]\npill_width = 300.0\n").bar.pill_width, 300.0);
+        assert_eq!((c.bar.placed, d.bar.placed), (vec![Island::Pill], vec![]));
     }
     #[test]
     fn custom_shell_options_default_and_round_trip() {
         let def = Config::default();
-        assert_eq!((def.alerts.center, def.alerts.swipe, def.search.style, def.bar.icon_hover, def.bar.show_desktop), (NotesPlace::Home, true, StartStyle::Panel, true, true));
-        let c =
-            Config::parse("[look]\ntint = 0.08\nglass_colour = \"#0f172a\"\n[bar]\nicon_hover = false\nshow_desktop = false\n[alerts]\ncenter = \"pill\"\nswipe = false\n[search]\nstyle = \"pill\"\n");
-        assert_eq!((c.look.tint, c.look.glass_colour.as_str(), c.bar.icon_hover, c.bar.show_desktop), (0.08, "#0f172a", false, false));
+        assert_eq!((def.alerts.center, def.alerts.swipe, def.search.style, def.bar.icon_hover, def.bar.show_desktop), (NotesPlace::Home, true, StartStyle::Panel, false, true));
+        let c = Config::parse(
+            "[look]\ntint = 0.08\nglass_colour = \"#0f172a\"\n[bar]\nicon_highlight = true\nshow_desktop = false\n[alerts]\ncenter = \"pill\"\nswipe = false\n[search]\nstyle = \"pill\"\n",
+        );
+        assert_eq!((c.look.tint, c.look.glass_colour.as_str(), c.bar.icon_hover, c.bar.show_desktop), (0.08, "#0f172a", true, false));
+        assert!(!Config::parse("[bar]\nicon_hover = true\n").bar.icon_hover, "off after the update, whatever it was");
         assert_eq!((c.alerts.center, c.alerts.swipe, c.search.style), (NotesPlace::Pill, false, StartStyle::Pill));
     }
 }

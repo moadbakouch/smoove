@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::g;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
-use smooth_core::{calc, quickadd, search};
+use smooth_core::{ask, calc, quickadd, search};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -94,13 +94,32 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// Whether there is an answer to go back to.
+fn question_is_open(st: &State) -> bool {
+    st.chat.as_ref().is_some_and(|c| c.turns.iter().any(|t| !t.answer.is_empty()))
+}
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
     if q.is_empty() {
         return vec![];
     }
+    if let Some((tool, question)) = ask::command(q, st.cfg.search.ai, &st.ai) {
+        let mut v = vec![if question.is_empty() {
+            hit(&tr("Ask {}").replace("{}", tool.name()), tr("Write your question, or press Enter first"), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, question), 2000)
+        } else {
+            hit(&question, &tr("Ask {}").replace("{}", tool.name()), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, question.clone()), 2000)
+        }];
+        if question_is_open(st) && matches!(&v[0].act, Act::Ask(_, q) if q.is_empty()) {
+            let last = st.chat.as_ref().and_then(|c| c.turns.last()).map_or("", |t| &t.question);
+            v.push(hit(tr("The last answer"), last, IconRef::Glyph(g::CLOCK), tr("AI"), Act::AskShow, 1990));
+        }
+        return v;
+    }
     let mut v = vec![];
+    for (i, (key, tool)) in ask::commands(q, st.cfg.search.ai, &st.ai).into_iter().enumerate() {
+        v.push(hit(&format!("/{key}"), &tr("Ask {}").replace("{}", tool.name()), IconRef::Glyph(g::BOLT), tr("AI"), Act::Ask(tool, String::new()), 1980 - i as i32));
+    }
     if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
@@ -232,6 +251,21 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn a_question_goes_to_the_ai_and_nowhere_else() {
+        use smooth_core::ask::{Tool, Turn};
+        let mut st = state();
+        assert!(results(&st, "/ai hi").iter().any(|h| matches!(h.act, Act::Url(_))), "without a tool it is a search like any other");
+        st.ai = vec![Tool::Codex];
+        let r = results(&st, "/ai why is the sky blue");
+        assert!(r.len() == 1 && matches!(&r[0].act, Act::Ask(Tool::Codex, q) if q == "why is the sky blue"));
+        assert_eq!(results(&st, "/")[0].title, "/ai");
+        assert!(matches!(&results(&st, "/co")[0].act, Act::Ask(Tool::Codex, q) if q.is_empty()));
+        assert_eq!(results(&st, "/ai").len(), 1);
+        st.chat = Some(Chat { tool: Tool::Codex, turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
+        assert!(matches!(results(&st, "/ai")[1].act, Act::AskShow));
+        assert!(matches!(results(&st, "/claude hi")[0].act, Act::Url(_)), "not on this computer");
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

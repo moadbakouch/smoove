@@ -2002,7 +2002,9 @@ impl App {
             // (zero edge strip, zero mouse hover reveal, zero notifications over fullscreen).
             self.screens[n].keep_off(&self.st, full || self.game || played);
             let s = &self.screens[n];
-            let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
+            // While somebody chooses how it should look, it can be seen.
+            let shown = matches!(self.panel(), Some(What::Welcome(_)));
+            let away = full || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);

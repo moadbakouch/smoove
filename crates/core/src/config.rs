@@ -537,7 +537,7 @@ impl Default for Bar {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
             all_screens: true,
-            hide: Hide::Never,
+            hide: Hide::Always,
             reserve_space: true,
             magnify: true,
             magnify_style: MagnifyStyle::Wide,
@@ -633,7 +633,12 @@ impl Ai {
 impl Config {
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
-        let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
+        let Ok(t) = text.parse::<toml::Table>() else {
+            // Somebody has written it, so this is nobody new.
+            let mut c = Config::default();
+            c.as_it_was(&toml::Table::new());
+            return c;
+        };
         fn section<T: for<'a> Deserialize<'a> + Default + Serialize>(t: &toml::Table, k: &str) -> T {
             let Some(v) = t.get(k) else { return T::default() };
             if let Ok(x) = v.clone().try_into() {
@@ -663,12 +668,21 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
-        // Whoever used it before this could be chosen keeps the small one.
-        if !t.is_empty() && t.get("search").and_then(|s| s.get("big")).is_none() {
-            c.search.big = false;
+        if !t.is_empty() {
+            c.as_it_was(&t);
         }
         c.repair();
         c
+    }
+    /// New defaults are for new users. Whoever has used it before, so has a file `t`, keeps what they are used to where it says nothing.
+    fn as_it_was(&mut self, t: &toml::Table) {
+        let said = |section: &str, key: &str| t.get(section).and_then(|s| s.get(key));
+        if said("search", "big").is_none() {
+            self.search.big = false;
+        }
+        if said("bar", "hide").and_then(|v| v.clone().try_into::<Hide>().ok()).is_none() {
+            self.bar.hide = Hide::Never;
+        }
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -756,7 +770,7 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert!(!c.bar.order.contains(&Island::Pill), "pill can be turned off in bar.order");
-        assert_eq!(Config::parse("not toml ["), Config::default());
+        assert_eq!(Config::parse("not toml [").look, Config::default().look);
         // Legacy configs with removed T3/GitHub fields still parse cleanly and keep the rest of bar.order.
         let legacy = Config::parse("[bar]\norder = [\"apps\", \"github\", \"network\", \"status\"]\n[alerts]\nagents = \"all\"\n[feeds]\ngithub = \"octocat\"\n[ai]\nt3 = true\n");
         assert!(legacy.bar.order.contains(&Island::Network));
@@ -771,6 +785,20 @@ mod tests {
         let mut c = Config::parse("[look]\ntint = 0.5\n");
         c.search.big = true;
         assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).search.big);
+    }
+    #[test]
+    fn only_for_new_users_the_bar_hides() {
+        let hide = |t: &str| Config::parse(t).bar.hide;
+        assert_eq!((Config::default().bar.hide, hide("")), (Hide::Always, Hide::Always));
+        assert_eq!(Config::load(Path::new("no such file.toml")).bar.hide, Hide::Always);
+        for old in ["[look]\ntint = 0.5\n", "[bar]\nedge = \"top\"\n", "[bar]\nhide = \"sideways\"\n", "not toml ["] {
+            assert_eq!(hide(old), Hide::Never, "{old}");
+        }
+        for h in Hide::ALL {
+            let mut c = Config::parse("[look]\ntint = 0.5\n");
+            c.bar.hide = *h;
+            assert_eq!(hide(&toml::to_string_pretty(&c).unwrap()), *h);
+        }
     }
     #[test]
     fn who_answers_is_kept_and_one_nobody_knows_is_not() {
@@ -792,7 +820,8 @@ mod tests {
     fn a_broken_file_is_kept() {
         let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
-        assert_eq!(Config::load(&p), Config::default());
+        let c = Config::load(&p);
+        assert_eq!((&c.look, c.bar.hide), (&Config::default().look, Hide::Never), "a slip in the file does not make anybody new");
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));

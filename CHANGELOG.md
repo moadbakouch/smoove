@@ -7,7 +7,7 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
-- When the Game Bar has saved a clip, with Win + Alt + G for example, Smoove tells you in its own style: a picture from the clip, *Watch* and *Show in folder*. While you play, that shows on another screen; with a single one, once you are out of the game. You can switch it off under *Settings → Notifications → Game clips*.
+- When the Game Bar has saved a clip, with Win + Alt + G for example, Smoove tells you in its own style: a picture from the clip, *Watch* and *Show in folder*. While you play, that shows on another screen; with a single one, once you are out of the game. The message of the Game Bar itself stays away then, so there is only one, on one screen. You can switch it off under *Settings → Notifications → Game clips*.
 
 ## 0.6.3
 

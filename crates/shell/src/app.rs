@@ -1874,6 +1874,9 @@ impl App {
         }
         (self.covered, self.played) = (covered, played);
         self.tell_clips();
+        // Where our own message has to wait, that of the Game Bar is the only one.
+        let clips = self.st.cfg.alerts.clips && self.st.cfg.alerts.place != AlertPlace::Off;
+        os::captures::ours(clips && !self.run.trial && !self.run.hands_off && !self.free_screens().is_empty());
         self.aside();
     }
     /// Whose window it is, of which class, and whether that is a game.

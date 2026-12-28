@@ -1,16 +1,21 @@
 //! Clips that the Game Bar saves. It draws its message about them itself and sends no notification, so the
 //! folder they go to is all there is to hear from.
 use crate::util::take;
+use crate::wins::cloaked;
 use crate::Post;
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{FOLDERID_AppCaptures, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// How long a file has to rest before it counts as finished.
 const REST: Duration = Duration::from_millis(300);
@@ -18,6 +23,98 @@ const REST: Duration = Duration::from_millis(300);
 /// Where the Game Bar puts them, whether that is there yet or not.
 pub fn folder() -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(&FOLDERID_AppCaptures, KF_FLAG_DONT_VERIFY, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
+}
+
+/// Whether Smoove tells about clips itself right now, so that the message of the Game Bar would be the second one.
+static OURS: AtomicBool = AtomicBool::new(false);
+/// Until when the message of the Game Bar is awaited, while somebody waits.
+static AWAITED: Mutex<Option<Instant>> = Mutex::new(None);
+/// It comes within a second after the file.
+const COMES: Duration = Duration::from_secs(4);
+/// It has left long before that.
+const LEAVES: Duration = Duration::from_secs(12);
+
+pub fn ours(on: bool) {
+    OURS.store(on, Relaxed);
+}
+
+/// The windows the Game Bar draws in. There is one for everything, as large as the screen: its message, what is pinned, and
+/// the bar itself. Between those it is cloaked, but visible as far as Windows is concerned.
+fn game_bar() -> Vec<HWND> {
+    let (mut out, mut after) = (vec![], None);
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, w!("ApplicationFrameWindow"), None) {
+            // What is inside the frame belongs to the program. Asking for its id could take long when a program hangs.
+            let mut pid = 0;
+            if let Ok(inside) = FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) {
+                GetWindowThreadProcessId(inside, Some(&mut pid));
+            }
+            if pid != 0 && crate::util::process_path(pid).is_some_and(|p| p.to_ascii_lowercase().ends_with("\\gamebar.exe")) {
+                out.push(h);
+            }
+            after = Some(h);
+        }
+    }
+    out
+}
+/// Somebody wants the Game Bar itself: it has the keyboard, or its keys are pressed.
+fn wanted(h: HWND) -> bool {
+    let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
+    let opens = (down(VK_LWIN) || down(VK_RWIN)) && down(VK_G) && !down(VK_MENU);
+    opens || unsafe { GetForegroundWindow() == h || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 }
+}
+
+/// Keep a window out of sight for one message, from before it comes until it is gone.
+fn hold(h: HWND, wanted: impl Fn(HWND) -> bool) {
+    // Something of the Game Bar is on the screen already, and it stays there.
+    if !cloaked(h) || wanted(h) {
+        return;
+    }
+    let start = Instant::now();
+    // The message that has come, by the time until which it was awaited. Another clip may have been saved since.
+    let mut came = None;
+    unsafe {
+        let _ = ShowWindow(h, SW_HIDE);
+        while IsWindow(Some(h)).as_bool() && start.elapsed() < LEAVES && !wanted(h) {
+            let here = !cloaked(h);
+            if here && IsWindowVisible(h).as_bool() {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            let due = AWAITED.lock().ok().and_then(|t| *t);
+            if here {
+                came = due;
+            } else if came.is_some() && came == due || due.is_none_or(|t| t <= Instant::now()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let _ = ShowWindow(h, SW_SHOWNA);
+    }
+}
+/// A clip is there, so the Game Bar is about to say so.
+fn expect_message() {
+    if !OURS.load(Relaxed) {
+        return;
+    }
+    let Ok(mut t) = AWAITED.lock() else { return };
+    if t.replace(Instant::now() + COMES).is_none() {
+        crate::util::thread("clip-message", || {
+            game_bar().into_iter().for_each(|h| hold(h, wanted));
+            if let Ok(mut t) = AWAITED.lock() {
+                *t = None;
+            }
+        });
+    }
+}
+/// Give the Game Bar its window back, whatever has happened to us.
+pub fn restore() {
+    for h in game_bar() {
+        unsafe {
+            if !IsWindowVisible(h).as_bool() {
+                let _ = ShowWindow(h, SW_SHOWNA);
+            }
+        }
+    }
 }
 
 struct Changes(HANDLE);
@@ -116,7 +213,10 @@ pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
             let Some(changes) = Changes::of(if there { &dir } else { dir.parent().unwrap_or(&dir) }) else { return };
             while there == dir.is_dir() {
                 films.look(&dir);
-                films.finished().into_iter().for_each(|p| post(p));
+                for p in films.finished() {
+                    expect_message();
+                    post(p);
+                }
                 if changes.wait(films.next()).is_none() {
                     // The folder went away. Not again at once, should the one around it fail as well.
                     std::thread::sleep(Duration::from_secs(2));
@@ -132,6 +232,89 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::mpsc::channel;
+    #[test]
+    fn a_window_is_kept_away_for_one_message() {
+        use std::sync::Arc;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        // A window like that of the Game Bar: visible and cloaked, and far from any screen.
+        let make = || unsafe {
+            let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, -32000, -32000, 40, 40, None, None, None, None).unwrap()
+        };
+        let cloak = |h: HWND, on: bool| {
+            let v = windows::core::BOOL::from(on);
+            unsafe { DwmSetWindowAttribute(h, DWMWA_CLOAK, &v as *const _ as _, 4).unwrap() }
+        };
+        let seen = |h: HWND| unsafe { IsWindowVisible(h).as_bool() };
+        // The messages of the window have to be answered while another thread hides and shows it.
+        let pump = |ms: u64| unsafe {
+            let until = Instant::now() + Duration::from_millis(ms);
+            let mut m = MSG::default();
+            while Instant::now() < until {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let asked = Arc::new(AtomicBool::new(false));
+        let begin = |h: HWND, wait: Duration| {
+            *AWAITED.lock().unwrap() = Some(Instant::now() + wait);
+            let (raw, asked) = (h.0 as isize, asked.clone());
+            std::thread::spawn(move || hold(HWND(raw as _), move |_| asked.load(Relaxed)))
+        };
+        let h = make();
+        let show = |h: HWND| unsafe {
+            let _ = ShowWindow(h, SW_SHOWNA);
+        };
+        cloak(h, true);
+        show(h);
+        assert!(seen(h));
+
+        // The message comes and goes, and nobody sees it, even if it is shown again meanwhile.
+        let t = begin(h, Duration::from_secs(4));
+        pump(150);
+        assert!(!seen(h));
+        cloak(h, false);
+        pump(100);
+        show(h);
+        pump(100);
+        assert!(!seen(h));
+        cloak(h, true);
+        pump(200);
+        assert!(seen(h) && t.is_finished());
+
+        // No message comes.
+        let t = begin(h, Duration::from_millis(300));
+        pump(100);
+        assert!(!seen(h));
+        pump(500);
+        assert!(seen(h) && t.is_finished());
+
+        // Somebody opens the Game Bar meanwhile.
+        let t = begin(h, Duration::from_secs(4));
+        pump(100);
+        asked.store(true, Relaxed);
+        cloak(h, false);
+        pump(150);
+        assert!(seen(h) && t.is_finished());
+        asked.store(false, Relaxed);
+
+        // It is open already.
+        let t = begin(h, Duration::from_secs(4));
+        pump(150);
+        assert!(seen(h) && t.is_finished());
+        unsafe { DestroyWindow(h).unwrap() };
+        *AWAITED.lock().unwrap() = None;
+    }
+    #[test]
+    fn the_game_bar_is_found_at_once() {
+        // Another program may be slow to answer, and this is part of leaving.
+        let t = Instant::now();
+        let n = game_bar().len();
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        println!("{n} in {:?}", t.elapsed());
+    }
     #[test]
     fn a_film_is_told_once_and_only_when_it_is_finished() {
         let around = std::env::temp_dir().join(format!("smoove-captures-{}", std::process::id()));

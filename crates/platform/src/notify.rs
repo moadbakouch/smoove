@@ -140,6 +140,7 @@ pub fn set_suppress_banners(on: bool) {
 
 /// Bring Windows' native toast banner window back on exit, crash recovery, or `--restore`.
 pub fn restore_banners() {
+    crate::captures::restore();
     set_suppress_banners(false);
 }
 

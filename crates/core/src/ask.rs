@@ -363,7 +363,11 @@ pub fn request(tool: Tool, model: &str, before: &[Turn], question: &str) -> Stri
     said.push(json!({ "role": "user", "content": question }));
     let mut all = json!({ "model": model, "messages": said, "stream": true });
     match tool {
-        Tool::Ollama => all["keep_alive"] = json!("2m"),
+        Tool::Ollama => {
+            all["keep_alive"] = json!("2m");
+            // Many models think at length first, and nobody sees that: a short question took a minute. Those that cannot think do not mind.
+            all["think"] = json!(false);
+        }
         _ => all["ttl"] = json!(120),
     }
     all.to_string()
@@ -976,6 +980,7 @@ mod tests {
         assert_eq!(plain("<think>still"), "");
         let t = [Turn { question: "a".into(), answer: "b".into() }, Turn { question: "lost".into(), answer: String::new() }];
         let r: Value = serde_json::from_str(&request(Ollama, "m", &t, "c")).unwrap();
+        assert_eq!(r["think"], json!(false));
         assert_eq!(r["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
     }
     #[test]

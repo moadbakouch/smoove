@@ -784,7 +784,7 @@ fn assistants(l: &mut List) {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
         if st.ai.iter().any(|t| t.local()) {
-            l.note(tr("Nothing runs while you are not asking. Ollama is started for a question if it has to be, and ends with the answer."));
+            l.note(tr("Ollama is started for a question if it has to be. It ends two minutes after the last answer, or as soon as a game starts."));
         }
     });
     l.group(tr("How to ask"), |l| {

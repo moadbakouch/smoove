@@ -1408,7 +1408,9 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Field::Search => {
-                (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
+                let old = std::mem::take(&mut self.st.results);
+                self.st.results = crate::search::narrowed(&self.st, self.st.draft(f), old);
+                (self.st.selected, self.st.finding) = (0, self.st.only.files().is_some());
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
@@ -1524,6 +1526,9 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_1 | VK_2 | VK_3 | VK_4 if ctrl && searching && !win::held(VK_MENU) => {
+                return self.act(Act::Only(Only::ALL[(k.0 - VK_1.0) as usize]), self.keyboard());
+            }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if asked > 0 && self.focus.is_none() => {
                 self.st.selected = (self.st.selected.min(asked - 1) + if k == VK_UP { asked - 1 } else { 1 }) % asked;

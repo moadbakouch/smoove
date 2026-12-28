@@ -231,6 +231,11 @@ passes it on unchanged, so Explorer stays up to date and takes over without a ga
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
 
+A program looks for the list of tasks once and then keeps it for as long as that window lives. If it does so while Smoove restarts,
+it finds the one of Explorer and its buttons are lost to Smoove. So the guard, and the installer, keep the place with a window that
+passes everything on, until the next copy is there or five seconds are over. `cargo run -p smooth-platform --example gap` shows it on
+a desktop of its own.
+
 ## Limits and faces
 
 Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the sessions Codex writes down, what Claude Code hands to its status
@@ -255,9 +260,9 @@ process means nothing. An app counts as gone when its entry is, and only then do
 
 ## Updating
 
-`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every six hours, and tells about each
-version once, but only from 0.3 to 0.4. One that only raises the last number is a small fix like a soft patch: it says nothing and installs itself, unless
-that is switched off. Bigger ones do so only if `general.auto_update` is on. Either way it waits until nobody has touched the computer for a minute.
+`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every hour, and tells about each
+version once, but only from 0.3 to 0.4. One that only raises the last number installs itself, unless that is
+switched off, and the new copy says so once somebody is back, no game is in front and nobody wants quiet. Bigger ones do so only if `general.auto_update` is on. Either way it waits until nobody has touched the computer for a minute.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smoove.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not

@@ -216,6 +216,8 @@ pub struct Memory {
     pub crash: i64,
     /// The newest version whose feature tour was already shown or skipped.
     pub toured: String,
+    /// A small version that came by itself, for as long as nobody was told.
+    pub news: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -226,6 +228,10 @@ impl Memory {
     /// Called once at every start: is there something to say about the version now running?
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
+        if was.is_some_and(|w| w != own) || !self.failed.is_empty() {
+            let small = self.failed.is_empty() && was.is_some_and(|w| own > w && !own.is_big_after(w));
+            self.news = if small { own.to_string() } else { String::new() };
+        }
         match std::mem::take(&mut self.failed) {
             f if !f.is_empty() => {
                 self.refused = f.clone();
@@ -234,6 +240,10 @@ impl Memory {
             }
             _ => was.filter(|w| own.is_big_after(*w)).map(|_| News::Updated),
         }
+    }
+    /// Whether somebody still has to hear that this small version is here.
+    pub fn has_news(&self, own: Version) -> bool {
+        self.news == own.to_string()
     }
     /// Whether this version is still news. It is only once, and 0.4.1 is none after 0.4.0.
     pub fn tell(&mut self, v: Version) -> bool {
@@ -371,6 +381,23 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
         assert_eq!(m.refused, "0.3.1");
         assert_eq!(m.begin(Version(0, 2, 0)), None);
+    }
+    /// Small ones come while nobody is there. What they bring is said later, even after another start.
+    #[test]
+    fn small_ones_are_told_later() {
+        let (old, own) = (Version(0, 6, 0), Version(0, 6, 3));
+        let mut m = Memory { ran: "0.6.0".into(), ..Default::default() };
+        assert!(m.begin(own).is_none() && m.has_news(own));
+        assert!(m.begin(own).is_none() && m.has_news(own));
+        m.news.clear();
+        assert!(m.begin(own).is_none() && !m.has_news(own));
+        // Not after the first start, a big one, a step back, or one that was taken back.
+        assert!(Memory::default().begin(own).is_none());
+        for (ran, failed, now) in [("", "", own), ("0.5.1", "", own), ("0.6.3", "", old), ("0.6.3", "0.6.3", old), ("0.6.0", "0.6.3", old)] {
+            let mut m = Memory { ran: ran.into(), failed: failed.into(), news: "0.6.0".into(), ..Default::default() };
+            m.begin(now);
+            assert!(!m.has_news(now) || ran.is_empty(), "{ran} {failed}");
+        }
     }
     #[test]
     fn the_tour_comes_once_with_its_version() {

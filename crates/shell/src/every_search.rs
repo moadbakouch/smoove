@@ -54,6 +54,8 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
         0..6 => {
             st.field = Some(Field::Search);
             st.drafts.insert(Field::Search, TextBox::new(text));
+            st.only = d.of(&Only::ALL);
+            st.finding = d.roll(2) == 0;
             st.results = crate::search::results(&st, text);
             st.chatting = d.roll(3) > 0;
             st.ask_view = d.of(&[AskView::Talk, AskView::Talk, AskView::Who, AskView::Past]);

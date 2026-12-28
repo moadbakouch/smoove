@@ -51,7 +51,8 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
+    /// What was typed, what it was narrowed down to, what is there so far, and whether that is all.
+    Files(String, crate::state::Only, Vec<os::files::Hit>, bool),
     /// Local executable & shortcut index for App Folders (`entries`, `updated_at` unix secs).
     FolderIndex(Vec<smooth_core::folder_search::IndexedEntry>, i64),
     /// Live supplemental program or all-files search hits for App Folders.
@@ -461,22 +462,22 @@ pub fn ai_login(tool: Tool) {
         }
     });
 }
-pub fn files(link: &Link, query: String) {
+pub fn files(link: &Link, query: String, only: crate::state::Only) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
         const MAX: usize = 8;
+        let which = only.files().unwrap_or_default();
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
+        let mut hits = os::files::search(&query, which, MAX).unwrap_or_default();
         if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
+            link.send(Msg::Files(query.clone(), only, hits.clone(), hits.len() >= MAX));
         }
         if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
-                link.send(Msg::Files(query, hits));
+            hits.extend(os::files::elsewhere(&query, which, MAX - hits.len()));
+            if current() {
+                link.send(Msg::Files(query, only, hits, true));
             }
         }
     });

@@ -64,10 +64,18 @@ fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smoove.lnk")
 }
 
-/// Ask the running copy to leave, and wait until its file is free.
+/// Ask the running copy to leave, and wait until its file is free. Its guard needs the file a little longer, but a file
+/// in use can be given another name; `update::clean` takes that away later.
 fn stop(file: &Path) -> Done {
-    call(Call::Quit);
+    if let Some(pid) = call(Call::Quit) {
+        crate::guard::ended(pid, Duration::from_secs(10));
+    }
+    let aside = file.with_extension("old.exe");
     for _ in 0..60 {
+        let _ = std::fs::remove_file(&aside);
+        if !aside.exists() && std::fs::rename(file, &aside).is_ok() {
+            return Ok(());
+        }
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
             return Ok(());
         }
@@ -81,7 +89,10 @@ pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("smoove.exe"));
+    let mut place = None;
     if from != to {
+        // The copy that leaves may be an old one that keeps no place for the next.
+        place = taskbar::hidden().then(|| smooth_platform::tray::between(Duration::from_secs(12))).flatten();
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
@@ -109,6 +120,10 @@ pub fn install() -> Done {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
+        // Until the new one has taken over.
+        if let Some(t) = place {
+            let _ = t.join();
+        }
     }
     Ok(())
 }
@@ -133,6 +148,8 @@ pub fn uninstall() -> Done {
     let to = home().join("smoove.exe");
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
+    // Nobody comes after this one.
+    smooth_platform::tray::end_between();
     taskbar::restore();
     let _ = claude_undo();
     set_autostart(false)?;

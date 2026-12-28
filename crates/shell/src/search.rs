@@ -226,7 +226,26 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let e = st.cfg.search.engine;
     v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
     v.push(hit(q, &asks(st.answers_usually()), IconRef::Glyph(g::AI), tr("AI"), Act::AskUsual(q.into()), 39));
+    v.retain(|h| fits(st.only, h));
     sort(&mut v);
+    v
+}
+fn fits(only: Only, h: &Hit) -> bool {
+    match (only, &h.icon) {
+        (Only::All, _) => true,
+        (Only::Apps, _) => matches!(h.act, Act::Launch(_) | Act::FolderLaunch(..)),
+        (_, IconRef::File(p)) => only.files().is_some_and(|w| w.fits(p, h.kind == tr("Folder"))),
+        _ => false,
+    }
+}
+/// The results while files are all that counts: those of the last letter that still fit stay until the new ones are there,
+/// so that the list is not empty in between.
+pub fn narrowed(st: &State, query: &str, old: Vec<Hit>) -> Vec<Hit> {
+    let mut v = results(st, query);
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if st.only.files().is_some() && !words.is_empty() && !v.iter().any(|h| matches!(h.act, Act::Ask(..) | Act::AskUsual(_))) {
+        v.extend(old.into_iter().filter(|h| fits(st.only, h) && words.iter().all(|w| h.title.to_lowercase().contains(w))));
+    }
     v
 }
 pub fn sort(v: &mut [Hit]) {
@@ -235,7 +254,7 @@ pub fn sort(v: &mut [Hit]) {
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !v.is_empty() {
+    if !query.trim().is_empty() {
         v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
         sort(&mut v);
     }
@@ -250,6 +269,23 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn only_what_was_asked_for() {
+        let mut st = state();
+        let file = |name: &str, folder| file_hit(&smooth_platform::files::Hit { name: name.into(), path: format!(r"C:\x\{name}"), folder });
+        let all = [file("not me.PNG", false), file("notes.txt", false), file("not.exe", false), file("nothing", true), file("song not.mp3", false)];
+        st.only = Only::Apps;
+        assert!(results(&st, "not").iter().all(|h| matches!(h.act, Act::Launch(_))) && results(&st, "not").len() == 2);
+        let names = |st: &State, q: &str| narrowed(st, q, all.to_vec()).iter().map(|h| h.title.clone()).collect::<Vec<_>>();
+        st.only = Only::Files;
+        assert_eq!(names(&st, "not"), ["not me.PNG", "notes.txt", "nothing", "song not.mp3"]);
+        assert_eq!(names(&st, "notes"), ["notes.txt"]);
+        st.only = Only::Media;
+        assert_eq!(names(&st, "not"), ["not me.PNG", "song not.mp3"]);
+        assert!(names(&st, "  ").is_empty() && names(&st, "/ai not").len() == 1);
+        // Files that are there stay when the list of apps comes again.
+        assert_eq!(refresh(&st, "not", &all[..1]).len(), 1);
     }
     #[test]
     fn the_obvious_answer_comes_first() {

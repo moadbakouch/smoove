@@ -23,7 +23,7 @@ Needs Windows 11 on x64.
 
 | | |
 |---|---|
-| Update | a notification tells you about bigger versions, like 0.4, and brings them with one click, or by itself if you allow that. Small fixes come quietly in between; soft patches are [listed here](SOFTPATCHES.md) |
+| Update | a notification tells you about bigger versions, like 0.4, and brings them with one click, or by itself if you allow that. Small versions install themselves while you are away and tell you when you are back; soft patches are [listed here](SOFTPATCHES.md) |
 | Quit | `.\smoove.exe --quit` |
 | Uninstall | *Installed apps* in Windows, or `.\smoove.exe --uninstall` |
 | Taskbar did not come back | `.\smoove.exe --restore` |

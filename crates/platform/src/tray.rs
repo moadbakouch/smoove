@@ -380,6 +380,8 @@ unsafe extern "system" fn tasks(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 }
 
 const RAISE: usize = 1;
+const OVER: usize = 2;
+const STAY: usize = 3;
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -417,6 +419,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 ok
             }
+            WM_TIMER if w.0 == OVER => {
+                let _ = DestroyWindow(h);
+                LRESULT(0)
+            }
+            WM_TIMER if w.0 == STAY => {
+                // Explorer comes to the front when it gets its taskbar back. The next copy may stand where it wants.
+                if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|f| f != h && Some(f) == explorer()) {
+                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
                 let bar = explorer().map_or(0, id);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
@@ -448,6 +461,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_DESTROY => {
                 let _ = RemovePropW(h, TASKS);
+                let _ = RemovePropW(h, BETWEEN);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -464,11 +478,31 @@ pub fn start(post: Post<Event>) {
         return;
     }
     crate::util::thread("tray", move || unsafe {
-        let Ok(hi) = GetModuleHandleW(None) else { return };
+        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), buttons: Default::default() }));
+        let Some(h) = front() else { return };
+        let bar = explorer().map_or(0, id);
+        HOST.with_borrow_mut(|host| {
+            if let Some(host) = host {
+                host.restart.bar = bar;
+            }
+        });
+        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        WINDOW.store(id(h), Relaxed);
+        SetTimer(Some(h), RAISE, 2000, None);
+        // Whoever still talks to the one before has to look for us now, and does so when it is gone.
+        end_between();
+        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        run();
+        WINDOW.store(0, Relaxed);
+    });
+}
+/// The window that programs take for the taskbar, with a list of tasks. Both belong to this thread.
+unsafe fn front() -> Option<HWND> {
+    unsafe {
+        let hi = GetModuleHandleW(None).ok()?;
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: w!("Shell_TrayWnd"), ..Default::default() };
         RegisterClassW(&wc);
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), buttons: Default::default() }));
-        let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
+        let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None).ok()?;
         // Programs look for the notification area inside.
         let _ = CreateWindowExW(Default::default(), w!("Static"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
         // Programs running as administrator are allowed to talk to us, and so are the ones below.
@@ -480,24 +514,63 @@ pub fn start(post: Post<Event>) {
         if let Some(t) = list.ok().or_else(explorer_tasks) {
             let _ = SetPropW(h, TASKS, Some(HANDLE(t.0)));
         }
-        let bar = explorer().map_or(0, id);
-        HOST.with_borrow_mut(|host| {
-            if let Some(host) = host {
-                host.restart.bar = bar;
-            }
-        });
-        let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        WINDOW.store(id(h), Relaxed);
-        SetTimer(Some(h), RAISE, 2000, None);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        Some(h)
+    }
+}
+/// Until the window is gone.
+unsafe fn run() {
+    unsafe {
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
-        WINDOW.store(0, Relaxed);
-        let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
-        let _ = UnregisterClassW(w!("MSTaskSwWClass"), Some(hi.into()));
+        if let Ok(hi) = GetModuleHandleW(None) {
+            let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
+            let _ = UnregisterClassW(w!("MSTaskSwWClass"), Some(hi.into()));
+        }
+    }
+}
+
+/// Marks a window that only keeps the place.
+const BETWEEN: PCWSTR = w!("SmooveBetween");
+/// Keep the place while one copy of the program ends and the next one starts.
+///
+/// A program that uses its buttons in that moment finds Explorer's list of tasks, and holds on to it for as long as Explorer
+/// runs: the buttons of a call would never be seen here again. This one passes everything on to Explorer. It leaves when
+/// the next copy asks for the place, or when nobody came for that long, and then programs look again.
+/// Comes back once the place is taken; the thread ends with the window.
+pub fn between(time: std::time::Duration) -> Option<std::thread::JoinHandle<()>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::Builder::new().name("between".into()).spawn(move || unsafe {
+        let Some(h) = front() else { return };
+        let _ = SetPropW(h, BETWEEN, Some(HANDLE(h.0)));
+        SetTimer(Some(h), OVER, time.as_millis() as u32, None);
+        SetTimer(Some(h), STAY, 30, None);
+        let _ = tx.send(());
+        run();
     });
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(1));
+    t.ok()
+}
+fn keepers() -> Vec<HWND> {
+    let (mut out, mut after) = (vec![], None);
+    while let Ok(h) = unsafe { FindWindowExW(None, after, w!("Shell_TrayWnd"), None) } {
+        if !unsafe { GetPropW(h, BETWEEN) }.is_invalid() {
+            out.push(h);
+        }
+        after = Some(h);
+    }
+    out
+}
+/// Does anybody keep the place?
+pub fn kept() -> bool {
+    !keepers().is_empty()
+}
+/// Send away whoever keeps the place, and wait until they are gone.
+pub fn end_between() {
+    for h in keepers() {
+        unsafe { SendMessageTimeoutW(h, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, None) };
+    }
 }
 pub fn stop() {
     let h = WINDOW.load(Relaxed);

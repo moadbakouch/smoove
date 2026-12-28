@@ -106,6 +106,10 @@ pub fn draw(ui: &mut Ui) {
         let mut inner = bar.inset(20.0, 0.0);
         ui.p.icon(g::SEARCH, inner.cut_left(20.0), 18.0, if searching(st) { c.accent } else { c.dim });
         inner.cut_left(12.0);
+        if searching(st) {
+            inner.cut_right(-6.0);
+            filters(ui, &mut inner, 34.0);
+        }
         ui.edit(inner, Field::Search, tr("Search apps, files and the web"), 16.0);
         if !searching(st) && !st.cfg.search.big {
             return;
@@ -122,7 +126,10 @@ pub fn draw(ui: &mut Ui) {
     }
 
     let mut a = ui.p.area().inset(PAD, PAD);
-    let top = a.cut_top(48.0);
+    let mut top = a.cut_top(48.0);
+    if searching(st) {
+        filters(ui, &mut top, 48.0);
+    }
     ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
     if searching(st) {
@@ -150,6 +157,30 @@ pub fn draw(ui: &mut Ui) {
     ] {
         let b = foot.cut_right(40.0);
         ui.icon_button(b.center(36.0, 36.0), gl, l, act).tip = Some(l.into());
+    }
+}
+
+/// What to look for, on the right of what is typed. Without the room for words there are pictures.
+fn filters(ui: &mut Ui, bar: &mut Rect, h: f32) {
+    let (st, c) = (ui.st, ui.c);
+    let names = [tr("All"), tr("Apps"), tr("Files"), tr("Media")];
+    let one = names.iter().map(|n| ui.p.measure(n, 12.5, 600)).fold(0.0, f32::max) + 22.0;
+    let words = bar.w - one * 4.0 > 230.0;
+    let w = if words { one * 4.0 } else { 4.0 * 34.0f32.min(bar.w / 7.0) };
+    let r = bar.cut_right(w).center(w, h);
+    bar.cut_right(10.0);
+    if words {
+        let items: Vec<_> = Only::ALL.iter().zip(names).map(|(o, n)| (n.to_string(), st.only == *o, Act::Only(*o))).collect();
+        return ui.segments(r, &items);
+    }
+    ui.p.fill(r, 12.0, c.well);
+    let cells = r.inset(3.0, 3.0).columns(4, 2.0);
+    let at = Only::ALL.iter().position(|o| *o == st.only).unwrap_or(0);
+    ui.moving("s", "filters", r, vec![(cells[at].offset(-r.x, -r.y), 9.5, c.raised)], true);
+    for ((o, n), (gl, q)) in Only::ALL.iter().zip(names).zip([g::SEARCH, g::APPS, g::FILE, g::PICTURE].into_iter().zip(cells)) {
+        ui.p.icon(gl, q, 13.0, if st.only == *o { c.text } else { c.dim });
+        let s = ui.spot(q, n, 9.5, Act::Only(*o));
+        (s.role, s.tip) = (Role::Radio(st.only == *o), Some(n.into()));
     }
 }
 
@@ -493,7 +524,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     if admin {
         hints.push(("Ctrl + Enter", tr("As administrator")));
     }
-    hints.extend([("↑ ↓", tr("Choose")), ("Esc", tr("Close"))]);
+    hints.extend([("↑ ↓", tr("Choose")), ("Esc", tr("Close")), ("Ctrl + 1…4", tr("Filter"))]);
     for (key, what) in hints {
         // Whatever has no room is left out.
         if ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 37.0 > foot.w {
@@ -511,7 +542,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let mut side = a.cut_right(a.w * 0.4);
     a.cut_right(14.0);
     if st.results.is_empty() {
-        ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
+        ui.empty(a, g::SEARCH, if st.finding { tr("Looking…") } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
     // On a small screen not all of them have room: those around the chosen one.

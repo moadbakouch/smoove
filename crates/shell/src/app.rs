@@ -40,6 +40,8 @@ pub enum Tick {
     Second,
     /// The time until the PC shuts down.
     Shutdown,
+    /// The seconds of the clock on the bar.
+    Clock,
     Stats,
     /// Something the pill shows has run out.
     Pill,
@@ -681,6 +683,13 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        // Seconds cost a picture each, so only while somebody can see them.
+        let seen = self.st.cfg.general.seconds && self.visible && !self.game && bar && self.st.cfg.bar.order.contains(&Island::Status) && self.screens.iter().any(|s| s.side == Side::Here);
+        if !seen {
+            self.cancel(Tick::Clock);
+        } else if !self.waiting(Tick::Clock) {
+            self.after(Tick::Clock, 1000 - util::millis() + 2);
+        }
         if let Some(s) = &self.st.shutdown {
             let wait = smooth_core::shutdown::wait(s.left().as_millis() as i64);
             self.after(Tick::Shutdown, wait);
@@ -725,6 +734,7 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                self.places();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
@@ -735,6 +745,10 @@ impl App {
                     self.timer_done();
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+            }
+            Tick::Clock => {
+                self.st.now = util::local_now();
+                self.dirty |= topic::SECONDS;
             }
             Tick::Shutdown => self.shutdown_comes(),
             Tick::Stats => {
@@ -1353,7 +1367,7 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
-            Msg::Openers(files, v) => self.openers_known(files, v),
+            Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
@@ -1923,14 +1937,21 @@ impl App {
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
-        let pins = st.pins().to_vec();
+        let mut pins = st.pins().to_vec();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
             smooth_core::tasks::pins_first(&mut st.order, &pins);
             self.pins_were.clone_from(&pins);
         }
-        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        let mut hidden = st.cfg.bar.hidden_apps.clone();
+        if let Some(t) = &st.pin_try {
+            hidden.retain(|h| h != t);
+            if !pins.contains(t) {
+                pins.push(t.clone());
+            }
+        }
+        let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &hidden);
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -2444,6 +2465,9 @@ impl App {
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
         if let What::Settings(page) = what {
             return self.open_desk(page);
+        }
+        if matches!(what, What::Start | What::Menu(Menu::Home | Menu::Power)) {
+            (self.st.can_hibernate, self.st.update_waits) = (util::session::can_hibernate(), util::session::update_waits());
         }
         // Something in the settings may open a panel, but there is no bar in there.
         self.clear_tray_menu();
@@ -3379,6 +3403,15 @@ impl App {
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             self.start_over();
         }
+        if was.general.clocks != now.general.clocks {
+            self.places();
+            self.clock_fields();
+            self.dirty |= topic::CLOCK | topic::VIEW;
+        }
+        if was.general.seconds != now.general.seconds {
+            self.st.now = util::local_now();
+            self.dirty |= topic::CLOCK;
+        }
         let g = |c: &Config| {
             let g = &c.general;
             (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key), c.bar.reserve_space, c.bar.hide)
@@ -3456,6 +3489,18 @@ impl App {
         for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Accent, &c.look.accent), (Field::GlassColour, &c.look.glass_colour)] {
             self.st.drafts.insert(f, TextBox::new(t));
         }
+        self.clock_fields();
+    }
+    pub fn clock_fields(&mut self) {
+        for (i, c) in self.st.cfg.general.clocks.iter().enumerate() {
+            self.st.drafts.insert(Field::ClockName(i as u8), TextBox::new(&c.name));
+        }
+    }
+    /// How far ahead the other clocks are. It changes with the summer time of here and there.
+    fn places(&mut self) {
+        let utc = util::now();
+        let here = util::to_local(utc);
+        self.st.places = self.st.cfg.general.clocks.iter().filter_map(|c| Some((c.name.clone(), os::zones::local(&c.zone, utc)? - here))).collect();
     }
 
     pub fn save(&mut self) {

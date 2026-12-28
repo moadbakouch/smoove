@@ -166,6 +166,7 @@ impl Page {
         match self {
             Page::General => {
                 (to.general.name, to.general.language, to.general.clock) = (c.general.name, c.general.language, c.general.clock);
+                (to.general.seconds, to.general.clocks) = (c.general.seconds, c.general.clocks);
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
             }
@@ -272,6 +273,9 @@ pub enum Field {
     Shutdown,
     WifiPassword,
     Town,
+    /// A place for another clock, and what one of them is called.
+    Zone,
+    ClockName(u8),
     Calendar,
     /// A file or address with limits.
     Limits,
@@ -344,6 +348,10 @@ pub enum Session {
     SignOut,
     Restart,
     ShutDown,
+    Hibernate,
+    /// With the update that is waiting for it.
+    UpdateRestart,
+    UpdateShutDown,
 }
 
 /// A change to the settings.
@@ -355,6 +363,8 @@ pub enum Take {
     /// Something from the list of what is kept.
     Kept(u64),
     File(String),
+    /// An app, to be pinned to the bar.
+    App(String),
 }
 
 /// What happens when something is clicked.
@@ -451,6 +461,8 @@ pub enum Act {
     Url(String),
     Reveal(String),
     Copy(String),
+    /// Another clock: its time zone, and what to call it.
+    AddClock(String, String),
     Town(Town),
     Set(Change),
     Autostart(bool),
@@ -800,6 +812,8 @@ pub struct State {
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
+    /// Something is held between the icons, and has a place there until it is let go or moves on.
+    pub pin_try: Option<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -906,6 +920,14 @@ pub struct State {
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
     pub shutdown: Option<Shutdown>,
+    /// The PC can hibernate; an update waits for a restart. Looked at when a menu with them opens.
+    pub can_hibernate: bool,
+    pub update_waits: bool,
+    /// The other clocks: what they are called, and how many seconds they are ahead of here.
+    pub places: Vec<(String, i64)>,
+    /// All time zones while one is being looked for, and those that fit what was typed.
+    pub zones: Vec<(String, String)>,
+    pub zone_hits: Vec<(usize, String)>,
     /// The time that is set in its panel, in minutes.
     pub shutdown_pick: i64,
 
@@ -983,6 +1005,7 @@ impl State {
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
+            pin_try: None,
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
@@ -1068,6 +1091,11 @@ impl State {
             recent: vec![],
             timer: None,
             shutdown: None,
+            can_hibernate: false,
+            update_waits: false,
+            places: vec![],
+            zones: vec![],
+            zone_hits: vec![],
             shutdown_pick: 30,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -1184,6 +1212,18 @@ impl State {
             Clock::H24 => true,
             Clock::H12 => false,
         }
+    }
+    /// The time in the other places, with the day where it is another one.
+    pub fn elsewhere(&self) -> Vec<(String, String)> {
+        let one = |(name, ahead): &(String, i64)| {
+            let there = self.now + ahead;
+            let day = match smooth_core::zones::days_ahead(self.now, there) {
+                0 => String::new(),
+                d => format!(", {}", if d > 0 { tr("tomorrow") } else { tr("yesterday") }),
+            };
+            (name.clone(), self.clock(smooth_core::date::minutes(there)) + &day)
+        };
+        self.places.iter().map(one).collect()
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
@@ -1435,6 +1475,8 @@ media_keys = false
 clips_key = false
 fold_key = false
 clock = "h12"
+seconds = true
+clocks = [{ zone = "Tokyo Standard Time", name = "Tokyo" }]
 week_starts_monday = false
 welcomed = true
 updates = false

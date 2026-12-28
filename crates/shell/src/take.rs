@@ -21,10 +21,13 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 pub enum Load {
     Files(Vec<String>),
     Text(String),
+    App(String),
 }
 
 /// One of ours is under way, so our own windows do not want it.
 pub static OURS: AtomicBool = AtomicBool::new(false);
+/// And it is an app: only the bar and the desktop know what to do with it.
+pub static APP: AtomicBool = AtomicBool::new(false);
 /// Esc was pressed where the loop of Windows does not hear it.
 pub static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +54,7 @@ pub fn start(link: &Link, load: Load) -> bool {
     let link = link.clone();
     let ui = unsafe { GetCurrentThreadId() };
     OURS.store(true, Relaxed);
+    APP.store(matches!(load, Load::App(_)), Relaxed);
     GIVEN_UP.store(false, Relaxed);
     let eyes = link.clone();
     let run = move || unsafe {
@@ -64,6 +68,7 @@ pub fn start(link: &Link, load: Load) -> bool {
             let _ = AttachThreadInput(me, ui, false);
         }
         OURS.store(false, Relaxed);
+        APP.store(false, Relaxed);
         link.send(Msg::Taken(done.unwrap_or(false)));
         if ole.is_ok() {
             OleUninitialize();
@@ -99,6 +104,7 @@ unsafe fn drag(load: &Load) -> Result<bool> {
         let data = match load {
             Load::Files(f) => files(f)?,
             Load::Text(t) => text(t)?,
+            Load::App(id) => app(id)?,
         };
         let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
         if GetAsyncKeyState(button.0 as i32) >= 0 {
@@ -107,7 +113,9 @@ unsafe fn drag(load: &Load) -> Result<bool> {
         let source: IDropSource = Source.into();
         let mut effect = DROPEFFECT_NONE;
         // Only ever a copy: the picture belongs to the stash, and what was copied stays where it is.
-        let r = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
+        // An app may become a shortcut on the desktop, too.
+        let allowed = if matches!(load, Load::App(_)) { DROPEFFECT_COPY | DROPEFFECT_LINK } else { DROPEFFECT_COPY };
+        let r = DoDragDrop(&data, &source, allowed, &mut effect);
         Ok(r == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE)
     }
 }
@@ -124,6 +132,19 @@ pub unsafe fn files(f: &[String]) -> Result<IDataObject> {
         let all = SHCreateShellItemArrayFromIDLists(&ids);
         ids.iter().for_each(|p| ILFree(Some(*p)));
         all?.BindToHandler(None, &BHID_DataObject)
+    }
+}
+/// An app as Start of Windows would drag it. A game of Steam or a program of its own is in no list of Windows.
+pub unsafe fn app(id: &str) -> Result<IDataObject> {
+    unsafe {
+        if id.contains(":\\") {
+            return files(&[id.to_string()]);
+        }
+        if id.starts_with("steam:") {
+            return SHCreateDataObject(None, None, None);
+        }
+        let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None)?;
+        i.BindToHandler(None, &BHID_DataObject)
     }
 }
 unsafe fn text(t: &str) -> Result<IDataObject> {
@@ -146,5 +167,22 @@ unsafe fn text(t: &str) -> Result<IDataObject> {
             return Err(e);
         }
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Needs the apps of a real PC: `cargo test -p smooth-shell an_app_can_be_dragged -- --ignored`.
+    #[test]
+    #[ignore]
+    fn an_app_can_be_dragged() {
+        unsafe {
+            OleInitialize(None).unwrap();
+            for id in ["Microsoft.Windows.Explorer", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", r"C:\Windows\System32\charmap.exe", "steam://rungameid/440"] {
+                assert!(app(id).is_ok(), "{id}");
+            }
+            assert!(app("Nobody.Has.This").is_err());
+        }
     }
 }

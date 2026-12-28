@@ -485,6 +485,38 @@ fn pin(list: &[u8]) -> Option<Shortcut> {
     }
 }
 
+/// What this file starts, if it can have a place among the apps: a program, a shortcut to one, or the shortcut of a game.
+pub fn pinnable(file: &str) -> Option<Shortcut> {
+    let end = Path::new(file).extension()?.to_string_lossy().to_lowercase();
+    match end.as_str() {
+        "exe" => Some(Shortcut { id: file.into(), program: file.into(), file: file.into() }),
+        "lnk" => unsafe {
+            let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(file), None).ok()?;
+            let target = prop(&i, &PKEY_Link_TargetParsingPath);
+            let id = [prop(&i, &PKEY_AppUserModel_ID), target.clone(), file.to_string()].into_iter().find(|s| !s.is_empty())?;
+            // A shortcut to a folder or a document is not an app.
+            let known = prop(&i, &PKEY_AppUserModel_ID) == id;
+            if !known && !target.to_lowercase().ends_with(".exe") {
+                return None;
+            }
+            let plain = prop(&i, &PKEY_Link_Arguments).is_empty();
+            Some(Shortcut { id, program: if plain { target } else { String::new() }, file: file.into() })
+        },
+        "url" => {
+            let text = std::fs::read(file).ok().filter(|b| b.len() < 100_000)?;
+            let id = game(&String::from_utf8_lossy(&text))?;
+            Some(Shortcut { id, program: String::new(), file: file.into() })
+        }
+        _ => None,
+    }
+}
+/// The game a shortcut of Steam starts.
+fn game(text: &str) -> Option<String> {
+    let url = text.lines().find_map(|l| l.trim().strip_prefix("URL="))?;
+    let n = url.strip_prefix(STEAM)?.trim_end_matches('/');
+    (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).then(|| format!("{STEAM}{n}"))
+}
+
 /// Recently used documents, newest first: name and full path.
 pub fn recent(max: usize) -> Vec<(String, String)> {
     let Some(dir) = std::env::var_os("APPDATA") else { return vec![] };
@@ -630,6 +662,31 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_can_be_pinned() {
+        let id = |f: &str| pinnable(f).map(|s| s.id);
+        assert_eq!(id(r"C:\Tools\a.EXE").as_deref(), Some(r"C:\Tools\a.EXE"));
+        assert!(id(r"C:\Tools\a.txt").is_none() && id(r"C:\Tools").is_none() && id("").is_none());
+        assert_eq!(game("[InternetShortcut]\r\nIDList=\r\nURL=steam://rungameid/440\r\n").as_deref(), Some("steam://rungameid/440"));
+        assert!(game("[InternetShortcut]\r\nURL=https://example.com/").is_none() && game("URL=steam://rungameid/x&y").is_none());
+        let dir = std::env::temp_dir().join(format!("smoove-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let windows = std::env::var("SystemRoot").unwrap();
+        let link = |name: &str, to: &str, args: &str| {
+            let at = dir.join(name);
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            write_link(&at, to, args, "").unwrap();
+            pinnable(&at.to_string_lossy())
+        };
+        let exe = format!(r"{windows}\System32\charmap.exe");
+        let plain = link("plain.lnk", &exe, "").unwrap();
+        assert!(plain.program.eq_ignore_ascii_case(&exe));
+        assert!(link("more.lnk", &exe, "/x").unwrap().program.is_empty(), "it is more than its program");
+        assert!(link("folder.lnk", &windows, "").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_sender_nobody_knows_still_has_a_name() {
         for (id, name) in [

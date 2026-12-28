@@ -18,6 +18,10 @@ those who use Smoove: what they will notice, in plain words.
 - App icons show how far a download or a copy is, and the small sign programs put there for new messages. Switch it off under *Settings → Apps → Progress and badges*.
 - Shift + click opens a new window of an app, Ctrl + Shift + click opens it as administrator, and Shift + right click shows the menu of its window: restore, move, resize, minimise, maximise, close.
 - New shortcuts: Win + T goes through the apps on the bar, Win + Ctrl + 1…9 brings the window of an app you used last, Win + Alt + 1…9 opens its menu, Win + Ctrl + Shift + 1…9 starts it as administrator, and with Ctrl + Alt + Tab the switcher stays open after letting go.
+- Drag a program, a shortcut or an app out of Start between two icons on the bar to pin it there.
+- Hold a file in the corner for the desktop, and the desktop comes out so that you can drop it there.
+- The clock can show seconds, and up to two more clocks tell the time in other places, in the calendar and when you rest on the clock (*Settings → General → Time*).
+- The power menu has *Hibernate* where the PC can do it, and *Update and restart* and *Update and shut down* when an update is waiting.
 - *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better

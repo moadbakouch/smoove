@@ -408,12 +408,16 @@ impl App {
     // Dragging it into another program.
 
     pub fn take_out(&mut self, what: Take, scale: f32) {
+        if let Take::App(id) = what {
+            return self.take_app(id, scale);
+        }
         let (id, item) = match what {
             Take::Kept(id) => match self.st.stash.get(id).cloned() {
                 Some(i) => (Some(id), i),
                 None => return,
             },
             // As if it were kept: it looks the same on the pointer.
+            Take::App(_) => return,
             Take::File(p) => (None, StashItem { id: 0, at: 0, pinned: false, kind: StashKind::Files(vec![p]), picture: None }),
         };
         let load = match &item.kind {
@@ -466,6 +470,30 @@ impl App {
         self.hang();
         self.carry_ours(if let Load::Files(f) = &load { Some(f.clone()) } else { None });
         if self.run.hands_off || !take::start(&self.link, load) {
+            self.taken(false);
+        }
+    }
+    /// An app out of Start: its icon hangs on the pointer, and between the icons on the bar there is a place for it.
+    fn take_app(&mut self, id: String, scale: f32) {
+        const SIZE: f32 = 40.0;
+        let icon = self.st.icon(self.st.cfg.bar.icons.get(&id).unwrap_or(&id));
+        let px = (SIZE * scale).ceil() as u32;
+        let st = &self.st;
+        let drawn = self.gfx.offscreen(px, px, scale, |p| {
+            let a = p.area();
+            match &icon {
+                Some(b) => p.image(b, a, 0.0, 1.0),
+                None => p.fill(a, 11.0, st.pal.accent),
+            }
+        });
+        let Ok(bgra) = drawn else { return };
+        win::capture(None);
+        self.close(true);
+        self.taking = Some(Taking { id: None, look: Bitmap::new(px, px, bgra), size: (SIZE, SIZE), face: None, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
+        self.aside();
+        self.hang();
+        self.carry_app(id.clone());
+        if self.run.hands_off || !take::start(&self.link, Load::App(id)) {
             self.taken(false);
         }
     }

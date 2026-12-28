@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, Island};
-use smooth_core::date::{countdown, minutes, span, Date};
+use smooth_core::date::{clock_seconds, countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
 use smooth_core::{rect, Rect};
@@ -442,8 +442,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             chunk(f, tr("Home"), now, Act::Toggle(What::Home), Menu::Clock, &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+                let (time, widest) = if st.cfg.general.seconds { (clock_seconds(st.now, st.h24()), clock_seconds(20 * 3600, st.h24())) } else { (st.clock(minutes(st.now)), st.clock(20 * 60)) };
+                f.sized(&time, &widest, 13.5, 600, c.text);
             });
+            if let Some(s) = f.ui.as_mut().and_then(|ui| ui.out.spots.last_mut()).filter(|_| !st.places.is_empty()) {
+                let there = st.elsewhere().into_iter().map(|(n, t)| format!("{n} {t}")).collect::<Vec<_>>().join("  ·  ");
+                s.detail = format!("{}, {there}", s.detail);
+                s.tip = Some(there);
+            }
             f.gap(6.0);
             return;
         }

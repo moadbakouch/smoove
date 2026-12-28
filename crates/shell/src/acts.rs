@@ -361,7 +361,14 @@ impl App {
             Act::Session(s) => {
                 self.close(false);
                 self.save();
+                if self.run.hands_off {
+                    let _ = std::fs::write(util::data_dir().join("session.txt"), format!("{s:?}"));
+                    return;
+                }
                 match s {
+                    Session::Hibernate => util::session::hibernate(),
+                    Session::UpdateRestart => util::session::update(true),
+                    Session::UpdateShutDown => util::session::update(false),
                     Session::Lock => util::session::lock(),
                     Session::Sleep => util::session::sleep(),
                     Session::SignOut => util::session::sign_out(),
@@ -533,6 +540,16 @@ impl App {
                 self.st.drafts.insert(Field::Town, TextBox::default());
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
+            }
+            Act::AddClock(zone, name) => {
+                self.st.drafts.insert(Field::Zone, TextBox::default());
+                (self.st.zones, self.st.zone_hits) = (vec![], vec![]);
+                self.set_field(None);
+                self.set(|c| {
+                    if c.general.clocks.len() < smooth_core::config::CLOCKS {
+                        c.general.clocks.push(smooth_core::config::Elsewhere { zone, name });
+                    }
+                });
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
@@ -1090,7 +1107,16 @@ impl App {
         });
     }
     /// Minimise everything, or bring it all back the way it was.
+    /// Show the desktop, but never bring the windows back.
+    pub fn bare_desktop(&mut self) {
+        if self.st.wins.iter().any(|w| !w.minimized && !self.st.desktop_stubborn.contains(&w.hwnd)) {
+            self.toggle_desktop();
+        }
+    }
     fn toggle_desktop(&mut self) {
+        if self.run.hands_off {
+            return;
+        }
         self.close(false);
         self.windows();
         let visible: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
@@ -1390,6 +1416,11 @@ impl App {
                     self.set(|c| c.weather.town = Some(t));
                 }
             }
+            Field::Zone => {
+                if let Some((i, name)) = self.st.zone_hits.first().cloned() {
+                    self.act(Act::AddClock(self.st.zones[i].0.clone(), name), self.keyboard());
+                }
+            }
             Field::Calendar => {
                 let url = text.replacen("webcal://", "https://", 1);
                 if url.starts_with("http://") {
@@ -1432,7 +1463,7 @@ impl App {
                     });
                 }
             }
-            Field::Name | Field::Font | Field::Accent | Field::GlassColour => self.set_field(None),
+            Field::Name | Field::Font | Field::Accent | Field::GlassColour | Field::ClockName(_) => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -1442,6 +1473,14 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::ClockName(i) => {
+                // Without a name nobody would know what it shows.
+                if t.is_empty() {
+                    self.clock_fields();
+                } else {
+                    self.set(|c| c.general.clocks.get_mut(i as usize).into_iter().for_each(|z| z.name = t.clone()));
+                }
+            }
             Field::Accent => {
                 let hex = smooth_core::color::Color::parse(&t).map_or(String::new(), |c| c.hex());
                 self.st.drafts.insert(Field::Accent, TextBox::new(&hex));

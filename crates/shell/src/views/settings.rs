@@ -829,6 +829,33 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12),
                 );
+                l.tags("clock seconds time taskbar").toggle(tr("Show seconds"), tr("On the clock of the bar"), cfg.general.seconds, |c| c.general.seconds ^= true);
+                for (i, z) in cfg.general.clocks.iter().enumerate() {
+                    let time = st.elsewhere().into_iter().nth(i).map_or(String::new(), |t| t.1);
+                    l.tags("world clock time zone city").field(tr("Name of the clock"), &time, Field::ClockName(i as u8), &z.name);
+                    l.tags("world clock time zone city remove").button(
+                        &z.name,
+                        tr("Shown in the calendar, and when you rest on the clock"),
+                        tr("Remove"),
+                        Act::Set(Rc::new(move |c| {
+                            if i < c.general.clocks.len() {
+                                c.general.clocks.remove(i);
+                            }
+                        })),
+                    );
+                }
+                if cfg.general.clocks.len() < smooth_core::config::CLOCKS {
+                    l.tags("world clock time zone second another city country").field(
+                        tr("Another clock"),
+                        tr("For another place, in the calendar and when you rest on the clock"),
+                        Field::Zone,
+                        tr("Search for a city"),
+                    );
+                    for (i, name) in st.zone_hits.iter().take(5) {
+                        let (zone, shown) = &st.zones[*i];
+                        l.tags("world clock time zone city").button(name, shown, tr("Add"), Act::AddClock(zone.clone(), name.clone()));
+                    }
+                }
                 l.tags("calendar week monday sunday first day").toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             });
             l.group("Windows", |l| {

@@ -100,10 +100,25 @@ pub fn to_local(utc: i64) -> i64 {
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
     }
 }
+/// How far the current second is.
+pub fn millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis() as u64)
+}
 pub fn local_now() -> i64 {
     to_local(now())
 }
 
+/// Whether there is such a key.
+pub fn reg_has(root: HKEY, path: &str) -> bool {
+    let mut k = HKEY::default();
+    unsafe {
+        let there = RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_READ, &mut k).is_ok();
+        if there {
+            let _ = RegCloseKey(k);
+        }
+        there
+    }
+}
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
     unsafe { RegGetValueW(root, &HSTRING::from(path), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) }.is_ok().then_some(v)
@@ -404,6 +419,31 @@ pub mod session {
     pub fn sleep() {
         let _ = allow();
         std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
+    }
+    /// Whether there is anything to wake up from: Windows can be told to do without the file it needs for it.
+    pub fn can_hibernate() -> bool {
+        let mut c = SYSTEM_POWER_CAPABILITIES::default();
+        unsafe { GetPwrCapabilities(&mut c) && c.SystemS4 && c.HiberFilePresent }
+    }
+    pub fn hibernate() {
+        let _ = allow();
+        std::thread::spawn(|| unsafe { SetSuspendState(true, false, false) });
+    }
+    /// An update has been installed as far as it goes, and wants a restart for the rest.
+    pub fn update_waits() -> bool {
+        super::reg_has(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+    }
+    /// Finish the update on the way. If Windows will not, it is an ordinary restart or shutdown.
+    pub fn update(again: bool) {
+        let _ = allow();
+        let how = SHUTDOWN_INSTALL_UPDATES | if again { SHUTDOWN_RESTART | SHUTDOWN_RESTARTAPPS } else { SHUTDOWN_POWEROFF };
+        if unsafe { InitiateShutdownW(None, None, 0, how, SHTDN_REASON_FLAG_PLANNED) } != 0 {
+            if again {
+                restart()
+            } else {
+                shut_down()
+            }
+        }
     }
     pub fn restart() {
         let _ = allow();

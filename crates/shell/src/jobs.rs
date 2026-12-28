@@ -42,7 +42,8 @@ pub enum Msg {
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// These files are opened by these programs.
-    Openers(Vec<String>, Vec<String>),
+    /// And what the one file starts, if it can be pinned.
+    Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),
     /// The program did not take them.
     NotOpened,
     /// It has been let go; `true` when somebody took it.
@@ -313,7 +314,11 @@ pub fn openers(link: &Link, files: Vec<String>) {
     let link = link.clone();
     apartment("openers", move || {
         let v = os::openers::all(&files);
-        link.send(Msg::Openers(files, v));
+        let pin = match &files[..] {
+            [one] => os::apps::pinnable(one),
+            _ => None,
+        };
+        link.send(Msg::Openers(files, v, pin));
     });
 }
 /// Open files with one of these programs. `only_say`: write it down instead, for tests.

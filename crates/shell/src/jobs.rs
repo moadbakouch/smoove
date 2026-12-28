@@ -30,6 +30,8 @@ pub enum Msg {
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
+    /// The Game Bar has saved a film there.
+    Clip(std::path::PathBuf),
     Notes(os::notify::Event),
     NoteActivated(String, os::notify::ActivateResult),
     Tray(os::tray::Event),

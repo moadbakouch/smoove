@@ -258,6 +258,9 @@ pub struct App {
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
     pub shots: smooth_core::stash::ShotOffers,
+    /// Films nobody was told about yet.
+    clips: Vec<String>,
+    clip_pictures: Vec<String>,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -409,6 +412,8 @@ impl App {
             pasting: None,
             flight: None,
             shots: Default::default(),
+            clips: vec![],
+            clip_pictures: vec![],
             sketch: None,
             taking: None,
             reveal: false,
@@ -444,6 +449,10 @@ impl App {
         wins::warm_game_store();
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
+        // Automatic checks bring films of their own.
+        if let Some(dir) = if run.hands_off { std::env::var_os("SMOOVE_CLIPS").map(Into::into) } else { os::captures::folder() } {
+            os::captures::watch(dir, a.link.post(Msg::Clip));
+        }
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
         a.wallpaper();
@@ -1198,6 +1207,7 @@ impl App {
                     self.dirty |= topic::SOUND;
                 }
             }
+            Msg::Clip(p) => self.clip_saved(p.to_string_lossy().into_owned()),
             Msg::InUse(v) => {
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
@@ -1863,6 +1873,7 @@ impl App {
             taskbar::cover();
         }
         (self.covered, self.played) = (covered, played);
+        self.tell_clips();
         self.aside();
     }
     /// Whose window it is, of which class, and whether that is a game.
@@ -1887,6 +1898,7 @@ impl App {
     /// Per-monitor fullscreen hiding is handled in `aside()` so secondary monitors stay usable like native Windows.
     fn play(&mut self, game: bool) {
         self.game = game;
+        self.st.playing = game;
         self.game_win_override = None;
         if game {
             (self.revealed, self.revealed_left) = (None, None);
@@ -1956,15 +1968,11 @@ impl App {
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         let now = Instant::now();
-        let has_banners = !self.game && !self.st.banner_ids(now).is_empty();
-        if has_banners {
-            let valid = |m: isize| self.screens.iter().any(|s| s.m.id == m) && !self.covered.contains(&m);
-            if !self.shown.banner_monitor.is_some_and(valid) {
-                let here = self.here();
-                self.shown.banner_monitor = if valid(here) { Some(here) } else { self.screens.iter().map(|s| s.m.id).find(|m| !self.covered.contains(m)) };
-            }
-        } else {
-            self.shown.banner_monitor = None;
+        let has_banners = !self.st.banner_ids(now).is_empty();
+        let free = if has_banners { self.free_screens() } else { vec![] };
+        if !self.shown.banner_monitor.is_some_and(|m| free.contains(&m)) {
+            let here = self.here();
+            self.shown.banner_monitor = free.iter().copied().find(|m| *m == here).or(free.first().copied());
         }
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
@@ -2104,6 +2112,12 @@ impl App {
         } else {
             self.st.monitor
         }
+    }
+    /// The screens where a message is in nobody's way: nothing is full screen there, and no game is played on them.
+    fn free_screens(&self) -> Vec<isize> {
+        let front = wins::foreground();
+        let play = self.game.then(|| wins::monitor_of(front));
+        self.screens.iter().map(|s| s.m.id).filter(|m| !self.covered.contains(m) && play != Some(*m)).collect()
     }
     pub fn screen(&self, id: isize) -> Option<&Overlay> {
         self.screens.iter().find(|s| s.m.id == id)
@@ -2900,6 +2914,33 @@ impl App {
         v
     }
     /// A word about a version, with what can be done about it.
+    /// The Game Bar sends no notification about it.
+    fn clip_saved(&mut self, path: String) {
+        if self.st.cfg.alerts.clips && self.st.cfg.alerts.place != AlertPlace::Off {
+            self.clips.push(path);
+            self.tell_clips();
+            self.aside();
+        }
+    }
+    /// Beside a game on another screen this comes at once; with a single screen, once the game makes room.
+    fn tell_clips(&mut self) {
+        if self.clips.is_empty() || self.free_screens().is_empty() {
+            return;
+        }
+        let all = std::mem::take(&mut self.clips);
+        let Some(last) = all.last().cloned() else { return };
+        let game = smooth_core::stash::clip_of(&last);
+        let (title, body) = match all.len() {
+            1 => (tr("Clip saved").to_string(), game),
+            n => (tr("{} clips saved").replace("{}", &n.to_string()), tr("The last one: {}").replace("{}", &game)),
+        };
+        // The pictures of those that nobody sees any more.
+        let seen: Vec<String> = self.st.toasts.iter().filter_map(|t| if let To::Clip(p) = &t.to { Some(format!("preview:{p}")) } else { None }).collect();
+        self.st.icons.borrow_mut().retain(|k, _| !self.clip_pictures.contains(k) || seen.contains(k));
+        self.clip_pictures.retain(|k| seen.contains(k));
+        self.clip_pictures.push(format!("preview:{last}"));
+        self.say_update(&title, &body, To::Clip(last), 2);
+    }
     fn say_update(&mut self, title: &str, body: &str, to: To, longer: u64) {
         self.say(title, body);
         if let Some(t) = self.st.toasts.first_mut() {

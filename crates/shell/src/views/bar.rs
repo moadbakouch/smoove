@@ -807,9 +807,12 @@ fn inline_pill(f: &mut Flow, st: &State) {
             }
         }
         Pill::Toast => {
-            if let Some(Toast { note: n, .. }) = st.pill_toast() {
+            if let Some(Toast { note: n, to, .. }) = st.pill_toast() {
                 f.gap(6.0);
-                f.add(24.0, |ui, r| ui.sender(n, r.center(24.0, 24.0)));
+                match to {
+                    To::Clip(p) => f.add(40.0, |ui, r| ui.film(p, r.center(40.0, 23.0), 6.0)),
+                    _ => f.add(24.0, |ui, r| ui.sender(n, r.center(24.0, 24.0))),
+                }
                 f.gap(8.0);
                 let title = if n.title.is_empty() { &n.app } else { &n.title };
                 let w = f.sh.measure(title, 12.5, 600, None).0.clamp(60.0, 170.0).ceil() + 2.0;
@@ -975,9 +978,11 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Toast => {
             let Some(t) = st.pill_toast() else { return };
             let Toast { seq, note: n, .. } = t;
-            let ico = (32.0 * s).round();
+            let clip = if let To::Clip(p) = &t.to { Some(p) } else { None };
+            let ico = (if clip.is_some() { 60.0 } else { 32.0 } * s).round();
             f.gap((16.0 * s).round());
             f.add(ico, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if clip.is_some() => ui.film(clip.map_or("", |p| p), r.center(r.w, (34.0 * s).round()), 8.0 * s),
                 _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center((34.0 * s).round(), (34.0 * s).round())),
                 Some(picked) => ui.p.fill(r.center((30.0 * s).round(), (30.0 * s).round()), (9.0 * s).round(), picked),
                 None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center((26.0 * s).round(), (26.0 * s).round())),

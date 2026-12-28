@@ -17,6 +17,8 @@ pub const GAP: f32 = 10.0;
 const PAD_X: f32 = 13.0;
 const PAD_Y: f32 = 10.0;
 const ICON: f32 = 34.0;
+/// A picture from a film, in the place of the icon.
+const FILM: (f32, f32) = (92.0, 52.0);
 const ICON_GAP: f32 = 11.0;
 const CLOSE: f32 = 24.0;
 const MIN_H: f32 = 62.0;
@@ -30,6 +32,7 @@ const ANSWER: f32 = 30.0;
 const ANSWERS: f32 = ANSWER + 10.0;
 
 struct Metrics {
+    icon: (f32, f32),
     has_app: bool,
     app_h: f32,
     title_h: f32,
@@ -75,8 +78,10 @@ fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
     let t = st.toast_by_seq(seq)?;
     let n = &t.note;
     let answers = st.answers(t);
-    let body_w = W - PAD_X - ICON - ICON_GAP - PAD_X;
-    let has_app = !n.app.is_empty() && !n.title.is_empty() && n.app != n.title;
+    let clip = matches!(t.to, To::Clip(_));
+    let icon = if clip { FILM } else { (ICON, ICON) };
+    let body_w = W - PAD_X - icon.0 - ICON_GAP - PAD_X;
+    let has_app = !clip && !n.app.is_empty() && !n.title.is_empty() && n.app != n.title;
     let app_h = if has_app { 16.0 } else { 0.0 };
     let title_h = 20.0;
     let body = clean_body(&n.body);
@@ -84,10 +89,10 @@ fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
     let body_h = if body.is_empty() { 0.0 } else { sh.measure(&body, 12.5, 400, Some(body_w)).1.clamp(18.0, max_body) };
     let gap = if body_h > 0.0 { 2.0 } else { 0.0 };
     let content_h = app_h + title_h + gap + body_h + if n.attribution.is_empty() { 0.0 } else { 15.0 };
-    let head_h = content_h.max(ICON);
+    let head_h = content_h.max(icon.1);
     let extra_h = if answers.is_empty() { interactive_height(n) } else { 0.0 };
     let total_h = (PAD_Y * 2.0 + head_h + extra_h).max(MIN_H).ceil() + if answers.is_empty() { 0.0 } else { ANSWERS };
-    Some(Metrics { has_app, app_h, title_h, body_h, head_h, extra_h, answers, total_h })
+    Some(Metrics { icon, has_app, app_h, title_h, body_h, head_h, extra_h, answers, total_h })
 }
 
 pub fn size(st: &State, sh: &Shared, seq: u64) -> (f32, f32) {
@@ -124,8 +129,13 @@ pub fn draw(ui: &mut Ui, seq: u64) {
     let mut inner = a.inset(PAD_X, PAD_Y);
     let head_area = if m.extra_h > 0.0 { inner.cut_top(m.head_h) } else { inner };
 
-    let icon_r = rect(head_area.x, head_area.cy() - ICON / 2.0, ICON, ICON);
+    let icon_r = rect(head_area.x, head_area.cy() - m.icon.1 / 2.0, m.icon.0, m.icon.1);
     match smooth_core::color::Color::parse(&n.body) {
+        _ if matches!(t.to, To::Clip(_)) => {
+            if let To::Clip(p) = &t.to {
+                ui.film(p, icon_r, 10.0);
+            }
+        }
         _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, icon_r),
         Some(picked) => ui.p.fill(icon_r.center(34.0, 34.0), 10.0, picked),
         None if n.app == smooth_core::APP => super::welcome::mark(ui, icon_r.center(30.0, 30.0)),
@@ -135,7 +145,7 @@ pub fn draw(ui: &mut Ui, seq: u64) {
         }
     }
 
-    let tx = head_area.x + ICON + ICON_GAP;
+    let tx = head_area.x + m.icon.0 + ICON_GAP;
     let body_w = head_area.right() - tx;
     let top_w = (body_w - CLOSE - 4.0).max(80.0);
     let content_h = m.app_h + m.title_h + if m.body_h > 0.0 { 2.0 + m.body_h } else { 0.0 } + if n.attribution.is_empty() { 0.0 } else { 15.0 };

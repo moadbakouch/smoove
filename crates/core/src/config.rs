@@ -426,6 +426,8 @@ pub struct Alerts {
     pub seconds: u32,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Tell about a clip that the Game Bar has saved.
+    pub clips: bool,
     pub muted: Vec<String>,
 }
 
@@ -600,7 +602,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, sort: NotesSort::ByApp, swipe: true, codes: true, seconds: 6, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, sort: NotesSort::ByApp, swipe: true, codes: true, seconds: 6, shots: true, clips: true, muted: vec![] }
     }
 }
 impl Default for Games {

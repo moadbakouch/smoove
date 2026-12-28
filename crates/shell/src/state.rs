@@ -680,6 +680,8 @@ pub enum To {
     Users,
     /// The PC is about to be shut down.
     Shutdown,
+    /// The film at this path.
+    Clip(String),
 }
 
 /// What is known about new versions.
@@ -796,6 +798,8 @@ pub struct State {
     toast_seq: u64,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
+    /// A game is in front.
+    pub playing: bool,
     pub volume_until: Option<Instant>,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
@@ -965,6 +969,7 @@ impl State {
             toast_seq: 0,
             code: None,
             shot: None,
+            playing: false,
             volume_until: None,
             app_mixer: None,
             app_mixer_pending: None,
@@ -1196,8 +1201,9 @@ impl State {
     }
     /// What can be done about it right there, the most likely first.
     pub fn answers(&self, t: &Toast) -> Vec<(&'static str, Act)> {
-        match t.to {
+        match &t.to {
             To::Sender => vec![],
+            To::Clip(p) => vec![(tr("Watch"), Act::ToastOpen(t.seq)), (tr("Show in folder"), Act::Reveal(p.clone()))],
             To::Offer => vec![(tr("Update now"), Act::Update), (tr("What is new"), Act::ToastOpen(t.seq))],
             To::Update => vec![(tr("What is new"), Act::ToastOpen(t.seq)), (tr("Report a bug"), Act::ReportBug)],
             To::Crash => vec![(tr("Report a bug"), Act::ReportBug)],
@@ -1226,7 +1232,8 @@ impl State {
         if self.cfg.alerts.place != AlertPlace::TopRight {
             return vec![];
         }
-        self.toasts.iter().filter(|t| t.until > now).map(|t| t.seq).collect()
+        // Only what the player asked for is worth showing beside a game.
+        self.toasts.iter().filter(|t| t.until > now && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
@@ -1396,6 +1403,7 @@ swipe = false
 codes = false
 seconds = 10
 shots = false
+clips = false
 muted = ["m"]
 [games]
 step_aside = false

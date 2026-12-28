@@ -5,6 +5,7 @@
 pub mod apps;
 pub mod audio;
 pub mod buttons;
+pub mod captures;
 pub mod child;
 pub mod clipboard;
 pub mod files;

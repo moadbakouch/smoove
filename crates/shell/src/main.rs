@@ -77,6 +77,7 @@ fn main() {
         "--restore" => {
             notify::restore_banners();
             taskbar::restore();
+            smooth_platform::quiet::undo_now();
         }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.

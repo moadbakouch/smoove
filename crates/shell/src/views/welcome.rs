@@ -66,8 +66,18 @@ pub fn draw(ui: &mut Ui, step: u8) {
             head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
             let g = &st.cfg.general;
             type Row<'a> = (&'a str, &'a str, bool, Act);
-            let rows: [Row; 3] = [
+            let rows: [Row; 4] = [
                 (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
+                (
+                    tr("Quiet Windows taskbar"),
+                    tr("Hides it by itself, without badges or flashing, on one screen only"),
+                    g.quiet_windows && g.replace_taskbar,
+                    // It says nothing without the one above.
+                    Act::Set(Rc::new(|c| {
+                        c.general.quiet_windows = !(c.general.quiet_windows && c.general.replace_taskbar);
+                        c.general.replace_taskbar |= c.general.quiet_windows;
+                    })),
+                ),
                 (tr("Windows key and Alt+Tab"), tr("Open Start and the window switcher from here"), g.win_key && g.alt_tab, {
                     let on = !(g.win_key && g.alt_tab);
                     Act::Set(Rc::new(move |c| (c.general.win_key, c.general.alt_tab) = (on, on)))

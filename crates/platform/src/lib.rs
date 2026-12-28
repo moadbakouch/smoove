@@ -18,6 +18,7 @@ pub mod net;
 pub mod notify;
 pub mod power;
 pub mod privacy;
+pub mod quiet;
 pub mod secret;
 pub mod sqlite;
 pub mod stats;

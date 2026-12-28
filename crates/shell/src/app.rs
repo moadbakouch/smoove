@@ -1752,7 +1752,20 @@ impl App {
             self.st.tray.clear();
             self.st.app_buttons.clear();
         }
+        self.quiet_windows();
         self.reserve();
+    }
+    /// Set the taskbar of Windows to match, or put it back. Never before the first questions are answered.
+    fn quiet_windows(&mut self) {
+        let g = &self.st.cfg.general;
+        if self.run.trial || self.run.hands_off || !g.welcomed {
+            return;
+        }
+        if g.quiet_windows && g.replace_taskbar {
+            os::quiet::apply();
+        } else {
+            os::quiet::undo();
+        }
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
@@ -3195,7 +3208,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();

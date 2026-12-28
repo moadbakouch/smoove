@@ -1000,3 +1000,5 @@ Installed and ready to use = Installé et prêt à l'emploi
 The bar is always there. = La barre est toujours là.
 Touch the edge of the screen = Touchez le bord de l'écran
 brings the bar back while it is hidden = fait revenir la barre quand elle est cachée
+Quiet Windows taskbar = Barre de Windows discrète
+Hides it by itself, without badges or flashing, on one screen only = Elle se cache, sans badges ni clignotement, sur un seul écran

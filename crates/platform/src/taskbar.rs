@@ -59,12 +59,24 @@ pub fn explorer_bars() -> Vec<HWND> {
 fn data(h: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() }
 }
-fn set_state(state: u32) {
+pub(crate) fn set_state(state: u32) {
     if let Some(h) = explorer_bars().first() {
         let mut d = data(*h);
         d.lParam = LPARAM(state as isize);
         unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
     }
+}
+
+/// How the taskbar is now: whether it hides itself.
+pub(crate) fn state() -> u32 {
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) as u32 }
+}
+/// What it will go back to, while it is hidden.
+pub(crate) fn noted() -> Option<u32> {
+    Some(std::fs::read_to_string(note()).ok()?.trim().parse().unwrap_or(ABS_ALWAYSONTOP))
+}
+pub(crate) fn note_state(state: u32) -> bool {
+    smooth_core::store::write_atomic(&note(), state.to_string().as_bytes()).is_ok()
 }
 
 /// Whoever asks Explorer for something waits for its answer, and on some computers that takes very long. So a thread
@@ -133,8 +145,8 @@ pub fn hide() {
     // Out of sight immediately on the caller thread: zero IPC wait, no flash on boot.
     cover();
     ask(|| {
-        let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
-        if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+        let state = (!hidden()).then(state);
+        if state.is_some_and(|s| !note_state(s)) {
             return;
         }
         if RETURNED.load(SeqCst) {
@@ -232,7 +244,7 @@ pub fn settle() {
             ok && inside * 2 > (r.right - r.left) * (r.bottom - r.top) && !PtInRect(&r, p).as_bool()
         })
     };
-    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+    let state = state();
     if state & ABS_AUTOHIDE != 0 && !hidden() && stuck() {
         set_state(ABS_ALWAYSONTOP);
         set_state(state);

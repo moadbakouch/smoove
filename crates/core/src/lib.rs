@@ -14,6 +14,7 @@ pub mod ics;
 pub mod layout;
 pub mod notes;
 pub mod quickadd;
+pub mod quiet;
 pub mod release;
 pub mod removal;
 pub mod reports;

@@ -67,7 +67,7 @@ pub fn migrate_legacy_data() {
             let name = e.file_name();
             let lower = name.to_string_lossy().to_lowercase();
             // These belong to that installation.
-            if root && matches!(lower.as_str(), "update.json" | "taskbar.txt" | "crash.txt") {
+            if root && matches!(lower.as_str(), "update.json" | "taskbar.txt" | "windows.json" | "crash.txt") {
                 continue;
             }
             let src_path = e.path();

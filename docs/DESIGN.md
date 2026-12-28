@@ -172,6 +172,11 @@ told from a clip by growing no faster than it plays; then the window shows how l
 4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
 5. If the window manager (`dwm.exe`) crashes, Windows starts another, but whatever Smoove has drawn stays lost. It notices the new one within half a second and starts itself again.
 
+*Quiet Windows taskbar* (`platform/quiet.rs`, decided in `core/quiet.rs`) also sets the options of the taskbar in Windows. What was there before, “not set” included,
+goes into `windows.json` first, then the registry changes, and last `taskbar.txt` gets “hides itself”, so that the guard leaves it that way without knowing why.
+The file is never written over while it exists. Switching it off, `--restore` and uninstalling put the values back, except for those somebody has changed since; an ordinary
+end does not. Notifications of Windows stay on: switched off there, they would not reach Smoove either.
+
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
 
@@ -307,6 +312,7 @@ In `%LOCALAPPDATA%\Smoove` (or the folder in `SMOOVE_HOME`):
 | `todos.json`, `events.json`, `stash.json`, `screen.json`, `spaces.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
+| `windows.json` | how the taskbar was set in Windows, while *Quiet Windows taskbar* is on |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |

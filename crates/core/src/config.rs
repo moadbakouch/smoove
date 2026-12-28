@@ -444,6 +444,10 @@ pub struct SearchCfg {
     pub models: BTreeMap<crate::ask::Tool, String>,
     /// What Enter does with something that is not found. Shift + Enter does the other one.
     pub enter: Enter,
+    /// Ask the quickest model of each maker, not the one that was chosen last in its own program.
+    pub fast: bool,
+    /// Where the user has shown a tool to be that was not found.
+    pub places: BTreeMap<crate::ask::Tool, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -649,6 +653,8 @@ impl Default for SearchCfg {
             talks: true,
             models: BTreeMap::new(),
             enter: Enter::Web,
+            fast: true,
+            places: BTreeMap::new(),
         }
     }
 }

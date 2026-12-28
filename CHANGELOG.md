@@ -34,6 +34,8 @@ those who use Smoove: what they will notice, in plain words.
 
 - The search keeps what is in it when you click elsewhere, open something else or press the Windows key: text, filter and conversation. After two minutes the text is selected, so that typing replaces it. Opening a result or pressing Esc still leaves it empty.
 - An AI goes on answering while the search is closed, and its answer is there when you come back. A model on your own PC stops when a game starts, and your question stays.
+- Online AIs answer with their fastest model: GPT Luna, Claude Haiku and Gemini Helium. Where an account does not have it, the usual one answers. Switch off *Fastest models* under *Settings → AI assistants* to get the model you chose last in each app.
+- An AI that is installed somewhere unusual, also on another drive, is found through Windows. If one is still missing, *Not found?* lets you show where it is.
 - Claude Code, Codex and the others are found in many more places, and without starting Smoove again after you have installed one. If only the app of Claude or ChatGPT is there, the settings say what is missing, and *Look again* tells what was found.
 - A conversation goes on with the model it began with. If that one is gone, you are told, and no other one answers in its place.
 - Files that are found a moment later no longer move the row you have gone to, and Enter pressed at that very moment still does what you saw.

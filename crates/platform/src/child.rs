@@ -162,6 +162,26 @@ pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     ["exe", "cmd"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| f.is_file()))
 }
 
+/// Where a program that runs right now is, by the name of its file.
+pub fn running(file: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut pids = vec![];
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(file) {
+                pids.push(e.th32ProcessID);
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    pids.into_iter().find_map(crate::util::process_path).map(PathBuf::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +215,22 @@ mod tests {
         l.split_whitespace().filter_map(|n| n.parse().ok()).collect()
     }
 
+    #[test]
+    fn a_program_that_runs_tells_where_it_is() {
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(running(&me.file_name().unwrap().to_string_lossy()), Some(me));
+        assert_eq!(running("nobody-has-this.exe"), None);
+        assert!(crate::apps::folders_of("nobody has this either").is_empty());
+    }
+    /// What Windows says on this computer: `cargo test -p smooth-platform -- --ignored --nocapture installed_places`.
+    #[test]
+    #[ignore]
+    fn installed_places() {
+        for n in ["ollama", "lm studio", "codex", "claude code", "antigravity cli"] {
+            let dirs = crate::apps::folders_of(n);
+            println!("{n}: {} folders, {}", dirs.len(), dirs.iter().any(|d| d.join("ollama.exe").is_file()));
+        }
+    }
     #[test]
     fn a_tool_is_found_wherever_it_was_put() {
         let dir = std::env::temp_dir().join(format!("smoove-find-{}", std::process::id()));

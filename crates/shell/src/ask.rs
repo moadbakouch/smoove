@@ -19,7 +19,7 @@ impl Chat {
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
         self.stage = Asked::Thinking;
-        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into() }
+        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
@@ -72,7 +72,7 @@ impl App {
                 self.ask_drop();
                 self.st.drafts.insert(Field::Search, TextBox::new(question));
                 self.ask_view(AskView::Who);
-                jobs::ai_tools(&self.link);
+                jobs::ai_tools(&self.link, &self.st.cfg.search.places);
             }
         }
     }
@@ -200,7 +200,7 @@ impl App {
     pub fn ask_look(&mut self) {
         self.st.ai_looked = true;
         self.dirty |= topic::VIEW;
-        jobs::ai_tools(&self.link);
+        jobs::ai_tools(&self.link, &self.st.cfg.search.places);
         jobs::ai_models(&self.link);
     }
     /// What was typed below an answer.
@@ -255,7 +255,7 @@ impl App {
             return;
         };
         self.asking = Some(leash.clone());
-        jobs::ask(&self.link, leash, self.asked, q);
+        jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, ..q });
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;

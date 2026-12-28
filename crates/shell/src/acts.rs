@@ -593,6 +593,7 @@ impl App {
             Act::AskForget(id) => self.ask_forget(id),
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),
+            Act::AskPlace => jobs::ai_show(&self.link),
             Act::Fold => {
                 self.fold();
                 self.long(Habit::Fold);

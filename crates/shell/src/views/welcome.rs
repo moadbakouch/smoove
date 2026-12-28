@@ -1,12 +1,12 @@
 //! The first run: three short questions and nothing else.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Edge, Theme};
+use smooth_core::config::{Edge, Hide, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (520.0, 400.0);
+pub const SIZE: (f32, f32) = (520.0, 470.0);
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
@@ -51,6 +51,14 @@ pub fn draw(ui: &mut Ui, step: u8) {
             let e = st.cfg.bar.edge;
             let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
             ui.segments(a.cut_top(42.0), &[(tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)), (tr("Top").into(), e == Edge::Top, set(Edge::Top))]);
+            a.cut_top(14.0);
+            ui.text(tr("Hide by itself"), a.cut_top(26.0), 12.5, 600, c.dim);
+            let h = st.cfg.bar.hide;
+            let set = |h: Hide| Act::Set(Rc::new(move |c| c.bar.hide = h));
+            let choices = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always)];
+            ui.segments(a.cut_top(42.0), &choices.map(|(t, x)| (t.into(), h == x, set(x))));
+            let hint = if h == Hide::Never { tr("The bar is always there.") } else { tr("Touch the edge of the screen to bring it back") };
+            ui.text(hint, a.cut_top(24.0), 12.0, 400, c.dim);
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }

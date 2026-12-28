@@ -997,3 +997,6 @@ Filter = Filtrer
 Only apps, files or media in the search = Seulement applis, fichiers ou médias dans la recherche
 shows only apps, files or media = montre seulement les applis, les fichiers ou les médias
 Installed and ready to use = Installé et prêt à l'emploi
+The bar is always there. = La barre est toujours là.
+Touch the edge of the screen = Touchez le bord de l'écran
+brings the bar back while it is hidden = fait revenir la barre quand elle est cachée

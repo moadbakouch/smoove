@@ -1454,6 +1454,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Windows and PC"), |l| {
                 l.hint(g::WINDOW, tr("Type during Alt + Tab"), tr("to find a window; Del closes it"));
+                l.hint(g::DOCK, tr("Touch the edge of the screen"), tr("brings the bar back while it is hidden"));
                 l.hint(g::SCREEN, tr("The bottom right corner"), tr("shows the desktop, and brings all back"));
                 l.hint(g::POWER, tr("Shut down in…"), tr("is in the menu of the home icon, and beside the other power buttons"));
                 l.hint(g::RESTART, tr("Quit Smoove"), tr("brings the taskbar of Windows back at any time"));

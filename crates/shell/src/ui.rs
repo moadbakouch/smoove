@@ -190,6 +190,16 @@ pub struct Moving {
     pub under: bool,
     /// How much there is of something: that must not swing past its end.
     pub level: bool,
+    /// What a slider moves, at its beginning and at its end: with those it follows the pointer without being painted again.
+    pub rail: Option<(Slide, Vec<Piece>, Vec<Piece>)>,
+}
+impl Moving {
+    /// What a slider looks like when it is at `v`.
+    pub fn at(&self, v: f32) -> Vec<Piece> {
+        let mid = |a: f32, b: f32| a + (b - a) * v;
+        let Some((_, from, to)) = &self.rail else { return self.list.clone() };
+        from.iter().zip(to).map(|(a, b)| (rect(mid(a.0.x, b.0.x), mid(a.0.y, b.0.y), mid(a.0.w, b.0.w), mid(a.0.h, b.0.h)), mid(a.1, b.1), a.2)).collect()
+    }
 }
 
 /// Everything a view declares besides what it paints.
@@ -238,6 +248,16 @@ pub enum Kind {
     Primary,
     Normal,
     Quiet,
+}
+
+fn level_pieces(r: Rect, all: Rect, fill: Rect, track: Color, col: Color, knob: Option<(f32, Color)>) -> Vec<Piece> {
+    let q = r.w.min(r.h) / 2.0;
+    let at = |x: Rect| x.offset(-all.x, -all.y);
+    let mut list = vec![(at(r), q, track), (at(fill), q.min(fill.w.min(fill.h) / 2.0), col)];
+    if let Some((k, c)) = knob {
+        list.push((at(rect(fill.right() - k, r.cy() - k, 2.0 * k, 2.0 * k)), k, c));
+    }
+    list
 }
 
 impl<'a, 'p> Ui<'a, 'p> {
@@ -342,18 +362,26 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         let start = format!("{kind}{name}#");
         let n = self.out.moving.iter().filter(|m| m.key.starts_with(&start)).count();
-        self.out.moving.push(Moving { key: format!("{start}{n}"), r, list, under, level: kind == "l" });
+        self.out.moving.push(Moving { key: format!("{start}{n}"), r, list, under, level: kind == "l", rail: None });
+    }
+    /// The moving part of a slider. `list`: its pieces for a value.
+    pub fn rail(&mut self, name: &str, r: Rect, list: impl Fn(f32) -> Vec<Piece>, under: bool, slide: &Slide, value: f32) {
+        self.moving("l", name, r, list(self.held(slide, value)), under);
+        if !self.plain {
+            // Nothing at all may look different from very little.
+            self.out.moving.last_mut().unwrap().rail = Some((slide.clone(), list(1e-4), list(1.0)));
+        }
+    }
+    /// A `level` that is set with the pointer. `fill`: its filled part for a value.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track(&mut self, name: &str, r: Rect, fill: impl Fn(f32) -> Rect, col: Color, knob: Option<(f32, Color)>, under: bool, slide: &Slide, value: f32) {
+        let (all, c) = (r.inset(-knob.map_or(0.0, |k| k.0), -knob.map_or(0.0, |k| k.0)), self.c.track);
+        self.rail(name, all, |v| level_pieces(r, all, fill(v), c, col, knob), under, slide, value);
     }
     /// How full something is. `knob`: the radius of the handle at the end, if it has one, and its colour.
     pub fn level(&mut self, name: &str, r: Rect, fill: Rect, col: Color, knob: Option<(f32, Color)>, under: bool) {
-        let q = r.w.min(r.h) / 2.0;
-        let room = knob.map_or(0.0, |k| k.0);
-        let all = r.inset(-room, -room);
-        let at = |x: Rect| x.offset(-all.x, -all.y);
-        let mut list = vec![(at(r), q, self.c.track), (at(fill), q.min(fill.w.min(fill.h) / 2.0), col)];
-        if let Some((k, c)) = knob {
-            list.push((at(rect(fill.right() - k, r.cy() - k, 2.0 * k, 2.0 * k)), k, c));
-        }
+        let all = r.inset(-knob.map_or(0.0, |k| k.0), -knob.map_or(0.0, |k| k.0));
+        let list = level_pieces(r, all, fill, self.c.track, col, knob);
         self.moving("l", name, all, list, under);
     }
     /// Where a slider stands: on the pointer while it is held.
@@ -363,8 +391,8 @@ impl<'a, 'p> Ui<'a, 'p> {
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
-        let (q, at) = (r.h / 2.0, self.held(&slide, v));
-        self.level(label, r, rect(r.x, r.y, (r.h + (r.w - r.h) * at).max(r.h), r.h), self.c.accent, None, true);
+        let q = r.h / 2.0;
+        self.track(label, r, |v| rect(r.x, r.y, r.h + (r.w - r.h) * v, r.h), self.c.accent, None, true, &slide, v);
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }

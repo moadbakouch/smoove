@@ -44,7 +44,7 @@ those who use Smoove: what they will notice, in plain words.
 - Choosing a model of Ollama made two circles look chosen, and somebody else went on answering.
 - A minimised app stays in the app pill and in Alt + Tab when it takes its title away or hides its window in its own way. The taskbar of Windows shows those too.
 - Arranging the quick settings is smooth: the tile you carry stays on the pointer and the others glide out of its way. *In the background* shows all of its icons there, in one card.
-- Sliders stay right under the pointer. With *Calm* and *Relaxed* they came along a moment later, and the volume of an app went in steps.
+- Sliders stay right under the pointer, from the moment you press, and their filled part ends exactly there. With *Calm* and *Relaxed* they came along a moment later, and the volume of an app went in steps.
 - Dragging the volume or the brightness takes far less of the processor.
 - The position of a song and the small volume slider of an app no longer jump back while you hold them.
 - The highlight no longer runs ahead of a list while you scroll it with the wheel. It comes back once the list has stopped.

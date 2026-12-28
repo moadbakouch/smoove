@@ -125,19 +125,19 @@ fn with_keys(act: Act, shift: bool, ctrl: bool) -> Option<Act> {
     })
 }
 
-/// The shortest time between two values of a slider: about what a fast screen can show.
-const SLIDE_PACE: Duration = Duration::from_millis(6);
-/// How far along a slider at `r` a point is.
+/// The shortest time between two values of a slider that are passed on.
+const SLIDE_PACE: Duration = Duration::from_millis(20);
+/// How far along a slider at `r` a point is: its filled part ends exactly there. The numbers are those it is drawn with.
 fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
-    let v = if matches!(s, Slide::AppMixer(_)) {
-        let pad = 4.0f32.min(r.h * 0.1);
-        (r.bottom() - pad - y) / (r.h - 2.0 * pad).max(1.0)
-    } else if thick {
-        (x - r.x - r.h / 2.0) / (r.w - r.h)
-    } else {
-        (x - r.x) / r.w
+    let (at, all, from, to) = match s {
+        Slide::AppMixer(_) => (r.bottom() - y, r.h, 20.0, 0.0),
+        _ if thick => (x - r.x, r.w, r.h, 0.0),
+        Slide::App(_) => (x - r.x, r.w, 6.0, 6.0),
+        Slide::Seek => (x - r.x, r.w, 4.0, 0.0),
+        Slide::ColorHue(_) | Slide::ColorSat(_) | Slide::ColorLit(_) => (x - r.x, r.w, 6.5, 6.5),
+        _ => (x - r.x, r.w, 0.0, 0.0),
     };
-    v.clamp(0.0, 1.0)
+    ((at - from) / (all - from - to).max(1.0)).clamp(0.0, 1.0)
 }
 
 impl App {
@@ -347,7 +347,11 @@ impl App {
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
                 let v = slide_value(&s, r, thick, x, y);
-                // A mouse reports far more often than a screen shows anything. The last place always counts: see `slide_on`.
+                // What is under the pointer moves at once, by itself. The rest, like the number beside it and the sound, takes work and
+                // comes a little later. The last place always counts: see `slide_on`.
+                for o in self.screens.every_mut() {
+                    o.slide(&self.st, self.motion, &s, v);
+                }
                 let soon = self.slid.is_some_and(|t| t.elapsed() < SLIDE_PACE);
                 self.st.sliding = Some((s, v));
                 if !soon {
@@ -659,7 +663,9 @@ impl App {
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
-                self.slide_to(s, slide_value(s, r, thick, x, y));
+                // Held from the start, so that it does not set out slowly for the pointer.
+                self.st.sliding = Some((s.clone(), slide_value(s, r, thick, x, y)));
+                self.slide_on();
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -2436,12 +2442,12 @@ mod tests {
     #[test]
     fn a_slider_is_where_the_pointer_is() {
         let r = rect(100.0, 0.0, 360.0, 40.0);
-        // The end of a thick one is round, and the pointer is in the middle of that.
-        assert_eq!(slide_value(&Slide::Volume, r, true, 120.0, 20.0), 0.0);
-        assert_eq!(slide_value(&Slide::Volume, r, true, 280.0, 20.0), 0.5);
-        assert_eq!(slide_value(&Slide::Volume, r, true, 900.0, 20.0), 1.0);
-        let up = rect(0.0, 0.0, 20.0, 108.0);
-        assert_eq!(slide_value(&Slide::AppMixer("a".into()), up, false, 10.0, 54.0), 0.5);
+        // The filled part ends under the pointer.
+        for (x, w) in [(100.0, 40.0), (180.0, 80.0), (300.0, 200.0), (460.0, 360.0), (900.0, 360.0)] {
+            assert_eq!(r.h + (r.w - r.h) * slide_value(&Slide::Volume, r, true, x, 20.0), w);
+        }
+        let up = rect(0.0, 0.0, 36.0, 120.0);
+        assert_eq!(20.0 + 100.0 * slide_value(&Slide::AppMixer("a".into()), up, false, 10.0, 50.0), 70.0);
         assert_eq!(slide_value(&Slide::AppMixer("a".into()), up, false, 10.0, -50.0), 1.0);
     }
 

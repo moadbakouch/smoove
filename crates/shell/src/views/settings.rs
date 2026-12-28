@@ -1827,10 +1827,11 @@ fn gradient_slider(ui: &mut Ui, mut row: Rect, label: &str, value: f32, stops: &
     let track = rect(row.x, row.cy() - 6.5, row.w, 13.0);
     ui.p.fill_gradient(track, 6.5, stops, true);
     ui.p.stroke(track, 6.5, 1.0, c.line);
-    let v = ui.held(&slide, value);
-    let cx = track.x + 6.5 + (track.w - 13.0).max(0.0) * v;
-    ui.p.circle(cx, track.cy(), 7.5, smooth_core::color::Color::WHITE);
-    ui.p.ring(cx, track.cy(), 7.5, 1.5, 1.0, smooth_core::color::rgb(0x101014).alpha(0.45), smooth_core::color::rgb(0x101014).alpha(0.45));
+    let v = value.clamp(0.0, 1.0);
+    let all = track.inset(-2.0, -2.0);
+    let knob = |v: f32, q: f32| rect(8.5 + (track.w - 13.0).max(0.0) * v - q, all.h / 2.0 - q, 2.0 * q, 2.0 * q);
+    let edge = smooth_core::color::rgb(0x101014).alpha(0.45);
+    ui.rail(label, all, |v| vec![(knob(v, 8.25), 8.25, edge), (knob(v, 6.75), 6.75, smooth_core::color::Color::WHITE)], false, &slide, v);
     let s = ui.spot(row, label, 8.0, Act::Slide(slide));
     s.role = Role::Slider;
     s.glow = None;

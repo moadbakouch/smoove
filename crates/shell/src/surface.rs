@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, Quick, State, What};
+use crate::state::{Field, Quick, Slide, State, What};
 use crate::ui::{door, doorway, draw_sprite, house, Ctx, Drawn, Moving, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{cross, fade, go, scale, zoom};
@@ -60,7 +60,26 @@ struct Card {
     size: Rect,
     held: bool,
 }
+/// As the compositor wants them: in pixels, with the corners that were chosen.
+fn pieces(cx: &Cx, list: &[Piece]) -> Vec<Piece> {
+    let k = cx.scale;
+    let one = |(p, q, c): &Piece| {
+        let full = p.w.min(p.h) / 2.0;
+        let q = if q + 0.5 >= full { full } else { q * cx.st.cfg.look.corners };
+        (rect(p.x * k, p.y * k, p.w * k, p.h * k), q * k, *c)
+    };
+    list.iter().map(one).collect()
+}
 impl Moves {
+    /// A slider is at `v`. Nothing is painted, so it is there with the next picture on the screen.
+    fn slide(&mut self, cx: &Cx, list: &[Moving], s: &Slide, v: f32) -> Result<()> {
+        for m in list.iter().filter(|m| m.rail.as_ref().is_some_and(|r| r.0 == *s)) {
+            if let Some((p, _)) = self.list.get_mut(&m.key) {
+                p.go(px(m.r, cx.scale), &pieces(cx, &m.at(v)), None, Duration::ZERO)?;
+            }
+        }
+        Ok(())
+    }
     fn new(cx: &Cx) -> Result<Moves> {
         let c = &cx.gfx.compositor;
         Ok(Moves { low: c.CreateContainerVisual()?, high: c.CreateContainerVisual()?, list: HashMap::new(), deck: c.CreateContainerVisual()?, cards: HashMap::new() })
@@ -71,15 +90,7 @@ impl Moves {
         let mut old = std::mem::take(&mut self.list);
         for m in list {
             let r = px(m.r, k);
-            let pieces: Vec<Piece> = m
-                .list
-                .iter()
-                .map(|(p, q, c)| {
-                    let full = p.w.min(p.h) / 2.0;
-                    let q = if q + 0.5 >= full { full } else { q * cx.st.cfg.look.corners };
-                    (rect(p.x * k, p.y * k, p.w * k, p.h * k), q * k, *c)
-                })
-                .collect();
+            let pieces = pieces(cx, &m.list);
             let was = match old.remove(&m.key) {
                 Some((mut p, under)) => match p.go(r, &pieces, if m.level { cx.motion.level(cx.st.sliding.is_some()) } else { cx.motion.follow() }, cx.motion.content_in())? {
                     true => Some(p),
@@ -1100,6 +1111,12 @@ impl Page {
     /// Only the tile on the pointer has moved.
     pub fn carry_card(&mut self, cx: &Cx, w: &What) -> Result<()> {
         self.body.as_mut().map_or(Ok(()), |b| b.moves.deal(cx, w, b.area, b.total, false))
+    }
+
+    /// A slider that is held is at `v`.
+    pub fn slide(&mut self, cx: &Cx, s: &Slide, v: f32) -> Result<()> {
+        self.moves.slide(cx, &self.out.moving, s, v)?;
+        self.body.as_mut().map_or(Ok(()), |b| b.moves.slide(cx, &b.out.moving, s, v))
     }
 
     fn leave(&self, time: Duration) -> Result<()> {

@@ -41,9 +41,11 @@ pub fn app_volume(ui: &mut Ui) {
     a.cut_bottom(8.0);
     let track = a.center(20.0, a.h.max(40.0));
     let q = track.w / 2.0;
-    let at = ui.held(&Slide::AppMixer(m.exe.clone()), v);
-    let fh = if at > 0.0 { (track.h * at).max(track.w) } else { 0.0 };
-    ui.level(&m.app, track, rect(track.x, track.bottom() - fh, track.w, fh), c.accent, None, false);
+    let fill = |v: f32| {
+        let h = if v > 0.0 { track.w + (track.h - track.w) * v } else { 0.0 };
+        rect(track.x, track.bottom() - h, track.w, h)
+    };
+    ui.track(&m.app, track, fill, c.accent, None, false, &Slide::AppMixer(m.exe.clone()), v);
     let s = ui.spot(rect(a.x, track.y, a.w, track.h), &ui.st.app_name(&m.app), q, Act::Slide(Slide::AppMixer(m.exe.clone())));
     s.role = Role::Slider;
     s.glow = None;

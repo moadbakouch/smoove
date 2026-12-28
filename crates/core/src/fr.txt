@@ -1020,7 +1020,7 @@ It sees the question and what was said before it, nothing else from this PC. You
 Send it = L’envoyer
 Its number is {} = Son numéro est {}
 With it you can ask for it to be deleted = Il permet de demander sa suppression
-It goes to the maker of Smoove and is deleted after 180 days. Please check your pictures for things you do not want to show. = Il va au créateur de Smoove et est supprimé après 180 jours. Vérifiez que vos images ne montrent rien que vous ne voulez pas montrer.
+It goes to the maker of Smoove and is deleted when you ask for it. Please check your pictures for things you do not want to show. = Il va au créateur de Smoove et est supprimé si vous le demandez. Vérifiez que vos images ne montrent rien que vous ne voulez pas montrer.
 Privacy text = Texte de confidentialité
 Not accepted yet = Pas encore accepté
 Accepted on {} = Accepté le {}

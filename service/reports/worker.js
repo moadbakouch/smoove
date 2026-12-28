@@ -25,7 +25,7 @@ export const LIMITS = {
   // The free store holds 1 GB; what is left is for the last ones on their way.
   room: 900 * 1024 * 1024,
   page: 50,
-  // PRIVACY.md says so.
+  // PRIVACY.md may say so once this is online.
   keepDays: 180,
 };
 // Nothing that runs when it is opened.

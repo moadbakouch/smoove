@@ -66,6 +66,8 @@ pub enum Tick {
     Carried,
     /// Show the tour, if nothing speaks against it.
     Tour,
+    /// What is new in a big version, once the introduction is over.
+    Notes,
     /// The picture in it goes on.
     Scene,
     /// Tell about a quicker way.
@@ -905,6 +907,7 @@ impl App {
             }
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
+            Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
             Tick::Slide => self.slide_on(),
@@ -3156,11 +3159,24 @@ impl App {
                     // By then it is known whether a game is in front.
                     self.after(Tick::Tour, 1500);
                 } else {
+                    self.after(Tick::Notes, 3000);
                     self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8);
                 }
             }
             Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
-            None => self.after_a_crash(),
+            None => {
+                self.after_a_crash();
+                // It was turned off before anybody saw what is new.
+                if self.memory.has_notes(own_ver) && self.st.cfg.general.welcomed {
+                    self.after(Tick::Update, 1000);
+                    if self.memory.needs_tour(own_ver) {
+                        (self.tour_due, self.st.tour_new) = (true, true);
+                        self.after(Tick::Tour, 5000);
+                    } else {
+                        self.after(Tick::Notes, 5000);
+                    }
+                }
+            }
         }
         if self.memory.has_news(own_ver) {
             self.after(Tick::News, 5_000);
@@ -3194,6 +3210,31 @@ impl App {
         // First what has to be known, then what is new.
         self.open(if self.privacy_due { What::Privacy(false) } else { What::Tour(0) }, None, None);
     }
+    /// The changes of a big version, once: not in a game, and not on top of something that is open.
+    fn show_notes(&mut self) {
+        let own = Version::own();
+        if !self.memory.has_notes(own) || self.tour_due || self.privacy_due {
+            return;
+        }
+        let away = !self.run.hands_off && util::idle_seconds() >= 30;
+        if away || self.game || !self.covered.is_empty() || self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.desk != 0 {
+            return self.later(Tick::Notes, TOUR_AFTER_GAME);
+        }
+        match self.st.update.release.as_ref().map(|r| r.version) {
+            // Maybe there is no network yet.
+            None => {
+                self.ask_for_versions();
+                self.later(Tick::Notes, 5 * 60_000);
+            }
+            Some(v) => {
+                self.memory.notes.clear();
+                let _ = store::save(&crate::update::memory_file(), &self.memory);
+                if v == own {
+                    self.open(What::Update, None, None);
+                }
+            }
+        }
+    }
     /// The privacy text was accepted. A new user goes on with the first questions, and only now is something changed in Windows.
     pub fn accept_privacy(&mut self) {
         (self.memory.privacy, self.memory.privacy_at) = (smooth_core::privacy::VERSION, util::now());
@@ -3226,12 +3267,19 @@ impl App {
     fn introduced(&mut self, was: &What, next: Option<&What>) {
         match was {
             What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => self.set(|c| c.general.welcomed = true),
-            What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => self.mark_toured(),
+            What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => {
+                self.mark_toured();
+                if self.memory.has_notes(Version::own()) {
+                    self.later(Tick::Notes, 700);
+                }
+            }
             // Without an answer a new user gets it again. Everybody else is asked at the next start.
             What::Privacy(_) if !matches!(next, Some(What::Privacy(_))) && self.waits.is_some() => {
                 self.privacy_due = true;
                 self.later(Tick::Tour, 600);
             }
+            // The introduction does not depend on the answer.
+            What::Privacy(_) if next.is_none() && self.tour_due => self.later(Tick::Tour, 600),
             _ => {}
         }
     }

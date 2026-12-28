@@ -198,7 +198,7 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
 }
 
 /// Major version whose post-update interactive feature tour is shown once after updating.
-pub const TOUR_VERSION: Version = Version(0, 6, 5);
+pub const TOUR_VERSION: Version = Version(0, 7, 0);
 
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -220,6 +220,8 @@ pub struct Memory {
     pub seen: Vec<String>,
     /// A small version that came by itself, for as long as nobody was told.
     pub news: String,
+    /// A big version whose changes are still to be shown, also after another start.
+    pub notes: String,
     /// The privacy text that was accepted, and when, in seconds since 1970.
     pub privacy: u32,
     pub privacy_at: i64,
@@ -238,6 +240,8 @@ impl Memory {
         if was.is_some_and(|w| w != own) || !self.failed.is_empty() {
             let small = self.failed.is_empty() && was.is_some_and(|w| own > w && !own.is_big_after(w));
             self.news = if small { own.to_string() } else { String::new() };
+            let big = self.failed.is_empty() && was.is_some_and(|w| own.is_big_after(w));
+            self.notes = if big { own.to_string() } else { String::new() };
         }
         match std::mem::take(&mut self.failed) {
             f if !f.is_empty() => {
@@ -251,6 +255,10 @@ impl Memory {
     /// Whether somebody still has to hear that this small version is here.
     pub fn has_news(&self, own: Version) -> bool {
         self.news == own.to_string()
+    }
+    /// Whether what is new in this big version was not shown yet.
+    pub fn has_notes(&self, own: Version) -> bool {
+        self.notes == own.to_string()
     }
     /// Whether this version is still news. It is only once, and 0.4.1 is none after 0.4.0.
     pub fn tell(&mut self, v: Version) -> bool {
@@ -409,15 +417,33 @@ mod tests {
     #[test]
     fn the_tour_comes_once_with_its_version() {
         // Whoever has seen the one before sees this one too, and so does whoever never saw any.
-        for toured in ["0.6.4", "0.6.0", ""] {
-            let mut m = Memory { ran: "0.6.4".into(), toured: toured.into(), ..Default::default() };
-            assert!(!m.needs_tour(Version(0, 6, 4)));
+        for toured in ["0.6.5", "0.6.0", ""] {
+            let mut m = Memory { ran: "0.7.0".into(), toured: toured.into(), ..Default::default() };
+            assert!(!m.needs_tour(Version(0, 6, 9)));
             // It comes with a small version, which says later that it is here.
-            assert!(m.begin(Version(0, 6, 5)).is_none() && m.has_news(Version(0, 6, 5)));
-            assert!(m.needs_tour(Version(0, 6, 5)));
-            assert!(m.mark_toured(Version(0, 6, 5)));
-            assert!(!m.needs_tour(Version(0, 6, 5)) && !m.needs_tour(Version(0, 6, 6)));
-            assert!(!m.mark_toured(Version(0, 6, 5)));
+            assert!(m.begin(Version(0, 7, 1)).is_none() && m.has_news(Version(0, 7, 1)));
+            assert!(m.needs_tour(Version(0, 7, 1)));
+            assert!(m.mark_toured(Version(0, 7, 1)));
+            assert!(!m.needs_tour(Version(0, 7, 1)) && !m.needs_tour(Version(0, 7, 2)));
+            assert!(!m.mark_toured(Version(0, 7, 1)));
+        }
+    }
+    #[test]
+    fn a_big_version_shows_its_changes_even_after_a_restart() {
+        let own = Version(0, 7, 0);
+        for ran in ["0.6.4", "0.6.5", "0.5.1"] {
+            let mut m = Memory { ran: ran.into(), toured: "0.6.0".into(), ..Default::default() };
+            assert_eq!(m.begin(own), Some(News::Updated));
+            assert!(m.has_notes(own) && m.needs_tour(own));
+            // The PC was turned off before anybody saw it.
+            assert!(m.begin(own).is_none() && m.has_notes(own) && m.needs_tour(own));
+            m.mark_toured(own);
+            assert!(m.begin(own).is_none() && m.has_notes(own) && !m.needs_tour(own));
+        }
+        for (ran, now) in [("", own), ("0.7.0", Version(0, 7, 1)), ("0.7.0", own)] {
+            let mut m = Memory { ran: ran.into(), ..Default::default() };
+            m.begin(now);
+            assert!(!m.has_notes(now), "{ran}");
         }
     }
 }

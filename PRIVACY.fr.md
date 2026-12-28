@@ -36,11 +36,11 @@ Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si v
 
 ## Rapports de bugs
 
-Un rapport va au créateur de Smoove et est stocké chez Cloudflare. Seul le créateur peut le lire. Après 180 jours, le service le supprime avec ses fichiers, ou plus tôt si vous le demandez.
+Un rapport va au créateur de Smoove et est stocké chez Cloudflare. Seul le créateur peut le lire. Il y reste jusqu'à ce que le créateur le supprime, et il est supprimé avec ses fichiers si vous le demandez.
 
 Après l'envoi, vous voyez un numéro. Pour faire supprimer le rapport, envoyez-en un autre avec ce numéro.
 
-Contre les abus, le service garde un code fabriqué à partir de votre adresse IP. Ce code change chaque jour et est supprimé en deux jours au plus. L'adresse elle-même n'est pas gardée. Cloudflare, qui gère les serveurs, la voit au moment de l'envoi.
+Contre les abus, le service garde un code fabriqué à partir de votre adresse IP. Ce code change chaque jour, et les anciens sont supprimés à l'arrivée du rapport suivant. L'adresse elle-même n'est pas gardée. Cloudflare, qui gère les serveurs, la voit au moment de l'envoi.
 
 Vérifiez que vos images ne montrent rien que vous ne voulez pas montrer.
 

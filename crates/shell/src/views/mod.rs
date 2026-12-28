@@ -6,6 +6,7 @@ pub mod folders;
 pub mod home;
 pub mod menu;
 pub mod notes;
+mod privacy;
 pub mod quick;
 pub mod reports;
 pub mod settings;
@@ -73,6 +74,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
+        What::Privacy(_) => tr("Privacy").into(),
         What::Tour(_) => tr("What's new in {}").replace("{}", &tour::version()),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
@@ -124,7 +126,7 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) | What::Folded => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
         What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
-        What::Settings(_) | What::Welcome(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Settings(_) | What::Welcome(_) | What::Privacy(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -216,6 +218,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Banner(seq) => banner::size(st, sh, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
+        What::Privacy(all) => privacy::size(*all, ctx),
         What::Tour(_) => tour::SIZE,
     }
 }
@@ -302,6 +305,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Banner(seq) => banner::draw(ui, *seq),
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Privacy(all) => privacy::draw(ui, *all),
         What::Tour(n) => tour::draw(ui, *n),
     }
 }
@@ -319,6 +323,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Privacy(_) => privacy::body(ui),
         What::Folders => folders::manage_body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}

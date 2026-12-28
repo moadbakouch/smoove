@@ -65,6 +65,8 @@ pub enum What {
     Banner(u64),
     Settings(Page),
     Welcome(u8),
+    /// What is kept and what is sent: in short, or all of it.
+    Privacy(bool),
     /// Interactive post-update feature tour (`0..tour::STEPS`).
     Tour(u8),
 }
@@ -564,6 +566,10 @@ pub enum Act {
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
     TourSkip,
+    PrivacyAccept,
+    /// Ask before something that was saved is deleted.
+    WipeAsk(Option<Wipe>),
+    Wipe(Wipe),
     /// Open the folders from the tour, with a first one to fill.
     TourTryFolders,
     Quit,
@@ -647,6 +653,28 @@ pub enum Asked {
     Ready,
     Thinking,
     Failed(smooth_core::ask::Why),
+}
+
+/// What was saved, in the pieces it can be deleted in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wipe {
+    Lists,
+    Clipboard,
+    Notes,
+    Screen,
+    Talks,
+    Groups,
+    Faults,
+    All,
+}
+impl Wipe {
+    pub const EACH: [Wipe; 7] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults];
+}
+impl State {
+    /// Whether the text that is in this version was accepted.
+    pub fn privacy_known(&self) -> bool {
+        self.privacy.0 >= smooth_core::privacy::VERSION
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -957,6 +985,12 @@ pub struct State {
     pub talks: smooth_core::ask::Talks,
     /// Whether it is being asked to forget all of it.
     pub talks_doomed: bool,
+    /// The privacy text that was accepted, and when.
+    pub privacy: (u32, i64),
+    /// Nothing has been answered yet, and nothing in Windows is touched.
+    pub new_here: bool,
+    /// Asked whether this may be deleted.
+    pub wipe: Option<Wipe>,
     /// The models of the programs on this computer, for those that are running.
     pub models: BTreeMap<smooth_core::ask::Tool, Vec<String>>,
     /// The search has taken the place of the open pill, and goes back to it.
@@ -1114,6 +1148,9 @@ impl State {
             finding: false,
             talks: Default::default(),
             talks_doomed: false,
+            privacy: (0, 0),
+            new_here: false,
+            wipe: None,
             models: Default::default(),
             here: false,
             clips: vec![],

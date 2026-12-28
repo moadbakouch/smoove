@@ -501,6 +501,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
+        "privacy" | "privacy-new" => {
+            st.new_here = name == "privacy-new";
+            What::Privacy(false)
+        }
+        "privacy-read" => {
+            st.privacy = (smooth_core::privacy::VERSION, 1_798_000_000);
+            What::Privacy(true)
+        }
+        "settings-privacy" => {
+            st.privacy = (smooth_core::privacy::VERSION, 1_798_000_000);
+            st.wipe = Some(Wipe::Screen);
+            What::Settings(Page::Privacy)
+        }
         "tour0" => What::Tour(0),
         "tour1" => What::Tour(1),
         "tour2" => What::Tour(2),
@@ -517,7 +530,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.report.stage = match name {
                 "report-failed" => Sending::Failed(tr("Too many reports for now. Please try again later.").into()),
                 "report-sending" => Sending::Going(0.4),
-                "report-sent" => Sending::Gone(true),
+                "report-sent" => Sending::Gone(true, "4f2a-91c0".into()),
                 _ => Sending::Writing,
             };
             let mut t = TextBox::new("The bar jumps to the other screen when I plug in my monitor.\n\n1. Unplug the second screen\n2. Plug it in again, and look at the pill: it is where the clock was before, and the clock is gone until I start Smoove again.");

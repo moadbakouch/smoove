@@ -84,10 +84,8 @@ The program is then `target\release\smoove.exe`. [docs/DESIGN.md](docs/DESIGN.md
 
 ## Privacy
 
-Smoove asks GitHub a few times a day whether there is a new version; *Settings → About* switches that off. A report about a bug is only sent when you press Send, with what you see on that page and nothing else. Weather and calendars use
-the network only once you set them up. A question for an AI goes to the one you chose,
-and only when you send it, without anything else from your computer. Your questions and the answers are kept on this PC, where you can
-delete them or switch that off. Everything else stays on your computer.
+There is no account and no tracking, and what Smoove remembers stays in one folder on your PC. It asks GitHub for new versions; weather, calendars, questions to an AI and reports about bugs
+use the network only when you set them up or send them. [PRIVACY.md](PRIVACY.md) says exactly what is kept, what leaves your PC and when, and how to delete it.
 
 ## Licence
 

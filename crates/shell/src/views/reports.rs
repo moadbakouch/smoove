@@ -22,14 +22,15 @@ fn weight(b: u64) -> String {
 pub fn write(l: &mut List, about: &[String]) {
     let st = l.ui.st;
     let r = &st.report;
-    if let Sending::Gone(whole) = r.stage {
+    if let Sending::Gone(whole, number) = &r.stage {
         l.group(tr("Thank you"), |l| {
             l.button(
                 tr("Your report has arrived"),
-                if whole { tr("Only the maker of Smoove can read it") } else { tr("The text is there, but not every file made it") },
+                if *whole { tr("Only the maker of Smoove can read it") } else { tr("The text is there, but not every file made it") },
                 tr("Write another"),
                 Act::ReportBug,
             );
+            l.row(&tr("Its number is {}").replace("{}", number), tr("With it you can ask for it to be deleted"), 0.0);
         });
         return;
     }
@@ -56,6 +57,7 @@ pub fn write(l: &mut List, about: &[String]) {
         }
     });
     l.group(tr("This goes along"), |l| l.note(&about.join("\n")));
+    l.note(tr("It goes to the maker of Smoove and is deleted after 180 days. Please check your pictures for things you do not want to show."));
     l.a.cut_top(14.0);
     if let Some(q) = l.space(40.0) {
         let c = l.ui.c;
@@ -133,7 +135,8 @@ fn one(l: &mut List, r: &Report, open: bool, asked: bool) {
     if !open {
         return;
     }
-    for (text, size, dim) in [(&r.text, SIZE, false), (&r.about, 12.0, true)] {
+    let about = format!("{}\n{}", r.about, reports::number(&r.id));
+    for (text, size, dim) in [(&r.text, SIZE, false), (&about, 12.0, true)] {
         let w = l.width() - 2.0 * ROW_PAD;
         let h = l.ui.p.shared().measure(text, size, 400, Some(w)).1;
         if let Some(q) = l.space(h + 20.0).filter(|_| !text.is_empty()) {

@@ -974,6 +974,12 @@ impl App {
                 }
             }
             Act::TourSkip => self.close(true),
+            Act::PrivacyAccept => self.accept_privacy(),
+            Act::WipeAsk(w) => {
+                self.st.wipe = w;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Wipe(w) => self.wipe(w, at),
             Act::TourTryFolders => {
                 if self.st.folders.is_empty() {
                     let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
@@ -1291,6 +1297,45 @@ impl App {
             return true;
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
+    }
+    /// Delete something that was saved, for good.
+    fn wipe(&mut self, w: Wipe, at: At) {
+        self.st.wipe = None;
+        match w {
+            Wipe::All => return Wipe::EACH.into_iter().for_each(|w| self.wipe(w, at)),
+            Wipe::Lists => {
+                self.st.todos.clear();
+                self.todos_changed();
+                self.st.own.clear();
+                self.events_changed();
+            }
+            Wipe::Clipboard => {
+                // What is pinned, too.
+                self.st.stash.items.iter_mut().for_each(|i| i.pinned = false);
+                let gone = self.st.stash.clear();
+                self.forget_pictures(gone);
+            }
+            Wipe::Notes => self.act(Act::NotesClear, at),
+            Wipe::Screen => {
+                self.st.screen = Default::default();
+                self.unsaved.screen = true;
+            }
+            Wipe::Talks => self.ask_forget_all(true),
+            Wipe::Groups => {
+                self.st.spaces.clear();
+                self.spaces_changed();
+                self.st.folders.clear();
+                self.folders_changed();
+            }
+            Wipe::Faults => {
+                for f in ["crash.txt", "winkey.txt"] {
+                    let _ = std::fs::remove_file(crate::app::file(f));
+                }
+            }
+        }
+        // Now, and not in a moment: who deletes something wants it gone.
+        self.save();
+        self.dirty = topic::ALL;
     }
     fn todos_changed(&mut self) {
         self.unsaved.todos = true;

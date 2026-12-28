@@ -57,7 +57,7 @@ impl App {
         };
         self.st.wins.iter().filter_map(kept).collect()
     }
-    fn spaces_changed(&mut self) {
+    pub fn spaces_changed(&mut self) {
         self.unsaved.spaces = true;
         self.after(Tick::Save, 300);
         self.dirty |= topic::VIEW | topic::LISTS;

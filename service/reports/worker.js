@@ -8,6 +8,8 @@
 //   GET    /reports/<id>/files/<n>  owner
 //   DELETE /reports/<id>            owner
 //
+// Once a day it deletes what is older than 180 days.
+//
 // Bindings: DB (D1), FILES (KV), OWNER (secret: the SHA-256 of the key, in hexadecimal letters), SALT (secret: anything).
 
 export const LIMITS = {
@@ -23,6 +25,8 @@ export const LIMITS = {
   // The free store holds 1 GB; what is left is for the last ones on their way.
   room: 900 * 1024 * 1024,
   page: 50,
+  // PRIVACY.md says so.
+  keepDays: 180,
 };
 // Nothing that runs when it is opened.
 const KINDS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "mp4", "webm", "txt", "log"];
@@ -169,7 +173,18 @@ export async function handle(request, env, now = Math.floor(Date.now() / 1000)) 
   throw new Refusal(405, "not like that");
 }
 
+/** Once a day: reports that are too old go with their files, and so does the count of visits. */
+export async function tidy(env, now = Math.floor(Date.now() / 1000)) {
+  await env.DB.prepare("DELETE FROM visits WHERE at < ?").bind(now - DAY).run();
+  const { results } = await env.DB.prepare("SELECT id FROM reports WHERE at < ?").bind(now - LIMITS.keepDays * DAY).all();
+  // One that does not go must not keep the others.
+  const gone = await Promise.allSettled(results.map((r) => remove(env, r.id)));
+  const bad = gone.find((g) => g.status === "rejected");
+  if (bad) throw bad.reason;
+}
+
 export default {
+  scheduled: (_, env, ctx) => ctx.waitUntil(tidy(env)),
   async fetch(request, env) {
     try {
       return await handle(request, env);

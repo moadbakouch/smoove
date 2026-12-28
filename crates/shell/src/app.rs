@@ -308,7 +308,7 @@ pub struct App {
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
     /// About updates, from one run to the next.
-    memory: Memory,
+    pub memory: Memory,
     /// Nobody has asked for the version that is being fetched.
     by_itself: bool,
     /// The pins the order of the apps was made for.
@@ -329,6 +329,10 @@ pub struct App {
     pub snoozed: Vec<(Instant, notify::Note)>,
     /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
     tour_due: bool,
+    /// The privacy text is still to be shown.
+    privacy_due: bool,
+    /// What `run.trial` will be once a new user has accepted: until then nothing in Windows is touched.
+    waits: Option<bool>,
     quit: bool,
     /// The window manager this copy draws through, and since when this copy runs.
     drawn_by: (u32, Instant),
@@ -341,9 +345,15 @@ pub fn file(name: &str) -> PathBuf {
 }
 
 impl App {
-    pub fn new(run: Run) -> Result<App> {
+    pub fn new(mut run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
         let cfg = Config::load(&file("config.toml"));
+        let memory: smooth_core::release::Memory = store::load(&crate::update::memory_file());
+        let known = memory.privacy >= smooth_core::privacy::VERSION;
+        // The checks have no time to read, unless they are about this.
+        let asks = !run.hands_off || std::env::var_os("SMOOVE_ASK").is_some();
+        let waits = (asks && !known && !cfg.general.welcomed).then_some(run.trial);
+        run.trial |= waits.is_some();
         // Hide Explorer's taskbar immediately before building anything so there is zero flash at boot.
         if !run.trial && cfg.general.replace_taskbar {
             taskbar::hide();
@@ -466,7 +476,7 @@ impl App {
             old_desks: vec![],
             apps_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
+            memory,
             by_itself: false,
             pins_were: vec![],
             picker_target: None,
@@ -480,7 +490,11 @@ impl App {
             drawn_by: (wins::window_manager(), Instant::now()),
             again: false,
             tour_due: false,
+            privacy_due: false,
+            waits,
         };
+        a.st.privacy = (a.memory.privacy, a.memory.privacy_at);
+        a.st.new_here = a.waits.is_some();
         a.tidy();
         a.look();
         a.build()?;
@@ -505,8 +519,14 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
-        if !a.st.cfg.general.welcomed && !run.hands_off {
+        if a.waits.is_some() {
+            a.open(What::Privacy(false), None, None);
+        } else if !a.st.cfg.general.welcomed && asks {
             a.open(What::Welcome(0), None, None);
+        } else if asks && !known {
+            // The bar works all the while; nobody is kept from it by a text.
+            a.privacy_due = true;
+            a.after(Tick::Tour, 5000);
         }
         Ok(a)
     }
@@ -966,7 +986,7 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
+                if self.st.cfg.general.updates && !self.st.update.busy() && self.waits.is_none() {
                     self.ask_for_versions();
                     self.after(Tick::Update, LOOK);
                 }
@@ -1071,7 +1091,7 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                if !on && !self.soft && here(&self.shown.panel) && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Tour(_))) {
+                if !on && !self.soft && here(&self.shown.panel) && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_))) {
                     self.close(false);
                 } else if !on && here(&self.shown.menu) {
                     self.close_menu();
@@ -1736,7 +1756,7 @@ impl App {
     }
     pub fn start_over(&mut self) {
         // Stay in the welcome or feature tour while trying things out. Anything else is closed in an orderly way.
-        if !matches!(self.panel(), Some(What::Welcome(_) | What::Tour(_) | What::Start)) {
+        if !matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Start)) {
             self.close(false);
         }
         let open = self.shown.panel.take();
@@ -1745,7 +1765,7 @@ impl App {
         if start.is_some() {
             self.search_leaves();
         }
-        let open = open.filter(|p| matches!(p.what, What::Welcome(_) | What::Tour(_)));
+        let open = open.filter(|p| matches!(p.what, What::Welcome(_) | What::Privacy(_) | What::Tour(_)));
         let desk = self.shown.desk;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.shown.desk = desk;
@@ -2049,6 +2069,7 @@ impl App {
         if game {
             (self.revealed, self.revealed_left) = (None, None);
             self.tour_due |= matches!(self.panel(), Some(What::Tour(_)));
+            self.privacy_due |= matches!(self.panel(), Some(What::Privacy(_))) && !self.st.privacy_known();
             // A model on this computer would take the graphics card away from the game. The question stays.
             if self.st.chat.as_ref().is_some_and(|c| c.tool.local()) {
                 self.ask_stop();
@@ -2065,7 +2086,7 @@ impl App {
             }
         } else {
             self.take_over();
-            if self.tour_due {
+            if self.tour_due || self.privacy_due {
                 self.later(Tick::Tour, TOUR_AFTER_GAME);
             }
         }
@@ -2144,7 +2165,7 @@ impl App {
             self.screens[n].keep_off(&self.st, full || self.game || played);
             let s = &self.screens[n];
             // While somebody chooses how it should look, it can be seen.
-            let shown = matches!(self.panel(), Some(What::Welcome(_)));
+            let shown = matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_)));
             // Folded by hand; the edge does not bring it back, and it leaves from under the pointer.
             let floating = self.st.floating();
             let folded = floating && self.st.cfg.bar.folded && !shown;
@@ -2329,7 +2350,7 @@ impl App {
             self.restyle();
             self.prepare(&What::Settings(page));
         }
-        (self.st.reset_ask, self.st.talks_doomed) = (None, false);
+        (self.st.reset_ask, self.st.talks_doomed, self.st.wipe) = (None, false, None);
         if page == Page::Ask {
             self.ask_look();
         }
@@ -2504,6 +2525,7 @@ impl App {
             self.search_leaves();
         }
         self.tour_due &= !matches!(what, What::Tour(_));
+        self.privacy_due &= !matches!(what, What::Privacy(_));
         if let Some(was) = self.panel().cloned() {
             self.introduced(&was, Some(&what));
         }
@@ -3093,19 +3115,52 @@ impl App {
     }
     /// Open the tour if it is still to come. The end of a game asks again, and an open panel is not pushed aside.
     fn begin_tour(&mut self) {
-        if !self.tour_due || self.game {
+        if !self.tour_due && !self.privacy_due || self.game {
             return;
         }
         if self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.desk != 0 {
             return self.later(Tick::Tour, TOUR_AFTER_GAME);
         }
-        self.open(What::Tour(0), None, None);
+        // First what has to be known, then what is new.
+        self.open(if self.privacy_due { What::Privacy(false) } else { What::Tour(0) }, None, None);
+    }
+    /// The privacy text was accepted. A new user goes on with the first questions, and only now is something changed in Windows.
+    pub fn accept_privacy(&mut self) {
+        (self.memory.privacy, self.memory.privacy_at) = (smooth_core::privacy::VERSION, util::now());
+        self.remember();
+        self.privacy_due = false;
+        if let Some(trial) = self.waits.take() {
+            self.run.trial = trial;
+            self.st.new_here = false;
+            self.take_over();
+            self.sync_banners();
+            self.look_around();
+            self.after(Tick::Update, 1000);
+        }
+        if !self.st.cfg.general.welcomed {
+            self.open(What::Welcome(0), None, None);
+        } else if self.tour_due {
+            self.open(What::Tour(0), None, None);
+        } else {
+            self.close(true);
+        }
+    }
+    /// What this copy knows about itself, to its file and to the pages.
+    pub fn remember(&mut self) {
+        let _ = store::save(&crate::update::memory_file(), &self.memory);
+        self.st.privacy = (self.memory.privacy, self.memory.privacy_at);
+        self.dirty |= topic::VIEW;
     }
     /// The first run and the tour are over once something else takes their place, or nothing does.
     fn introduced(&mut self, was: &What, next: Option<&What>) {
         match was {
             What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => self.set(|c| c.general.welcomed = true),
             What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => self.mark_toured(),
+            // Without an answer a new user gets it again. Everybody else is asked at the next start.
+            What::Privacy(_) if !matches!(next, Some(What::Privacy(_))) && self.waits.is_some() => {
+                self.privacy_due = true;
+                self.later(Tick::Tour, 600);
+            }
             _ => {}
         }
     }
@@ -3570,7 +3625,8 @@ impl App {
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
-        if !self.run.trial {
+        let trial = self.waits.unwrap_or(self.run.trial);
+        if !trial {
             crate::guard::leaving();
         }
         tray::stop();
@@ -3586,7 +3642,7 @@ impl App {
         if self.again {
             if let Ok(exe) = std::env::current_exe() {
                 // It waits until this one is gone.
-                let _ = std::process::Command::new(exe).args(self.run.trial.then_some("--try")).spawn();
+                let _ = std::process::Command::new(exe).args(trial.then_some("--try")).spawn();
             }
         }
     }

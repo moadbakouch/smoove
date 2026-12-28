@@ -306,6 +306,10 @@ pub struct App {
     /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
     tour_due: bool,
     quit: bool,
+    /// The window manager this copy draws through, and since when this copy runs.
+    drawn_by: (u32, Instant),
+    /// Another copy starts as soon as this one has left.
+    again: bool,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -439,6 +443,8 @@ impl App {
             stats_warming: false,
             snoozed: vec![],
             quit: false,
+            drawn_by: (wins::window_manager(), Instant::now()),
+            again: false,
             tour_due: false,
         };
         a.tidy();
@@ -757,6 +763,7 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Look => {
+                self.look_at_the_drawing();
                 self.look_around();
                 if !self.game {
                     // Explorer can lose the space for the bar without a word; never touch appbar strips on fullscreen monitors.
@@ -3298,6 +3305,22 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+    /// When the window manager of Windows crashes, Windows starts another. What this copy has drawn is lost then and never
+    /// comes back, although everything else goes on: the bar is there, but nobody sees it. Only a new copy draws again.
+    fn look_at_the_drawing(&mut self) {
+        let now = wins::window_manager();
+        let (was, since) = self.drawn_by;
+        if now == 0 || now == was {
+            return;
+        }
+        if was == 0 {
+            self.drawn_by.0 = now;
+        } else if since.elapsed() > Duration::from_secs(20) && wins::ended(was) {
+            // Not sooner, so that it never goes round in circles.
+            self.again = true;
+            self.quit();
+        }
+    }
     fn leave(&mut self) {
         self.screen_time();
         self.save();
@@ -3316,6 +3339,12 @@ impl App {
         if !self.run.trial {
             notify::restore_banners();
             taskbar::give_back(Duration::from_secs(2));
+        }
+        if self.again {
+            if let Ok(exe) = std::env::current_exe() {
+                // It waits until this one is gone.
+                let _ = std::process::Command::new(exe).args(self.run.trial.then_some("--try")).spawn();
+            }
         }
     }
 

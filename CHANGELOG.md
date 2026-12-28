@@ -16,6 +16,7 @@ those who use Smoove: what they will notice, in plain words.
 ### Fixed
 
 - The highlight no longer stays on something that has just closed, for example when you press Escape while holding a mouse button, and a menu opened again under a resting mouse shows it right away.
+- When the window manager of Windows crashed, Smoove went on running, but its bar could no longer be seen. It now starts itself again within seconds.
 - A folder inside another one, found with the search in the pill, opens at its full height. It could be a strip a few pixels tall.
 - Notifications from a program that Windows has no name for get a name read from the id of the program, not an empty heading.
 

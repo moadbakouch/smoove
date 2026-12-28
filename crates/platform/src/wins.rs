@@ -508,6 +508,32 @@ pub fn is_taskbar(h: isize) -> bool {
     let root = unsafe { GetAncestor(hwnd(h), GA_ROOT) };
     matches!(class(if root.is_invalid() { hwnd(h) } else { root }).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
+/// The process that puts everything on the screen together, or 0 while there is none. Asked twice a second, so it has to
+/// cost nothing: its own window tells.
+pub fn window_manager() -> u32 {
+    let mut pid = 0;
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("Dwm"), None) {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+        }
+    }
+    pid
+}
+/// Whether a process has ended. A handle somebody still holds does not matter: the list has it only while it runs.
+pub fn ended(pid: u32) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let (mut more, mut seen) = (Process32FirstW(s, &mut e).is_ok(), 0);
+        while more && e.th32ProcessID != pid {
+            seen += 1;
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+        !more && seen > 0
+    }
+}
 /// The name comes from a snapshot, so no handle is opened.
 fn is_anticheat_pid(pid: u32) -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -869,6 +895,16 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_process_that_ended_is_told_from_one_that_runs() {
+        assert!(!ended(std::process::id()));
+        let mut p = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        p.wait().unwrap();
+        // Still held by `p`.
+        assert!(ended(p.id()));
+        let m = window_manager();
+        assert!(m == 0 || !ended(m));
+    }
     #[test]
     fn a_program_windows_never_saw_as_a_game_is_not_listed() {
         assert!(!listed_game(""));

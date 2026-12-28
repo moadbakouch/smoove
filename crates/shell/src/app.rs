@@ -1624,6 +1624,13 @@ impl App {
             Msg::ChosenIcon(id, path) => self.set(|c| {
                 c.bar.icons.insert(id, path);
             }),
+            Msg::AiShown(None) => self.say(tr("That is none of them"), tr("Look for claude.exe, codex.exe, agy.exe, gemini.cmd, ollama.exe or lms.exe.")),
+            Msg::AiShown(Some((t, path))) => {
+                self.set(|c| {
+                    c.search.places.insert(t, path);
+                });
+                self.ask_look();
+            }
             Msg::ChosenMediaBlock(path) => {
                 if let Some(path) = path {
                     let entry = path.trim().to_string();
@@ -2694,7 +2701,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
-                jobs::ai_tools(&self.link);
+                jobs::ai_tools(&self.link, &self.st.cfg.search.places);
                 jobs::ai_models(&self.link);
                 self.search_returns();
                 self.refresh_apps();
@@ -2776,7 +2783,7 @@ impl App {
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
-                jobs::ai_tools(&self.link);
+                jobs::ai_tools(&self.link, &self.st.cfg.search.places);
                 jobs::ai_models(&self.link);
             }
             _ => {}

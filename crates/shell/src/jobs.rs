@@ -89,6 +89,8 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     ChosenMediaBlock(Option<String>),
+    /// Where a tool is that answers questions, shown by the user; `None`: that was none.
+    AiShown(Option<(Tool, String)>),
     ChosenFolderItem(u64, Option<String>),
     ChosenFolderIcon(u64, Option<u64>, Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -365,6 +367,16 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         Tool::Ollama => at("LOCALAPPDATA", r"Programs\Ollama"),
         Tool::LmStudio => at("USERPROFILE", r".lmstudio\bin"),
     };
+    let more = match t {
+        Tool::Codex => vec![at("CODEX_INSTALL_DIR", "")],
+        Tool::Ollama => vec![at("ProgramFiles", "Ollama")],
+        // It writes down where it has been moved to.
+        Tool::LmStudio => vec![
+            var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".lmstudio-home-pointer")).ok()).map(|p| PathBuf::from(p.trim()).join("bin")),
+            at("USERPROFILE", r".cache\lm-studio\bin"),
+        ],
+        _ => vec![],
+    };
     let npm = var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".npmrc")).ok()).and_then(|t| npm_prefix(&t));
     let shared = [
         at("APPDATA", "npm"),
@@ -378,20 +390,44 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         at("USERPROFILE", r".bun\bin"),
         at("LOCALAPPDATA", r"Volta\bin"),
         at("ProgramFiles", "nodejs"),
+        at("NPM_CONFIG_PREFIX", ""),
+        at("NVM_SYMLINK", ""),
+        at("BUN_INSTALL", "bin"),
+        at("VOLTA_HOME", "bin"),
+        at("SCOOP_GLOBAL", "shims"),
+        at("ProgramData", r"scoop\shims"),
+        at("ChocolateyInstall", "bin"),
+        at("ProgramData", r"chocolatey\bin"),
+        at("LOCALAPPDATA", r"Yarn\bin"),
+        at("LOCALAPPDATA", r"mise\shims"),
+        at("USERPROFILE", r".local\bin"),
+        at("USERPROFILE", r".cargo\bin"),
     ];
-    let mut out: Vec<PathBuf> = [own].into_iter().chain(shared).flatten().collect();
+    let mut out: Vec<PathBuf> = [own].into_iter().chain(more).chain(shared).flatten().filter(|d| d.is_absolute()).collect();
+    // Those that keep several versions of Node side by side, the newest first.
+    let versions = [(at("NVM_HOME", ""), ""), (at("APPDATA", "nvm"), ""), (at("FNM_DIR", "node-versions"), "installation"), (at("APPDATA", r"fnm\node-versions"), "installation")];
+    for (dir, rest) in versions {
+        out.extend(newest_in(dir, "v").into_iter().map(|d| d.join(rest)));
+    }
     let ext = match t {
         Tool::Claude => Some(("anthropic.claude-code-", r"resources\native-binary")),
         Tool::Codex => Some(("openai.chatgpt-", r"bin\windows-x86_64")),
         _ => None,
     };
-    if let (Some((begins, rest)), Some(dir)) = (ext, at("USERPROFILE", r".vscode\extensions")) {
-        let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(begins)).collect();
-        // An update leaves the old one there for a while.
-        all.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
-        out.extend(all.into_iter().map(|e| e.path().join(rest)));
+    if let Some((begins, rest)) = ext {
+        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss"] {
+            // An update leaves the old one there for a while.
+            out.extend(newest_in(at("USERPROFILE", editor).map(|d| d.join("extensions")), begins).into_iter().map(|d| d.join(rest)));
+        }
     }
     out
+}
+/// The folders in this one whose name begins like that, the one that changed last first.
+fn newest_in(dir: Option<PathBuf>, begins: &str) -> Vec<PathBuf> {
+    let Some(dir) = dir.filter(|d| d.is_absolute()) else { return vec![] };
+    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(begins)).collect();
+    all.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+    all.into_iter().map(|e| e.path()).collect()
 }
 /// Where npm puts its programs, if the user has told it so.
 fn npm_prefix(rc: &str) -> Option<PathBuf> {
@@ -401,10 +437,60 @@ fn npm_prefix(rc: &str) -> Option<PathBuf> {
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
+/// Where the user has shown them to be.
+static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
+/// Where they were found by asking Windows, which takes longer than looking into a folder.
+static FOUND: Mutex<BTreeMap<Tool, PathBuf>> = Mutex::new(BTreeMap::new());
 pub fn ai_program(t: Tool) -> Option<PathBuf> {
+    // What the user says counts, for as long as it is true.
+    let shown = SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| p.is_file());
+    if shown.is_some() {
+        return shown;
+    }
     let mut dirs = os::child::path();
     dirs.extend(ai_places(t, &var));
-    os::child::find(t.program(), &dirs)
+    os::child::find(t.program(), &dirs).or_else(|| ai_elsewhere(t))
+}
+/// Wherever it was put: Windows knows where programs were installed and which ones run.
+fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
+    if let Some(p) = FOUND.lock().unwrap().get(&t).filter(|p| p.is_file()) {
+        return Some(p.clone());
+    }
+    let name = match t {
+        Tool::Codex => "codex",
+        Tool::Claude => "claude code",
+        Tool::Gemini => "antigravity cli",
+        Tool::GeminiCli => "gemini cli",
+        Tool::Ollama => "ollama",
+        Tool::LmStudio => "lm studio",
+    };
+    let dirs: Vec<PathBuf> = os::apps::folders_of(name).into_iter().flat_map(|d| [d.join("bin"), d]).collect();
+    // Only of these two is nobody else's program called the same: the app of Claude has a claude.exe too.
+    let runs = || os::child::running(&format!("{}.exe", t.program())).filter(|_| t.local());
+    let p = os::child::find(t.program(), &dirs).or_else(runs)?;
+    FOUND.lock().unwrap().insert(t, p.clone());
+    Some(p)
+}
+/// Let the user show where one is.
+pub fn ai_show(link: &Link) {
+    let link = link.clone();
+    thread("ai place", move || {
+        if let Some(p) = crate::pick::tool() {
+            link.send(Msg::AiShown(shown(Path::new(&p))));
+        }
+    });
+}
+/// What a file is that somebody has pointed at, and the program that answers.
+fn shown(p: &Path) -> Option<(Tool, String)> {
+    let t = Tool::of_file(&p.file_name()?.to_string_lossy())?;
+    // The app of Claude is not the tool, and would open a window for every question.
+    if t == Tool::Claude && p.components().any(|c| ["anthropicclaude", "windowsapps"].contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str())) {
+        return None;
+    }
+    let is = p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(t.program()));
+    // Next to an app with a window lies the one that can be asked.
+    let p = if is { p.to_path_buf() } else { os::child::find(t.program(), &[p.parent()?.to_path_buf()])? };
+    Some((t, p.to_string_lossy().into_owned()))
 }
 /// The apps with a window of those who make the tools, which are easily taken for the tools themselves.
 fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
@@ -420,8 +506,9 @@ fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
     }
     out
 }
-pub fn ai_tools(link: &Link) {
+pub fn ai_tools(link: &Link, places: &BTreeMap<Tool, String>) {
     let link = link.clone();
+    *SHOWN.lock().unwrap() = places.clone();
     thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect(), ai_apps(var("LOCALAPPDATA")))));
 }
 /// Everything somebody has to know to answer.
@@ -432,6 +519,8 @@ pub struct Question {
     pub model: String,
     pub before: Vec<Turn>,
     pub text: String,
+    /// The quickest model of its maker, not the one that was chosen last in the tool itself.
+    pub fast: bool,
 }
 /// Where a program on this computer listens.
 fn port(t: Tool) -> u16 {
@@ -504,7 +593,42 @@ fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, e
         std::fs::write(dir.join(name), text)?;
     }
     let input = q.tool.input(&smooth_core::ask::prompt(&q.before, &q.text));
-    os::child::talk(leash, exe, &q.tool.args(), &dir, &input, PATIENCE, |l| hears(link, leash, id, q.tool, h, l))
+    let model = ai_model(q.tool, q.fast).filter(|m| !REFUSED.lock().unwrap().contains(&(q.tool, m.clone())));
+    let talk = |model: Option<&str>, h: &mut Heard| os::child::talk(leash, exe, &q.tool.args(model), &dir, &input, PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
+    let Some(model) = model else { return talk(None, h) };
+    let end = talk(Some(&model), h)?;
+    let os::child::End::Done(complaint) = &end else { return Ok(end) };
+    h.over(complaint);
+    // Not every account and every version has this model. Then the tool takes the one it would have taken by itself.
+    if !matches!(h.end, Some(Err(Why::Other(_)))) || !h.text.trim().is_empty() || leash.is_cut() {
+        return Ok(end);
+    }
+    let first = std::mem::take(h);
+    if let Some(s) = first.session {
+        forget(q.tool, exe, &s);
+    }
+    let end = talk(None, h)?;
+    if let os::child::End::Done(complaint) = &end {
+        h.over(complaint);
+        if h.end == Some(Ok(())) {
+            REFUSED.lock().unwrap().push((q.tool, model));
+        }
+    }
+    Ok(end)
+}
+/// Models that a tool did not want while another one answered. They are not tried again until Smoove starts anew.
+static REFUSED: Mutex<Vec<(Tool, String)>> = Mutex::new(vec![]);
+/// Which model a tool is told to take. `None`: the tool knows itself.
+fn ai_model(t: Tool, fast: bool) -> Option<String> {
+    let read = |own: &str, home: &str, file: &str| var(own).or_else(|| Some(var("USERPROFILE")?.join(home))).and_then(|d| read_small(&d.join(file), 16 << 20)).unwrap_or_default();
+    if fast {
+        return t.quick(&if t == Tool::Codex { read("CODEX_HOME", ".codex", "models_cache.json") } else { String::new() });
+    }
+    match t {
+        Tool::Codex => t.own_model(&read("CODEX_HOME", ".codex", "config.toml")),
+        Tool::Claude => t.own_model(&read("CLAUDE_CONFIG_DIR", ".claude", "settings.json")),
+        _ => None,
+    }
 }
 fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Heard, l: &str) -> bool {
     if h.line(tool, l) && h.end.is_none() && !leash.is_cut() {
@@ -885,7 +1009,7 @@ mod tests {
             std::fs::write(&p, "").unwrap();
             p
         };
-        let var = |v: &str| (v != "SCOOP" && v != "PNPM_HOME").then(|| home.join(v));
+        let var = |v: &str| ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "NVM_HOME", "FNM_DIR", "ProgramData"].contains(&v).then(|| home.join(v));
         let look = |t: Tool| os::child::find(t.program(), &ai_places(t, &var));
         let apps = || ai_apps(var("LOCALAPPDATA"));
         assert!(Tool::ALL.into_iter().all(|t| look(t).is_none()) && apps().is_empty(), "nothing is there");
@@ -898,7 +1022,11 @@ mod tests {
         std::fs::create_dir_all(home.join("USERPROFILE")).unwrap();
         std::fs::write(home.join(r"USERPROFILE\.npmrc"), format!("x=1\nprefix = {}\n", npm.display())).unwrap();
         for p in [
+            r"USERPROFILE\.cursor\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
             r"USERPROFILE\.vscode\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
+            r"FNM_DIR\node-versions\v24.1.0\installation\claude.exe",
+            r"NVM_HOME\v24.1.0\claude.exe",
+            r"ProgramData\chocolatey\bin\claude.exe",
             r"ProgramFiles\nodejs\claude.exe",
             r"LOCALAPPDATA\Volta\bin\claude.exe",
             r"USERPROFILE\.bun\bin\claude.exe",
@@ -916,6 +1044,15 @@ mod tests {
         assert_eq!(look(Tool::Codex), None);
         put(r"LOCALAPPDATA\Packages\OpenAI.ChatGPT-Desktop_x\y");
         assert_eq!(apps(), [(Tool::Codex, "ChatGPT"), (Tool::Claude, "Claude")]);
+        // Moved, and it says where to.
+        let lms = put(r"elsewhere\bin\lms.exe");
+        std::fs::write(home.join(r"USERPROFILE\.lmstudio-home-pointer"), format!("{}\n", home.join("elsewhere").display())).unwrap();
+        assert_eq!(look(Tool::LmStudio), Some(lms));
+        // Shown by the user: the tool itself, or the app next to it.
+        let (app, tool) = (put(r"D\Ollama\ollama app.exe"), put(r"D\Ollama\ollama.exe"));
+        let at = Some((Tool::Ollama, tool.to_string_lossy().into_owned()));
+        assert_eq!((shown(&app), shown(&tool)), (at.clone(), at));
+        assert_eq!((shown(&put(r"AnthropicClaude\claude.exe")), shown(&put("other.exe")), shown(&put(r"E\LM Studio.exe"))), (None, None, None));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

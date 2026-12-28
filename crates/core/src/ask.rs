@@ -105,8 +105,8 @@ impl Tool {
     }
     /// How to ask one question that comes through the standard input. It gets no way to read files, to run anything
     /// or to reach other services, and leaves no session behind. What a version does not know under `features` it
-    /// passes over.
-    pub fn args(self) -> Vec<String> {
+    /// passes over. Without a `model` it takes its own.
+    pub fn args(self, model: Option<&str>) -> Vec<String> {
         const OFF: [&str; 18] = [
             "shell_tool",
             "unified_exec",
@@ -162,7 +162,50 @@ impl Tool {
             }
             v.extend(["-c", "web_search=cached", "-c", "model_reasoning_effort=low", "-"].map(String::from));
         }
+        if let Some(m) = model {
+            // Behind the word that says what is to be done.
+            let at = usize::from(self == Tool::Codex);
+            v.splice(at..at, ["--model".to_string(), m.to_string()]);
+        }
         v
+    }
+    /// The model of its maker that answers soonest. `kept`: what the tool has written down about the models it may use.
+    pub fn quick(self, kept: &str) -> Option<String> {
+        match self {
+            Tool::Codex => {
+                let v: Value = serde_json::from_str(kept).unwrap_or_default();
+                let s = |m: &Value, k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let mut all: Vec<&Value> = v.get("models").and_then(Value::as_array).into_iter().flatten().filter(|m| s(m, "visibility") == "list").collect();
+                all.sort_by_key(|m| m.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX));
+                let found = ["luna", "mini", "nano"].iter().find_map(|w| all.iter().map(|m| s(m, "slug")).find(|n| n.split('-').any(|p| p == *w) && is_model(n)));
+                Some(found.unwrap_or_else(|| "gpt-6-luna".into()))
+            }
+            // These names always mean the newest one of their kind.
+            Tool::Claude => Some("haiku".into()),
+            Tool::GeminiCli => Some("flash-lite".into()),
+            Tool::Gemini => Some("gemini-helium-low".into()),
+            Tool::Ollama | Tool::LmStudio => None,
+        }
+    }
+    /// The one that was chosen last in the tool itself, for those that are asked without their settings. The others look it up
+    /// themselves.
+    pub fn own_model(self, settings: &str) -> Option<String> {
+        let m = match self {
+            Tool::Codex => settings.parse::<toml::Table>().ok()?.get("model")?.as_str()?.to_string(),
+            Tool::Claude => serde_json::from_str::<Value>(settings).ok()?.get("model")?.as_str()?.to_string(),
+            _ => return None,
+        };
+        Some(m).filter(|m| is_model(m))
+    }
+    /// Which tool a program is, by the name of its file. The apps with a window of Ollama and LM Studio count too.
+    pub fn of_file(name: &str) -> Option<Tool> {
+        let n = name.to_lowercase();
+        let n = n.strip_suffix(".exe").or(n.strip_suffix(".cmd"))?;
+        match n {
+            "ollama app" => Some(Tool::Ollama),
+            "lm studio" => Some(Tool::LmStudio),
+            _ => Tool::ALL.into_iter().find(|t| t.program() == n),
+        }
     }
     /// How to sign in, in a terminal.
     pub fn login(self) -> &'static str {
@@ -174,6 +217,11 @@ impl Tool {
             _ => "",
         }
     }
+}
+
+/// A name that can be handed to a program: nothing it could take for an option or a command.
+fn is_model(m: &str) -> bool {
+    m.len() < 100 && m.starts_with(|c: char| c.is_ascii_alphanumeric()) && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._:/[]".contains(c))
 }
 
 /// What the programs on this computer have to offer.
@@ -830,21 +878,46 @@ mod tests {
     }
     #[test]
     fn it_can_only_answer() {
-        let a = Codex.args();
+        let a = Codex.args(None);
         assert!(a.windows(2).any(|w| w == ["-s", "read-only"]));
         for f in ["shell_tool", "unified_exec", "code_mode_host", "daemon_auto_start", "apps"] {
             assert!(a.contains(&format!("features.{f}=false")), "{f}");
         }
-        assert!(Claude.args().windows(2).any(|w| w == ["--tools", ""]));
+        assert!(Claude.args(None).windows(2).any(|w| w == ["--tools", ""]));
         // What forbids it everything is written into a file, and it is told of that file.
         for t in [Gemini, GeminiCli] {
-            assert!(t.args().contains(&t.rules().unwrap().0.to_string()) && t.rules().unwrap().1.contains("deny"));
+            assert!(t.args(Some("m")).contains(&t.rules().unwrap().0.to_string()) && t.rules().unwrap().1.contains("deny"));
         }
         let r: Value = serde_json::from_str(Gemini.rules().unwrap().1).unwrap();
         assert_eq!(r["permissions"]["deny"].as_array().unwrap().len(), 7);
-        assert!(Gemini.args().contains(&"--no-server".into()));
+        assert!(Gemini.args(None).contains(&"--no-server".into()));
         for t in Tool::ALL {
-            assert!(!t.args().iter().any(|a| a.contains("dangerous") || a.contains('"')));
+            assert!(!t.args(Some("m")).iter().any(|a| a.contains("dangerous") || a.contains('"')));
+        }
+    }
+    #[test]
+    fn the_quickest_answers_unless_it_is_switched_off() {
+        let m = |slug: &str, v: &str, p: i64| json!({ "slug": slug, "visibility": v, "priority": p });
+        let kept = |all: Vec<Value>| json!({ "models": all }).to_string();
+        assert_eq!(Codex.quick(&kept(vec![m("gpt-8-luna", "hide", 1), m("gpt-6-luna", "list", 3), m("gpt-7-luna", "list", 2)])).unwrap(), "gpt-7-luna");
+        assert_eq!(Codex.quick(&kept(vec![m("gemini-like", "list", 1), m("gpt-9-mini", "list", 2)])).unwrap(), "gpt-9-mini");
+        for nothing in ["", "{", "[]", r#"{"models":3}"#, r#"{"models":[{"slug":"--luna","visibility":"list"}]}"#] {
+            assert_eq!(Codex.quick(nothing).unwrap(), "gpt-6-luna");
+        }
+        assert_eq!((Claude.quick("").unwrap(), Ollama.quick("")), ("haiku".into(), None));
+        assert_eq!(Codex.own_model("model = \"gpt-6-sol\"\n[x]\nmodel = \"no\"").unwrap(), "gpt-6-sol");
+        assert_eq!(Claude.own_model(r#"{"model":"opus[1m]"}"#).unwrap(), "opus[1m]");
+        for bad in [r#"{"model":"--tools"}"#, r#"{"model":"a & b"}"#, r#"{"model":""}"#, "{}", ""] {
+            assert_eq!(Claude.own_model(bad), None);
+        }
+        let a = Codex.args(Some("x"));
+        assert_eq!((&a[..3], a.last().unwrap().as_str()), (&["exec", "--model", "x"].map(String::from)[..], "-"));
+        assert_eq!(Claude.args(Some("haiku"))[..3], ["--model", "haiku", "-p"]);
+    }
+    #[test]
+    fn a_program_is_known_by_its_file() {
+        for (n, t) in [("Claude.EXE", Some(Claude)), ("agy.cmd", Some(Gemini)), ("ollama app.exe", Some(Ollama)), ("LM Studio.exe", Some(LmStudio)), ("notepad.exe", None), ("claude", None)] {
+            assert_eq!(Tool::of_file(n), t, "{n}");
         }
     }
     #[test]

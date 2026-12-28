@@ -198,10 +198,11 @@ impl Page {
             Page::Search => {
                 let own = to.search.clone();
                 (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
-                (to.search.ai, to.search.talks, to.search.models, to.search.enter) = (own.ai, own.talks, own.models, own.enter);
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.places) = (own.ai, own.talks, own.models, own.enter, own.fast, own.places);
             }
             Page::Ask => {
-                (to.search.ai, to.search.talks, to.search.models, to.search.enter) = (c.search.ai, c.search.talks, c.search.models, c.search.enter);
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.places) =
+                    (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.places);
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
@@ -486,6 +487,8 @@ pub enum Act {
     AskForgetAll(bool),
     /// Look once more which ones there are.
     AskLook,
+    /// Show where one is that was not found.
+    AskPlace,
     /// Search or ask right where the pill has opened.
     SearchHere,
     /// Back to what it said last.
@@ -1668,6 +1671,9 @@ ai = "claude"
 big = false
 talks = false
 enter = "ai"
+fast = false
+[search.places]
+claude = "D:/x/claude.exe"
 [search.models]
 ollama = "m"
 [alerts]

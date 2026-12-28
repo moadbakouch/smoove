@@ -145,6 +145,30 @@ fn entries() -> Vec<Entry> {
     }
     out
 }
+/// The folders of the installed programs whose name has this in it, wherever they were put.
+pub fn folders_of(name: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for (root, list) in LISTS {
+        for k in reg_keys(root, list) {
+            let at = format!("{list}\\{k}");
+            let text = |v| reg_text(root, &at, v).unwrap_or_default();
+            if !text("DisplayName").to_lowercase().contains(name) {
+                continue;
+            }
+            // Some say only where their icon or the program that removes them is.
+            let icon = text("DisplayIcon");
+            let icon = icon.rsplit_once(',').filter(|x| x.1.trim().trim_start_matches('-').parse::<u32>().is_ok()).map_or(&*icon, |x| x.0).trim_matches('"');
+            let (gone, _) = removal::split(&text("UninstallString"), |p| Path::new(p).is_file());
+            let all = [Some(PathBuf::from(text("InstallLocation").trim_matches('"'))), Path::new(icon).parent().map(Into::into), Path::new(&gone).parent().map(Into::into)];
+            for d in all.into_iter().flatten().filter(|d| d.is_absolute()) {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
+}
 /// Whether an entry is still in the list.
 pub fn listed(e: &Entry) -> bool {
     let list = e.key.get(..1).and_then(|n| LISTS.get(n.parse::<usize>().ok()?));

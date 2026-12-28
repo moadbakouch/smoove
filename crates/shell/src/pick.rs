@@ -20,6 +20,10 @@ pub fn file() -> Option<String> {
 pub fn exe() -> Option<String> {
     open_file(tr("Application"), w!("*.exe"))
 }
+/// Blocks, so call it on its own thread. A program that is used in a terminal.
+pub fn tool() -> Option<String> {
+    open_file(tr("Application"), w!("*.exe;*.cmd"))
+}
 /// Blocks, so call it on its own thread. Keeps `.lnk` paths intact instead of resolving their targets.
 pub fn app_or_shortcut() -> Option<String> {
     unsafe {

@@ -783,6 +783,14 @@ fn assistants(l: &mut List) {
         if usual.is_none() && !all.is_empty() {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
+        if st.ai.iter().any(|t| !t.local()) {
+            l.tags("ai fast fastest quick model haiku luna helium flash speed slow").toggle(
+                tr("Fastest models"),
+                tr("GPT Luna, Claude Haiku and Gemini Helium. Off: the model you chose last in each app"),
+                st.cfg.search.fast,
+                |c| c.search.fast ^= true,
+            );
+        }
         if st.ai.iter().any(|t| t.local()) {
             l.note(tr("Ollama is started for a question if it has to be. It ends two minutes after the last answer, or as soon as a game starts."));
         }
@@ -794,6 +802,7 @@ fn assistants(l: &mut List) {
             l.tags("ai ask shortcut command shift enter").shortcut_row(k, t);
         }
         l.tags("ai sign in login look detect find").button(tr("Look again"), tr("After you have installed one"), tr("Look again"), Act::AskLook);
+        l.tags("ai not found missing where path folder installed detect find").button(tr("Not found?"), tr("Show Smoove where it is installed"), tr("Choose…"), Act::AskPlace);
         if st.ai_looked {
             l.note(&st.ai_found(tr).join(" · "));
         }

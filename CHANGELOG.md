@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.2
+
+### New
+
+- A plus beside *Pinned* in the search and in Start: choose there which apps you want in it. You can type a name and press Enter, or click as many as you like.
+
+### Better
+
+- A right click on a pill offers what fits it. The clock has timers and the date settings, the sound and network icons have mute, output and Wi-Fi, the bell has *Do not disturb* (or the clock, if notifications have no pill of their own), memory and processor lead to the Task Manager, and workspaces open right from the menu. The main pill follows what it shows: play and skip for music, pause for a timer.
+- Every pill leads to its own settings if it has some, and the ones that show something can be taken off the bar right there.
+- With a menu open, a right click on another pill opens the menu of that one right away.
+- The previews of an app have one X per window, not a second one above them that closes everything. *Close all windows* is still in the menu of the app.
+- What concerns all of Smoove or Windows, like *What is on the bar*, *Restart Explorer* and *Quit Smoove*, is in the menu of the home icon.
+
+### Fixed
+
+- The window of the settings no longer has dark, square corners behind its round ones.
+- In a chooser of apps, Esc first empties the field, as in the other searches, and does not close everything at once.
+
 ## 0.6.0
 
 ### New

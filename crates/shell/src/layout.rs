@@ -220,7 +220,7 @@ pub fn opened(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<(&What, Rect)
 pub fn floating(st: &State, sh: &Shared, ctx: Ctx, what: &What, from: Rect, magnified: bool) -> Rect {
     let s = views::size(st, sh, ctx, what);
     match what {
-        What::Start if st.start_style() == StartStyle::Pill => spotlight(ctx, s),
+        What::Start | What::StartApps if st.start_style() == StartStyle::Pill => spotlight(ctx, s),
         w if crate::overlay::in_the_middle(st, w) => middle(ctx, s),
         What::Menu(_) => at(st, ctx, from.x, from.y, s),
         What::FolderMenu(_) => {

@@ -2277,7 +2277,7 @@ impl App {
             What::Weather | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
             What::FolderMenu(_) => Island::Folders,
-            What::Start if crate::overlay::start_over_apps(&self.st) => Island::Apps,
+            What::Start | What::StartApps if crate::overlay::start_over_apps(&self.st) => Island::Apps,
             _ => home,
         };
         let from = from.or_else(|| {
@@ -2299,7 +2299,7 @@ impl App {
         if let Some(was) = self.panel().cloned() {
             self.introduced(&was, Some(&what));
         }
-        if what != What::Start {
+        if !what.start() {
             self.st.here = false;
         }
         let was = std::mem::take(&mut self.soft);
@@ -2398,7 +2398,7 @@ impl App {
                 self.ensure_folder_index(false);
                 self.st.often = self.often();
             }
-            What::PillApps | What::BarApps => {
+            What::PillApps | What::BarApps | What::StartApps => {
                 self.st.drafts.insert(Field::PillApps, TextBox::default());
                 self.set_field(Some(Field::PillApps));
                 self.refresh_apps();
@@ -2453,7 +2453,7 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
-        if p.what == What::Start {
+        if p.what.start() {
             self.ask_drop();
             self.st.here = false;
         }

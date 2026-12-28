@@ -32,6 +32,8 @@ pub enum What {
     BarApps,
     Notifications,
     Start,
+    /// Which apps are pinned in there.
+    StartApps,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -61,6 +63,19 @@ pub enum What {
     /// Interactive post-update feature tour (`0..tour::STEPS`).
     Tour(u8),
 }
+impl What {
+    /// Start, or the choice of its apps, which takes its place.
+    pub fn start(&self) -> bool {
+        matches!(self, What::Start | What::StartApps)
+    }
+}
+/// The places that have apps of one's own choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pins {
+    Bar,
+    Pill,
+    Start,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
@@ -80,9 +95,16 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
-    Bar,
-    /// One that only tells something: the menu of the bar, and a way to have another one in its place.
+    /// What fits this pill, and its own settings.
     Pill(Island),
+    /// The main pill, with what it showed when it was clicked. It may show something else by now.
+    Main(Pill),
+    /// A word from Smoove itself, which no notification stands behind.
+    Toast(u64),
+    /// The parts of the pill with the clock.
+    Weather,
+    Quick,
+    Clock,
     SwitchPill(Island),
     Folder(u64),
     /// Where to put a folder.
@@ -91,7 +113,7 @@ pub enum Menu {
     /// On an empty place in an open folder.
     FolderInside(u64),
     FolderItem(u64, u64),
-    /// What the home icon offers: the settings, and everything of `Power`.
+    /// What the home icon offers: everything about Smoove and Windows as a whole, and everything of `Power`.
     Home,
     Power,
     Stash(u64),

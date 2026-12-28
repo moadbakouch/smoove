@@ -87,6 +87,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     (640.0f32.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
 }
 
+/// The choice of the pinned apps, as wide as what it takes the place of.
+pub fn choose_size(ctx: Ctx) -> (f32, f32) {
+    (640.0f32.min(ctx.w - 32.0), 560.0f32.min(ctx.h - 60.0))
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     if st.chatting {
@@ -170,10 +175,12 @@ pub fn body(ui: &mut Ui) {
         return;
     }
     let mut a = ui.p.area();
-    ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+    let mut head = a.cut_top(30.0);
+    ui.icon_button(head.cut_right(34.0).center(28.0, 28.0), g::ADD, tr("Choose apps"), Act::Open(What::StartApps)).tip = Some(tr("Choose apps").into());
+    ui.text(tr("Pinned"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {
-        ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
+        ui.text(tr("Add the apps you want here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
     for row in pins.chunks(COLS) {
         for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {

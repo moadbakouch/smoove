@@ -161,6 +161,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::AppVolume
         }
         "start" => What::Start,
+        "start-apps" => {
+            st.cfg.search.style = smooth_core::config::StartStyle::Pill;
+            What::StartApps
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
@@ -281,6 +285,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "windows-sound" => {
+            let mut kept = false;
+            st.owner.retain(|_, o| o != "Notes" || !std::mem::replace(&mut kept, true));
+            st.sound.sessions.push(smooth_platform::audio::Session { exe: "Notes.exe".into(), volume: 0.6, muted: false, playing: true });
+            What::Windows("Notes".into())
+        }
         "folder-menu" => {
             st.active_folder = Some(1);
             st.folder_selected = Some(1);
@@ -363,7 +373,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
-        "menu-bar" => What::Menu(Menu::Bar),
+        "menu-main" => What::Menu(crate::views::menu::main_pill(st)),
+        "menu-timer" => What::Menu(Menu::Main(crate::state::Pill::Timer)),
+        "menu-idle" => What::Menu(Menu::Main(crate::state::Pill::Idle)),
+        "menu-weather" => What::Menu(Menu::Weather),
+        "menu-quick" => What::Menu(Menu::Quick),
+        "menu-clock" => What::Menu(Menu::Clock),
+        "menu-notes" => What::Menu(Menu::Pill(Island::Notifications)),
+        "menu-apps" => What::Menu(Menu::Pill(Island::Apps)),
+        "menu-memory" => What::Menu(Menu::Pill(Island::Memory)),
+        "menu-disk" => What::Menu(Menu::Pill(Island::Disk)),
+        "menu-network" => What::Menu(Menu::Pill(Island::Network)),
+        "menu-ai" => What::Menu(Menu::Pill(Island::Ai)),
+        "menu-screen" => What::Menu(Menu::Pill(Island::ScreenTime)),
+        "menu-wall" => What::Menu(Menu::Pill(Island::Wallpaper)),
+        "menu-spaces" => What::Menu(Menu::Pill(Island::Spaces)),
         "menu-home" => What::Menu(Menu::Home),
         "menu-pill" => What::Menu(Menu::Pill(Island::Cpu)),
         "menu-switch" => What::Menu(Menu::SwitchPill(Island::Cpu)),

@@ -4,11 +4,13 @@ use crate::state::*;
 use crate::ui::*;
 use crate::views::settings;
 use smooth_compose::painter::Shared;
-use smooth_core::config::Island;
+use smooth_core::config::{Island, NotesPlace, Units};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use smooth_platform::media::Cmd;
+use std::rc::Rc;
 
 struct Item {
     glyph: char,
@@ -29,7 +31,39 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+/// The menu for a click on the main pill: about the notification or the picture it shows, or about what it does.
+pub fn main_pill(st: &State) -> Menu {
+    match st.pill() {
+        Pill::Toast => st.pill_toast().map_or(Menu::Main(Pill::Idle), |t| if t.note.uid != 0 { Menu::Note(t.note.uid) } else { Menu::Toast(t.seq) }),
+        Pill::Shot => st.shot.filter(|s| st.stash.items.iter().any(|i| i.id == s.id)).map_or(Menu::Main(Pill::Idle), |s| Menu::Stash(s.id)),
+        p => Menu::Main(p),
+    }
+}
+/// The menu of a pill on the bar, for every place on it that has none of its own.
+pub fn of(st: &State, i: Island) -> Menu {
+    match i {
+        Island::Pill => main_pill(st),
+        Island::Status => Menu::Quick,
+        Island::Folders => super::bar::only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
+        i => Menu::Pill(i),
+    }
+}
+/// A line only stands between two things.
 fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
+    let mut v: Vec<Option<Item>> = vec![];
+    for i in all(st, m) {
+        if i.is_some() || v.last().is_some_and(|l| l.is_some()) {
+            v.push(i);
+        }
+    }
+    if v.last().is_some_and(|l| l.is_none()) {
+        v.pop();
+    }
+    v
+}
+fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
+    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false });
+    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false });
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     match m {
@@ -106,8 +140,104 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
         Menu::Pill(id) => {
-            let mut v = vec![i(g::SWITCH, tr("Switch pill…"), Act::Open(What::Menu(Menu::SwitchPill(*id)))), None];
-            v.extend(items(st, &Menu::Bar));
+            let tasks = || i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into()));
+            let windows = |glyph, label: &str, page: &str| i(glyph, label, Act::Url(format!("ms-settings:{page}")));
+            let mut v = match id {
+                Island::Notifications => notes(st),
+                Island::Apps => {
+                    let mut v = vec![i(g::ADD, tr("Choose apps"), Act::Open(What::BarApps))];
+                    if st.cfg.bar.apps_width > 0.0 {
+                        v.push(i(g::DOCK, tr("Fit to the apps"), Act::Set(Rc::new(|c| c.bar.apps_width = 0.0))));
+                    }
+                    v.push(tasks());
+                    v
+                }
+                Island::Memory => vec![tasks(), windows(g::APPS, tr("Startup apps"), "startupapps")],
+                Island::Cpu => vec![tasks(), windows(g::POWER, tr("Power and sleep"), "powersleep")],
+                Island::Disk => vec![i(g::FOLDER, tr("Open File Explorer"), Act::Url("explorer.exe".into())), windows(g::DISK, tr("Free up space"), "storagesense")],
+                Island::Network => {
+                    let mut v = vec![];
+                    if st.net.wifi.is_some() {
+                        v.push(i(g::WIFI[4], "Wi-Fi", Act::Open(What::Quick(Quick::Wifi))));
+                    }
+                    v.push(windows(g::GLOBE, tr("Network and internet"), "network"));
+                    v
+                }
+                Island::Ai => vec![i(g::AI, tr("Ask an AI"), Act::Open(What::Start))],
+                Island::ScreenTime => vec![focus()],
+                Island::Wallpaper => vec![windows(g::PICTURE, tr("Wallpaper in Windows"), "personalization-background")],
+                Island::Spaces => {
+                    st.spaces.iter().take(8).map(|s| i(g::SPACES, &s.name, Act::SpaceOpen(s.id))).chain([None, i(g::SAVE, tr("Save open windows…"), Act::Open(What::Widget(Island::Spaces)))]).collect()
+                }
+                Island::Pill | Island::Status | Island::Folders => vec![],
+            };
+            v.push(None);
+            v.extend(match id {
+                Island::Notifications => vec![page(tr("Notification settings"), Page::Alerts)],
+                Island::Apps => vec![page(tr("App settings"), Page::Apps)],
+                Island::Ai => vec![page(tr("AI limits settings"), Page::Ai)],
+                Island::Wallpaper => vec![page(tr("Colours and theme"), Page::Look)],
+                _ => vec![],
+            });
+            if id.info() {
+                let id = *id;
+                v.push(i(g::SWITCH, tr("Switch pill…"), Act::Open(What::Menu(Menu::SwitchPill(id)))));
+                v.push(i(g::HIDE, tr("Take off the bar"), Act::Set(Rc::new(move |c| c.bar.order.retain(|x| *x != id)))));
+            }
+            v
+        }
+        Menu::Main(shown) => {
+            let mut v = match shown {
+                Pill::Media => st.track.as_ref().map_or(vec![], |t| {
+                    let mut v = vec![if t.playing { i(g::PAUSE, tr("Pause"), Act::Media(Cmd::Toggle)) } else { i(g::PLAY, tr("Play"), Act::Media(Cmd::Toggle)) }];
+                    if t.can_next {
+                        v.push(i(g::NEXT, tr("Next"), Act::Media(Cmd::Next)));
+                    }
+                    if t.can_prev {
+                        v.push(i(g::PREV, tr("Previous"), Act::Media(Cmd::Prev)));
+                    }
+                    v.extend([None, i(g::MUSIC, &tr("Open {}").replace("{}", &st.media_name(&t.app)), Act::Player)]);
+                    v
+                }),
+                Pill::Timer => st.timer.as_ref().map_or(vec![], |t| {
+                    let go = if t.paused.is_some() { i(g::PLAY, tr("Resume"), Act::TimerPause) } else { i(g::PAUSE, tr("Pause"), Act::TimerPause) };
+                    vec![go, i(g::STOP, tr("End"), Act::TimerStop)]
+                }),
+                Pill::Volume => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
+                Pill::Code => vec![i(g::COPY, tr("Copy"), Act::CopyCode)],
+                Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
+                Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
+            };
+            v.extend([None, page(tr("Pill settings"), Page::Home)]);
+            v
+        }
+        Menu::Toast(seq) => vec![i(g::CLOSE, tr("Dismiss"), Act::ToastDismiss(*seq))],
+        Menu::Weather => {
+            let (unit, label) = if st.cfg.weather.units == Units::Celsius { (Units::Fahrenheit, tr("Show in °F")) } else { (Units::Celsius, tr("Show in °C")) };
+            vec![i(g::SUN, label, Act::Set(Rc::new(move |c| c.weather.units = unit))), i(g::PLACE, tr("Another town…"), Act::Open(What::Settings(Page::Feeds)))]
+        }
+        Menu::Quick => {
+            let mut v = vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))];
+            if st.net.wifi.is_some() {
+                v.push(i(g::WIFI[4], "Wi-Fi", Act::Open(What::Quick(Quick::Wifi))));
+            }
+            if st.net.bluetooth.is_some() {
+                v.push(i(g::BLUETOOTH, "Bluetooth", Act::Open(What::Quick(Quick::Bluetooth))));
+            }
+            v.extend([None, i(g::GLOBE, tr("Network and internet"), Act::Url("ms-settings:network".into()))]);
+            if st.battery.is_some() {
+                v.push(i(g::POWER, tr("Power and sleep"), Act::Url("ms-settings:powersleep".into())));
+            }
+            v
+        }
+        Menu::Clock => {
+            let mut v = vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), i(g::TIMER, &format!("{} 5 min", tr("Timer")), Act::Timer(5 * 60)), focus(), None];
+            // Without a pill of their own, notifications are in the panel behind the clock.
+            if st.cfg.alerts.center == NotesPlace::Home {
+                v.extend(notes(st));
+                v.push(None);
+            }
+            v.extend([i(g::CLOCK, tr("Date and time"), Act::Url("ms-settings:dateandtime".into())), page(tr("Clock settings"), Page::General)]);
             v
         }
         Menu::SwitchPill(id) => {
@@ -116,27 +246,6 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 _ => settings::island_name(to).to_string(),
             };
             Island::INFO.into_iter().map(|to| if to == *id { i(g::CHECK, &name(to), Act::None) } else { i(settings::island_icon(to), &name(to), Act::SwitchPill(*id, to)) }).collect()
-        }
-        Menu::Bar => {
-            let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smoove"), Act::Open(What::Update)), None];
-            }
-            if st.unread() > 0 {
-                v.extend([i(g::DELETE, tr("Clear all notifications"), Act::NotesClear), None]);
-            }
-            v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-                i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
-                i(g::SPACES, tr("Workspaces"), Act::Open(What::Widget(smooth_core::config::Island::Spaces))),
-                None,
-                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-                i(g::BUG, tr("Report a bug"), Act::ReportBug),
-                None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
-            ]);
-            v
         }
         Menu::Folder(id) => {
             let Some(folder) = st.folder(*id) else { return vec![] };
@@ -211,7 +320,21 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::Home | Menu::Power => {
-            let mut v = if *m == Menu::Home { vec![i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), None] } else { vec![] };
+            let mut v = vec![];
+            if *m == Menu::Home {
+                if st.update.newer().is_some() {
+                    v.extend([i(g::DOWNLOAD, tr("Update Smoove"), Act::Open(What::Update)), None]);
+                }
+                v.extend([
+                    i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+                    i(g::DOCK, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                    i(g::BUG, tr("Report a bug"), Act::ReportBug),
+                    None,
+                    i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+                    i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                    None,
+                ]);
+            }
             v.extend([
                 i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
                 i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -220,6 +343,9 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
                 i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
             ]);
+            if *m == Menu::Home {
+                v.extend([None, i(g::CLOSE, tr("Quit Smoove"), Act::Quit)]);
+            }
             v
         }
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
@@ -271,6 +397,21 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
+/// About all notifications, wherever they wait.
+fn notes(st: &State) -> Vec<Option<Item>> {
+    let quiet = st.cfg.alerts.do_not_disturb;
+    let mut v = vec![];
+    if st.unread() > 0 {
+        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false }));
+    }
+    v.push(Some(Item { glyph: if quiet { g::CHECK } else { g::MOON }, label: tr("Do not disturb").into(), act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)), bad: false }));
+    v
+}
+fn mute(st: &State) -> Option<Item> {
+    let (glyph, label) = if st.sound.muted { (g::VOLUME[3], tr("Unmute")) } else { (g::MUTE, tr("Mute")) };
+    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false })
+}
+
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
     let v = items(st, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
@@ -298,5 +439,59 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         ui.p.icon(i.glyph, q.cut_left(16.0), 14.0, if i.bad { c.bad } else { c.dim });
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn state() -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        State::new(Default::default(), look)
+    }
+    fn words(st: &State, m: &Menu) -> Vec<String> {
+        items(st, m).into_iter().flatten().map(|i| i.label).collect()
+    }
+    /// What belongs to the whole of Smoove or Windows has one place, and that is the home icon.
+    #[test]
+    fn every_pill_has_a_menu_of_its_own() {
+        let mut st = state();
+        let mut seen: Vec<Vec<String>> = vec![];
+        let more = [Menu::Weather, Menu::Clock, Menu::Main(Pill::Volume), Menu::Main(Pill::Code), Menu::Main(Pill::Next(0))];
+        for m in Island::ALL.iter().map(|i| of(&st, *i)).chain(more) {
+            let w = words(&st, &m);
+            assert!(!w.is_empty(), "{m:?}");
+            assert!(!w.iter().any(|t| ["Quit Smoove", "Restart Explorer", "Report a bug", "What is on the bar"].contains(&t.as_str())), "{m:?}: {w:?}");
+            assert!(!seen.contains(&w), "{m:?} is the same as another one: {w:?}");
+            seen.push(w);
+        }
+        assert!(["Settings", "What is on the bar", "Restart Explorer", "Quit Smoove", "Shut down"].iter().all(|t| words(&st, &Menu::Home).iter().any(|w| w == t)));
+        assert!(!words(&st, &Menu::Power).iter().any(|w| w == "Quit Smoove"));
+        for i in Island::INFO {
+            let v = items(&st, &of(&st, i));
+            let Some(Some(Item { act: Act::Set(f), .. })) = v.last() else { panic!("{i:?} cannot be taken off") };
+            st.cfg.bar.order = vec![Island::Status, i, Island::Apps];
+            f(&mut st.cfg);
+            assert_eq!(st.cfg.bar.order, [Island::Status, Island::Apps]);
+        }
+    }
+    /// They have no pill of their own unless somebody wants one.
+    #[test]
+    fn notifications_always_have_one_menu() {
+        let mut st = state();
+        let has = |st: &State, m: &Menu| words(st, m).iter().any(|w| w == "Do not disturb");
+        st.cfg.alerts.center = NotesPlace::Home;
+        assert!(has(&st, &Menu::Clock));
+        st.cfg.alerts.center = NotesPlace::Pill;
+        assert!(!has(&st, &Menu::Clock) && has(&st, &of(&st, Island::Notifications)));
+    }
+    #[test]
+    fn lines_stand_between_things() {
+        let st = state();
+        for m in Island::ALL.iter().map(|i| of(&st, *i)).chain([Menu::Home, Menu::Power, Menu::Main(Pill::Media), Menu::Main(Pill::Timer)]) {
+            let v = items(&st, &m);
+            assert!(v.first().is_some_and(|i| i.is_some()) && v.last().is_some_and(|i| i.is_some()), "{m:?}");
+            assert!(!v.windows(2).any(|w| w[0].is_none() && w[1].is_none()), "{m:?}");
+        }
     }
 }

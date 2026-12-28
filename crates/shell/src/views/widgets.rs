@@ -571,14 +571,12 @@ fn app_windows(ui: &mut Ui, id: &str) {
     if let Some(session) = audio {
         controls.push((if session.muted { g::VOLUME[3] } else { g::MUTE }, if session.muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(session.exe.clone(), !session.muted)));
     }
-    if !list.is_empty() {
-        controls.push((g::CLOSE, tr("Close app"), Act::CloseApp(id.to_string())));
-    }
 
     let area = ui.p.area();
     let buttons_w = controls.len() as f32 * 28.0;
     ui.text(&st.app_name(id), rect(12.0, 8.0, (area.w - buttons_w - 34.0).max(0.0), 18.0), 12.5, 600, c.text);
-    let mut x = area.right() - 12.0 - buttons_w;
+    // In line with the X of the last window.
+    let mut x = area.right() - 15.0 - buttons_w;
     for (glyph, label, act) in controls {
         ui.icon_button(rect(x, 4.0, 26.0, 26.0), glyph, label, act);
         x += 28.0;
@@ -590,6 +588,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
             ui.p.fill(rect(r.x, r.y, r.w, r.h + below), 15.0, c.accent.alpha(0.18));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+        // The only button that closes something here. All windows at once are in the menu of the app.
         preview(ui, w, r, true);
         let own: Vec<_> = own_buttons(st, w.hwnd).collect();
         let row = rect(r.x, r.bottom(), r.w, below).center(own.len() as f32 * 32.0, 28.0);
@@ -683,8 +682,33 @@ pub fn body(ui: &mut Ui, w: &What) {
 
 #[cfg(test)]
 mod app_media_tests {
-    use super::same_media_app;
+    use super::*;
 
+    /// One X for a window, wherever it is, and none that stands above it.
+    #[test]
+    fn a_window_has_one_button_that_closes_it() {
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        for (n, sound) in [(1, false), (1, true), (3, true), (6, false)] {
+            let mut st = State::new(Default::default(), look);
+            for hwnd in 1..=n {
+                st.wins.push(Win { hwnd, title: format!("Window {hwnd}"), aumid: String::new(), exe: "Notes.exe".into(), pid: 1, minimized: false, monitor: 1 });
+                st.owner.insert(hwnd, "Notes".into());
+            }
+            if sound {
+                st.sound.sessions.push(smooth_platform::audio::Session { exe: "Notes.exe".into(), volume: 0.6, muted: false, playing: true });
+            }
+            let (ctx, what) = (Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 }, What::Windows("Notes".into()));
+            let s = size(&st, ctx, &what);
+            let mut out = None;
+            gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| out = Some(crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1)))).unwrap();
+            let spots = out.unwrap().spots;
+            let count = |f: &dyn Fn(&Act) -> bool| spots.iter().filter(|s| f(&s.act)).count();
+            assert_eq!(count(&|a| matches!(a, Act::CloseWindow(_))), n as usize);
+            assert_eq!(count(&|a| matches!(a, Act::CloseApp(_))), 0);
+            assert_eq!(count(&|a| matches!(a, Act::MuteApp(..))), sound as usize);
+        }
+    }
     #[test]
     fn matches_media_ids_and_executable_paths() {
         assert!(same_media_app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0"));

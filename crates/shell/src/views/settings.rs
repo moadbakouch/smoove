@@ -765,8 +765,15 @@ fn assistants(l: &mut List) {
             }
             // The older one only where it is in use.
             if t != Tool::GeminiCli && !st.ai.contains(&t) {
-                l.tags(TAGS).button(t.name(), &tr("Not on this PC. It needs {}").replace("{}", t.product()), tr("Get it"), Act::Url(t.site().into()));
+                let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
+                    Some((_, app)) => tr("The {} app is here, but the search needs {}").replacen("{}", app, 1).replacen("{}", t.product(), 1),
+                    None => tr("Not on this PC. It needs {}").replace("{}", t.product()),
+                };
+                l.tags(TAGS).button(t.name(), &sub, tr("Get it"), Act::Url(t.site().into()));
             }
+        }
+        if st.ai_apps.iter().any(|a| !st.ai.contains(&a.0)) {
+            l.note(tr("An app with a window cannot answer in the search. What it needs is free to install and uses the same account."));
         }
         if usual.is_none() && !all.is_empty() {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
@@ -782,6 +789,9 @@ fn assistants(l: &mut List) {
             l.tags("ai ask shortcut command shift enter").shortcut_row(k, t);
         }
         l.tags("ai sign in login look detect find").button(tr("Look again"), tr("After you have installed one"), tr("Look again"), Act::AskLook);
+        if st.ai_looked {
+            l.note(&st.ai_found(tr).join(" · "));
+        }
     });
     l.group(tr("Asked before"), |l| {
         l.tags("ai history questions answers remember privacy")

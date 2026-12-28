@@ -198,6 +198,8 @@ impl App {
         }
     }
     pub fn ask_look(&mut self) {
+        self.st.ai_looked = true;
+        self.dirty |= topic::VIEW;
         jobs::ai_tools(&self.link);
         jobs::ai_models(&self.link);
     }

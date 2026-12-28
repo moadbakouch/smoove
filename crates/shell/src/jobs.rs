@@ -62,7 +62,8 @@ pub enum Msg {
     /// A workspace app launch returned failure immediately.
     SpaceLaunchFailed(u64, String),
     /// The AI tools that are here.
-    AiTools(Vec<Tool>),
+    /// Those that can answer, and the apps of their makers.
+    AiTools(Vec<Tool>, Vec<(Tool, &'static str)>),
     AiModels(BTreeMap<Tool, Vec<String>>),
     /// What has come of the question with this number.
     Asked(u64, Heard),
@@ -313,10 +314,11 @@ pub fn wallpapers(link: &Link) {
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
-/// Where a tool puts itself, for when it was installed after Windows told us where to look.
-fn ai_program(t: Tool) -> Option<PathBuf> {
-    let at = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
-    let also = match t {
+/// Where a tool can be besides the path of Windows: its own folder first, then those of the programs that install such
+/// tools, and the extensions of an editor last.
+fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let at = |v: &str, rest: &str| var(v).map(|d| d.join(rest));
+    let own = match t {
         Tool::Codex => at("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
         Tool::Claude => at("USERPROFILE", r".local\bin"),
         Tool::Gemini => at("LOCALAPPDATA", r"agy\bin"),
@@ -324,12 +326,64 @@ fn ai_program(t: Tool) -> Option<PathBuf> {
         Tool::Ollama => at("LOCALAPPDATA", r"Programs\Ollama"),
         Tool::LmStudio => at("USERPROFILE", r".lmstudio\bin"),
     };
-    let also: Vec<PathBuf> = [also, at("APPDATA", "npm")].into_iter().flatten().collect();
-    os::child::find(t.program(), &also)
+    let npm = var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".npmrc")).ok()).and_then(|t| npm_prefix(&t));
+    let shared = [
+        at("APPDATA", "npm"),
+        npm,
+        at("LOCALAPPDATA", r"Microsoft\WinGet\Links"),
+        at("ProgramFiles", r"WinGet\Links"),
+        at("SCOOP", "shims"),
+        at("USERPROFILE", r"scoop\shims"),
+        at("PNPM_HOME", ""),
+        at("LOCALAPPDATA", "pnpm"),
+        at("USERPROFILE", r".bun\bin"),
+        at("LOCALAPPDATA", r"Volta\bin"),
+        at("ProgramFiles", "nodejs"),
+    ];
+    let mut out: Vec<PathBuf> = [own].into_iter().chain(shared).flatten().collect();
+    let ext = match t {
+        Tool::Claude => Some(("anthropic.claude-code-", r"resources\native-binary")),
+        Tool::Codex => Some(("openai.chatgpt-", r"bin\windows-x86_64")),
+        _ => None,
+    };
+    if let (Some((begins, rest)), Some(dir)) = (ext, at("USERPROFILE", r".vscode\extensions")) {
+        let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(begins)).collect();
+        // An update leaves the old one there for a while.
+        all.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+        out.extend(all.into_iter().map(|e| e.path().join(rest)));
+    }
+    out
+}
+/// Where npm puts its programs, if the user has told it so.
+fn npm_prefix(rc: &str) -> Option<PathBuf> {
+    let p = rc.lines().find_map(|l| l.trim().strip_prefix("prefix")?.trim_start().strip_prefix('='))?.trim().trim_matches('"');
+    Some(PathBuf::from(p)).filter(|p| p.is_absolute())
+}
+fn var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+pub fn ai_program(t: Tool) -> Option<PathBuf> {
+    let mut dirs = os::child::path();
+    dirs.extend(ai_places(t, &var));
+    os::child::find(t.program(), &dirs)
+}
+/// The apps with a window of those who make the tools, which are easily taken for the tools themselves.
+fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
+    let Some(local) = local else { return vec![] };
+    let packages: Vec<String> = std::fs::read_dir(local.join("Packages")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut out: Vec<(Tool, &'static str)> = vec![];
+    for t in Tool::ALL {
+        out.extend(t.apps().iter().filter(|(_, begins)| packages.iter().any(|p| p.starts_with(begins))).map(|(name, _)| (t, *name)));
+    }
+    // The one that does not come from the store.
+    if local.join(r"AnthropicClaude\claude.exe").is_file() && !out.iter().any(|a| a.0 == Tool::Claude) {
+        out.push((Tool::Claude, "Claude"));
+    }
+    out
 }
 pub fn ai_tools(link: &Link) {
     let link = link.clone();
-    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect())));
+    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect(), ai_apps(var("LOCALAPPDATA")))));
 }
 /// Everything somebody has to know to answer.
 #[derive(Clone, Debug)]
@@ -726,4 +780,53 @@ pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: St
         let res = os::notify::activate(req);
         link.send(Msg::NoteActivated(fallback_app, res));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_and_apps_are_told_apart() {
+        let home = std::env::temp_dir().join(format!("smoove-ai-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let put = |p: &str| {
+            let p = home.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+            p
+        };
+        let var = |v: &str| (v != "SCOOP" && v != "PNPM_HOME").then(|| home.join(v));
+        let look = |t: Tool| os::child::find(t.program(), &ai_places(t, &var));
+        let apps = || ai_apps(var("LOCALAPPDATA"));
+        assert!(Tool::ALL.into_iter().all(|t| look(t).is_none()) && apps().is_empty(), "nothing is there");
+        // Only the app.
+        put(r"LOCALAPPDATA\Packages\Claude_abc\x");
+        put(r"LOCALAPPDATA\Packages\ClaudeOther\x");
+        assert_eq!((look(Tool::Claude), apps()), (None, vec![(Tool::Claude, "Claude")]));
+        // Every place by itself, from the last to the first.
+        let npm = home.join("own-npm");
+        std::fs::create_dir_all(home.join("USERPROFILE")).unwrap();
+        std::fs::write(home.join(r"USERPROFILE\.npmrc"), format!("x=1\nprefix = {}\n", npm.display())).unwrap();
+        for p in [
+            r"USERPROFILE\.vscode\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
+            r"ProgramFiles\nodejs\claude.exe",
+            r"LOCALAPPDATA\Volta\bin\claude.exe",
+            r"USERPROFILE\.bun\bin\claude.exe",
+            r"LOCALAPPDATA\pnpm\claude.exe",
+            r"USERPROFILE\scoop\shims\claude.exe",
+            r"ProgramFiles\WinGet\Links\claude.exe",
+            r"LOCALAPPDATA\Microsoft\WinGet\Links\claude.exe",
+            r"own-npm\claude.exe",
+            r"APPDATA\npm\claude.exe",
+            r"USERPROFILE\.local\bin\claude.exe",
+        ] {
+            let p = put(p);
+            assert_eq!(look(Tool::Claude), Some(p));
+        }
+        assert_eq!(look(Tool::Codex), None);
+        put(r"LOCALAPPDATA\Packages\OpenAI.ChatGPT-Desktop_x\y");
+        assert_eq!(apps(), [(Tool::Codex, "ChatGPT"), (Tool::Claude, "Claude")]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

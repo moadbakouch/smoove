@@ -233,7 +233,8 @@ pub fn claude_ready() -> bool {
 pub fn claude_setup() -> Result<(), String> {
     let mut m = read_settings()?;
     let p = claude_settings();
-    if !p.parent().is_some_and(|d| d.is_dir()) {
+    // The app alone makes that folder too, but shows no such line.
+    if !p.parent().is_some_and(|d| d.is_dir()) || crate::jobs::ai_program(smooth_core::ask::Tool::Claude).is_none() {
         return Err(tr("Claude Code was not found on this computer").into());
     }
     match line_of(&m) {

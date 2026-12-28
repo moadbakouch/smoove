@@ -1629,6 +1629,7 @@ impl App {
                     if let Some(h) = before.or(hit) {
                         let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
                         self.act(admin.unwrap_or(h.act), self.keyboard());
+                        self.search_used();
                     }
                 } else if self.st.field == Some(Field::FolderAppSearch) && self.panel() == Some(&What::Folders) && self.st.folder_adding_item {
                     let fid = self.st.folder_edit.or_else(|| self.st.folders.first().map(|f| f.id));

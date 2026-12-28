@@ -204,7 +204,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.chatting, st.field) = (true, Some(Field::Search));
             What::Start
         }
-        "ask-who" | "ask-none" | "ask-past" | "ask-local" | "start-big" | "start-asked" | "settings-ask-models" => {
+        "ask-who" | "ask-none" | "ask-past" | "ask-local" | "start-big" | "start-asked" | "start-last" | "start-last-small" | "settings-ask-models" => {
             use smooth_core::ask::{Tool, Turn};
             let now = os::util::now();
             for (i, (t, q)) in [
@@ -238,8 +238,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             } else if matches!(name, "ask-who" | "ask-none") {
                 st.drafts.insert(Field::Search, TextBox::new("why is the sky blue"));
             }
+            if name.starts_with("start-last") {
+                let turns = vec![Turn { question: "How do I undo the last commit but keep the changes?".into(), answer: "…".into() }];
+                (st.last_answer, st.chat) = (true, Some(Chat { id: 0, tool: Tool::Codex, model: String::new(), turns, stage: Asked::Ready }));
+            }
             if name != "start-asked" {
-                (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, true);
+                (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, name != "start-last-small");
             }
             if name == "settings-ask-models" {
                 (st.cfg.search.ai, st.cfg.search.enter) = (Some(Tool::Ollama), smooth_core::config::Enter::Ai);

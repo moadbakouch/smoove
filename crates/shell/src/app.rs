@@ -225,6 +225,12 @@ pub struct App {
     pub dots_shut: bool,
     /// Files have just pushed this from the first place in the search.
     pub just_first: Option<(Instant, Hit)>,
+    /// When the search was left with something in it, and whether that was a talk. Never written down anywhere.
+    pub search_left: Option<(Instant, bool)>,
+    /// When a talk that was read was left.
+    pub talk_left: Option<Instant>,
+    /// An AI has answered while nobody was looking.
+    pub unseen: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -400,6 +406,9 @@ impl App {
             soft: false,
             dots_shut: false,
             just_first: None,
+            search_left: None,
+            talk_left: None,
+            unseen: false,
             before: 0,
             passing: None,
             active: false,
@@ -1653,6 +1662,9 @@ impl App {
         let open = self.shown.panel.take();
         // A game that had another resolution gives it back when Start opens over it.
         let start = open.as_ref().filter(|p| p.what == What::Start).map(|p| (p.monitor, self.before));
+        if start.is_some() {
+            self.search_leaves();
+        }
         let open = open.filter(|p| matches!(p.what, What::Welcome(_) | What::Tour(_)));
         let desk = self.shown.desk;
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
@@ -1944,6 +1956,10 @@ impl App {
         if game {
             (self.revealed, self.revealed_left) = (None, None);
             self.tour_due |= matches!(self.panel(), Some(What::Tour(_)));
+            // A model on this computer would take the graphics card away from the game. The question stays.
+            if self.st.chat.as_ref().is_some_and(|c| c.tool.local()) {
+                self.ask_stop();
+            }
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -2373,8 +2389,8 @@ impl App {
             s.island(island).or_else(|| s.island(home))
         });
         let fresh = self.panel() != Some(&what);
-        if fresh {
-            self.ask_drop();
+        if fresh && self.panel() == Some(&What::Start) {
+            self.search_leaves();
         }
         self.tour_due &= !matches!(what, What::Tour(_));
         if let Some(was) = self.panel().cloned() {
@@ -2416,7 +2432,58 @@ impl App {
         self.st.here = monitor.is_some();
         self.open(What::Start, monitor, None);
         if !text.is_empty() {
+            // What is typed now counts more than what was kept.
+            (self.st.chatting, self.st.only) = (false, Only::All);
             self.st.drafts.insert(Field::Search, TextBox::new(text));
+            self.edited(Field::Search);
+        }
+    }
+    /// The search closes or makes room, with everything that is in it. An AI goes on answering.
+    fn search_leaves(&mut self) {
+        let talk = std::mem::take(&mut self.st.chatting);
+        self.search_left = Some((Instant::now(), talk));
+        if talk && self.st.ask_view == AskView::Talk {
+            self.talk_left = Some(Instant::now());
+        }
+    }
+    /// What was found has been used, and the next search begins with nothing.
+    pub fn search_used(&mut self) {
+        if self.panel() != Some(&What::Start) {
+            self.search_left = None;
+            self.st.drafts.remove(&Field::Search);
+        }
+    }
+    /// The search opens. The results are found again, because apps and files may have changed.
+    fn search_returns(&mut self) {
+        use smooth_core::kept::{back, Back, Left};
+        let left = self.search_left.take();
+        let back = back(Left {
+            since: left.map_or(Duration::MAX, |l| l.0.elapsed()),
+            text: left.is_some() && !self.st.draft(Field::Search).trim().is_empty(),
+            talk: left.is_some_and(|l| l.1),
+            busy: self.st.chat.as_ref().is_some_and(|c| c.stage == Asked::Thinking),
+            unseen: std::mem::take(&mut self.unseen) && self.st.chat.is_some(),
+        });
+        let st = &mut self.st;
+        // Another view than the talk itself is only found again by whoever has just been there.
+        if back == Back::Talk && (left.is_none_or(|l| !l.1) || st.chat.as_ref().is_some_and(|c| c.stage != Asked::Ready)) {
+            st.ask_view = AskView::Talk;
+        }
+        st.chatting = back == Back::Talk && (st.chat.is_some() || st.ask_view != AskView::Talk);
+        match back {
+            Back::Empty => drop(st.drafts.insert(Field::Search, TextBox::default())),
+            Back::Selected => st.drafts.entry(Field::Search).or_default().select_all(),
+            Back::Same | Back::Talk => {}
+        }
+        if back != Back::Same {
+            st.only = Only::All;
+        }
+        const LATELY: Duration = Duration::from_secs(3600);
+        let answered = st.chat.as_ref().is_some_and(|c| c.turns.iter().any(|t| !t.answer.is_empty()));
+        st.last_answer = !st.chatting && answered && self.talk_left.is_some_and(|t| t.elapsed() < LATELY);
+        (st.results, st.selected, st.finding) = (vec![], 0, false);
+        self.set_field(Some(Field::Search));
+        if !self.st.chatting && !self.st.draft(Field::Search).trim().is_empty() {
             self.edited(Field::Search);
         }
     }
@@ -2440,13 +2507,9 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
-                self.st.chatting = false;
                 jobs::ai_tools(&self.link);
                 jobs::ai_models(&self.link);
-                self.st.drafts.insert(Field::Search, TextBox::default());
-                (self.st.results, self.st.selected) = (vec![], 0);
-                (self.st.only, self.st.finding) = (Only::All, false);
-                self.set_field(Some(Field::Search));
+                self.search_returns();
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
@@ -2538,8 +2601,10 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Start {
+            self.search_leaves();
+        }
         if p.what.start() {
-            self.ask_drop();
             self.st.here = false;
         }
         if matches!(p.what, What::FolderMenu(_)) {
@@ -3353,6 +3418,7 @@ impl App {
         }
     }
     fn leave(&mut self) {
+        self.ask_drop();
         self.screen_time();
         self.save();
         audio::stop_listening();

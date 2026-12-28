@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{notify, taskbar, util};
+use smooth_platform::{notify, taskbar, tray, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
@@ -26,8 +26,36 @@ pub fn detach(pid: u32) {
     spawn("--watch", pid);
 }
 
+/// How long the place of the taskbar is kept for the next copy. The file of this one is in use for that long, and
+/// installing waits six seconds for it.
+const KEEP: Duration = Duration::from_secs(5);
+fn leaves(pid: u32) -> HSTRING {
+    HSTRING::from(format!("Local\\SmooveLeaves-{pid}"))
+}
+/// About to end: let the guard take the place of the taskbar first.
+pub fn leaving() {
+    unsafe {
+        let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &leaves(std::process::id())) else { return };
+        let _ = SetEvent(e);
+        let _ = CloseHandle(e);
+    }
+    for _ in 0..60 {
+        if tray::kept() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The guard itself.
 pub fn watch(pid: u32) {
+    let mut place = None;
+    look_after(pid, &mut place);
+    if let Some(t) = place {
+        let _ = t.join();
+    }
+}
+fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             notify::restore_banners();
@@ -36,7 +64,19 @@ pub fn watch(pid: u32) {
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         let started = util::now();
+        // It says so before it leaves, unless it has crashed.
+        let said = CreateEventW(None, true, false, &leaves(pid));
+        match &said {
+            Ok(e) => WaitForMultipleObjects(&[p, *e], false, INFINITE),
+            Err(_) => WaitForSingleObject(p, INFINITE),
+        };
+        if taskbar::hidden() {
+            *place = tray::between(KEEP);
+        }
         WaitForSingleObject(p, INFINITE);
+        if let Ok(e) = said {
+            let _ = CloseHandle(e);
+        }
         let mut code = 0;
         let _ = GetExitCodeProcess(p, &mut code);
         let _ = CloseHandle(p);

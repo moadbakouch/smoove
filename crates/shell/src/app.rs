@@ -3222,6 +3222,9 @@ impl App {
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
+        if !self.run.trial {
+            crate::guard::leaving();
+        }
         tray::stop();
         if self.st.desk != 0 {
             self.close_desk();

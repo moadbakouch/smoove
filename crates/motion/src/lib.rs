@@ -185,6 +185,10 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }
+    /// How long the pointer rests on something before it opens by itself. Also when nothing moves: a pointer passing by opens nothing.
+    pub fn dwell(&self) -> Duration {
+        Duration::from_secs_f32(0.14 / self.k())
+    }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
@@ -295,6 +299,14 @@ mod tests {
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
+    }
+
+    #[test]
+    fn a_pointer_passing_by_opens_nothing() {
+        let dwell = |speed, reduced| Motion { speed, reduced, ..Default::default() }.dwell().as_millis();
+        assert_eq!((dwell(Speed::Relaxed, false), dwell(Speed::Normal, false), dwell(Speed::Snappy, false)), (194, 140, 100));
+        // With the animations of Windows switched off as well.
+        assert_eq!((dwell(Speed::Relaxed, true), dwell(Speed::Snappy, true)), (194, 100));
     }
 
     #[test]

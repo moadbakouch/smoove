@@ -120,7 +120,10 @@ impl App {
                 self.let_go();
                 // Whatever took the mouse may have moved it as well: nothing is pointed at until it moves here again.
                 if let Some(n) = self.hover.and_then(|h| self.index(h.0)) {
+                    // That says nothing about whether it has left the dots.
+                    let shut = self.dots_shut;
                     self.point(n, None);
+                    self.dots_shut = shut;
                 }
             }
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
@@ -241,6 +244,8 @@ impl App {
                         // Nothing is under the pointer but what it carries. It looks again when that is let go.
                         self.hover = None;
                         self.screens[n].magnify(None, self.motion);
+                        // The box it comes out of stays for as long as it is carried, also one that opened by pointing.
+                        self.cancel(Tick::Unhover);
                         let row = self.st.dock().iter().map(|t| t.id.clone()).collect();
                         self.grab = Grab::App(Carried { id: key, row }, h);
                         self.drag_app(n, x, y);
@@ -364,9 +369,14 @@ impl App {
         self.pointer = at.map(|(x, y)| (win, x, y));
         win::edge_cursor(at.zip(hit).is_some_and(|((x, _), (_, slot, _))| self.edge_at(n, slot, x).is_some()));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        self.dots_shut &= hit.is_some_and(|h| self.on_dots(h));
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
+            }
+            // Whoever has called the bar and come away from the edge is no longer on the way to it.
+            if self.waiting(Tick::Tip) && self.shown.panel.is_none() && hit.is_some_and(|h| self.on_dots(h)) && !self.at_edge(&self.screens[n]) {
+                self.after(Tick::Tip, self.motion.dwell().as_millis() as u64);
             }
             return;
         }
@@ -426,7 +436,22 @@ impl App {
             _ => None,
         };
         let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some());
-        if self.soft {
+        let dots = hit.is_some_and(|h| self.on_dots(h));
+        if dots {
+            let wait = self.motion.dwell().as_millis() as u64;
+            match hit.and_then(|h| self.index(h.0)) {
+                // It floats beside them, so nothing else says that they belong together.
+                Some(n) if self.box_open(n) => self.cancel(Tick::Unhover),
+                _ if self.dots_shut => {}
+                // From an app to the dots without waiting.
+                _ if self.soft => {
+                    self.cancel(Tick::Unhover);
+                    self.after(Tick::Tip, wait.min(60));
+                }
+                _ if self.shown.panel.is_none() => self.after(Tick::Tip, if calling { wait.max(450) } else { wait }),
+                _ => {}
+            }
+        } else if self.soft {
             let over_it = matches!(
                 hit,
                 Some((_, s, _)) if s == Slot::Pop
@@ -435,7 +460,7 @@ impl App {
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
-                (Some(_), Some(What::Windows(_))) => {
+                (Some(_), Some(What::Windows(_) | What::Widget(Island::Apps))) => {
                     self.cancel(Tick::Unhover);
                     self.after(Tick::Tip, 60);
                 }
@@ -452,6 +477,11 @@ impl App {
             self.after(Tick::Tip, rest);
         }
     }
+    /// Whether this is the button with the dots.
+    fn on_dots(&self, hit: (isize, Slot, Option<Place>)) -> bool {
+        let (win, slot @ Slot::Bar(_), Some(place)) = hit else { return false };
+        self.index(win).and_then(|n| self.screens[n].spot(slot, place)).is_some_and(|(s, _)| matches!(s.act, Act::Toggle(What::Widget(Island::Apps))))
+    }
     pub(crate) fn hide_tip(&mut self) {
         self.cancel(Tick::Tip);
         if self.shown.tip.take().is_some() {
@@ -467,6 +497,12 @@ impl App {
         }
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         let mon = self.screens[n].m.id;
+        if let (Act::Toggle(What::Widget(Island::Apps)), Slot::Bar(_)) = (&s.act, slot) {
+            if !self.dots_shut && !self.box_open(n) && (self.soft || self.shown.panel.is_none()) {
+                self.open_soft(What::Widget(Island::Apps), mon, r);
+            }
+            return;
+        }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
             if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
                 if self.soft || self.shown.panel.is_none() {
@@ -1006,6 +1042,10 @@ impl App {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
         }
         self.dirty |= topic::APPS;
+        if self.soft {
+            // Then the box goes, unless the pointer is still in it.
+            self.after(Tick::Unhover, 400);
+        }
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));

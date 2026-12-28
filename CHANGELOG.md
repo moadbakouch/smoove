@@ -8,6 +8,7 @@ those who use Smoove: what they will notice, in plain words.
 ### New
 
 - Every window in Alt + Tab has an X that closes it, without leaving the switcher. Del and a middle click still do the same.
+- The three dots on the bar open their box when you point at them. A click still works, and keeps it open.
 
 ## 0.6.4
 

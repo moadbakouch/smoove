@@ -22,6 +22,10 @@ those who use Smoove: what they will notice, in plain words.
 - Hold a file in the corner for the desktop, and the desktop comes out so that you can drop it there.
 - The clock can show seconds, and up to two more clocks tell the time in other places, in the calendar and when you rest on the clock (*Settings → General → Time*).
 - The power menu has *Hibernate* where the PC can do it, and *Update and restart* and *Update and shut down* when an update is waiting.
+- What Smoove keeps and what leaves your PC is written down in plain words. You are asked to accept it once; the bar works all the while. *Settings → Privacy* shows it again.
+- *Settings → Privacy* can delete what Smoove has saved, piece by piece or all of it.
+- Before your first question to an AI that is not on this PC, Smoove says where it goes.
+- A report about a bug has a number, with which you can ask for it to be deleted.
 - *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better

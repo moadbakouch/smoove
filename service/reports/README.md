@@ -6,6 +6,7 @@ words are in D1, the files in Workers KV.
 
 - `node setup.mjs <path of smoove.exe>` puts it on your own account, or brings a change there. Then its address belongs into `SERVICE` in
   `crates/core/src/reports.rs`. Without one, Smoove uses the form on GitHub.
+- Reports and their files are deleted after 180 days, by a look once a day. A change of that number belongs into `PRIVACY.md` too.
 - `node --test` tries it out on this computer.
 - The key is made by `smoove.exe --owner-key` and lies next to the settings, encrypted for your Windows user. On another computer, or if it is lost,
   run the setup there again: the new key takes the place of the old one, and the reports stay.

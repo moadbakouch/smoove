@@ -206,6 +206,9 @@ impl App {
     /// What was typed below an answer.
     pub fn ask_next(&mut self, text: &str) {
         let thinking = self.st.chat.as_ref().is_none_or(|c| c.stage == Asked::Thinking);
+        if text.is_empty() && self.st.chat.as_ref().is_some_and(|c| c.stage == Asked::Failed(Why::Terms)) {
+            return self.ask_again();
+        }
         if text.is_empty() || thinking {
             return;
         }
@@ -232,6 +235,16 @@ impl App {
         let Some(c) = self.st.chat.as_mut().filter(|_| !question.is_empty()) else { return };
         let q = c.begin(question);
         self.asked += 1;
+        // Once for each of them, and not again for one that has answered before.
+        let (tool, name) = (c.tool, format!("{:?}", c.tool));
+        if !tool.local() && !self.memory.told_ai.contains(&name) && !self.st.talks.all.iter().any(|t| t.tool == tool) {
+            if !anyway {
+                c.stage = Asked::Failed(Why::Terms);
+                return;
+            }
+            self.memory.told_ai.push(name);
+            let _ = smooth_core::store::save(&crate::update::memory_file(), &self.memory);
+        }
         // The tools would try for half a minute. One on this computer needs no connection.
         if !self.st.net.online && !anyway && !c.tool.local() {
             c.stage = Asked::Failed(Why::Offline);

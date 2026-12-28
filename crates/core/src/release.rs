@@ -218,6 +218,11 @@ pub struct Memory {
     pub toured: String,
     /// A small version that came by itself, for as long as nobody was told.
     pub news: String,
+    /// The privacy text that was accepted, and when, in seconds since 1970.
+    pub privacy: u32,
+    pub privacy_at: i64,
+    /// Whom something was asked, knowing that it goes there.
+    pub told_ai: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {

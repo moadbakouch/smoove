@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import worker, { handle, LIMITS } from "./worker.js";
+import worker, { handle, tidy, LIMITS } from "./worker.js";
 
 const KEY = "k".repeat(43);
 const hash = (s) => createHash("sha256").update(s).digest("hex");
@@ -138,4 +138,27 @@ test("page by page, the newest first", async () => {
   assert.deepEqual([first.length, first[0].text], [50, "n59"]);
   const next = await (await ask(env, "GET", `/reports?before=${first.at(-1).n}`, { key: KEY })).json();
   assert.deepEqual([next.reports.length, next.reports.at(-1).text], [10, "n0"]);
+});
+test("what is older than 180 days goes with its files, and nothing else", async () => {
+  const env = service();
+  const day = 86400, now = 1_800_000_000;
+  const old = { text: "old", files: [{ name: "a.png", size: 1 }] };
+  for (const [ago, text] of [[181, "old"], [180.5, "old too"], [179, "young"], [0, "new"]]) {
+    const at = Math.floor(now - ago * day);
+    const { id, upload } = await (await send(env, { ...old, text }, { now: at, ip: `1.1.1.${text.length}` })).json();
+    assert.equal((await ask(env, "PUT", `/reports/${id}/files/0`, { body: new Uint8Array(1), headers: { "x-upload": upload }, now: at })).status, 200);
+  }
+  await tidy(env, now);
+  assert.deepEqual((await reports(env)).reports.map((r) => r.text), ["new", "young"]);
+  assert.equal(env.files.size, 2);
+  assert.equal(env.db.prepare("SELECT COUNT(*) AS n FROM visits").get().n, 1);
+  // One that cannot go does not keep the others, and is tried again the next day.
+  const del = env.FILES.delete;
+  let first = true;
+  env.FILES.delete = async (k) => { if (first) { first = false; throw new Error("busy"); } return del(k); };
+  await assert.rejects(tidy(env, now + 181 * day));
+  assert.equal((await reports(env)).reports.length, 1);
+  await tidy(env, now + 181 * day);
+  assert.equal((await reports(env)).reports.length, 0);
+  assert.equal(env.files.size, 0);
 });

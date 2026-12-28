@@ -333,6 +333,7 @@ pub fn trouble(who: &Who, why: &Why) -> (String, String) {
     let name = if matches!(why, Why::NoModel | Why::Asleep) { who.tool.name() } else { who.name() };
     let with = |s: &str| s.replace("{}", name);
     match why {
+        Why::Terms => (with(tr("Your question goes to {}, under its terms")), tr("It sees the question and what was said before it, nothing else from this PC. You are asked this only once.").into()),
         Why::SignedOut => (with(tr("{} is signed out")), tr("Sign in once, then ask again.").into()),
         Why::Limit => (with(tr("The limit of {} is used up")), tr("It comes back by itself. Until then another AI may answer.").into()),
         Why::Offline => (with(tr("{} cannot be reached")), tr("Look at the internet connection, then ask again.").into()),
@@ -423,6 +424,7 @@ fn draw_chat(ui: &mut Ui) {
                     buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
                 }
+                Asked::Failed(Why::Terms) => buttons.push((g::SEND, tr("Send it"), Kind::Primary, Act::AskAgain)),
                 Asked::Failed(Why::Gone) => {
                     buttons.push((g::SETTINGS, tr("Settings"), Kind::Primary, Act::Open(What::Settings(Page::Ask))));
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));

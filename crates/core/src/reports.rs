@@ -60,6 +60,15 @@ pub fn receipt(answer: &str) -> Option<(String, String)> {
     Some((s("id")?, s("upload")?))
 }
 
+/// What somebody can quote to have a report deleted.
+pub fn number(id: &str) -> String {
+    let s: String = id.chars().take(8).collect();
+    match s.get(..4).zip(s.get(4..)) {
+        Some((a, b)) if s.len() == 8 => format!("{a}-{b}"),
+        _ => s,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Report {

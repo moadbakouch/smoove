@@ -405,6 +405,8 @@ pub fn models(tool: Tool, said: &str) -> Vec<String> {
 /// Why there is no answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
+    /// Nothing is wrong: it goes to a company, and nobody has said yes to that yet.
+    Terms,
     SignedOut,
     Limit,
     Offline,

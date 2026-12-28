@@ -25,8 +25,8 @@ pub enum Sending {
     Writing,
     /// 0–1
     Going(f32),
-    /// `false`: the words are there, but not every file.
-    Gone(bool),
+    /// `false`: the words are there, but not every file. And the number of the report.
+    Gone(bool, String),
     Failed(String),
 }
 /// What others have written.
@@ -48,7 +48,7 @@ pub struct Inbox {
 pub enum Mail {
     Attached(Vec<Attachment>),
     Sent(f32),
-    Done(Result<bool, String>),
+    Done(Result<(bool, String), String>),
     /// `true`: older ones, for the end of the list.
     Batch(Result<Batch, String>, bool),
     Gone(String, Result<(), String>),
@@ -94,7 +94,7 @@ fn send(link: &Link, letter: String, files: Vec<Attachment>) {
     let link = link.clone();
     util::thread("report", move || {
         let all = files.iter().map(|f| f.size).sum::<u64>().max(1) as f32;
-        let write = || -> Result<bool, String> {
+        let write = || -> Result<(bool, String), String> {
             // Read before anything is sent: one that is gone by now should not cost the whole report.
             let read: Vec<_> = files.iter().map(|f| std::fs::read(&f.path).ok().filter(|b| b.len() as u64 == f.size)).collect();
             if let Some(i) = read.iter().position(|b| b.is_none()) {
@@ -120,7 +120,7 @@ fn send(link: &Link, letter: String, files: Vec<Attachment>) {
                 whole &= matches!(put(), Ok((200, _)));
                 before += b.len() as f32;
             }
-            Ok(whole)
+            Ok((whole, reports::number(&id)))
         };
         link.send(Msg::Mail(Mail::Done(write())));
     });
@@ -146,7 +146,7 @@ fn look(link: &Link, before: Option<u64>) {
 impl App {
     /// The page to write on, or the form on GitHub in a copy without a service.
     pub fn write_report(&mut self) {
-        if matches!(self.st.report.stage, Sending::Gone(_)) {
+        if matches!(self.st.report.stage, Sending::Gone(..)) {
             self.st.report = Draft::default();
             self.st.drafts.remove(&Field::ReportText);
         }
@@ -173,7 +173,7 @@ impl App {
     }
     pub fn send_report(&mut self) {
         let text = self.st.draft(Field::ReportText).trim().to_string();
-        if text.is_empty() || matches!(self.st.report.stage, Sending::Going(_) | Sending::Gone(_)) {
+        if text.is_empty() || matches!(self.st.report.stage, Sending::Going(_) | Sending::Gone(..)) {
             return;
         }
         self.st.report.stage = Sending::Going(0.0);
@@ -258,13 +258,13 @@ impl App {
             }
             Mail::Done(r) => {
                 self.st.report.stage = match r {
-                    Ok(whole) => {
+                    Ok((whole, number)) => {
                         self.st.drafts.remove(&Field::ReportText);
                         self.st.report.files.clear();
                         if matches!(self.st.field, Some(Field::ReportText | Field::ReportName)) {
                             self.set_field(None);
                         }
-                        Sending::Gone(whole)
+                        Sending::Gone(whole, number)
                     }
                     // What was written stays, so it can be sent again.
                     Err(e) => Sending::Failed(e),
@@ -346,7 +346,7 @@ mod tests {
         let files = vec![Attachment { path: path.to_string_lossy().into(), name: "test.png".into(), size: bytes.len() as u64 }];
         let text = format!("Test, please ignore.\nzażółć 🎉 {}", util::now());
         send(&link, reports::letter("Smoove", &text, &["A test".into()], &files), files);
-        assert_eq!(next(), Mail::Done(Ok(true)));
+        assert!(matches!(next(), Mail::Done(Ok((true, _)))));
         let _ = std::fs::remove_file(&path);
 
         look(&link, None);

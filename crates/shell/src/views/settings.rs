@@ -1490,6 +1490,16 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Privacy => {
+            l.group(tr("Privacy text"), |l| {
+                let when = match st.privacy {
+                    (0, _) => tr("Not accepted yet").to_string(),
+                    (_, at) => {
+                        let d = smooth_core::date::Date::of(smooth_platform::util::to_local(at));
+                        tr("Accepted on {}").replace("{}", &format!("{} {}", smooth_core::i18n::long_date(d), d.y))
+                    }
+                };
+                l.tags("privacy policy gdpr data protection terms accept read").button(tr("What Smoove keeps and sends"), &when, tr("Read"), Act::Open(What::Privacy(true)));
+            });
             l.group(tr("Local data"), |l| {
                 l.tags("clipboard history copy paste stash passwords")
                     .toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
@@ -1497,6 +1507,26 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr(
                     "There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere. Login codes are only saved if you pin them.",
                 ));
+            });
+            l.group(tr("Delete what Smoove has saved"), |l| {
+                for w in Wipe::EACH.into_iter().chain([Wipe::All]) {
+                    let (title, sub) = match w {
+                        Wipe::Lists => (tr("To-dos and events"), ""),
+                        Wipe::Clipboard => (tr("Clipboard history"), tr("With what is pinned")),
+                        Wipe::Notes => (tr("Notifications"), ""),
+                        Wipe::Screen => (tr("Screen time"), ""),
+                        Wipe::Talks => (tr("Questions and answers"), ""),
+                        Wipe::Groups => (tr("Workspaces and app folders"), ""),
+                        Wipe::Faults => (tr("Notes about faults"), ""),
+                        Wipe::All => (tr("All of this"), tr("Your settings stay. Each page can put its own back.")),
+                    };
+                    l.tags("delete clear erase forget remove data privacy history");
+                    if st.wipe == Some(w) {
+                        l.button(title, tr("They cannot come back"), tr("Delete for good"), Act::Wipe(w));
+                    } else {
+                        l.button(title, sub, tr("Delete…"), Act::WipeAsk(Some(w)));
+                    }
+                }
             });
             l.group(tr("Network use"), |l| {
                 l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser, and a question goes only to the AI you ask."));
@@ -1595,7 +1625,15 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Application"), |l| {
                 l.tags("quit exit close stop smoove restore taskbar").button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
-                l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
+            });
+            l.group(tr("Licence"), |l| {
+                l.note(tr(
+                    "Free software under the GPL 3.0 licence, without any warranty. Based on Smooth. An independent project, not connected with Microsoft or with the makers of the AI programs.",
+                ));
+                l.note(tr("Weather data by Open-Meteo, under CC BY 4.0."));
+                let libraries: Vec<String> = smooth_core::privacy::LIBRARIES.iter().map(|(l, names)| format!("{l}: {names}")).collect();
+                l.note(&format!("{}\n{}", tr("Libraries in it:"), libraries.join("\n")));
+                l.tags("licence license gpl source code libraries open source").button(tr("Source code"), "", tr("Open"), Act::Url(format!("https://github.com/{}", smooth_core::release::REPO)));
             });
         }
     }

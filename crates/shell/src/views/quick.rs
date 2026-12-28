@@ -384,6 +384,7 @@ pub fn mode_name(m: Mode) -> &'static str {
 fn draw_slider_pill(ui: &mut Ui, r: Rect, v: f32, glyph: char, label: &str, slide: Option<Slide>) {
     let v = v.clamp(0.0, 1.0);
     let c = ui.c;
+    let at = slide.as_ref().map_or(v, |s| ui.held(s, v));
     if let Some(slide) = slide {
         ui.slider(r, v, Some(glyph), label, slide);
     } else {
@@ -392,7 +393,7 @@ fn draw_slider_pill(ui: &mut Ui, r: Rect, v: f32, glyph: char, label: &str, slid
         ui.p.fill(rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h), q, c.accent);
         ui.p.icon(glyph, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), c.on_accent);
     }
-    let fill_w = (r.h + (r.w - r.h) * v).max(r.h);
+    let fill_w = (r.h + (r.w - r.h) * at).max(r.h);
     let col = if fill_w > r.w - 42.0 { c.on_accent.alpha(0.85) } else { c.dim };
     ui.right(&percent(v), rect(r.right() - 52.0, r.y, 38.0, r.h), 11.5, 600, col);
 }
@@ -454,8 +455,9 @@ fn draw_mixer_card(ui: &mut Ui, r: Rect, interactive: bool) {
         ui.text(&name, top, 12.0, 600, c.text);
         let line = row.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
+        let at = ui.held(&Slide::App(s.exe.clone()), v);
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
-        ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0).max(0.0) * v, 6.0), c.accent, Some((6.5, c.accent.mix(c.text, 0.35))), false);
+        ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0).max(0.0) * at, 6.0), c.accent, Some((6.5, c.accent.mix(c.text, 0.35))), false);
         let sp = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
         sp.role = Role::Slider;
         sp.glow = None;
@@ -932,8 +934,9 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.text(&name, top, 12.5, 600, c.text);
                 let line = r.cut_top(18.0);
                 let v = if s.muted { 0.0 } else { s.volume };
+                let at = ui.held(&Slide::App(s.exe.clone()), v);
                 let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
-                ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0) * v, 6.0), c.accent, Some((7.0, c.accent.mix(c.text, 0.35))), false);
+                ui.level(&s.exe, b, rect(b.x, b.y, 6.0 + (b.w - 12.0) * at, 6.0), c.accent, Some((7.0, c.accent.mix(c.text, 0.35))), false);
                 let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
                 s.role = Role::Slider;
                 s.glow = None;

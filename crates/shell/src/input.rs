@@ -125,6 +125,21 @@ fn with_keys(act: Act, shift: bool, ctrl: bool) -> Option<Act> {
     })
 }
 
+/// The shortest time between two values of a slider: about what a fast screen can show.
+const SLIDE_PACE: Duration = Duration::from_millis(6);
+/// How far along a slider at `r` a point is.
+fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
+    let v = if matches!(s, Slide::AppMixer(_)) {
+        let pad = 4.0f32.min(r.h * 0.1);
+        (r.bottom() - pad - y) / (r.h - 2.0 * pad).max(1.0)
+    } else if thick {
+        (x - r.x - r.h / 2.0) / (r.w - r.h)
+    } else {
+        (x - r.x) / r.w
+    };
+    v.clamp(0.0, 1.0)
+}
+
 impl App {
     pub fn index(&self, win: isize) -> Option<usize> {
         self.screens.number(win)
@@ -331,8 +346,15 @@ impl App {
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
-                self.st.sliding = true;
-                self.slide(&s, r, thick, x, y);
+                let v = slide_value(&s, r, thick, x, y);
+                // A mouse reports far more often than a screen shows anything. The last place always counts: see `slide_on`.
+                let soon = self.slid.is_some_and(|t| t.elapsed() < SLIDE_PACE);
+                self.st.sliding = Some((s, v));
+                if !soon {
+                    self.slide_on();
+                } else if !self.waiting(Tick::Slide) {
+                    self.after(Tick::Slide, SLIDE_PACE.as_millis() as u64);
+                }
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -637,7 +659,7 @@ impl App {
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
-                self.slide(s, r, thick, x, y);
+                self.slide_to(s, slide_value(s, r, thick, x, y));
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -844,17 +866,13 @@ impl App {
         }
     }
 
-    fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32, y: f32) {
-        let v = if matches!(s, Slide::AppMixer(_)) {
-            let pad = 4.0f32.min(r.h * 0.1);
-            let raw = ((r.bottom() - pad - y) / (r.h - 2.0 * pad).max(1.0)).clamp(0.0, 1.0);
-            (raw * 50.0).round() / 50.0
-        } else if thick {
-            (x - r.x - r.h / 2.0) / (r.w - r.h)
-        } else {
-            (x - r.x) / r.w
-        };
-        self.slide_to(s, v.clamp(0.0, 1.0));
+    /// Bring what the slider sets to where the pointer has taken it.
+    pub fn slide_on(&mut self) {
+        self.cancel(Tick::Slide);
+        if let Some((s, v)) = self.st.sliding.clone() {
+            self.slid = Some(Instant::now());
+            self.slide_to(&s, v);
+        }
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
@@ -901,6 +919,7 @@ impl App {
             Slide::Seek => {
                 if let Some(t) = &mut self.st.track {
                     (t.position, t.at) = (t.duration * v as f64, Instant::now());
+                    self.sought = Some(t.title.clone());
                     self.dirty |= topic::MEDIA;
                 }
             }
@@ -939,7 +958,13 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
-        self.st.sliding = false;
+        if self.waiting(Tick::Slide) {
+            self.slide_on();
+        }
+        self.st.sliding = None;
+        self.dirty |= topic::SOUND | topic::MEDIA | topic::VIEW;
+        // What was reported before the last value was set is still on its way.
+        self.later(Tick::Slid, 250);
         if matches!(s, Slide::App(_)) {
             self.long(smooth_core::habits::Habit::Volume);
         }
@@ -2408,6 +2433,17 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_slider_is_where_the_pointer_is() {
+        let r = rect(100.0, 0.0, 360.0, 40.0);
+        // The end of a thick one is round, and the pointer is in the middle of that.
+        assert_eq!(slide_value(&Slide::Volume, r, true, 120.0, 20.0), 0.0);
+        assert_eq!(slide_value(&Slide::Volume, r, true, 280.0, 20.0), 0.5);
+        assert_eq!(slide_value(&Slide::Volume, r, true, 900.0, 20.0), 1.0);
+        let up = rect(0.0, 0.0, 20.0, 108.0);
+        assert_eq!(slide_value(&Slide::AppMixer("a".into()), up, false, 10.0, 54.0), 0.5);
+        assert_eq!(slide_value(&Slide::AppMixer("a".into()), up, false, 10.0, -50.0), 1.0);
+    }
 
     #[test]
     fn walking_goes_round() {

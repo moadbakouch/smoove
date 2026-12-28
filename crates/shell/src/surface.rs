@@ -81,7 +81,7 @@ impl Moves {
                 })
                 .collect();
             let was = match old.remove(&m.key) {
-                Some((mut p, under)) => match p.go(r, &pieces, if m.level { cx.motion.level(cx.st.sliding) } else { cx.motion.follow() }, cx.motion.content_in())? {
+                Some((mut p, under)) => match p.go(r, &pieces, if m.level { cx.motion.level(cx.st.sliding.is_some()) } else { cx.motion.follow() }, cx.motion.content_in())? {
                     true => Some(p),
                     false => {
                         self.host(under).Children()?.Remove(&p.visual)?;

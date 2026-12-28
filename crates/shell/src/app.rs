@@ -54,6 +54,10 @@ pub enum Tick {
     Tip,
     /// Programs have said how far they are.
     Marks,
+    /// The next value of a slider that is being dragged.
+    Slide,
+    /// A slider has been let go for a while, so what is reported counts again.
+    Slid,
     /// A list has come to rest after the wheel.
     Rolled,
     /// Something that is being dragged has rested on an app.
@@ -218,6 +222,12 @@ pub struct App {
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     // The pointer and the keyboard.
+    /// When a slider last set something.
+    pub slid: Option<Instant>,
+    /// What was reported of the sound while a slider was held.
+    heard: Option<audio::Sound>,
+    /// The song that was just moved to another place.
+    pub sought: Option<String>,
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
     pub pointer: Option<(isize, f32, f32)>,
@@ -424,6 +434,9 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
+            slid: None,
+            heard: None,
+            sought: None,
             hover: None,
             pointer: None,
             last: (0, 0),
@@ -894,6 +907,13 @@ impl App {
             Tick::Tour => self.begin_tour(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
+            Tick::Slide => self.slide_on(),
+            Tick::Slid => {
+                self.sought = None;
+                if let Some(s) = self.heard.take() {
+                    self.message(Msg::Sound(s));
+                }
+            }
             Tick::Rolled => {
                 for s in self.screens.every_mut() {
                     s.rest(&self.st, self.motion);
@@ -1303,7 +1323,15 @@ impl App {
                     }
                     None => st.cover = None,
                 }
-                st.track = ms.track;
+                let was = std::mem::replace(&mut st.track, ms.track);
+                // The song is where the pointer has taken it, whatever its player says until it has heard of that.
+                if self.timers.iter().any(|t| t.0 == Tick::Slid) || matches!(&self.grab, crate::input::Grab::Slide(Slide::Seek, ..)) {
+                    if let (Some(t), Some(w)) = (&mut st.track, was.filter(|w| self.sought.as_ref() == Some(&w.title))) {
+                        if t.title == w.title {
+                            (t.position, t.at) = (w.position, w.at);
+                        }
+                    }
+                }
                 self.dirty |= topic::MEDIA | if sources_changed { topic::VIEW } else { 0 };
             }
             Msg::Schemes((mode, plans)) => {
@@ -1328,9 +1356,10 @@ impl App {
                         self.dirty |= topic::SOUND | topic::VIEW;
                     }
                 }
-                // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
-                if !mine && self.st.sound != s {
+                // While a slider is being dragged it knows better, and for a moment after.
+                if self.waiting(Tick::Slid) || matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_) | Slide::AppMixer(_), ..)) {
+                    self.heard = Some(s);
+                } else if self.st.sound != s {
                     self.st.sound = s;
                     self.dirty |= topic::SOUND;
                 }

@@ -276,6 +276,10 @@ pub struct General {
     /// Ctrl+Alt+B folds a floating bar and brings it back.
     pub fold_key: bool,
     pub clock: Clock,
+    /// The clock on the bar counts them.
+    pub seconds: bool,
+    /// In other places, `CLOCKS` at most.
+    pub clocks: Vec<Elsewhere>,
     pub week_starts_monday: bool,
     pub welcomed: bool,
     /// Ask GitHub for new versions.
@@ -285,6 +289,16 @@ pub struct General {
     /// The same for the small fixes in between, see `release::PATCHES`.
     pub soft_patches: bool,
 }
+
+/// The time in another place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Elsewhere {
+    /// The name Windows has for the time zone.
+    pub zone: String,
+    pub name: String,
+}
+pub const CLOCKS: usize = 2;
 
 /// The narrowest and the widest pill.
 pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
@@ -495,6 +509,8 @@ impl Default for General {
             clips_key: true,
             fold_key: true,
             clock: Clock::Auto,
+            seconds: false,
+            clocks: vec![],
             week_starts_monday: true,
             welcomed: false,
             updates: true,

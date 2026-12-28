@@ -93,6 +93,14 @@ pub fn clock(minutes: i64, h24: bool) -> String {
     }
 }
 
+/// The same with seconds.
+pub fn clock_seconds(secs: i64, h24: bool) -> String {
+    let s = secs.rem_euclid(DAY);
+    let t = clock(s / 60, h24);
+    let (time, half) = t.split_once(' ').map_or((t.as_str(), String::new()), |(t, h)| (t, format!(" {h}")));
+    format!("{time}:{:02}{half}", s % 60)
+}
+
 /// `1:05`, `1:02:03`.
 pub fn countdown(secs: i64) -> String {
     let s = secs.max(0);

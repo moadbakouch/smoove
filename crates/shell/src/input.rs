@@ -1543,6 +1543,13 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Field::Town => self.later(Tick::Towns, 350),
+            Field::Zone => {
+                if self.st.zones.is_empty() {
+                    self.st.zones = smooth_platform::zones::all();
+                }
+                self.st.zone_hits = smooth_core::zones::find(&self.st.zones, self.st.draft(f));
+                self.dirty |= topic::VIEW;
+            }
             // The page grows with it, and the button wakes up.
             Field::ReportText => {
                 self.reveal = true;

@@ -87,7 +87,7 @@ impl Plan {
             Block::Apps => STRIP,
             Block::Clipboard => 34.0 + self.clips as f32 * 42.0 + 6.0,
             Block::Lists => 46.0 + self.list,
-            Block::Calendar => 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + self.agenda.max(1) as f32 * 40.0 + 8.0 + 40.0,
+            Block::Calendar => 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + self.agenda.max(1) as f32 * 40.0 + 8.0 + 40.0 + if st.places.is_empty() { 0.0 } else { 48.0 },
         }
     }
     fn height(&self, st: &State) -> f32 {
@@ -642,6 +642,18 @@ fn calendar(ui: &mut Ui, mut a: Rect, most: usize) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    let there = st.elsewhere();
+    if !there.is_empty() {
+        a.cut_top(8.0);
+        for ((name, time), r) in there.iter().zip(a.cut_top(40.0).columns(there.len(), 8.0)) {
+            ui.p.fill(r, 11.0, c.card);
+            let mut r = r.inset(12.0, 0.0);
+            let w = ui.p.measure(time, 13.0, 600) + 2.0;
+            ui.right(time, r.cut_right(w), 13.0, 600, c.text);
+            r.cut_right(8.0);
+            ui.text(name, r, 13.0, 400, c.dim);
+        }
+    }
 }
 
 #[cfg(test)]

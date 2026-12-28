@@ -164,11 +164,14 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 14] = [
+    let commands: [(&'static str, char, Act); 17] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
+        ("Hibernate", g::NIGHT, Act::Session(Session::Hibernate)),
         ("Restart", g::RESTART, Act::Session(Session::Restart)),
+        ("Update and restart", g::DOWNLOAD, Act::Session(Session::UpdateRestart)),
+        ("Update and shut down", g::DOWNLOAD, Act::Session(Session::UpdateShutDown)),
         ("Shut down", g::POWER, Act::Session(Session::ShutDown)),
         ("Shut down in…", g::TIMER, Act::Open(What::Shutdown)),
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
@@ -181,7 +184,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {
-        if name == "Weather" && st.weather.is_none() {
+        let there = match act {
+            Act::Open(What::Weather) => st.weather.is_some(),
+            Act::Session(Session::Hibernate) => st.can_hibernate,
+            Act::Session(Session::UpdateRestart | Session::UpdateShutDown) => st.update_waits,
+            _ => true,
+        };
+        if !there {
             continue;
         }
         if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {

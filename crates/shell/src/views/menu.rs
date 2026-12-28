@@ -366,14 +366,15 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     None,
                 ]);
             }
-            v.extend([
-                i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
-                i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
-                i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
-                None,
-                i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
-                i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
-            ]);
+            v.extend([i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)), i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep))]);
+            if st.can_hibernate {
+                v.push(i(g::NIGHT, tr("Hibernate"), Act::Session(Session::Hibernate)));
+            }
+            v.extend([i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)), None]);
+            if st.update_waits {
+                v.extend([i(g::DOWNLOAD, tr("Update and restart"), Act::Session(Session::UpdateRestart)), i(g::DOWNLOAD, tr("Update and shut down"), Act::Session(Session::UpdateShutDown))]);
+            }
+            v.extend([i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)), i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown))]);
             match &st.shutdown {
                 None => v.push(i(g::TIMER, tr("Shut down in…"), Act::Open(What::Shutdown))),
                 Some(s) => {

@@ -104,6 +104,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         // Apps that are busy with something, in every way.
+        "bar-seconds" => {
+            st.cfg.general.seconds = true;
+            return Some(vec![]);
+        }
         "bar-marks" => {
             use smooth_platform::buttons::{Mark, Progress};
             let n = 26usize;
@@ -135,6 +139,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "folded" => What::Folded,
         "home" => What::Home,
+        "home-clocks" => {
+            st.places = vec![("Tokyo".into(), 9 * 3600), ("New York".into(), -5 * 3600)];
+            What::Home
+        }
+        "menu-power" => {
+            (st.can_hibernate, st.update_waits) = (true, true);
+            What::Menu(Menu::Power)
+        }
+        "settings-zones" => {
+            st.cfg.general.clocks = vec![smooth_core::config::Elsewhere { zone: "Tokyo Standard Time".into(), name: "Tokyo".into() }];
+            st.places = vec![("Tokyo".into(), 9 * 3600)];
+            st.drafts.insert(Field::ClockName(0), TextBox::new("Tokyo"));
+            st.drafts.insert(Field::Zone, TextBox::new("mon"));
+            st.zones = smooth_platform::zones::all();
+            st.zone_hits = smooth_core::zones::find(&st.zones, "mon");
+            What::Settings(Page::General)
+        }
         "home-own" => {
             use smooth_core::config::Block;
             (st.cfg.home.apps, st.cfg.home.clips) = (true, true);

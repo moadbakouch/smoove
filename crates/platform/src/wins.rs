@@ -504,6 +504,57 @@ pub fn close(h: isize) {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
     }
 }
+/// What a window lets one do with it, as its own menu would say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Allows {
+    pub restore: bool,
+    pub move_: bool,
+    pub size: bool,
+    pub minimize: bool,
+    pub maximize: bool,
+}
+pub fn allows(h: isize) -> Allows {
+    let w = hwnd(h);
+    unsafe {
+        let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
+        may(style, IsIconic(w).as_bool(), IsZoomed(w).as_bool())
+    }
+}
+fn may(style: WINDOW_STYLE, minimized: bool, zoomed: bool) -> Allows {
+    let normal = !minimized && !zoomed;
+    Allows {
+        restore: !normal,
+        move_: normal && style.contains(WS_CAPTION),
+        size: normal && style.contains(WS_THICKFRAME),
+        minimize: !minimized && style.contains(WS_MINIMIZEBOX),
+        maximize: (!zoomed || minimized) && style.contains(WS_MAXIMIZEBOX),
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    Restore,
+    Move,
+    Size,
+    Minimize,
+    Maximize,
+}
+/// What the menu of the window itself would do.
+pub fn command(h: isize, c: Command) {
+    let sc = match c {
+        Command::Restore => SC_RESTORE,
+        Command::Move => SC_MOVE,
+        Command::Size => SC_SIZE,
+        Command::Minimize => SC_MINIMIZE,
+        Command::Maximize => SC_MAXIMIZE,
+    };
+    // The arrow keys move it then, so it needs the keyboard. Any other way it comes forward as well, except when it goes away.
+    if c != Command::Minimize {
+        front(h);
+    }
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(sc as usize), LPARAM(0));
+    }
+}
 /// The process that draws the desktop.
 pub fn is_shell(pid: u32) -> bool {
     let mut p = 0;
@@ -904,6 +955,15 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_window_menu_offers_what_the_window_can_do() {
+        let all = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        assert_eq!(may(all, false, false), Allows { restore: false, move_: true, size: true, minimize: true, maximize: true });
+        assert_eq!(may(all, false, true), Allows { restore: true, move_: false, size: false, minimize: true, maximize: false });
+        assert_eq!(may(all, true, false), Allows { restore: true, move_: false, size: false, minimize: false, maximize: true });
+        assert_eq!(may(WS_CAPTION, false, false), Allows { move_: true, ..Default::default() });
+        assert_eq!(may(WS_POPUP, false, false), Allows::default());
+    }
     #[test]
     fn the_taskbar_shows_what_windows_shows() {
         let none = WINDOW_EX_STYLE(0);

@@ -103,6 +103,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        // Apps that are busy with something, in every way.
+        "bar-marks" => {
+            use smooth_platform::buttons::{Mark, Progress};
+            let n = 26usize;
+            let dot = |r: u8, g: u8, b: u8| {
+                let px = (0..n * n).flat_map(|i| {
+                    let (x, y) = ((i % n) as f32 - 12.5, (i / n) as f32 - 12.5);
+                    let a = ((13.0 - x.hypot(y)).clamp(0.0, 1.0) * 255.0) as u8;
+                    [b, g, r].map(|c| (c as u32 * a as u32 / 255) as u8).into_iter().chain([a])
+                });
+                Some(smooth_compose::Bitmap::new(n as u32, n as u32, px.collect()))
+            };
+            let all = [Progress::Normal(0.65), Progress::Unknown, Progress::Paused(0.4), Progress::Error(0.8), Progress::None, Progress::Normal(0.02)];
+            let wins: Vec<isize> = st.tasks.iter().filter_map(|t| t.windows.first().copied()).collect();
+            for (i, (w, p)) in wins.iter().zip(all).enumerate() {
+                let badge = [dot(230, 60, 60), None, None, dot(60, 160, 240), dot(230, 60, 60), None][i].clone();
+                st.marks.insert(*w, (Mark { progress: p, badge: None, text: "3 new".into() }, badge));
+            }
+            return Some(vec![]);
+        }
         "bar-floating" => {
             st.cfg.bar.hide = smooth_core::config::Hide::Floating;
             st.code = None;
@@ -408,6 +428,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-window" => What::Menu(Menu::Windows(vec![1])),
+        "menu-windows" => What::Menu(Menu::Windows(vec![61, 62])),
         "menu-main" => What::Menu(crate::views::menu::main_pill(st)),
         "menu-timer" => What::Menu(Menu::Main(crate::state::Pill::Timer)),
         "menu-idle" => What::Menu(Menu::Main(crate::state::Pill::Idle)),

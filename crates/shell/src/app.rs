@@ -50,6 +50,8 @@ pub enum Tick {
     /// Fallback cursor-at-edge watcher while hidden (immune to Z-order hijacking).
     Edge,
     Tip,
+    /// Programs have said how far they are.
+    Marks,
     /// Something that is being dragged has rested on an app.
     Carry,
     /// Is it still being dragged?
@@ -283,6 +285,10 @@ pub struct App {
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     pub carry: Option<crate::carry::Carry>,
+    /// The switcher stays open without Alt.
+    pub staying: bool,
+    pub walking: Option<crate::input::Walk>,
+    marks_new: HashMap<isize, smooth_platform::buttons::Mark>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     /// The colours have changed.
@@ -446,6 +452,9 @@ impl App {
             sketch: None,
             taking: None,
             carry: None,
+            staying: false,
+            walking: None,
+            marks_new: Default::default(),
             reveal: false,
             recolour: false,
             desk_active: false,
@@ -576,6 +585,10 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+        }
+        // Something else has opened, or a window was clicked. Every key would still go to the switcher.
+        if self.staying && self.panel() != Some(&What::Switcher) {
+            self.end_switch();
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -836,6 +849,20 @@ impl App {
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
             Tick::News => self.tell_news(),
+            Tick::Marks => {
+                for (h, k) in std::mem::take(&mut self.marks_new) {
+                    if k == Default::default() {
+                        self.st.marks.remove(&h);
+                        continue;
+                    }
+                    let old = self.st.marks.get(&h).filter(|o| o.0.badge == k.badge).and_then(|o| o.1.clone());
+                    let b = old.or_else(|| k.badge.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone())));
+                    self.st.marks.insert(h, (k, b));
+                }
+                if self.st.cfg.bar.marks {
+                    self.dirty |= topic::APPS;
+                }
+            }
             Tick::Carry => self.carry_rested(),
             Tick::Carried => self.carried(),
             Tick::Unhover => {
@@ -1017,6 +1044,9 @@ impl App {
                     return;
                 }
                 self.active = on;
+                if !on && self.walking.is_some() {
+                    self.stop_walking(false);
+                }
                 if self.tray_menu.is_some() {
                     self.tray_foreground(false);
                     return;
@@ -1093,6 +1123,17 @@ impl App {
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(files, text) => self.dropped(files, text),
             Ev::Carries(files) => self.carries(files),
+            Ev::Rehearse(k, n) if self.run.hands_off => {
+                use keys::Key::*;
+                let all = [Tasks(false), Tasks(true), AppMenu(n), AppLast(n), SwitchStay, Switch(false), SwitchDone, SwitchKey(n as u16), Fold];
+                if let Some(key) = all.into_iter().nth(k) {
+                    if matches!(key, Switch(_) | SwitchStay) {
+                        keys::SWITCHING.store(true, Relaxed);
+                    }
+                    self.key(key);
+                }
+            }
+            Ev::Rehearse(..) => {}
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1115,6 +1156,9 @@ impl App {
             return;
         }
         if ACTIVATED.contains(&code) {
+            if self.staying {
+                self.end_switch();
+            }
             self.activated();
             self.raise();
         }
@@ -1796,6 +1840,8 @@ impl App {
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
             self.st.app_buttons.clear();
+            self.st.marks.clear();
+            self.marks_new.clear();
         }
         self.quiet_windows();
         self.reserve();
@@ -1897,6 +1943,7 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         // A window may send its buttons before it is on the list.
         st.app_buttons.retain(|h, _| wins::exists(*h));
+        st.marks.retain(|h, _| wins::exists(*h));
         st.icons.borrow_mut().retain(|k, _| k.strip_prefix("button:").is_none_or(|k| k.split(':').next().and_then(|h| h.parse().ok()).is_some_and(|h: isize| st.app_buttons.contains_key(&h))));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
@@ -2032,7 +2079,7 @@ impl App {
         self.set(|c| c.bar.folded = folded);
     }
     /// The pointer has called the bar on this screen.
-    fn reveal_on(&mut self, id: isize) {
+    pub fn reveal_on(&mut self, id: isize) {
         (self.revealed, self.revealed_left) = (Some(id), None);
         self.aside();
         if let Some(s) = self.screen(id) {
@@ -2046,7 +2093,7 @@ impl App {
             self.revealed_left = None;
             return;
         };
-        let near = !self.game && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+        let near = !self.game && (self.walking.is_some() || self.screens.iter().any(|s| s.m.id == m && self.near(s)));
         let hovering_bar = self.hover.as_ref().is_some_and(|(_, slot, _)| !matches!(slot, Slot::Desktop | Slot::Banner(_)));
         let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || hovering_bar || !matches!(self.grab, crate::input::Grab::None);
         if near || busy {
@@ -2908,6 +2955,13 @@ impl App {
                 drop(icons);
                 self.st.app_buttons.insert(window, list);
                 self.dirty |= topic::APPS;
+            }
+            tray::Event::Mark(window, k) => {
+                // A download says so a hundred times a second. Ten are enough for the eye.
+                self.marks_new.insert(window, k);
+                if !self.waiting(Tick::Marks) {
+                    self.after(Tick::Marks, 100);
+                }
             }
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();

@@ -35,7 +35,72 @@ impl Button {
     }
 }
 
-// What `ITaskbarList` sends. Not documented; measured on Windows 11.
+/// How far a window says it is with something, and the small picture it wants on its icon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub progress: Progress,
+    pub badge: Option<Arc<Pixels>>,
+    /// What the picture means, for screen readers.
+    pub text: String,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Progress {
+    #[default]
+    None,
+    /// Nobody knows how long it will take.
+    Unknown,
+    Normal(f32),
+    Paused(f32),
+    Error(f32),
+}
+impl Progress {
+    /// Of several windows of one app: what needs somebody first, and then the one that has the longest way to go.
+    pub fn of(all: impl Iterator<Item = Progress>) -> Progress {
+        let rank = |p: &Progress| match p {
+            Progress::Error(v) => (4, 1.0 - v),
+            Progress::Paused(v) => (3, 1.0 - v),
+            Progress::Normal(v) => (2, 1.0 - v),
+            Progress::Unknown => (1, 0.0),
+            Progress::None => (0, 0.0),
+        };
+        all.max_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1))).unwrap_or_default()
+    }
+    pub fn part(self) -> Option<f32> {
+        match self {
+            Progress::Normal(v) | Progress::Paused(v) | Progress::Error(v) => Some(v),
+            _ => None,
+        }
+    }
+    /// The value and the state come in messages of their own, in any order.
+    fn value(self, v: f32) -> Progress {
+        match self {
+            Progress::Paused(_) => Progress::Paused(v),
+            Progress::Error(_) => Progress::Error(v),
+            _ => Progress::Normal(v),
+        }
+    }
+    fn state(self, flags: isize) -> Progress {
+        let v = self.part().unwrap_or(0.0);
+        match flags {
+            f if f & 4 != 0 => Progress::Error(v),
+            f if f & 8 != 0 => Progress::Paused(v),
+            f if f & 2 != 0 => Progress::Normal(v),
+            f if f & 1 != 0 => Progress::Unknown,
+            _ => Progress::None,
+        }
+    }
+}
+/// What is new about a window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    Buttons(Vec<Button>),
+    Mark(Mark),
+}
+
+// What `ITaskbarList` sends. Not documented; measured on Windows 11 with `examples/progress.rs`.
+const VALUE: u32 = WM_USER + 64;
+const STATE: u32 = WM_USER + 65;
+const OVERLAY: u32 = WM_USER + 79;
 const ADD: u32 = WM_USER + 76;
 const UPDATE: u32 = WM_USER + 77;
 const IMAGES: u32 = WM_USER + 78;
@@ -109,27 +174,59 @@ fn apply(list: &mut Vec<Button>, add: bool, sent: Vec<Sent>, image: impl Fn(isiz
     *list != before
 }
 
-/// The buttons of every window that has some.
+/// The buttons and the marks of every window that has some.
 #[derive(Default)]
-pub struct Known(HashMap<isize, Vec<Button>>);
+pub struct Known(HashMap<isize, Vec<Button>>, HashMap<isize, Mark>);
 impl Known {
+    /// The messages that come without a block of memory.
+    fn sign(&mut self, m: u32, window: isize, l: isize, image: impl Fn(isize) -> Option<Pixels>) -> Option<(isize, News)> {
+        let mut k = self.1.get(&window).cloned().unwrap_or_default();
+        match m {
+            VALUE => k.progress = k.progress.value((l.clamp(0, 0xfffe) as f32) / 65534.0),
+            STATE => k.progress = k.progress.state(l),
+            OVERLAY => {
+                k.badge = if l == 0 { None } else { image(l as i32 as isize).map(Arc::new) };
+                k.text.clear();
+            }
+            _ => return None,
+        }
+        self.marked(window, k)
+    }
+    fn marked(&mut self, window: isize, k: Mark) -> Option<(isize, News)> {
+        if self.1.get(&window).map_or(k == Mark::default(), |o| *o == k) {
+            return None;
+        }
+        self.1.insert(window, k.clone());
+        Some((window, News::Mark(k)))
+    }
     /// Take in what a message brought. Returns the window whose buttons are different now.
-    fn note(&mut self, m: u32, window: isize, b: &[u8]) -> Option<(isize, Vec<Button>)> {
+    fn note(&mut self, m: u32, window: isize, b: &[u8]) -> Option<(isize, News)> {
+        if m == OVERLAY_TEXT {
+            let c: Vec<u16> = b.as_chunks::<2>().0.iter().take(260).map(|c| u16::from_le_bytes(*c)).collect();
+            let k = Mark { text: text(&c), ..self.1.get(&window).filter(|k| k.badge.is_some())?.clone() };
+            return self.marked(window, k);
+        }
         if !matches!(m, ADD | UPDATE) {
             return None;
         }
         let list = self.0.entry(window).or_default();
-        apply(list, m == ADD, parse(b), |i| image::from_hicon(HICON(i as _))).then(|| (window, list.clone()))
+        apply(list, m == ADD, parse(b), |i| image::from_hicon(HICON(i as _))).then(|| (window, News::Buttons(list.clone())))
     }
     /// Forget windows that are gone.
     pub fn tidy(&mut self) {
         self.0.retain(|h, _| unsafe { IsWindow(Some(hwnd(*h))).as_bool() });
+        self.1.retain(|h, _| unsafe { IsWindow(Some(hwnd(*h))).as_bool() });
     }
 }
 
 /// One message for the list of tasks: `known` gets to look at it, then Explorer gets it.
 /// While Explorer answers, other messages can come in here, so nothing may be borrowed by then.
-pub fn relay(m: u32, w: WPARAM, l: LPARAM, known: impl FnOnce(&dyn Fn(&mut Known) -> Option<(isize, Vec<Button>)>)) -> LRESULT {
+pub fn relay(m: u32, w: WPARAM, l: LPARAM, known: impl FnOnce(&dyn Fn(&mut Known) -> Option<(isize, News)>)) -> LRESULT {
+    if matches!(m, VALUE | STATE | OVERLAY) {
+        // The picture belongs to Explorer once it has it, so it is copied before.
+        known(&|k| k.sign(m, w.0 as isize, l.0, |i| image::from_hicon(HICON(i as _))));
+        return pass_on(m, w, l);
+    }
     if !has_block(m) || l.0 == 0 {
         return pass_on(m, w, l);
     }
@@ -222,6 +319,41 @@ mod tests {
         assert_eq!(v[0], Sent { mask: 0xE, id: 0xA029, icon: 0x425D_0207, tip: "Mute".into(), flags: 0 });
         assert_eq!((v[1].icon, v[1].tip.as_str(), v[1].flags), (-5, "Deafen", 1));
         assert_eq!(v.len(), 2);
+    }
+    #[test]
+    fn progress_and_badges_of_a_window() {
+        let mut k = Known::default();
+        let new = |n: Option<(isize, News)>| match n {
+            Some((7, News::Mark(m))) => m,
+            n => panic!("{n:?}"),
+        };
+        assert!(k.sign(STATE, 7, 0, picture).is_none(), "nothing is no news");
+        // A value alone counts as a normal one.
+        assert_eq!(new(k.sign(VALUE, 7, 0x7fff, picture)).progress, Progress::Normal(0.5));
+        assert!(k.sign(VALUE, 7, 0x7fff, picture).is_none() && k.sign(STATE, 7, 2, picture).is_none(), "the same again");
+        assert_eq!(new(k.sign(STATE, 7, 4, picture)).progress, Progress::Error(0.5));
+        assert_eq!(new(k.sign(VALUE, 7, 0xfffe, picture)).progress, Progress::Error(1.0));
+        assert_eq!(new(k.sign(STATE, 7, 8, picture)).progress, Progress::Paused(1.0));
+        assert_eq!(new(k.sign(STATE, 7, 1, picture)).progress, Progress::Unknown);
+        assert_eq!(new(k.sign(STATE, 7, 0, picture)).progress, Progress::None);
+        let words: Vec<u8> = "3 new\0rubbish".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        assert!(k.note(OVERLAY_TEXT, 7, &words).is_none(), "no picture, no text");
+        assert!(new(k.sign(OVERLAY, 7, 5, picture)).badge.is_some());
+        assert_eq!(new(k.note(OVERLAY_TEXT, 7, &words)).text, "3 new");
+        assert_eq!(new(k.sign(OVERLAY, 7, 0, picture)), Mark::default());
+        // No window has this number any more.
+        k.tidy();
+        assert!(k.1.is_empty());
+    }
+    #[test]
+    fn several_windows_show_one_progress() {
+        use Progress::*;
+        let of = |v: &[Progress]| Progress::of(v.iter().copied());
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[Normal(0.9), Unknown, Normal(0.2), None]), Normal(0.2));
+        assert_eq!(of(&[Normal(0.1), Paused(0.8)]), Paused(0.8));
+        assert_eq!(of(&[Error(0.5), Paused(0.1), Normal(0.0)]), Error(0.5));
+        assert_eq!((None.part(), Unknown.part(), Paused(0.3).part()), (Option::None, Option::None, Some(0.3)));
     }
     #[test]
     fn nonsense_is_no_button() {

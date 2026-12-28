@@ -96,6 +96,35 @@ const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
 
+/// The bar has the keyboard: what had it before, and whether the bar was folded.
+pub struct Walk {
+    before: isize,
+    folded: bool,
+}
+/// The next one in a row that goes round. The first one if there was none.
+fn next_of(now: Option<usize>, len: usize, back: bool) -> usize {
+    match now {
+        None if back => len - 1,
+        None => 0,
+        Some(i) if back => (i + len - 1) % len,
+        Some(i) => (i + 1) % len,
+    }
+}
+/// What a click means while Shift is down: a new window of the app, with Ctrl as administrator.
+fn with_keys(act: Act, shift: bool, ctrl: bool) -> Option<Act> {
+    Some(match act {
+        // Games come from their shop, which knows only one way to start them.
+        Act::App(id) if shift && !id.starts_with("steam:") => {
+            if ctrl {
+                Act::Admin(id)
+            } else {
+                Act::NewWindow(id)
+            }
+        }
+        a => a,
+    })
+}
+
 impl App {
     pub fn index(&self, win: isize) -> Option<usize> {
         self.screens.number(win)
@@ -733,7 +762,12 @@ impl App {
         }
         let at = At { monitor: self.screens[n].m.id, slot, from, x, y };
         match button {
-            Button::Left => self.act(spot.act, at),
+            // As on the taskbar of Windows.
+            Button::Left => {
+                if let Some(act) = with_keys(spot.act, win::held(VK_SHIFT), win::held(VK_CONTROL)) {
+                    self.act(act, at);
+                }
+            }
             Button::Right => {
                 // The menu is about this one, so the card next to the results should be too.
                 if let Act::Result(i) = spot.act {
@@ -741,6 +775,10 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
                 let act = match (&spot.alt, slot) {
+                    (Act::Open(What::Menu(Menu::App(id))), _) if win::held(VK_SHIFT) => match self.windows_of(id) {
+                        v if v.is_empty() => spot.alt,
+                        v => Act::Open(What::Menu(Menu::Windows(v))),
+                    },
                     (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
                     (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
                         Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
@@ -1553,10 +1591,13 @@ impl App {
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         let desk = self.at_desk();
         let replying_banner = matches!(self.st.field, Some(Field::NoteReply(_, _)));
-        if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk && !replying_banner {
+        if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk && !replying_banner && self.walking.is_none() {
             return;
         }
         let menu = self.shown.menu.is_some();
+        if self.walking.is_some() && !menu && self.shown.panel.is_none() {
+            return self.walk_key(k, shift);
+        }
         let chatting = self.st.chatting && self.panel() == Some(&What::Start) && !menu;
         let searching = self.panel() == Some(&What::Start) && !chatting && !self.st.draft(Field::Search).trim().is_empty();
         // Those that go through a list instead of an answer.
@@ -1939,6 +1980,24 @@ impl App {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, self.keyboard());
                 }
             }
+            Key::AppMenu(n) => {
+                if let Some((id, at)) = self.nth_app(n) {
+                    self.act(Act::Open(What::Menu(Menu::App(id))), at);
+                }
+            }
+            Key::AppAdmin(n) => {
+                if let Some((id, at)) = self.nth_app(n) {
+                    self.act(if id.starts_with("steam:") { Act::Launch(id) } else { Act::Admin(id) }, at);
+                }
+            }
+            Key::AppLast(n) => {
+                if let Some((id, at)) = self.nth_app(n) {
+                    // They are listed from front to back.
+                    let last = self.windows_of(&id).first().copied();
+                    self.act(last.map_or(Act::App(id), Act::Window), at);
+                }
+            }
+            Key::Tasks(back) => self.walk(back),
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
@@ -1974,6 +2033,15 @@ impl App {
                 }
                 self.choose(if back { -1 } else { 1 });
             }
+            Key::SwitchStay => {
+                self.key(Key::Switch(false));
+                self.cancel(Tick::Switcher);
+                self.open_switcher();
+                self.staying = self.panel() == Some(&What::Switcher);
+                if !self.staying {
+                    self.end_switch();
+                }
+            }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
                 let to = self.st.switch.get(self.st.selected).copied();
@@ -1982,6 +2050,89 @@ impl App {
                     wins::activate(h);
                 }
             }
+        }
+    }
+    /// The app with that number on the bar, and where it is.
+    fn nth_app(&self, n: usize) -> Option<(String, At)> {
+        let id = self.st.dock().get(n).map(|t| t.id.clone())?;
+        let mut at = self.keyboard();
+        let s = self.screens.number_of(self.here()).map(|n| &self.screens[n]).filter(|s| s.side == Side::Here);
+        if let Some((s, r)) = s.and_then(|s| {
+            let slot = Slot::Bar(Island::Apps);
+            let p = s.surface(slot)?.page.order().into_iter().find(|p| matches!(s.spot(slot, *p), Some((x, _)) if matches!(&x.act, Act::App(a) if *a == id)))?;
+            Some((s, s.spot(slot, p)?.1))
+        }) {
+            (at.monitor, at.slot, at.from) = (s.m.id, Slot::Bar(Island::Apps), r);
+            (at.x, at.y) = (r.cx(), r.y);
+        }
+        Some((id, at))
+    }
+    /// Through the apps on the bar with the keyboard. The bar comes out for it, and stays while it has the focus.
+    fn walk(&mut self, back: bool) {
+        let id = self.here();
+        let Some(n) = self.screens.number_of(id).filter(|_| !self.game && !self.covered.contains(&id)) else { return };
+        if self.walking.is_none() {
+            if self.shown.panel.is_some() || self.shown.menu.is_some() {
+                self.close(false);
+            }
+            let folded = self.st.floating() && self.st.cfg.bar.folded;
+            if folded {
+                self.st.cfg.bar.folded = false;
+                self.dirty |= topic::VIEW;
+            }
+            let mine = wins::foreground();
+            self.walking = Some(Walk { before: if self.screens.iter().any(|s| s.input == mine) { 0 } else { mine }, folded });
+            if self.screens[n].side != Side::Here && !self.st.floating() {
+                self.reveal_on(id);
+            }
+            self.aside();
+            if !self.run.hands_off {
+                win::focus(self.screens[n].input);
+            }
+        }
+        let slot = Slot::Bar(Island::Apps);
+        let Some(s) = self.screens[n].surface(slot) else { return self.stop_walking(true) };
+        let all: Vec<Place> = s.page.order().into_iter().filter(|p| matches!(s.page.spot(*p).map(|s| &s.act), Some(Act::App(_) | Act::Toggle(What::Widget(Island::Apps))))).collect();
+        if all.is_empty() {
+            return self.stop_walking(true);
+        }
+        let now = self.focus.filter(|f| f.1 == slot).and_then(|f| all.iter().position(|p| *p == f.2));
+        self.focus_on(n, slot, all[next_of(now, all.len(), back)]);
+    }
+    /// The keyboard leaves the bar. `back`: to the window it came from.
+    pub fn stop_walking(&mut self, back: bool) {
+        let Some(w) = self.walking.take() else { return };
+        self.show_focus(None);
+        if w.folded && self.st.floating() {
+            self.st.cfg.bar.folded = true;
+            self.dirty |= topic::VIEW;
+        }
+        if self.revealed.is_some() {
+            self.after(Tick::Leave, 40);
+        }
+        if back && w.before != 0 && wins::exists(w.before) && !self.run.hands_off {
+            wins::front(w.before);
+        }
+    }
+    fn walk_key(&mut self, k: VIRTUAL_KEY, shift: bool) {
+        match k {
+            VK_LEFT | VK_UP => self.walk(true),
+            VK_RIGHT | VK_DOWN => self.walk(false),
+            VK_TAB => self.walk(shift),
+            VK_RETURN | VK_SPACE => {
+                self.press_focus(false);
+                self.stop_walking(false);
+            }
+            VK_APPS => {
+                self.press_focus(true);
+                self.stop_walking(false);
+            }
+            VK_F10 if shift => {
+                self.press_focus(true);
+                self.stop_walking(false);
+            }
+            VK_ESCAPE => self.stop_walking(true),
+            _ => {}
         }
     }
     fn choose(&mut self, by: isize) {
@@ -1998,7 +2149,9 @@ impl App {
     }
     pub fn end_switch(&mut self) {
         self.cancel(Tick::Switcher);
+        keys::STAYING.store(false, Relaxed);
         keys::SWITCHING.store(false, Relaxed);
+        self.staying = false;
         self.st.switch.clear();
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
@@ -2218,6 +2371,22 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn walking_goes_round() {
+        assert_eq!([next_of(None, 3, false), next_of(None, 3, true), next_of(Some(2), 3, false), next_of(Some(0), 3, true), next_of(Some(0), 1, false)], [0, 2, 0, 2, 0]);
+    }
+    #[test]
+    fn shift_on_an_app_means_a_new_window() {
+        let of = |id: &str, shift, ctrl| match with_keys(Act::App(id.into()), shift, ctrl) {
+            Some(Act::App(_)) => "app",
+            Some(Act::NewWindow(_)) => "new",
+            Some(Act::Admin(_)) => "admin",
+            _ => "?",
+        };
+        assert_eq!([of("a", false, false), of("a", true, false), of("a", true, true), of("a", false, true)], ["app", "new", "admin", "app"]);
+        assert_eq!(of("steam:1", true, true), "app");
+        assert!(matches!(with_keys(Act::None, true, true), Some(Act::None)));
+    }
     #[test]
     fn closing_a_window_keeps_the_chosen_one() {
         for n in 1..7usize {

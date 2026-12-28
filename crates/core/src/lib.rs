@@ -11,6 +11,7 @@ pub mod folder_search;
 pub mod folders;
 pub mod i18n;
 pub mod ics;
+pub mod kept;
 pub mod layout;
 pub mod notes;
 pub mod quickadd;

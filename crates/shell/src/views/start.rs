@@ -16,6 +16,8 @@ const COLS: usize = 6;
 const TILE: f32 = 92.0;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
+/// The way back to the last answer.
+const LAST: f32 = 40.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
@@ -54,7 +56,8 @@ fn pill(st: &State) -> bool {
 /// The height of everything on the first page, with so many rows of pins.
 fn first_page(st: &State, pins: usize) -> f32 {
     let part = |n: usize| if n > 0 { 34.0 + n.div_ceil(2) as f32 * 48.0 } else { 0.0 };
-    30.0 + pins as f32 * TILE + part(recent(st)) + part(asked(st))
+    let last = if st.last_answer { LAST + 6.0 } else { 0.0 };
+    last + 30.0 + pins as f32 * TILE + part(recent(st)) + part(asked(st))
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
@@ -63,7 +66,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     }
     if pill(st) {
         if !searching(st) && !st.cfg.search.big {
-            return (PILL_W.min(ctx.w - 32.0), PILL_H);
+            return (PILL_W.min(ctx.w - 32.0), PILL_H + if st.last_answer { LAST + 14.0 } else { 0.0 });
         }
         if !searching(st) {
             let list = first_page(st, pinned(st).len().div_ceil(COLS).clamp(1, 2));
@@ -111,10 +114,14 @@ pub fn draw(ui: &mut Ui) {
             filters(ui, &mut inner, 34.0);
         }
         ui.edit(inner, Field::Search, tr("Search apps, files and the web"), 16.0);
-        if !searching(st) && !st.cfg.search.big {
+        if !searching(st) && !st.cfg.search.big && !st.last_answer {
             return;
         }
         ui.p.fill(rect(a.x + PILL_PAD, a.y, a.w - PILL_PAD * 2.0, 1.0), 0.0, c.line);
+        if !searching(st) && !st.cfg.search.big {
+            a.cut_top(7.0);
+            return last_answer(ui, a.cut_top(LAST).inset(PILL_PAD - 8.0, 0.0));
+        }
         a.cut_top(13.0);
         a.cut_bottom(PILL_PAD);
         if !searching(st) {
@@ -184,6 +191,19 @@ fn filters(ui: &mut Ui, bar: &mut Rect, h: f32) {
     }
 }
 
+/// Back to the last talk with an AI.
+fn last_answer(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    let asked = ui.st.chat.as_ref().and_then(|c| c.turns.iter().rev().find(|t| !t.answer.is_empty())).map_or("", |t| &t.question);
+    ui.spot(r, tr("The last answer"), 13.0, Act::AskShow).detail = asked.into();
+    let mut r = r.inset(12.0, 0.0);
+    ui.p.icon(g::AI, r.cut_left(20.0), 15.0, c.accent);
+    r.cut_left(12.0);
+    let w = ui.p.measure(tr("The last answer"), 13.0, 600) + 12.0;
+    ui.text(tr("The last answer"), r.cut_left(w), 13.0, 600, c.text);
+    ui.text(asked, r, 12.5, 400, c.dim);
+}
+
 fn tile(ui: &mut Ui, r: Rect, id: &str) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
@@ -207,6 +227,10 @@ pub fn body(ui: &mut Ui) {
         return;
     }
     let mut a = ui.p.area();
+    if st.last_answer {
+        last_answer(ui, a.cut_top(LAST));
+        a.cut_top(6.0);
+    }
     let mut head = a.cut_top(30.0);
     ui.icon_button(head.cut_right(34.0).center(28.0, 28.0), g::ADD, tr("Choose apps"), Act::Open(What::StartApps)).tip = Some(tr("Choose apps").into());
     ui.text(tr("Pinned"), head.inset(6.0, 0.0), 13.0, 600, c.dim);

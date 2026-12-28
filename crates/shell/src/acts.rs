@@ -348,6 +348,7 @@ impl App {
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
+                    self.search_used();
                 }
             }
 

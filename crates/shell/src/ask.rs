@@ -83,9 +83,11 @@ impl App {
             // A command means the same with both keys.
             if let Some(h) = self.st.results.get(self.st.selected).cloned() {
                 self.act(h.act, self.keyboard());
+                self.search_used();
             }
         } else if self.st.enter_asks() && !text.is_empty() {
             self.act(Act::Url(self.st.cfg.search.engine.url(&text)), self.keyboard());
+            self.search_used();
         } else {
             self.ask_usual(&text);
         }
@@ -167,7 +169,7 @@ impl App {
         if let Some(c) = self.st.chat.as_mut().filter(|c| c.id == id) {
             c.id = 0;
             if !self.st.chatting || self.st.ask_view != AskView::Talk {
-                self.st.chat = None;
+                (self.st.chat, self.st.last_answer) = (None, false);
             }
         }
         self.st.selected = self.st.selected.min(self.ask_rows().saturating_sub(1));
@@ -241,6 +243,7 @@ impl App {
         jobs::ask(&self.link, leash, self.asked, q);
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
+        let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;
         let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage == Asked::Thinking) else { return };
         if let Some(said) = c.hear(h) {
             self.asking = None;
@@ -248,7 +251,11 @@ impl App {
                 c.id = self.st.talks.keep(c.id, &c.who(), util::now(), &c.turns);
                 self.talks_changed();
             }
-            crate::uia::announce(self, &said);
+            if seen {
+                crate::uia::announce(self, &said);
+            } else {
+                self.unseen = true;
+            }
         }
         self.dirty |= topic::VIEW;
     }
@@ -270,10 +277,10 @@ impl App {
         }
         self.dirty |= topic::EDIT | topic::VIEW;
     }
-    /// The search closes or shows something else. What was answered can be found again with `/ai`.
+    /// The talk is over, for something else or for good. What was answered can be found again with `/ai`.
     pub fn ask_drop(&mut self) {
         self.ask_cut();
-        self.st.chatting = false;
+        (self.st.chatting, self.st.last_answer, self.unseen, self.talk_left) = (false, false, false, None);
         if let Some(c) = &mut self.st.chat {
             c.rest();
         }

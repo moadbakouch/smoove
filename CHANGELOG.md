@@ -16,6 +16,8 @@ those who use Smoove: what they will notice, in plain words.
 
 ### Better
 
+- The search keeps what is in it when you click elsewhere, open something else or press the Windows key: text, filter and conversation. After two minutes the text is selected, so that typing replaces it. Opening a result or pressing Esc still leaves it empty.
+- An AI goes on answering while the search is closed, and its answer is there when you come back. A model on your own PC stops when a game starts, and your question stays.
 - A conversation goes on with the model it began with. If that one is gone, you are told, and no other one answers in its place.
 - Files that are found a moment later no longer move the row you have gone to, and Enter pressed at that very moment still does what you saw.
 - For new users the bar hides by itself, and the first setup asks how it should be. Yours stays as you have set it.

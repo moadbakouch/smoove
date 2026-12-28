@@ -902,6 +902,8 @@ pub struct State {
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
     pub ask_view: AskView,
+    /// The empty search offers to go back to what was answered last.
+    pub last_answer: bool,
     pub only: Only,
     /// Files are being looked for, and there may be more.
     pub finding: bool,
@@ -1051,6 +1053,7 @@ impl State {
             ai: vec![],
             chat: None,
             chatting: false,
+            last_answer: false,
             ask_view: AskView::Talk,
             only: Only::All,
             finding: false,

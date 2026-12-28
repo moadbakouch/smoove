@@ -64,7 +64,7 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
             st.results = crate::search::results(&st, text);
             st.chatting = d.roll(3) > 0;
             st.ask_view = d.of(&[AskView::Talk, AskView::Talk, AskView::Who, AskView::Past]);
-            if st.chatting && (st.ask_view == AskView::Talk || d.roll(2) == 0) {
+            if (st.chatting || d.roll(3) == 0) && (st.ask_view == AskView::Talk || d.roll(2) == 0) {
                 let stage = d.of(&[
                     Asked::Ready,
                     Asked::Thinking,
@@ -76,6 +76,7 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
                 ]);
                 let n = if stage == Asked::Ready { d.of(&[0, 1, 5]) } else { d.of(&[1, 5]) };
                 let turns = (0..n).map(|_| Turn { question: d.of(&SAID[1..]).into(), answer: d.of(ANSWERS).into() }).collect();
+                st.last_answer = !st.chatting;
                 st.chat = Some(Chat { id: 0, tool: d.of(&Tool::ALL), model: d.of(&["", "a-model-with-quite-a-long-name-from-somewhere/number-1:70b-instruct-q4"]).into(), turns, stage });
             }
             What::Start

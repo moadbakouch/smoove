@@ -778,6 +778,9 @@ pub fn watch(post: Post<Change>) {
                     watch_bar_thread(h);
                     return;
                 } else if ev == EVENT_OBJECT_UNCLOAKED {
+                    if class(h) == "ApplicationFrameWindow" {
+                        crate::captures::appeared(h);
+                    }
                     Change::List
                 } else {
                     return;

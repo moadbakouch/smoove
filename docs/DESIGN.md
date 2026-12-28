@@ -156,9 +156,10 @@ The Game Bar draws its message about a clip itself and sends no notification, so
 clips go to. A clip counts once nobody writes to it any more; one that was only renamed or copied there does not. A game keeps
 its screen to itself: the message comes on another one, or waits until the game is no longer in front.
 
-The Game Bar draws everything in one window as large as the screen, which is cloaked while it has nothing to show. When a clip is
-there, that window is hidden before the message comes and shown again once it is cloaked, or as soon as somebody opens the Game
-Bar. What is pinned to the screen is left alone, and so is the message where Smoove has no free screen for its own.
+The Game Bar draws everything in one window as large as the screen, which is cloaked while it has nothing to show. When a clip begins
+to be written, that window is hidden before the message comes and shown again once it is cloaked, or as soon as somebody opens the Game
+Bar. The file and the window can come in any order, and neither its size nor how long it takes to write matters. A recording is
+told from a clip by growing no faster than it plays; then the window shows how long it has been going, and stays. What is pinned to the screen is left alone, and so is the message where Smoove has no free screen for its own.
 
 ## Taskbar
 

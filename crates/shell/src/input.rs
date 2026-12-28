@@ -804,6 +804,15 @@ impl App {
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
             Slide::PillWidth => self.set(|c| c.bar.pill_width = (PILL_WIDTH.0 + (PILL_WIDTH.1 - PILL_WIDTH.0) * v).round()),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
+            Slide::Shutdown => {
+                // What was typed no longer counts.
+                self.st.drafts.remove(&Field::Shutdown);
+                if self.st.field == Some(Field::Shutdown) {
+                    self.st.field = None;
+                }
+                self.st.shutdown_pick = smooth_core::shutdown::from_slider(v);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
             Slide::Gap => self.set(|c| c.bar.gap = (MAX_GAP * v).round()),
             Slide::ColorHue(kind) | Slide::ColorSat(kind) | Slide::ColorLit(kind) => {
                 let base = match kind {
@@ -1264,6 +1273,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::StartApps => Some(Field::PillApps),
+            What::Shutdown => Some(Field::Shutdown),
             _ => None,
         }
     }
@@ -1401,6 +1411,12 @@ impl App {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
+            }
+            Field::Shutdown => {
+                if let Some(m) = smooth_core::shutdown::minutes(self.st.draft(f)) {
+                    self.st.shutdown_pick = m;
+                }
+                self.dirty |= topic::VIEW;
             }
             Field::Town => self.later(Tick::Towns, 350),
             // The page grows with it, and the button wakes up.

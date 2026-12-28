@@ -90,7 +90,7 @@ pub fn users(l: &mut List) {
         } else if b.unseen == 0 {
             tr("No new reports").to_string()
         } else {
-            plural(b.unseen as u64, "new report", "new reports", ["nowe zgłoszenie", "nowe zgłoszenia", "nowych zgłoszeń"])
+            plural(b.unseen as u64, "new report", "new reports", ["nouveau rapport", "nouveaux rapports"])
         };
         let sub = b.trouble.as_deref().unwrap_or(tr("Only this computer has the key to read them"));
         if b.busy {
@@ -127,7 +127,7 @@ fn one(l: &mut List, r: &Report, open: bool, asked: bool) {
         let w = l.ui.p.measure(&at, 11.5, 400) + 4.0;
         l.ui.right(&at, rect(a.right() - w, a.y + 10.0, w, 20.0), 11.5, 400, c.faint);
         l.ui.text(who(&r.name), rect(a.x, a.y + 10.0, a.w - w - 10.0, 20.0), 13.5, if r.seen { 400 } else { 600 }, c.text);
-        let files = if r.files.is_empty() { String::new() } else { format!("{} · ", plural(r.files.len() as u64, "file", "files", ["plik", "pliki", "plików"])) };
+        let files = if r.files.is_empty() { String::new() } else { format!("{} · ", plural(r.files.len() as u64, "file", "files", ["fichier", "fichiers"])) };
         l.ui.text(&format!("{files}{}", r.text.lines().find(|x| !x.trim().is_empty()).unwrap_or("")), rect(a.x, a.y + 30.0, a.w, 18.0), 12.0, 400, c.faint);
     }
     if !open {

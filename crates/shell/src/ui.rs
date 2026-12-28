@@ -100,6 +100,7 @@ pub mod g {
     pub const TERMINAL: char = '\u{E756}';
     pub const AI: char = '\u{E99A}';
     pub const HISTORY: char = '\u{E81C}';
+    pub const LAMP: char = '\u{EA80}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -544,7 +545,7 @@ pub fn door(p: &Painter, c: &Palette, r: Rect) {
 
 /// `1,5 GB` style, short.
 pub fn bytes(n: u64) -> String {
-    smooth_core::stats::format_bytes(n, smooth_core::i18n::polish())
+    smooth_core::stats::format_bytes(n, smooth_core::i18n::french())
 }
 
 pub const FOLDER_GLYPHS: &[(&str, char)] = &[

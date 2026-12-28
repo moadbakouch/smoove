@@ -37,7 +37,7 @@ pub fn rate(prev_iface: u32, prev_bytes: u64, now_iface: u32, now_bytes: u64, se
 }
 
 /// Binary byte formatting (`KB`, `MB`, `GB`, `TB`) using exact powers of 1024, matching Windows.
-pub fn format_bytes(n: u64, polish: bool) -> String {
+pub fn format_bytes(n: u64, french: bool) -> String {
     let n = n as f64;
     let (v, u) = if n >= TB {
         (n / TB, "TB")
@@ -49,7 +49,11 @@ pub fn format_bytes(n: u64, polish: bool) -> String {
         (n / KB, "KB")
     };
     let s = if v >= 99.95 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if polish { s.replace('.', ",") } else { s })
+    if french {
+        // Ko, Mo, Go: "octets".
+        return format!("{} {}", s.replace('.', ","), u.replace('B', "o"));
+    }
+    format!("{s} {u}")
 }
 
 #[cfg(test)]
@@ -91,7 +95,7 @@ mod tests {
         assert_eq!(format_bytes(1 << 30, false), "1.0 GB");
         assert_eq!(format_bytes(1_000_000_000_000, false), "931 GB");
         assert_eq!(format_bytes(1 << 40, false), "1.0 TB");
-        assert_eq!(format_bytes((1536u64) << 20, true), "1,5 GB");
+        assert_eq!(format_bytes((1536u64) << 20, true), "1,5 Go");
         // Avoids "100.0 MB" right below 100.
         assert_eq!(format_bytes((99.96 * MB) as u64, false), "100 MB");
     }

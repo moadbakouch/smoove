@@ -10,13 +10,13 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["monday", "mon", "poniedziałek", "poniedzialek", "pon", "lundi"],
+    &["tuesday", "tue", "wtorek", "wt", "mardi"],
+    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr", "mercredi"],
+    &["thursday", "thu", "czwartek", "czw", "jeudi"],
+    &["friday", "fri", "piątek", "piatek", "pt", "vendredi"],
+    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob", "samedi"],
+    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd", "dimanche"],
 ];
 
 /// Short forms that are also ordinary words ("sun", "sat", "wed", "pt"). They count only where a day is meant, see `means_day`.
@@ -83,6 +83,14 @@ pub fn parse(text: &str, today: Date, page: Date) -> Option<Entry> {
         i += 1;
         let beside_day = std::mem::take(&mut after_day);
         if minutes.is_none() {
+            // "à 15h", "à 15h30"
+            if let Some((h, m)) = low.split_once('h').filter(|_| words.last().is_some_and(|w| w.to_lowercase() == "à")) {
+                if let Some(m) = time(&format!("{h}:{}", if m.is_empty() { "00" } else { m })) {
+                    minutes = Some(m);
+                    drop_joiner(&mut words);
+                    continue;
+                }
+            }
             // "3 pm"
             if let Some(next) = toks.get(i).map(|t| t.to_lowercase()).filter(|t| t == "pm" || t == "am") {
                 if let Some(m) = time(&format!("{low}{next}")) {
@@ -93,7 +101,7 @@ pub fn parse(text: &str, today: Date, page: Date) -> Option<Entry> {
                 }
             }
             if let Some(m) = time(&low) {
-                if low.contains('.') && !low.ends_with('m') && !beside_day && !words.last().is_some_and(|w| ["at", "o", "@"].contains(&w.to_lowercase().as_str())) {
+                if low.contains('.') && !low.ends_with('m') && !beside_day && !words.last().is_some_and(|w| ["at", "o", "à", "@"].contains(&w.to_lowercase().as_str())) {
                     maybe = Some((words.len(), m));
                     words.push(raw);
                     continue;
@@ -105,9 +113,9 @@ pub fn parse(text: &str, today: Date, page: Date) -> Option<Entry> {
         }
         if day.is_none() {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
-                "pojutrze" => Some(today.add(2)),
+                "today" | "dzisiaj" | "dziś" | "dzis" | "aujourd'hui" | "aujourd’hui" => Some(today),
+                "tomorrow" | "jutro" | "demain" => Some(today.add(1)),
+                "pojutrze" | "après-demain" => Some(today.add(2)),
                 _ => DAYS.iter().position(|n| n.contains(&low.as_str())).filter(|_| !SHORT.contains(&low.as_str()) || means_day(&toks, i - 1)).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })
@@ -131,7 +139,7 @@ pub fn parse(text: &str, today: Date, page: Date) -> Option<Entry> {
 }
 
 fn joiner(w: &str) -> bool {
-    ["at", "on", "o", "w", "we", "na", "@"].contains(&w.to_lowercase().as_str())
+    ["at", "on", "o", "w", "we", "na", "à", "le", "@"].contains(&w.to_lowercase().as_str())
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
@@ -140,7 +148,7 @@ fn drop_joiner(words: &mut Vec<&str>) {
     }
 }
 
-/// `25`, `10m`, `1h 30m`, `90s`, `1:30` → seconds.
+/// `25`, `10m`, `1h 30m`, `1h30`, `90s`, `1:30` → seconds.
 pub fn duration(text: &str) -> Option<i64> {
     let t = text.trim().to_lowercase();
     if let Ok(m) = t.parse::<i64>() {
@@ -170,6 +178,11 @@ pub fn duration(text: &str) -> Option<i64> {
         num.clear();
         unit.clear();
         Some(())
+    };
+    // "1h30" and "1h 30": what follows the hours is minutes.
+    let t = match t.split_once('h') {
+        Some((h, m)) if !h.contains(char::is_alphabetic) && (1..=2).contains(&m.trim().len()) && m.trim().parse::<u8>().is_ok_and(|m| m < 60) => format!("{h}h{}m", m.trim()),
+        _ => t,
     };
     let mut last = ' ';
     for c in t.chars() {
@@ -206,6 +219,10 @@ mod tests {
         assert_eq!(p("Dentist 3pm"), Some(("Dentist".into(), t, Some(900))));
         assert_eq!(p("Dentist at 3 pm tomorrow"), Some(("Dentist".into(), t.add(1), Some(900))));
         assert_eq!(p("Dentysta jutro o 15:30"), Some(("Dentysta".into(), t.add(1), Some(930))));
+        assert_eq!(p("Dentiste demain à 15h30"), Some(("Dentiste".into(), t.add(1), Some(930))));
+        assert_eq!(p("Dentiste le vendredi à 9h"), Some(("Dentiste".into(), t.add(1), Some(540))));
+        assert_eq!(p("Déjeuner aujourd’hui 13:00"), Some(("Déjeuner".into(), t, Some(780))));
+        assert_eq!(p("Study 2h"), Some(("Study 2h".into(), t, None)));
         assert_eq!(p("Call Sam on Friday"), Some(("Call Sam".into(), t.add(1), None)));
         assert_eq!(p("Obiad w czwartek 12.00"), Some(("Obiad".into(), t.add(7), Some(720))));
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
@@ -266,7 +283,11 @@ mod tests {
             ("25", 1500),
             ("10m", 600),
             ("1h 30m", 5400),
-            ("1h30", 0),
+            ("1h30", 5400),
+            ("1h 30", 5400),
+            ("1h75", 0),
+            ("h30", 0),
+            ("1 30h20", 0),
             ("90s", 90),
             ("1:30", 90),
             ("5 min", 300),

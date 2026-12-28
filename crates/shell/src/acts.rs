@@ -195,6 +195,27 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
+            Act::ShutdownIn(minutes) => {
+                let secs = minutes.clamp(1, smooth_core::shutdown::MOST) * 60;
+                self.st.shutdown = Some(Shutdown { total: secs, ends: Instant::now() + Duration::from_secs(secs as u64), warned: secs <= smooth_core::shutdown::WARNING });
+                self.st.shutdown_pick = secs / 60;
+                self.st.toasts.retain(|t| t.to != To::Shutdown);
+                self.set_field(None);
+                self.st.drafts.remove(&Field::Shutdown);
+                self.cancel(Tick::Shutdown);
+                self.dirty |= topic::TIMER | topic::VIEW | topic::NOTES;
+                // From the search: show what was understood, and how to take it back.
+                if self.panel() != Some(&What::Shutdown) {
+                    self.act(Act::Open(What::Shutdown), at);
+                }
+            }
+            Act::ShutdownStop => {
+                self.st.shutdown = None;
+                self.st.toasts.retain(|t| t.to != To::Shutdown);
+                self.cancel(Tick::Shutdown);
+                self.dirty |= topic::TIMER | topic::VIEW | topic::NOTES | topic::PILL;
+            }
+
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
@@ -269,6 +290,7 @@ impl App {
                     To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
+                    To::Shutdown => self.act(Act::Open(What::Shutdown), at),
                     To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
                 }
             }
@@ -1319,6 +1341,11 @@ impl App {
                     clear(self);
                     self.set_field(None);
                     self.timer(s, false);
+                }
+            }
+            Field::Shutdown => {
+                if text.trim().is_empty() || smooth_core::shutdown::minutes(&text).is_some() {
+                    self.act(Act::ShutdownIn(self.st.shutdown_pick), self.keyboard());
                 }
             }
             Field::WifiPassword => {

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [fr] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -34,7 +34,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        smooth_core::i18n::set_french(has("fr"));
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
@@ -44,7 +44,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "fr" && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -210,7 +210,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 (Tool::Claude, "Why is the sky blue?"),
                 (Tool::Codex, "How do I undo the last commit but keep the changes?"),
                 (Tool::Gemini, "Best time to visit Morocco"),
-                (Tool::Ollama, "Translate “good morning” into Polish"),
+                (Tool::Ollama, "Translate “good morning” into French"),
                 (Tool::Codex, "What is a monad"),
             ]
             .into_iter()
@@ -282,6 +282,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "newer" => {
             st.update = new_version(true);
             What::Home
+        }
+        "shutdown" | "shutdown-runs" => {
+            if name == "shutdown-runs" {
+                st.shutdown = Some(Shutdown { total: 5400, ends: Instant::now() + Duration::from_secs(3301), warned: false });
+            }
+            What::Shutdown
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -420,7 +426,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "tour1" => What::Tour(1),
         "tour2" => What::Tour(2),
         "tour3" => What::Tour(3),
-        "tour4" => What::Tour(4),
         "report" | "report-failed" | "report-sending" | "report-sent" => {
             use crate::mail::Sending;
             st.about = ["Smoove 0.5.0", "Windows 26300", "Screens: 1920×1080 at 100%", "Bar: Bottom, hides: Never, free: true, size: Large"].map(String::from).into();
@@ -523,6 +528,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "shutdown" => (st.timer, st.shutdown) = (None, Some(Shutdown { total: 1800, ends: Instant::now() + Duration::from_secs(284), warned: false })),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -797,7 +803,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, french: false });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();

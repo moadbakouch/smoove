@@ -41,6 +41,8 @@ pub enum What {
     Shot,
     /// A new version, and what is new in it.
     Update,
+    /// Shut the PC down after a while.
+    Shutdown,
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -139,6 +141,8 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    /// What no button tells anybody about.
+    Hints,
     About,
     /// Writing about a bug. It belongs to the page before.
     Report,
@@ -146,8 +150,8 @@ pub enum Page {
     Users,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ask, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ask, Page::Ai, Page::Feeds, Page::Privacy, Page::Hints, Page::About];
 
     /// Take over from `from` whatever can be changed on this page.
     pub fn copy(self, from: &Config, to: &mut Config) {
@@ -198,7 +202,7 @@ impl Page {
             Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
             Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
             Page::About => (to.general.updates, to.general.auto_update, to.general.soft_patches) = (c.general.updates, c.general.auto_update, c.general.soft_patches),
-            Page::Report | Page::Users => {}
+            Page::Hints | Page::Report | Page::Users => {}
         }
         to.repair();
     }
@@ -253,6 +257,8 @@ pub enum Field {
     Todo,
     Agenda,
     Timer,
+    /// In how many minutes the PC shuts down.
+    Shutdown,
     WifiPassword,
     Town,
     Calendar,
@@ -314,6 +320,7 @@ pub enum Slide {
     PillWidth,
     Corners,
     Gap,
+    Shutdown,
     ColorHue(ColorKind),
     ColorSat(ColorKind),
     ColorLit(ColorKind),
@@ -365,6 +372,9 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    /// Shut the PC down in so many minutes, instead of whenever that was planned before.
+    ShutdownIn(i64),
+    ShutdownStop,
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -584,6 +594,23 @@ impl Timer {
     }
 }
 
+/// The PC is going to be shut down.
+#[derive(Clone, Debug)]
+pub struct Shutdown {
+    /// Seconds.
+    pub total: i64,
+    pub ends: Instant,
+    pub warned: bool,
+}
+impl Shutdown {
+    pub fn left(&self) -> Duration {
+        self.ends.saturating_duration_since(Instant::now())
+    }
+    pub fn close(&self) -> bool {
+        self.left().as_secs() < smooth_core::shutdown::CLOSE as u64
+    }
+}
+
 pub const MAX_TOASTS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -629,6 +656,8 @@ pub enum To {
     Crash,
     /// Somebody wrote about a bug.
     Users,
+    /// The PC is about to be shut down.
+    Shutdown,
 }
 
 /// What is known about new versions.
@@ -687,6 +716,7 @@ pub enum Pill {
     Shot,
     Code,
     Timer,
+    Shutdown,
     Media,
     Next(usize),
     Idle,
@@ -813,6 +843,9 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub shutdown: Option<Shutdown>,
+    /// The time that is set in its panel, in minutes.
+    pub shutdown_pick: i64,
 
     // The interface itself.
     pub tab: Tab,
@@ -961,6 +994,8 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            shutdown: None,
+            shutdown_pick: 30,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -1140,6 +1175,7 @@ impl State {
             To::Update => vec![(tr("What is new"), Act::ToastOpen(t.seq)), (tr("Report a bug"), Act::ReportBug)],
             To::Crash => vec![(tr("Report a bug"), Act::ReportBug)],
             To::Users => vec![(tr("Read"), Act::ToastOpen(t.seq))],
+            To::Shutdown => vec![(tr("Cancel the shutdown"), Act::ShutdownStop)],
         }
     }
     /// How far the version it is about has come, and what is being done.
@@ -1178,12 +1214,16 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.shutdown.as_ref().is_some_and(|s| s.close()) {
+            Pill::Shutdown
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some(i) = self.next_event() {
             Pill::Next(i)
+        } else if self.shutdown.is_some() {
+            Pill::Shutdown
         } else if self.track.is_some() {
             Pill::Media
         } else {
@@ -1232,7 +1272,7 @@ mod tests {
         let mut c = Config::parse(
             r##"
 [general]
-language = "pl"
+language = "fr"
 name = "Ola"
 size = "large"
 replace_taskbar = false
@@ -1371,7 +1411,7 @@ warn = false
     #[test]
     fn every_setting_belongs_to_a_page() {
         let mut c = changed();
-        for p in Page::ALL {
+        for p in Page::ALL.into_iter().filter(|p| *p != Page::Hints) {
             assert!(!Part::Page(p).is_default(&c), "{p:?}");
             p.copy(&Config::default(), &mut c);
             assert!(Part::Page(p).is_default(&c), "{p:?}");
@@ -1383,7 +1423,7 @@ warn = false
     }
     #[test]
     fn a_reset_page_comes_back_whole() {
-        for p in Page::ALL {
+        for p in Page::ALL.into_iter().filter(|p| *p != Page::Hints) {
             let (was, mut c) = (changed(), changed());
             p.copy(&Config::default(), &mut c);
             assert_ne!(c, was, "{p:?}");
@@ -1414,7 +1454,7 @@ warn = false
     }
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
@@ -1425,7 +1465,7 @@ warn = false
     }
     #[test]
     fn a_launcher_shows_only_what_is_pinned() {
-        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Config::default(), look);
         st.tasks = [("mail", true, vec![1]), ("web", false, vec![2, 3]), ("notes", true, vec![])].map(|(id, pinned, windows)| Task { id: id.into(), windows, pinned }).into();
         let ids = |st: &State| st.dock().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
@@ -1435,7 +1475,7 @@ warn = false
     }
     #[test]
     fn top_right_banners_stay_out_of_the_pill_and_stack() {
-        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Config::default(), look);
         let soon = Instant::now() + Duration::from_secs(10);
         let note = |id| os::notify::Note { id, uid: id as u64, app: "Mail".into(), title: format!("Msg {id}"), body: "Hi".into(), ..Default::default() };
@@ -1453,7 +1493,7 @@ warn = false
     }
     #[test]
     fn sender_resolves_case_insensitive_aumids_prefixes_and_open_windows() {
-        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Config::default(), look);
         st.apps = vec![
             os::apps::App { id: "Brave".into(), name: "Brave".into(), ..Default::default() },

@@ -522,7 +522,7 @@ pub fn ago(st: &State, utc: i64) -> String {
         0..=59 => tr("now").into(),
         60..=3599 => format!("{} min", s / 60),
         3600..=86399 => format!("{} h", s / 3600),
-        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days", ["dzień", "dni", "dni"]),
+        _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days", ["jour", "jours"]),
     }
 }
 
@@ -649,7 +649,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_place_has_apps_of_its_own() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         st.cfg.bar.pins = Some(vec!["a".into()]);
         st.cfg.home.app_pins = vec!["b".into()];
@@ -662,7 +662,7 @@ mod tests {
     }
     #[test]
     fn whatever_is_in_it_fits_the_screen() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         let ctx = |h| Ctx { apps: 0, monitor: 0, w: 1920.0, h };
         assert_eq!(Plan::new(&st, ctx(1080.0)).blocks, [Block::Timer, Block::Lists, Block::Calendar]);

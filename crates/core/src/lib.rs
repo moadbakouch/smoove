@@ -18,6 +18,7 @@ pub mod release;
 pub mod removal;
 pub mod reports;
 pub mod search;
+pub mod shutdown;
 pub mod spaces;
 pub mod stash;
 pub mod stats;

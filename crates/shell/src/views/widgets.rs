@@ -247,7 +247,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
         return ui.text(&tr("Delete {}?").replace("{}", &s.name), a, 13.0, 400, c.text);
     }
     let n = s.windows.len();
-    let windows = plural(n as u64, "window", "windows", ["okno", "okna", "okien"]);
+    let windows = plural(n as u64, "window", "windows", ["fenêtre", "fenêtres"]);
     ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
     for (glyph, label, act) in
         [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id))), (g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id))]
@@ -286,7 +286,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
+    if smooth_core::i18n::french() {
         s.replace('.', ",")
     } else {
         s
@@ -465,13 +465,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         ui.text(&t, q.cut_top(LINE), 12.0, 400, c.warn);
     }
     if p.spare > 0 {
-        ui.text(
-            &plural(p.spare as u64, "reset left to use", "resets left to use", ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"]),
-            q.cut_top(LINE),
-            12.0,
-            400,
-            c.dim,
-        );
+        ui.text(&plural(p.spare as u64, "reset left to use", "resets left to use", ["remise à zéro disponible", "remises à zéro disponibles"]), q.cut_top(LINE), 12.0, 400, c.dim);
     }
 }
 
@@ -688,7 +682,7 @@ mod app_media_tests {
     #[test]
     fn a_window_has_one_button_that_closes_it() {
         let gfx = crate::views::switcher::tests::test_gfx();
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         for (n, sound) in [(1, false), (1, true), (3, true), (6, false)] {
             let mut st = State::new(Default::default(), look);
             for hwnd in 1..=n {

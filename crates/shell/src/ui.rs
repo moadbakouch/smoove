@@ -469,6 +469,20 @@ impl<'a, 'p> Ui<'a, 'p> {
             },
         }
     }
+    /// A picture from a film, or a sign for one until that is there.
+    pub fn film(&self, path: &str, r: Rect, round: f32) {
+        let picture = self.p.sees(r).then(|| self.st.icon(&format!("preview:{path}"))).flatten();
+        match &picture {
+            Some(b) => self.p.image(b, r, round, 1.0),
+            None => self.p.fill(r, round, self.c.track),
+        }
+        self.p.stroke(r, round, 1.0, self.c.line);
+        let d = (r.h * 0.46).round();
+        if picture.is_some() {
+            self.p.fill(r.center(d, d), d / 2.0, smooth_core::color::rgb(0x000000).alpha(0.55));
+        }
+        self.p.icon(g::PLAY, r.center(d, d), (d * 0.5).round(), if picture.is_some() { smooth_core::color::rgb(0xffffff) } else { self.c.dim });
+    }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
     pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
         let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };

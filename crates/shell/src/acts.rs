@@ -301,6 +301,7 @@ impl App {
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
                     To::Crash => {}
                     To::Shutdown => self.act(Act::Open(What::Shutdown), at),
+                    To::Clip(p) => self.act(Act::Url(p), at),
                     To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
                 }
             }
@@ -502,6 +503,8 @@ impl App {
                 });
             }
             Act::Reveal(p) => {
+                self.st.toasts.retain(|t| !matches!(&t.to, To::Clip(c) if *c == p));
+                self.dirty |= topic::NOTES | topic::PILL;
                 self.expect();
                 self.close(false);
                 util::thread("open", move || util::reveal(&p));

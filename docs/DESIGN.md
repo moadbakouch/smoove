@@ -152,6 +152,10 @@ mouse from ours, or the bar would stand still for as long. Only copying is offer
 The picture on the pointer is ours: Windows draws one only over programs that ask for it, and none on the way there. It leans back from the way it
 goes, and a screenshot that nobody took flies back into the pill.
 
+The Game Bar draws its message about a clip itself and sends no notification, so `captures.rs` listens to the folder the
+clips go to. A clip counts once nobody writes to it any more; one that was only renamed or copied there does not. A game keeps
+its screen to itself: the message comes on another one, or waits until the game is no longer in front.
+
 ## Taskbar
 
 1. `hide` writes the current state of the taskbar to `taskbar.txt`, then sets it to hide itself and hides its windows. While the file

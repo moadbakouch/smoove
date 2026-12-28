@@ -163,6 +163,18 @@ pub fn is_picture(path: &str) -> bool {
     matches!(end.as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "avif" | "ico"))
 }
 
+/// What a clip shows, from the name the Game Bar gave its file: `VALORANT 2026-12-27 22-58-09.mp4`.
+pub fn clip_of(path: &str) -> String {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let name = name.rsplit_once('.').map_or(name, |(n, _)| n).trim();
+    let is_time = |t: &str| t.len() == 19 && t.bytes().zip(b"0000-00-00 00-00-00").all(|(b, like)| if *like == b'0' { b.is_ascii_digit() } else { b == *like });
+    let at = name.len().saturating_sub(19);
+    match name.get(at..).filter(|t| is_time(t)) {
+        Some(_) if !name[..at].trim().is_empty() => name[..at].trim().to_string(),
+        _ => name.to_string(),
+    }
+}
+
 /// Did a picture on the clipboard come from a program that takes screenshots? Windows does some of it
 /// through helpers; for those `keys` counts, the seconds since the keys for a screenshot were pressed.
 pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
@@ -417,6 +429,20 @@ mod tests {
             ("msedge.exe", Some(5), false),
         ] {
             assert_eq!(is_shot(program, keys), is, "{program}");
+        }
+    }
+    #[test]
+    fn a_clip_is_called_like_its_game() {
+        for (path, is) in [
+            (r"C:\Users\demo\Videos\Captures\VALORANT   2026-12-27 22-58-09.mp4", "VALORANT"),
+            ("ELDEN RING™ 2026-12-01 10-00-00.mp4", "ELDEN RING™"),
+            ("Rocket League (64-bit, DX11, Cooked) 2026-12-01 10-00-00.mp4", "Rocket League (64-bit, DX11, Cooked)"),
+            ("2026-12-01 10-00-00.mp4", "2026-12-01 10-00-00"),
+            ("flip reset.mp4", "flip reset"),
+            ("日本語日本語日本語.mp4", "日本語日本語日本語"),
+            ("", ""),
+        ] {
+            assert_eq!(clip_of(path), is, "{path}");
         }
     }
     #[test]

@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.4
+
+### New
+
+- When the Game Bar has saved a clip, with Win + Alt + G for example, Smoove tells you in its own style: a picture from the clip, *Watch* and *Show in folder*. While you play, that shows on another screen; with a single one, once you are out of the game. You can switch it off under *Settings → Notifications → Game clips*.
+
 ## 0.6.3
 
 ### New

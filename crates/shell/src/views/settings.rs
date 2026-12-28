@@ -1257,6 +1257,12 @@ fn rows(l: &mut List, p: Page) {
                     .toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
                 l.tags("screenshot snip capture drag pill image")
                     .toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+                l.tags("game bar xbox clip record capture video win alt g").toggle(
+                    tr("Game clips"),
+                    tr("Smoove tells you when the Game Bar has saved one, with Win + Alt + G for example"),
+                    cfg.alerts.clips,
+                    |c| c.alerts.clips ^= true,
+                );
             });
             l.group(tr("Windows and muted apps"), |l| {
                 for id in &cfg.alerts.muted {

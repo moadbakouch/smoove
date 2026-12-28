@@ -408,6 +408,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let seq = st.push_toast(n, soon, To::Sender).seq;
             What::Banner(seq)
         }
+        "banner-clip" | "banner-clips" => {
+            let title = if name == "banner-clip" { tr("Clip saved").to_string() } else { tr("{} clips saved").replace("{}", "3") };
+            let body = if name == "banner-clip" { "VALORANT".to_string() } else { tr("The last one: {}").replace("{}", "Rocket League (64-bit, DX11, Cooked)") };
+            let n = os::notify::Note { app: smooth_core::APP.into(), title, body, at: os::util::now(), ..Default::default() };
+            let film = std::env::var("SMOOVE_FILM").unwrap_or_default();
+            What::Banner(st.push_toast(n, Instant::now() + Duration::from_secs(60), To::Clip(film)).seq)
+        }
         "banner-offer" | "banner-fetching" | "banner-updated" | "banner-crash" => {
             let (to, title, body) = match name {
                 "banner-updated" => (To::Update, tr("Smoove is now {}").replace("{}", &Version::own().to_string()), tr("If something is wrong with it, please say so").to_string()),
@@ -514,6 +521,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         if let Some(n) = st.notes.first().cloned() {
                             st.push_toast(n, soon, To::Sender);
                         }
+                    }
+                    "clip" => {
+                        st.cfg.alerts.place = AlertPlace::Pill;
+                        let n = os::notify::Note { app: smooth_core::APP.into(), title: tr("Clip saved").into(), body: "VALORANT".into(), ..Default::default() };
+                        st.push_toast(n, soon, To::Clip(std::env::var("SMOOVE_FILM").unwrap_or_default()));
                     }
                     "offer" => {
                         st.cfg.alerts.place = AlertPlace::Pill;

@@ -2,6 +2,7 @@
 mod acts;
 mod app;
 mod ask;
+mod carry;
 mod clips;
 mod drop;
 #[cfg(test)]

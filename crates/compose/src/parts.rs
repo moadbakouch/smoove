@@ -110,6 +110,15 @@ impl Frame {
     fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
         [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
     }
+    /// Draw the outline from its beginning round to its end, for as long as something is waited for.
+    pub fn fill(&self, time: Duration) -> Result<()> {
+        let c = self.geo.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrameWithEasingFunction(0.0, 0.0, &c.CreateLinearEasingFunction()?)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(span(time.max(Duration::from_millis(1))))?;
+        self.geo.StartAnimation(h!("TrimEnd"), &a)
+    }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
         let i = self.line / 2.0 + by;

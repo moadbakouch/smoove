@@ -1023,3 +1023,7 @@ Hides the floating bar and brings it back = Masque la barre flottante et la ram�
 Only while the bar is floating, under Bar → Hiding = Seulement quand la barre est flottante, dans Barre → Masquage
 Hide or show a floating bar = Masquer ou afficher une barre flottante
 It lies on top of your apps. Ctrl + Alt + B hides it and brings it back. = Elle est au-dessus de vos applis. Ctrl + Alt + B la masque et la ramène.
+Hold to bring {} forward = Maintenez pour faire venir {}
+{} cannot open this = {} ne peut pas ouvrir cela
+Runs as administrator: Windows lets nothing be dropped there = En mode administrateur : Windows n'y laisse rien déposer
+Open with = Ouvrir avec

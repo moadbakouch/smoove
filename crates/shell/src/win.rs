@@ -55,7 +55,9 @@ pub enum Ev {
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
-    Drop(isize, Vec<String>, Option<String>),
+    Drop(Vec<String>, Option<String>),
+    /// Which files are being dragged over us.
+    Carries(Vec<String>),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
 }
@@ -82,9 +84,17 @@ pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
 
+/// A step of a drag in a test.
+const REHEARSE: u32 = WM_APP + 3;
+
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
         if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
+            if a == b {
+                q.pop_back();
+            }
+        }
+        if let (Ev::Drag(a, Some(_)), Some(Ev::Drag(b, Some(_)))) = (&e, q.back()) {
             if a == b {
                 q.pop_back();
             }
@@ -189,6 +199,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
+            REHEARSE => return LRESULT(crate::drop::rehearse(me, w.0, x, y)),
             WM_CHAR => {
                 let u = w.0 as u16;
                 if (0xD800..0xDC00).contains(&u) {

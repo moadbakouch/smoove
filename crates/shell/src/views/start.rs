@@ -248,7 +248,8 @@ pub fn body(ui: &mut Ui) {
         for row in st.recent[..recent(st)].chunks(2) {
             for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                let s = ui.spot(r, name, 12.0, Act::Url(path.clone()));
+                (s.alt, s.take) = (Act::Open(What::Menu(Menu::File(path.clone()))), Some(Take::File(path.clone())));
                 r.cut_left(8.0);
                 ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
                 r.cut_left(10.0);
@@ -604,6 +605,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
             (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
             _ => Act::None,
         };
+        if let IconRef::File(p) = &h.icon {
+            s.take = Some(Take::File(p.clone()));
+        }
         let mut r = q.inset(10.0, 0.0);
         ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);

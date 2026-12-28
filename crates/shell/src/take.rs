@@ -25,13 +25,15 @@ pub enum Load {
 
 /// One of ours is under way, so our own windows do not want it.
 pub static OURS: AtomicBool = AtomicBool::new(false);
+/// Esc was pressed where the loop of Windows does not hear it.
+pub static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
 #[implement(IDropSource)]
 struct Source;
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
         // With the buttons swapped, these are swapped too.
-        if esc.as_bool() || keys.contains(MK_RBUTTON) || keys.contains(MK_MBUTTON) {
+        if esc.as_bool() || GIVEN_UP.load(Relaxed) || keys.contains(MK_RBUTTON) || keys.contains(MK_MBUTTON) {
             DRAGDROP_S_CANCEL
         } else if !keys.contains(MK_LBUTTON) {
             DRAGDROP_S_DROP
@@ -49,6 +51,7 @@ pub fn start(link: &Link, load: Load) -> bool {
     let link = link.clone();
     let ui = unsafe { GetCurrentThreadId() };
     OURS.store(true, Relaxed);
+    GIVEN_UP.store(false, Relaxed);
     let eyes = link.clone();
     let run = move || unsafe {
         let ole = OleInitialize(None);
@@ -110,7 +113,7 @@ unsafe fn drag(load: &Load) -> Result<bool> {
 }
 
 /// The same object Explorer would drag, so that every program knows what to do with it.
-unsafe fn files(f: &[String]) -> Result<IDataObject> {
+pub unsafe fn files(f: &[String]) -> Result<IDataObject> {
     unsafe {
         // The shell takes no path with slashes the other way round.
         let id = |p: &String| ILCreateFromPathW(&HSTRING::from(p.replace('/', "\\"))) as *const Common::ITEMIDLIST;

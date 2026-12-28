@@ -16,6 +16,7 @@ pub mod local;
 pub mod media;
 pub mod net;
 pub mod notify;
+pub mod openers;
 pub mod power;
 pub mod privacy;
 pub mod quiet;

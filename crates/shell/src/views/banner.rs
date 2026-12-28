@@ -134,6 +134,9 @@ pub fn draw(ui: &mut Ui, seq: u64) {
         _ if matches!(t.to, To::Clip(_)) => {
             if let To::Clip(p) = &t.to {
                 ui.film(p, icon_r, 10.0);
+                // The film can be dragged away by its picture.
+                let s = ui.spot(icon_r, &label, 10.0, Act::ToastOpen(seq));
+                (s.alt, s.take) = (Act::ToastDismiss(seq), Some(Take::File(p.clone())));
             }
         }
         _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, icon_r),

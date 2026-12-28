@@ -376,6 +376,8 @@ pub struct Page {
     hover: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
+    /// Fills while something that is dragged rests on a place.
+    wait: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
@@ -417,6 +419,7 @@ impl Page {
             hover: None,
             ring: None,
             focus: None,
+            wait: None,
             caret: None,
             wave: None,
             marquee: None,
@@ -961,6 +964,23 @@ impl Page {
         Ok(())
     }
 
+    /// The ring that fills around a place while something dragged rests on it.
+    pub fn wait(&mut self, cx: &Cx, p: Place, time: Duration) -> Result<()> {
+        self.stop_waiting();
+        let Some((r, q)) = self.place(p).zip(self.spot(p)).map(|(r, s)| (r, s.glow.unwrap_or(11.0))) else { return Ok(()) };
+        let k = cx.scale;
+        let f = Frame::new(cx.gfx, (self.size.w, self.size.h), (2.0 * k).round(), cx.st.pal.accent)?;
+        self.above.Children()?.InsertAtTop(&f.visual)?;
+        f.go(px(r, k), q * k, None, Duration::ZERO)?;
+        f.fill(time)?;
+        self.wait = Some(f);
+        Ok(())
+    }
+    pub fn stop_waiting(&mut self) {
+        if let Some(f) = self.wait.take() {
+            let _ = self.above.Children().and_then(|c| c.Remove(&f.visual));
+        }
+    }
     /// The frame that shows where the keyboard is.
     pub fn focus(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
         let to = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0))));

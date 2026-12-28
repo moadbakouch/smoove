@@ -209,6 +209,16 @@ impl App {
                     self.act(Act::Open(What::Shutdown), at);
                 }
             }
+            Act::Only(o) => {
+                // The keyboard stays with what is typed.
+                self.show_focus(None);
+                self.set_field(Some(Field::Search));
+                if self.st.only != o {
+                    self.st.only = o;
+                    self.edited(Field::Search);
+                }
+                self.dirty |= topic::EDIT;
+            }
             Act::ShutdownStop => {
                 self.st.shutdown = None;
                 self.st.toasts.retain(|t| t.to != To::Shutdown);

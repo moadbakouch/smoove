@@ -14,17 +14,37 @@ const PAD: f32 = 18.0;
 const TOP: usize = 6;
 /// The height of a workspace in the list.
 const SPACE: f32 = 72.0;
-/// One window among those of an app.
-pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+/// One window among those of an app, where there is room for it: its name, and a picture as wide as a screen is.
+pub const PREVIEW: (f32, f32) = preview_of(320.0);
+const NAME: f32 = 34.0;
+const fn preview_of(w: f32) -> (f32, f32) {
+    (w, NAME + (w - 16.0) * 9.0 / 16.0 + 8.0)
+}
+const EDGE: f32 = 10.0;
+const APART: f32 = 6.0;
+/// How many windows stand in a row, and how big they can be so that all of them are seen.
+fn windows_grid(st: &State, ctx: Ctx, id: &str) -> (usize, (f32, f32)) {
+    let (n, below) = (windows(st, id).len().max(1), buttons_height(st, id));
+    let mut w = PREVIEW.0;
+    loop {
+        let one = preview_of(w);
+        let cols = (((ctx.w - 40.0 + APART) / (w + APART)) as usize).clamp(1, 4).min(n);
+        let high = n.div_ceil(cols) as f32 * (one.1 + below + APART) - APART + 2.0 * EDGE;
+        if high <= ctx.h - 90.0 || w <= 150.0 {
+            return (cols, one);
+        }
+        w -= 10.0;
+    }
+}
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
-            let n = windows(st, id).len().max(1);
-            let cols = n.min(4) as f32;
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * (176.0 + buttons_height(st, id)) + 56.0).min(max))
+            let (cols, one) = windows_grid(st, ctx, id);
+            let rows = windows(st, id).len().max(1).div_ceil(cols) as f32;
+            (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (rows * (one.1 + buttons_height(st, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -76,7 +96,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Windows(id) => return app_windows(ui, id),
         What::Carried(h) => {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
-                preview(ui, w, ui.p.area(), false);
+                preview(ui, w, ui.p.area(), false, vec![]);
             }
             return;
         }
@@ -566,24 +586,19 @@ fn app_windows(ui: &mut Ui, id: &str) {
         controls.push((if session.muted { g::VOLUME[3] } else { g::MUTE }, if session.muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(session.exe.clone(), !session.muted)));
     }
 
-    let area = ui.p.area();
-    let buttons_w = controls.len() as f32 * 28.0;
-    ui.text(&st.app_name(id), rect(12.0, 8.0, (area.w - buttons_w - 34.0).max(0.0), 18.0), 12.5, 600, c.text);
-    // In line with the X of the last window.
-    let mut x = area.right() - 15.0 - buttons_w;
-    for (glyph, label, act) in controls {
-        ui.icon_button(rect(x, 4.0, 26.0, 26.0), glyph, label, act);
-        x += 28.0;
-    }
+    let (cols, one) = windows_grid(st, ui.ctx, id);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 42.0 + (n / 4) as f32 * (176.0 + below), PREVIEW.0, PREVIEW.1);
+        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), EDGE + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
         let on = w.hwnd == st.active;
-        if on {
+        // Which one of them is in front. A single one needs no frame.
+        if on && list.len() > 1 {
             ui.p.fill(rect(r.x, r.y, r.w, r.h + below), 15.0, c.accent.alpha(0.18));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
-        // The only button that closes something here. All windows at once are in the menu of the app.
-        preview(ui, w, r, true);
+        // Each has the only button that closes it. All windows at once are in the menu of the app.
+        // What belongs to the whole app stands beside the one at the top right.
+        let more = if n + 1 == cols { std::mem::take(&mut controls) } else { vec![] };
+        preview(ui, w, r, true, more);
         let own: Vec<_> = own_buttons(st, w.hwnd).collect();
         let row = rect(r.x, r.bottom(), r.w, below).center(own.len() as f32 * 32.0, 28.0);
         for (b, q) in own.iter().zip(row.columns(own.len().max(1), 0.0)) {
@@ -625,14 +640,19 @@ fn app_audio_session<'a>(st: &'a State, id: &str, windows: &[&Win]) -> Option<&'
 }
 
 /// The name of a window and what it looks like now. `closes`: with a button for that.
-fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
-    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, more: Vec<(char, &'static str, Act)>) {
+    let mut h = rect(r.x + 10.0, r.y + 3.0, r.w - 14.0, 28.0);
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
-    ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    for (glyph, label, act) in more.into_iter().rev() {
+        ui.icon_button(h.cut_right(27.0).center(24.0, 24.0), glyph, label, act);
+    }
+    h.cut_right(4.0);
+    let app = ui.st.owner.get(&w.hwnd).map(|id| ui.st.app_name(id)).unwrap_or_default();
+    ui.text(if w.title.is_empty() { &app } else { &w.title }, h, 12.5, 600, ui.c.text);
+    let shot = rect(r.x + 8.0, r.y + NAME, r.w - 16.0, r.h - NAME - 8.0);
     ui.p.fill(shot, 9.0, ui.c.card);
     if !w.minimized {
         ui.out.thumbs.push((w.hwnd, shot));
@@ -701,6 +721,25 @@ mod app_media_tests {
             assert_eq!(count(&|a| matches!(a, Act::CloseWindow(_))), n as usize);
             assert_eq!(count(&|a| matches!(a, Act::CloseApp(_))), 0);
             assert_eq!(count(&|a| matches!(a, Act::MuteApp(..))), sound as usize);
+        }
+    }
+    /// However many windows there are, on every screen.
+    #[test]
+    fn every_window_has_its_place() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        for (w, h, most) in [(1920.0, 1080.0, 12), (2560.0, 1440.0, 16), (1080.0, 1920.0, 15), (1280.0, 720.0, 12), (656.0, 369.0, 4)] {
+            let mut st = State::new(Default::default(), look);
+            let mut last = f32::MAX;
+            for hwnd in 1..=most {
+                st.wins.push(Win { hwnd, title: String::new(), aumid: String::new(), exe: "Notes.exe".into(), pid: 1, minimized: false, monitor: 1 });
+                st.owner.insert(hwnd, "Notes".into());
+                let ctx = Ctx { apps: 0, monitor: 1, w, h };
+                let ((cols, one), all) = (windows_grid(&st, ctx, "Notes"), size(&st, ctx, &What::Windows("Notes".into())));
+                let rows = (hwnd as usize).div_ceil(cols) as f32;
+                assert!(all.0 <= w && rows * (one.1 + APART) - APART + 2.0 * EDGE <= h - 90.0 + 0.5, "{hwnd} on {w}×{h}: {cols} of {one:?}");
+                assert!(one.0 <= last, "one more never makes them bigger");
+                last = one.0;
+            }
         }
     }
     #[test]

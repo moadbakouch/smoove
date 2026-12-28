@@ -825,8 +825,13 @@ impl App {
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 let ask = self.st.chatting || smooth_core::ask::command(&q, &self.st.ai).is_some();
-                if self.st.cfg.search.files && q.chars().count() >= 2 && !ask {
-                    jobs::files(&self.link, q);
+                let only = self.st.only;
+                // Who asks for files gets them, even if they are left out otherwise.
+                let wanted = only.files().is_some() || only == Only::All && self.st.cfg.search.files && q.chars().count() >= 2;
+                if wanted && !q.is_empty() && !ask {
+                    jobs::files(&self.link, q, only);
+                } else {
+                    self.st.finding = false;
                 }
             }
             Tick::FolderSearch => {
@@ -1331,8 +1336,9 @@ impl App {
                 }
             }
             Msg::Asked(id, h) => self.answered(id, h),
-            Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
+            Msg::Files(q, only, v, all) => {
+                if st.draft(Field::Search).trim() == q && st.only == only {
+                    st.finding = !all;
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
@@ -2370,6 +2376,7 @@ impl App {
                 jobs::ai_tools(&self.link);
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                (self.st.only, self.st.finding) = (Only::All, false);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {

@@ -1304,6 +1304,7 @@ fn rows(l: &mut List, p: Page) {
                     ("Alt + Tab", tr("Switch windows")),
                     ("Shift + ↵", tr("Ask an AI what you typed in the search")),
                     ("Ctrl + ↵", tr("Open a result as administrator")),
+                    ("Ctrl + 1…4", tr("Only apps, files or media in the search")),
                     ("Esc", tr("Close")),
                 ] {
                     l.tags("shortcut hotkey keybind keyboard").shortcut_row(k, t);
@@ -1439,6 +1440,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Search"), |l| {
                 l.hint(g::AI, "Shift + ↵", tr("asks an AI whatever you typed, and you can go on asking"));
+                l.hint(g::PICTURE, "Ctrl + 1…4", tr("shows only apps, files or media"));
                 l.hint(g::TERMINAL, "/codex, /claude, /gemini", tr("asks this one, whoever usually answers"));
                 l.hint(g::TIMER, "timer 10", tr("starts a timer of ten minutes"));
                 l.hint(g::POWER, "shutdown 30", tr("shuts the PC down in half an hour"));

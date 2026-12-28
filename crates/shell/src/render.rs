@@ -165,7 +165,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.search.style = smooth_core::config::StartStyle::Pill;
             What::StartApps
         }
-        "search" => {
+        "search" | "search-files" | "search-media" => {
+            st.only = [Only::All, Only::Files, Only::Media][["search", "search-files", "search-media"].iter().position(|n| *n == name).unwrap_or(0)];
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
             st.results = crate::search::results(st, "no");

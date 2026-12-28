@@ -331,7 +331,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.moving("c", label, t, vec![(rect(0.0, 0.0, 20.0, 20.0), 10.0, back), (rect(10.0 - dot, 10.0 - dot, 2.0 * dot, 2.0 * dot), dot, inner)], false);
         self.spot(r, label, radius, act).role = Role::Radio(on);
     }
-    fn moving(&mut self, kind: &str, name: &str, r: Rect, list: Vec<Piece>, under: bool) {
+    pub fn moving(&mut self, kind: &str, name: &str, r: Rect, list: Vec<Piece>, under: bool) {
         // A card on the pointer lies above the others, with everything on it. And a picture does not move.
         if self.st.flat || self.st.quick_drag.is_some() {
             return list.iter().for_each(|(p, q, c)| self.p.fill(p.offset(r.x, r.y), *q, *c));

@@ -375,6 +375,8 @@ pub enum Act {
     /// Shut the PC down in so many minutes, instead of whenever that was planned before.
     ShutdownIn(i64),
     ShutdownStop,
+    /// Narrow the search down.
+    Only(Only),
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -563,6 +565,26 @@ pub struct Chat {
     /// The last one is the one being asked, unless `stage` is `Ready`.
     pub turns: Vec<smooth_core::ask::Turn>,
     pub stage: Asked,
+}
+/// What the search is narrowed down to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Only {
+    #[default]
+    All,
+    Apps,
+    Files,
+    Media,
+}
+impl Only {
+    pub const ALL: [Only; 4] = [Only::All, Only::Apps, Only::Files, Only::Media];
+    /// What to ask the index for. `None`: files are no part of it, or only by the way.
+    pub fn files(self) -> Option<os::files::Which> {
+        match self {
+            Only::All | Only::Apps => None,
+            Only::Files => Some(os::files::Which::Files),
+            Only::Media => Some(os::files::Which::Media),
+        }
+    }
 }
 /// What the search shows instead of results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -860,6 +882,9 @@ pub struct State {
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
     pub ask_view: AskView,
+    pub only: Only,
+    /// Files are being looked for, and there may be more.
+    pub finding: bool,
     /// All that was asked before.
     pub talks: smooth_core::ask::Talks,
     /// Whether it is being asked to forget all of it.
@@ -1006,6 +1031,8 @@ impl State {
             chat: None,
             chatting: false,
             ask_view: AskView::Talk,
+            only: Only::All,
+            finding: false,
             talks: Default::default(),
             talks_doomed: false,
             models: Default::default(),

@@ -16,17 +16,52 @@ pub struct Hit {
     pub folder: bool,
 }
 
+/// What somebody is looking for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Which {
+    #[default]
+    Any,
+    /// No programs and no shortcuts.
+    Files,
+    /// Pictures, videos and music.
+    Media,
+}
+const PROGRAMS: [&str; 5] = ["exe", "lnk", "url", "appref-ms", "msi"];
+const MEDIA: [&str; 31] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff", "svg", "ico", "psd", "mp4", "mkv", "mov", "avi", "webm", "wmv", "m4v", "mpg", "mpeg", "mp3", "wav", "flac",
+    "m4a", "ogg", "opus", "aac", "wma",
+];
+impl Which {
+    pub fn fits(self, path: &str, folder: bool) -> bool {
+        let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        match self {
+            Which::Any => true,
+            Which::Files => folder || !PROGRAMS.contains(&ext.as_str()),
+            Which::Media => !folder && MEDIA.contains(&ext.as_str()),
+        }
+    }
+    /// The same, for the index.
+    fn filter(self) -> String {
+        match self {
+            Which::Any => String::new(),
+            Which::Files => PROGRAMS.map(|e| format!(" AND NOT System.FileExtension:=.{e}")).concat(),
+            Which::Media => format!(" AND ({})", MEDIA.map(|e| format!("System.FileExtension:=.{e}")).join(" OR ")),
+        }
+    }
+}
+
 /// Files and folders under the user's profile whose name contains every word of `query`.
-pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {
+pub fn search(query: &str, which: Which, max: usize) -> Result<Vec<Hit>> {
     let Some((home, names)) = home().zip(names(query)) else { return Ok(vec![]) };
+    let names = names + &which.filter();
     find(&home, &names, max)
 }
 /// The same everywhere else, for those who let Windows index more than their own folders. A disk it does not index has
 /// nothing to say, and says so at once.
-pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
+pub fn elsewhere(query: &str, which: Which, max: usize) -> Vec<Hit> {
     let Some((home, names)) = home().zip(names(query)) else { return vec![] };
     let home = home.replace('"', "");
-    let filter = format!("{names} AND NOT System.ItemPathDisplay:~<\"{home}\\\"");
+    let filter = format!("{names}{} AND NOT System.ItemPathDisplay:~<\"{home}\\\"", which.filter());
     let mut out = vec![];
     for disk in crate::stats::fixed() {
         if out.len() < max {
@@ -71,9 +106,9 @@ pub fn search_indexed_programs(query: &str, max: usize) -> Vec<IndexedEntry> {
 
 /// Search across all files (documents, folders, scripts, etc.) for the App Folders "All files" fallback.
 pub fn search_all_files(query: &str, max: usize) -> Vec<IndexedEntry> {
-    let mut hits = search(query, max).unwrap_or_default();
+    let mut hits = search(query, Which::Any, max).unwrap_or_default();
     if hits.len() < max {
-        hits.extend(elsewhere(query, max - hits.len()));
+        hits.extend(elsewhere(query, Which::Any, max - hits.len()));
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();

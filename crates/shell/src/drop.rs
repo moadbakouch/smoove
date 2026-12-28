@@ -69,7 +69,7 @@ impl Target {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
         unsafe {
-            let ok = d.as_ref().is_some_and(|d| [CF_HDROP, CF_UNICODETEXT].iter().any(|f| d.QueryGetData(&format(*f)).is_ok()));
+            let ok = crate::take::APP.load(Relaxed) || d.as_ref().is_some_and(|d| [CF_HDROP, CF_UNICODETEXT].iter().any(|f| d.QueryGetData(&format(*f)).is_ok()));
             self.good.set(ok);
             // Until it is judged: what is ours is not kept again, anything else is.
             TAKES.set(!crate::take::OURS.load(Relaxed));

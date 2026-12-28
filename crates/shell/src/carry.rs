@@ -28,6 +28,10 @@ pub enum Over {
     Home,
     /// Between the pictures, or on the button that closes a window.
     Gap,
+    /// The place between two icons that has opened for it.
+    Between,
+    /// The corner that shows the desktop.
+    Desk,
     /// Anywhere else on what is ours.
     Elsewhere,
 }
@@ -39,6 +43,7 @@ pub enum Rest {
     Previews,
     Open,
     Unfold,
+    Desktop,
 }
 /// What happens when it is let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +51,30 @@ pub enum Fall {
     Nothing,
     OpenWith,
     Keep,
+    Pin,
+}
+/// Where between the icons it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// Before that one of the others.
+    Here(usize),
+    /// On its own place.
+    Stay,
+    /// In the middle of another icon.
+    On,
+    Away,
+}
+/// `icons`: whether it is its own, its middle, and how wide it is.
+fn gap(x: f32, icons: &[(bool, f32, f32)]) -> Gap {
+    let (Some(a), Some(b)) = (icons.first(), icons.last()) else { return Gap::Here(0) };
+    if x < a.1 - a.2 / 2.0 - 14.0 || x > b.1 + b.2 / 2.0 + 14.0 {
+        return Gap::Away;
+    }
+    match icons.iter().find(|i| (x - i.1).abs() <= i.2 / 2.0) {
+        Some((true, ..)) => Gap::Stay,
+        Some((_, mid, w)) if (x - mid).abs() < w * 0.25 => Gap::On,
+        _ => Gap::Here(icons.iter().filter(|i| !i.0 && i.1 < x).count()),
+    }
 }
 /// `ours`: it comes out of Smoove, so it is not kept a second time.
 pub fn plan(over: Over, files: bool, ours: bool) -> (Rest, Fall) {
@@ -64,6 +93,8 @@ pub fn plan(over: Over, files: bool, ours: bool) -> (Rest, Fall) {
         Over::Door => (Rest::Open, Fall::Nothing),
         Over::House => (Rest::Unfold, Fall::Nothing),
         Over::Gap => (Rest::Nothing, Fall::Nothing),
+        Over::Between => (Rest::Nothing, Fall::Pin),
+        Over::Desk => (Rest::Desktop, Fall::Nothing),
         Over::Home | Over::Elsewhere => (Rest::Nothing, keep),
     }
 }
@@ -101,6 +132,12 @@ pub struct Carry {
     openers: Option<Vec<String>>,
     /// The bar was folded, and folds again.
     unfolded: bool,
+    /// The app it is or starts, if that can be pinned.
+    pin: Option<String>,
+    /// It is between two icons, in a place of its own.
+    between: bool,
+    /// How the apps stood before.
+    order: Option<Vec<String>>,
 }
 
 impl App {
@@ -112,6 +149,10 @@ impl App {
             self.carries(f);
         }
     }
+    pub fn carry_app(&mut self, id: String) {
+        self.carry = Some(Carry { ours: true, pin: Some(id), ..Default::default() });
+        self.after(Tick::Carried, 200);
+    }
     /// It is known which files they are.
     pub fn carries(&mut self, files: Vec<String>) {
         let Some(c) = &mut self.carry else { return };
@@ -121,16 +162,87 @@ impl App {
         (c.files, c.openers) = (Some(files.clone()), None);
         jobs::openers(&self.link, files);
     }
-    pub fn openers_known(&mut self, files: Vec<String>, v: Vec<String>) {
+    pub fn openers_known(&mut self, files: Vec<String>, v: Vec<String>, pin: Option<smooth_core::tasks::Shortcut>) {
         let Some(c) = self.carry.as_mut().filter(|c| c.files.as_ref() == Some(&files)) else { return };
         c.openers = Some(v);
+        c.pin = pin.and_then(|s| {
+            let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+            smooth_core::tasks::mend(std::slice::from_ref(&s.id), std::slice::from_ref(&s), &apps).pop()
+        });
+        if let Some(id) = c.pin.clone().filter(|id| id.contains(":\\") && self.st.app(id).is_none()) {
+            let name = util::file_stem(&id);
+            self.st.names.entry(id).or_insert(name);
+        }
         self.carry_judge(true);
+        if let Some(n) = self.hover.and_then(|h| self.index(h.0)) {
+            self.carry_between(n);
+        }
+    }
+    /// Something that can be pinned finds a place between the icons, and the others make room.
+    fn carry_between(&mut self, n: usize) {
+        let on_apps = matches!(self.hover, Some((_, Slot::Bar(Island::Apps), _)));
+        let id = self.carry.as_ref().and_then(|c| c.pin.clone()).filter(|_| on_apps);
+        let (Some(id), Some((_, x, _))) = (id, self.pointer) else { return self.no_place() };
+        let icons: Vec<(String, f32, f32)> =
+            self.screens[n].surface(Slot::Bar(Island::Apps)).map(|s| s.page.out.spots.iter().filter_map(|p| Some((p.drag.clone()?, p.r.cx() + s.rect.x, p.r.w))).collect()).unwrap_or_default();
+        let to = gap(x, &icons.iter().map(|i| (i.0 == id, i.1, i.2)).collect::<Vec<_>>());
+        let between = match to {
+            Gap::Away => return self.no_place(),
+            Gap::On => false,
+            Gap::Stay | Gap::Here(_) => true,
+        };
+        let st = &mut self.st;
+        if let Gap::Here(k) = to {
+            let others: Vec<&String> = icons.iter().map(|i| &i.0).filter(|i| **i != id).collect();
+            let mut order = st.order.clone();
+            order.retain(|o| *o != id);
+            let place = |o: Option<&&String>| o.and_then(|o| order.iter().position(|x| x == *o));
+            let at = place(others.get(k)).or_else(|| place(k.checked_sub(1).and_then(|k| others.get(k))).map(|i| i + 1)).unwrap_or(order.len());
+            order.insert(at, id.clone());
+            if order != st.order || st.pin_try.as_ref() != Some(&id) {
+                if let Some(c) = self.carry.as_mut().filter(|c| c.order.is_none()) {
+                    c.order = Some(st.order.clone());
+                }
+                (st.order, st.pin_try) = (order, Some(id));
+                self.windows();
+            }
+        }
+        self.set_between(between);
+    }
+    fn set_between(&mut self, on: bool) {
+        if self.carry.as_mut().is_some_and(|c| std::mem::replace(&mut c.between, on) != on) {
+            self.carry_over();
+        }
+    }
+    /// It went on without staying, and everything is as before.
+    fn no_place(&mut self) {
+        let order = self.carry.as_mut().and_then(|c| c.order.take());
+        self.back_to(order);
+        self.set_between(false);
+    }
+    fn back_to(&mut self, order: Option<Vec<String>>) {
+        if self.st.pin_try.take().is_some() || order.is_some() {
+            if let Some(o) = order {
+                self.st.order = o;
+            }
+            self.windows();
+        }
+    }
+    fn pin_here(&mut self, id: String) {
+        let pins: Vec<String> = self.st.order.iter().filter(|o| **o == id || self.st.pins().contains(o)).cloned().collect();
+        self.st.pin_try = None;
+        self.set(|c| {
+            c.bar.hidden_apps.retain(|h| *h != id);
+            c.bar.pins = Some(pins);
+        });
+        self.windows();
     }
 
     pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
         let Some(n) = self.index(h) else { return };
         let Some((sx, sy)) = at else {
             self.point(n, None);
+            self.no_place();
             // Only a panel this has opened: over a gap on the way to it, the pointer has left as well.
             return self.after(Tick::Unhover, 350);
         };
@@ -145,6 +257,7 @@ impl App {
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         self.point(n, Some((x, y)));
+        self.carry_between(n);
     }
     /// The pointer has come to something else with it.
     pub fn carry_over(&mut self) {
@@ -193,10 +306,12 @@ impl App {
         let (rest, fall) = plan(over, files, ours);
         crate::drop::verdict(fall != Fall::Nothing);
         // Files are only fetched from the program they come from once that matters.
-        if matches!(over, Over::App { .. }) && !ours && !files {
+        if (matches!(over, Over::App { .. }) || matches!(self.hover, Some((_, Slot::Bar(Island::Apps), _)))) && !ours && !files {
             crate::drop::want();
         }
         let text = match over {
+            Over::Between => tr("Pin {} here").replace("{}", &aim.name),
+            Over::Desk => tr("Hold to show the desktop").into(),
             Over::App { .. } if fall == Fall::OpenWith => format!("{} {}", tr("Open with"), aim.name),
             Over::App { admin: true, windows: 1.., .. } | Over::Window { admin: true } => tr("Runs as administrator: Windows lets nothing be dropped there").into(),
             Over::App { .. } if rest != Rest::Nothing => tr("Hold to bring {} forward").replace("{}", &aim.name),
@@ -223,6 +338,12 @@ impl App {
         let spot = place.and_then(|p| self.screens[n].spot(slot, p));
         let r = spot.as_ref().map(|s| s.1).unwrap_or_default();
         let st = &self.st;
+        if slot == Slot::Desktop {
+            return Some((Over::Desk, Aim::default(), self.screens[n].desktop_rect(st).unwrap_or_default()));
+        }
+        if let Some(id) = self.carry.as_ref().filter(|c| c.between && slot == Slot::Bar(Island::Apps)).and_then(|c| c.pin.as_ref()) {
+            return Some((Over::Between, Aim { name: st.app_name(id), id: id.clone(), ..Default::default() }, r));
+        }
         let of = |id: &str| {
             let windows = st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default();
             let a = st.app(id);
@@ -309,6 +430,15 @@ impl App {
                     None => {}
                 }
             }
+            // It stays that way: what is let go lies on it.
+            Rest::Desktop => {
+                self.hide_tip();
+                if self.run.hands_off {
+                    let _ = std::fs::write(crate::app::file("desktop.txt"), "shown");
+                } else {
+                    self.bare_desktop();
+                }
+            }
             // Only for this drag, so it is not written down.
             Rest::Unfold => {
                 self.st.cfg.bar.folded = false;
@@ -325,9 +455,14 @@ impl App {
         let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
         let c = self.carry.take().unwrap_or_default();
         let v: Vec<String> = c.openers.iter().flatten().filter(|h| is_it(h, &aim)).cloned().collect();
+        let fall = plan(over, !files.is_empty(), c.ours).1;
+        match c.pin.filter(|_| fall == Fall::Pin) {
+            Some(id) => self.pin_here(id),
+            None => self.back_to(c.order),
+        }
         self.carry_end(c.unfolded);
-        match plan(over, !files.is_empty(), c.ours).1 {
-            Fall::Nothing => {}
+        match fall {
+            Fall::Nothing | Fall::Pin => {}
             Fall::OpenWith => {
                 self.close(false);
                 wins::let_forward();
@@ -350,7 +485,8 @@ impl App {
             return self.after(Tick::Carried, 200);
         }
         let unfolded = c.unfolded;
-        self.carry = None;
+        let order = self.carry.take().and_then(|c| c.order);
+        self.back_to(order);
         self.carry_end(unfolded);
         if self.soft {
             self.after(Tick::Unhover, 350);
@@ -401,6 +537,23 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn a_place_between_the_icons() {
+        // Three icons of 38, 44 apart.
+        let v = [(false, 100.0, 38.0), (false, 144.0, 38.0), (false, 188.0, 38.0)];
+        assert_eq!(
+            [gap(60.0, &v), gap(70.0, &v), gap(84.0, &v), gap(100.0, &v), gap(116.0, &v), gap(122.0, &v), gap(130.0, &v)],
+            [Gap::Away, Gap::Here(0), Gap::Here(0), Gap::On, Gap::Here(1), Gap::Here(1), Gap::Here(1)]
+        );
+        assert_eq!((gap(204.0, &v), gap(218.0, &v), gap(230.0, &v), gap(5.0, &[])), (Gap::Here(3), Gap::Here(3), Gap::Away, Gap::Here(0)));
+        // Its own place does not count, and once there it stays.
+        let v = [(false, 100.0, 38.0), (true, 144.0, 38.0), (false, 188.0, 38.0)];
+        assert_eq!((gap(150.0, &v), gap(172.0, &v), gap(188.0, &v), gap(203.0, &v)), (Gap::Stay, Gap::Here(1), Gap::On, Gap::Here(2)));
+        for ours in [false, true] {
+            assert_eq!(plan(Over::Between, true, ours), (Rest::Nothing, Fall::Pin));
+            assert_eq!(plan(Over::Desk, true, ours), (Rest::Desktop, Fall::Nothing));
         }
     }
     #[test]

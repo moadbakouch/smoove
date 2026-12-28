@@ -1107,7 +1107,16 @@ impl App {
         });
     }
     /// Minimise everything, or bring it all back the way it was.
+    /// Show the desktop, but never bring the windows back.
+    pub fn bare_desktop(&mut self) {
+        if self.st.wins.iter().any(|w| !w.minimized && !self.st.desktop_stubborn.contains(&w.hwnd)) {
+            self.toggle_desktop();
+        }
+    }
     fn toggle_desktop(&mut self) {
+        if self.run.hands_off {
+            return;
+        }
         self.close(false);
         self.windows();
         let visible: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();

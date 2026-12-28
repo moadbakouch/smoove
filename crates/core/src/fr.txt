@@ -1051,3 +1051,5 @@ Shown in the calendar, and when you rest on the clock = Visible dans le calendri
 Another clock = Une autre horloge
 For another place, in the calendar and when you rest on the clock = Pour un autre lieu, dans le calendrier et en restant sur l’horloge
 Search for a city = Chercher une ville
+Pin {} here = Épingler {} ici
+Hold to show the desktop = Rester pour afficher le bureau

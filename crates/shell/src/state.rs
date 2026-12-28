@@ -363,6 +363,8 @@ pub enum Take {
     /// Something from the list of what is kept.
     Kept(u64),
     File(String),
+    /// An app, to be pinned to the bar.
+    App(String),
 }
 
 /// What happens when something is clicked.
@@ -810,6 +812,8 @@ pub struct State {
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
+    /// Something is held between the icons, and has a place there until it is let go or moves on.
+    pub pin_try: Option<String>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -1001,6 +1005,7 @@ impl State {
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
+            pin_try: None,
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),

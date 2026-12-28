@@ -207,6 +207,8 @@ pub struct App {
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
     pub last: (i32, i32),
+    /// Where the pointer was when a hidden bar last looked for it, and since when.
+    moved: ((i32, i32), Instant),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
@@ -304,6 +306,10 @@ pub struct App {
     /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
     tour_due: bool,
     quit: bool,
+    /// The window manager this copy draws through, and since when this copy runs.
+    drawn_by: (u32, Instant),
+    /// Another copy starts as soon as this one has left.
+    again: bool,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -378,6 +384,7 @@ impl App {
             hover: None,
             pointer: None,
             last: (0, 0),
+            moved: ((0, 0), Instant::now()),
             switch_cursor: None,
             turned: 0,
             grab: crate::input::Grab::None,
@@ -436,6 +443,8 @@ impl App {
             stats_warming: false,
             snoozed: vec![],
             quit: false,
+            drawn_by: (wins::window_manager(), Instant::now()),
+            again: false,
             tour_due: false,
         };
         a.tidy();
@@ -594,6 +603,10 @@ impl App {
         }
         self.check_focus();
         self.demand();
+        // Whatever was painted has filled the buffers of Direct2D again: the clock, a new song, a bar that has come up.
+        if !self.waiting(Tick::Trim) {
+            self.after(Tick::Trim, TRIM);
+        }
         crate::uia::publish(self);
     }
 
@@ -662,7 +675,7 @@ impl App {
         // (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
         let hidden_edge = self.visible && !self.game && !self.run.hands_off && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
         if hidden_edge && !self.waiting(Tick::Edge) {
-            self.after(Tick::Edge, 30);
+            self.watch_edge();
         } else if !hidden_edge {
             self.cancel(Tick::Edge);
         }
@@ -750,6 +763,7 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Look => {
+                self.look_at_the_drawing();
                 self.look_around();
                 if !self.game {
                     // Explorer can lose the space for the bar without a word; never touch appbar strips on fullscreen monitors.
@@ -788,7 +802,7 @@ impl App {
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
                     } else if self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)) {
-                        self.after(Tick::Edge, 30);
+                        self.watch_edge();
                     }
                 }
             }
@@ -2051,6 +2065,14 @@ impl App {
         let (x, y) = self.pointer();
         (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
     }
+    /// Look again soon whether the pointer wants the bar.
+    fn watch_edge(&mut self) {
+        let (at, now) = (self.pointer(), Instant::now());
+        if self.moved.0 != at {
+            self.moved = (at, now);
+        }
+        self.after(Tick::Edge, next_look(now - self.moved.1));
+    }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         // Over a fullscreen video/app, require hitting the literal bezel (3px) so video controls never trigger it accidentally.
         let lim = if self.covered.contains(&s.m.id) { (3.0 * s.scale).max(3.0) } else { (8.0 * s.scale).max(6.0) };
@@ -3283,6 +3305,22 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+    /// When the window manager of Windows crashes, Windows starts another. What this copy has drawn is lost then and never
+    /// comes back, although everything else goes on: the bar is there, but nobody sees it. Only a new copy draws again.
+    fn look_at_the_drawing(&mut self) {
+        let now = wins::window_manager();
+        let (was, since) = self.drawn_by;
+        if now == 0 || now == was {
+            return;
+        }
+        if was == 0 {
+            self.drawn_by.0 = now;
+        } else if since.elapsed() > Duration::from_secs(20) && wins::ended(was) {
+            // Not sooner, so that it never goes round in circles.
+            self.again = true;
+            self.quit();
+        }
+    }
     fn leave(&mut self) {
         self.screen_time();
         self.save();
@@ -3301,6 +3339,12 @@ impl App {
         if !self.run.trial {
             notify::restore_banners();
             taskbar::give_back(Duration::from_secs(2));
+        }
+        if self.again {
+            if let Ok(exe) = std::env::current_exe() {
+                // It waits until this one is gone.
+                let _ = std::process::Command::new(exe).args(self.run.trial.then_some("--try")).spawn();
+            }
         }
     }
 
@@ -3368,6 +3412,20 @@ pub fn start(run: Run) -> Result<()> {
     Ok(())
 }
 
+/// How long after painting the memory it took is given back, in milliseconds. Not more often than that either, although it takes
+/// less than one. An open panel keeps its own until it is closed.
+const TRIM: u64 = 8000;
+
+/// How long a hidden bar waits until it looks for the pointer again, in milliseconds. One that moves is followed closely. One that
+/// rests cannot reach the edge much faster than the next look comes, and most of the day it rests.
+fn next_look(rests: Duration) -> u64 {
+    match rests.as_millis() {
+        0..1000 => 30,
+        1000..60_000 => 80,
+        _ => 160,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3384,6 +3442,14 @@ mod tests {
         prepare_open_soft(&mut st, &mut shown, &mut soft, &mut dirty, &mut timers, What::Windows("Notes".into()), 1, rect(100.0, 1000.0, 60.0, 32.0));
         assert!(soft && timers.len() == 1 && timers[0].0 == Tick::Minute);
         assert_eq!((st.active_folder, st.folder_at, st.folder_selected), (None, None, None));
+    }
+
+    #[test]
+    fn a_hidden_bar_looks_less_often_while_the_pointer_rests() {
+        let look = |ms| next_look(Duration::from_millis(ms));
+        assert_eq!((look(0), look(999), look(1000), look(3_600_000)), (30, 30, 80, 160));
+        // Nobody should notice: it is less than the bar takes to come up.
+        assert!((0..100).all(|s| look(s * 1000) <= 160));
     }
 
     #[test]

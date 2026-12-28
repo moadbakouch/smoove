@@ -36,7 +36,7 @@ Needs Windows 11 on x64.
 - **Shaped by hand.** Pull the edges of the app pill and the main pill to resize them, drag apps between the bar and the box behind the dots, and turn one pill into another with a right click.
 - **Workspaces.** Save which windows are open and where, and bring them all back with one click.
 - **Start and search** for apps, files, settings, sums and the web.
-- **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking. Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (beta). Choose who in the settings, or ask one directly with `/codex`, `/claude` or `/gemini`.
+- **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking (the settings can swap the two, so that Enter asks and Shift + Enter searches the web). Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (beta). Choose who in the settings, or ask one directly with `/codex`, `/claude`, `/gemini` or the name of a model, like `/gemma4`.
 - **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
 - **Controls on hover.** Hover over a running app for its Windows media controls (when available), per-app mute, and close.
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.

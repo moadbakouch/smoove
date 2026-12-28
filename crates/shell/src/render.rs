@@ -200,7 +200,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "ask-pill" {
                 st.cfg.search.style = smooth_core::config::StartStyle::Pill;
             }
-            st.chat = Some(Chat { id: 0, tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, turns, stage });
+            st.chat = Some(Chat { id: 0, tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, model: String::new(), turns, stage });
             (st.chatting, st.field) = (true, Some(Field::Search));
             What::Start
         }
@@ -218,10 +218,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             .rev()
             .enumerate()
             {
-                st.talks.keep(0, t, now - (5 - i as i64) * 40_000, &vec![Turn { question: q.into(), answer: "…".into() }; i + 1]);
+                st.talks.keep(
+                    0,
+                    &smooth_core::ask::Who::of(t, if t == Tool::Ollama { "qwen3:8b" } else { "" }),
+                    now - (5 - i as i64) * 40_000,
+                    &vec![Turn { question: q.into(), answer: "…".into() }; i + 1],
+                );
             }
             st.ai = if name == "ask-none" { vec![] } else { Tool::ALL.into_iter().filter(|t| *t != Tool::GeminiCli).collect() };
-            st.models.insert(Tool::Ollama, vec!["llama3.2:3b".into(), "qwen3:8b".into()]);
+            st.models.insert(Tool::Ollama, vec!["llama3.2:3b".into(), "qwen3:8b".into(), "hf.co/someone/gemma4-e4b-uncensored:latest".into()]);
             (st.field, st.chatting) = (Some(Field::Search), name.starts_with("ask-"));
             st.ask_view = match name {
                 "ask-past" => AskView::Past,
@@ -229,7 +234,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => AskView::Who,
             };
             if name == "ask-local" {
-                st.chat = Some(Chat { id: 0, tool: Tool::Ollama, turns: vec![], stage: Asked::Ready });
+                st.chat = Some(Chat { id: 0, tool: Tool::Ollama, model: "qwen3:8b".into(), turns: vec![], stage: Asked::Ready });
             } else if matches!(name, "ask-who" | "ask-none") {
                 st.drafts.insert(Field::Search, TextBox::new("why is the sky blue"));
             }
@@ -237,6 +242,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, true);
             }
             if name == "settings-ask-models" {
+                (st.cfg.search.ai, st.cfg.search.enter) = (Some(Tool::Ollama), smooth_core::config::Enter::Ai);
+                st.cfg.search.models.insert(Tool::Ollama, "qwen3:8b".into());
                 st.field = None;
                 What::Settings(Page::Ask)
             } else {
@@ -623,6 +630,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             ("search", _) if !value.is_empty() => {
                 st.ai = smooth_core::ask::Tool::ALL.into();
+                st.models.insert(smooth_core::ask::Tool::Ollama, vec!["qwen3:4b".into(), "qwen3:8b".into(), "gemma4-e4b:latest".into()]);
                 st.drafts.insert(Field::Search, TextBox::new(value));
                 st.results = crate::search::results(&st, value);
                 st.selected = 0;

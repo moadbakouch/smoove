@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::ui::{Ctx, Out, Ui};
 use crate::views;
 use smooth_compose::Gfx;
-use smooth_core::ask::{Talks, Tool, Turn, Why};
+use smooth_core::ask::{Talks, Tool, Turn, Who, Why};
 use smooth_core::config::*;
 use smooth_core::edit::TextBox;
 use smooth_core::{rect, Rect};
@@ -19,6 +19,7 @@ const SAID: &[&str] = &[
     "/ai",
     "/codex hi",
     "/gemini",
+    "/a-model hi",
     "averyveryverylongwordthatdoesnotendandhasnospaceanywheresothatnothingcanbebrokenatall",
     "2+2",
 ];
@@ -37,6 +38,10 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
     s.recent = d.roll(2) == 0;
     s.talks = d.roll(2) == 0;
     s.ai = d.of(&[None, Some(Tool::Codex), Some(Tool::Ollama), Some(Tool::GeminiCli)]);
+    st.cfg.search.enter = d.of(&[Enter::Web, Enter::Ai]);
+    if d.roll(2) == 0 {
+        st.cfg.search.models.insert(Tool::Ollama, d.of(&["a-model-with-quite-a-long-name-from-somewhere/number-1:70b-instruct-q4", "gone"]).into());
+    }
     st.cfg.look.corners = d.of(&[0.0, 0.5, 1.0]);
     st.cfg.home.search = d.roll(3) > 0;
     st.here = d.roll(4) == 0;
@@ -47,7 +52,7 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
     st.talks = Talks::default();
     for _ in 0..d.of(&[0, 1, 3, 30]) {
         let turns = vec![Turn { question: d.of(&SAID[1..]).into(), answer: d.of(ANSWERS).into() }; 1 + d.roll(3)];
-        st.talks.keep(0, d.of(&Tool::ALL), 1_790_000_000, &turns);
+        st.talks.keep(0, &Who::of(d.of(&Tool::ALL), d.of(&["", "m:1b"])), 1_790_000_000, &turns);
     }
     let text = d.of(SAID);
     let what = match d.roll(10) {
@@ -60,10 +65,18 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
             st.chatting = d.roll(3) > 0;
             st.ask_view = d.of(&[AskView::Talk, AskView::Talk, AskView::Who, AskView::Past]);
             if st.chatting && (st.ask_view == AskView::Talk || d.roll(2) == 0) {
-                let stage = d.of(&[Asked::Ready, Asked::Thinking, Asked::Failed(Why::SignedOut), Asked::Failed(Why::NoModel), Asked::Failed(Why::Asleep), Asked::Failed(Why::Other("x ".repeat(200)))]);
+                let stage = d.of(&[
+                    Asked::Ready,
+                    Asked::Thinking,
+                    Asked::Failed(Why::SignedOut),
+                    Asked::Failed(Why::NoModel),
+                    Asked::Failed(Why::Asleep),
+                    Asked::Failed(Why::Gone),
+                    Asked::Failed(Why::Other("x ".repeat(200))),
+                ]);
                 let n = if stage == Asked::Ready { d.of(&[0, 1, 5]) } else { d.of(&[1, 5]) };
                 let turns = (0..n).map(|_| Turn { question: d.of(&SAID[1..]).into(), answer: d.of(ANSWERS).into() }).collect();
-                st.chat = Some(Chat { id: 0, tool: d.of(&Tool::ALL), turns, stage });
+                st.chat = Some(Chat { id: 0, tool: d.of(&Tool::ALL), model: d.of(&["", "a-model-with-quite-a-long-name-from-somewhere/number-1:70b-instruct-q4"]).into(), turns, stage });
             }
             What::Start
         }

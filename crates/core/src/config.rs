@@ -53,6 +53,10 @@ choice!(
     /// Over the apps, which stay on the bar, or out of the pill.
     StartFrom { Apps, Pill }
 );
+choice!(
+    /// Who gets what is typed in the search and not found.
+    Enter { Web, Ai }
+);
 choice!(ControlSize { Normal, Wide, Compact });
 
 choice!(
@@ -414,6 +418,8 @@ pub struct SearchCfg {
     pub talks: bool,
     /// The models on this computer, where another one than the first was chosen.
     pub models: BTreeMap<crate::ask::Tool, String>,
+    /// What Enter does with something that is not found. Shift + Enter does the other one.
+    pub enter: Enter,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -600,7 +606,19 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { style: StartStyle::Panel, from: StartFrom::Apps, engine: Engine::Google, files: true, recent: true, all_apps: true, ai: None, big: true, talks: true, models: BTreeMap::new() }
+        Self {
+            style: StartStyle::Panel,
+            from: StartFrom::Apps,
+            engine: Engine::Google,
+            files: true,
+            recent: true,
+            all_apps: true,
+            ai: None,
+            big: true,
+            talks: true,
+            models: BTreeMap::new(),
+            enter: Enter::Web,
+        }
     }
 }
 impl Default for Alerts {

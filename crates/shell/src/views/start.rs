@@ -2,7 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::ask::{Talk, Tool, Why};
+use smooth_core::ask::{Talk, Tool, Who, Why};
 use smooth_core::config::StartStyle;
 use smooth_core::date::{minutes, Date};
 use smooth_core::i18n::{long_date, plural, tr};
@@ -199,6 +199,7 @@ pub fn body(ui: &mut Ui) {
         return match (st.ask_view, &st.chat) {
             (AskView::Talk, Some(chat)) => chat_body(ui, chat),
             (AskView::Past, _) => past_body(ui),
+            (AskView::Who, _) => who_body(ui),
             _ => {}
         };
     }
@@ -243,7 +244,7 @@ pub fn body(ui: &mut Ui) {
             for (t, mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
                 let q = &t.turns[0].question;
-                ui.spot(r, q, 12.0, Act::AskTalk(t.id)).detail = t.tool.name().into();
+                ui.spot(r, q, 12.0, Act::AskTalk(t.id)).detail = t.who().name().into();
                 r.cut_left(8.0);
                 ui.p.icon(g::HISTORY, r.cut_left(28.0), 15.0, c.dim);
                 r.cut_left(10.0);
@@ -293,7 +294,7 @@ fn chat_size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let text = match (st.ask_view, &st.chat) {
         (AskView::Talk, Some(c)) if !c.turns.is_empty() => chat_height(sh, c, w - 2.0 * PAD - 2.0 * SIDE).clamp(64.0, CHAT_H),
         (AskView::Talk, _) => 64.0,
-        (AskView::Who, _) => WHO_HEAD + WHO * if st.ai.is_empty() { OFFER.len() } else { st.ai.len() } as f32,
+        (AskView::Who, _) => WHO_HEAD + (WHO * whos(st).len() as f32).min(CHAT_H),
         // All of them, so that it stays as it is while somebody looks for one.
         (AskView::Past, _) => (st.talks.all.len() as f32 * ROW).clamp(150.0, CHAT_H),
     };
@@ -301,14 +302,17 @@ fn chat_size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
 }
 
 /// What went wrong, and what to do about it.
-pub fn trouble(tool: Tool, why: &Why) -> (String, String) {
-    let with = |s: &str| s.replace("{}", tool.name());
+pub fn trouble(who: &Who, why: &Why) -> (String, String) {
+    // Some of it is about the program, whatever model it runs.
+    let name = if matches!(why, Why::NoModel | Why::Asleep) { who.tool.name() } else { who.name() };
+    let with = |s: &str| s.replace("{}", name);
     match why {
         Why::SignedOut => (with(tr("{} is signed out")), tr("Sign in once, then ask again.").into()),
         Why::Limit => (with(tr("The limit of {} is used up")), tr("It comes back by itself. Until then another AI may answer.").into()),
         Why::Offline => (with(tr("{} cannot be reached")), tr("Look at the internet connection, then ask again.").into()),
         Why::Late => (with(tr("{} took too long")), tr("Ask again, or ask something shorter.").into()),
         Why::NoModel => (with(tr("{} has no model yet")), tr("Download one there first, then ask again.").into()),
+        Why::Gone => (with(tr("{} is no longer on this PC")), tr("Choose another model in the settings, or download this one again.").into()),
         Why::Asleep => (with(tr("{} does not answer other programs")), tr("Start it and switch on its server, then ask again.").into()),
         Why::Other(s) => (with(tr("{} did not answer")), if s.is_empty() { tr("Ask again in a moment.").into() } else { s.clone() }),
     }
@@ -319,10 +323,10 @@ fn under<'a>(chat: &'a Chat, i: usize) -> (Option<String>, std::borrow::Cow<'a, 
     let last = i + 1 == chat.turns.len();
     match &chat.stage {
         Asked::Failed(why) if last => {
-            let (title, text) = trouble(chat.tool, why);
+            let (title, text) = trouble(&chat.who(), why);
             (Some(title), text.into())
         }
-        Asked::Thinking if last && t.answer.is_empty() => (None, tr("{} is thinking…").replace("{}", chat.tool.name()).into()),
+        Asked::Thinking if last && t.answer.is_empty() => (None, tr("{} is thinking…").replace("{}", chat.who().name()).into()),
         _ => (None, (&t.answer).into()),
     }
 }
@@ -340,7 +344,7 @@ fn draw_chat(ui: &mut Ui) {
     let chat = st.chat.as_ref();
     let hint = match (st.ask_view, chat) {
         (AskView::Past, _) => tr("Look through what you asked").to_string(),
-        (AskView::Talk, Some(c)) if c.turns.is_empty() => tr("Ask {}").replace("{}", c.tool.name()),
+        (AskView::Talk, Some(c)) if c.turns.is_empty() => tr("Ask {}").replace("{}", c.who().name()),
         (AskView::Talk, Some(_)) => tr("Ask something else about it").into(),
         _ => tr("Your question").into(),
     };
@@ -376,7 +380,7 @@ fn draw_chat(ui: &mut Ui) {
                 } else {
                     tr("Your question goes to {} with your own account. It cannot see your files or change anything.")
                 };
-                ui.para(&way.replace("{}", chat.tool.name()), a.inset(SIDE, 0.0), 13.0, c.dim);
+                ui.para(&way.replace("{}", chat.who().name()), a.inset(SIDE, 0.0), 13.0, c.dim);
             } else {
                 ui.out.body = Some((a, chat_height(ui.p.shared(), chat, a.w - 2.0 * SIDE)));
             }
@@ -391,6 +395,10 @@ fn draw_chat(ui: &mut Ui) {
                 Asked::Thinking => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
                 Asked::Failed(Why::SignedOut) => {
                     buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
+                    buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
+                }
+                Asked::Failed(Why::Gone) => {
+                    buttons.push((g::SETTINGS, tr("Settings"), Kind::Primary, Act::Open(What::Settings(Page::Ask))));
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
                 }
                 Asked::Failed(_) => buttons.push((g::RESTART, tr("Ask again"), Kind::Primary, Act::AskAgain)),
@@ -423,14 +431,21 @@ fn draw_chat(ui: &mut Ui) {
         foot.cut_left(8.0);
     }
     if let (AskView::Talk, Some(chat)) = (st.ask_view, chat) {
-        ui.right(chat.tool.name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
+        ui.right(chat.who().name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
+    }
+}
+/// Those to choose from, or where to get somebody.
+fn whos(st: &State) -> Vec<Who> {
+    if st.ai.is_empty() {
+        OFFER.map(Who::from).into()
+    } else {
+        st.answerers()
     }
 }
 /// The user says who is to answer, or how to get somebody.
 fn who(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let none = st.ai.is_empty();
-    let (title, sub) = if none {
+    let (title, sub) = if st.ai.is_empty() {
         (tr("There is no AI on this PC yet"), tr("Get one of these and sign in there once. Then it answers here."))
     } else {
         (tr("Who should answer?"), tr("From now on, too. The settings can change it."))
@@ -438,35 +453,39 @@ fn who(ui: &mut Ui, mut a: Rect) {
     let mut head = a.cut_top(WHO_HEAD).inset(SIDE, 0.0);
     ui.text(title, head.cut_top(24.0), 15.0, 600, c.text);
     ui.text(sub, head.cut_top(18.0), 12.5, 400, c.dim);
-    let all = if none { &OFFER[..] } else { &st.ai[..] };
-    // On a very low screen they move closer together, and only their names have room.
-    let row = (a.h / all.len() as f32).min(WHO);
-    let full = row > 46.0;
-    for (i, t) in all.iter().enumerate() {
-        let q = a.cut_top(row).inset(0.0, 2.0f32.min(row / 16.0));
+    ui.out.body = Some((a, whos(st).len() as f32 * WHO));
+}
+fn who_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let none = st.ai.is_empty();
+    let mut a = ui.p.area();
+    for (i, w) in whos(st).into_iter().enumerate() {
+        let q = a.cut_top(WHO).inset(0.0, 2.0);
         let on = !none && i == st.selected;
         if on {
             ui.out.ring = Some((q, 13.0));
         }
-        let act = if none { Act::Url(t.site().into()) } else { Act::AskChoose(*t) };
-        let s = ui.spot(q, t.name(), 13.0, act);
-        s.role = Role::Radio(on);
+        let t = w.tool;
+        let act = if none { Act::Url(t.site().into()) } else { Act::AskChoose(w.clone()) };
+        ui.spot(q, w.name(), 13.0, act).role = Role::Radio(on);
         let mut r = q.inset(12.0, 0.0);
-        let badge = r.cut_left(32.0);
-        if full {
-            letter(ui.p, &ui.c, t.name(), badge.center(32.0, 32.0));
-        }
+        letter(ui.p, &ui.c, w.name(), r.cut_left(32.0).center(32.0, 32.0));
         r.cut_left(12.0);
-        let side = if none { tr("Get it").to_string() } else { format!("/{}", t.keys()[0]) };
-        let w = ui.p.measure(&side, 12.5, 600) + 6.0;
-        ui.right(&side, r.cut_right(w), 12.5, 600, if none { c.accent } else { c.faint });
-        if !full {
-            ui.text(t.name(), r, 13.0, 600, c.text);
-            continue;
-        }
-        ui.text(t.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
-        let how = if t.local() { tr("On this PC (beta)").to_string() } else { tr("With your account in {}").replace("{}", t.product()) };
+        let side = if none { tr("Get it").to_string() } else { st.command_of(&w) };
+        let n = (ui.p.measure(&side, 12.5, 600) + 6.0).min(r.w * 0.45);
+        ui.right(&side, r.cut_right(n), 12.5, 600, if none { c.accent } else { c.faint });
+        r.cut_right(8.0);
+        ui.text(w.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
+        let how = if w.model.is_empty() { how(t) } else { format!("{} · {}", how(t), t.name()) };
         ui.text(&how, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
+    }
+}
+/// Where the answer comes from.
+pub fn how(t: Tool) -> String {
+    if t.local() {
+        tr("On this PC (beta)").into()
+    } else {
+        tr("With your account in {}").replace("{}", t.product())
     }
 }
 /// When something was asked: today only the time.
@@ -494,7 +513,7 @@ fn past_body(ui: &mut Ui) {
         let r = r.inset(12.0, 0.0);
         ui.text(asked, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
         let n = plural(t.turns.len() as u64, "question", "questions", ["question", "questions"]);
-        ui.text(&format!("{} · {n} · {}", t.tool.name(), when(st, t.at)), rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
+        ui.text(&format!("{} · {n} · {}", t.who().name(), when(st, t.at)), rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
     }
 }
 fn chat_body(ui: &mut Ui, chat: &Chat) {
@@ -520,7 +539,8 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let mut foot = a.cut_bottom(20.0);
     let ask = st.answers_usually().map_or(tr("Ask an AI").to_string(), |t| tr("Ask {}").replace("{}", t.name()));
     let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
-    let mut hints = vec![("Enter", tr("Open")), ("Shift + Enter", &ask)];
+    let other = if st.enter_asks() { tr("Search the web") } else { &ask };
+    let mut hints = vec![(tr("Enter"), tr("Open")), (tr("Shift + Enter"), other)];
     if admin {
         hints.push(("Ctrl + Enter", tr("As administrator")));
     }

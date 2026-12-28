@@ -1,6 +1,7 @@
 //! `/ai` in the search: which tool is asked, what it is told, and what it answers.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// Somebody who answers: a command line tool with the account the user already has in it, or a program that runs models
 /// on this computer.
@@ -166,38 +167,148 @@ impl Tool {
     }
 }
 
+/// What the programs on this computer have to offer.
+pub type Models = BTreeMap<Tool, Vec<String>>;
+
+/// Somebody who can answer: a tool, or one model of a program on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Who {
+    pub tool: Tool,
+    /// Empty: whichever the program has.
+    pub model: String,
+}
+impl From<Tool> for Who {
+    fn from(tool: Tool) -> Who {
+        Who { tool, model: String::new() }
+    }
+}
+impl Who {
+    pub fn of(tool: Tool, model: &str) -> Who {
+        Who { tool, model: model.into() }
+    }
+    /// What the user calls it: a model by its own name, without where it came from.
+    pub fn name(&self) -> &str {
+        if self.model.is_empty() {
+            self.tool.name()
+        } else {
+            short(&self.model)
+        }
+    }
+}
+/// The name of a model without its folder and without what only says that it is the usual one.
+fn short(model: &str) -> &str {
+    let m = model.strip_suffix(":latest").unwrap_or(model);
+    m.rsplit('/').next().filter(|m| !m.is_empty()).unwrap_or(model)
+}
+/// The way it can be typed as a command.
+fn slug(name: &str) -> String {
+    name.to_lowercase().chars().map(|c| if c == ':' || c == '/' || c.is_whitespace() { '-' } else { c }).collect()
+}
+
+/// Everybody who can answer here: the tools, and in place of a program on this computer each of its models, as soon as
+/// they are known.
+pub fn answerers(have: &[Tool], models: &Models) -> Vec<Who> {
+    let mut out = vec![];
+    for t in have {
+        match models.get(t).filter(|m| t.local() && !m.is_empty()) {
+            Some(all) => out.extend(all.iter().map(|m| Who::of(*t, m))),
+            None => out.push((*t).into()),
+        }
+    }
+    out
+}
+/// Each model with its command. The names of the tools are taken, and two models never share one.
+pub fn model_keys(have: &[Tool], models: &Models) -> Vec<(String, Who)> {
+    let all: Vec<Who> = answerers(have, models).into_iter().filter(|w| !w.model.is_empty()).collect();
+    // From the shortest to the one that says everything.
+    let ways = |w: &Who| {
+        let whole = slug(w.model.strip_suffix(":latest").unwrap_or(&w.model));
+        let base = slug(w.name());
+        let tool = w.tool.program();
+        [base.clone(), whole.clone(), format!("{base}-{tool}"), format!("{whole}-{tool}")]
+    };
+    let mut out: Vec<(String, Who)> = vec![];
+    for (i, w) in all.iter().enumerate() {
+        let free = |k: &String| {
+            k != "ai" && !Tool::ALL.iter().any(|t| t.keys().contains(&k.as_str())) && !out.iter().any(|o| o.0 == *k) && !all.iter().enumerate().any(|(j, o)| j != i && slug(o.name()) == *k)
+        };
+        let ways = ways(w);
+        let key = ways.iter().find(|k| free(k)).cloned().or_else(|| (2..).map(|n| format!("{}-{n}", ways[3])).find(|k| free(k)));
+        out.extend(key.map(|k| (k, w.clone())));
+    }
+    out
+}
+
 /// Who is asked when nobody is named: the one that was chosen, or the only one there is. With several and none chosen
 /// the user has to say.
 pub fn usual(chosen: Option<Tool>, have: &[Tool]) -> Option<Tool> {
     chosen.filter(|t| have.contains(t)).or(if let [one] = have { Some(*one) } else { None })
 }
 
-/// `/ai why is the sky blue`, `/codex …`, `/claude …` and so on. The question is empty until there is one, and without a
-/// tool it goes to the usual one. `None` for everything else, and for a tool that is not on this computer.
-pub fn command(query: &str, have: &[Tool]) -> Option<(Option<Tool>, String)> {
+/// Who a command names.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    /// Nobody: the usual one.
+    Usual,
+    One(Who),
+    /// It is the beginning of several, with their whole commands. The user says which.
+    Several(Vec<(String, Who)>),
+}
+
+/// What is written behind the slash, and the question behind it.
+fn split(query: &str) -> Option<(String, &str)> {
     let q = query.trim_start();
     // Some keyboards write a wide slash.
     let q = q.strip_prefix(['/', '／'])?;
     let (key, rest) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
-    let key = key.to_lowercase();
-    let tool = if key == "ai" { None } else { Some(*have.iter().find(|t| t.keys().contains(&key.as_str()))?) };
-    let rest = rest.trim();
+    Some((slug(key), rest.trim()))
+}
+/// `/ai why is the sky blue`, `/codex …`, `/gemma4 …` and so on. The question is empty until there is one, and without a
+/// name it goes to the usual one. `None` for everything else, and for somebody who is not on this computer. The
+/// beginning of a model's name is enough once a question follows.
+pub fn command(query: &str, have: &[Tool], models: &Models) -> Option<(Named, String)> {
+    let (key, rest) = split(query)?;
     let bare = [('"', '"'), ('“', '”'), ('„', '”')].iter().find_map(|(a, b)| rest.strip_prefix(*a)?.strip_suffix(*b)).filter(|r| !r.contains('"'));
-    Some((tool, bare.unwrap_or(rest).trim().to_string()))
+    let who = if key == "ai" {
+        Named::Usual
+    } else if let Some(t) = have.iter().find(|t| t.keys().contains(&key.as_str())) {
+        Named::One((*t).into())
+    } else {
+        let all = model_keys(have, models);
+        if let Some((_, w)) = all.iter().find(|(k, _)| *k == key) {
+            Named::One(w.clone())
+        } else {
+            let fit = |all: Vec<(String, Who)>| all.into_iter().filter(|(k, _)| k.starts_with(&key)).collect::<Vec<_>>();
+            let fitting = fit(all);
+            if key.is_empty() || rest.is_empty() || fitting.is_empty() {
+                return None;
+            }
+            // It may have been meant for one of the tools as well.
+            let mut v: Vec<(String, Who)> = have.iter().filter_map(|t| Some((t.keys().iter().find(|k| k.starts_with(&key))?.to_string(), Who::from(*t)))).collect();
+            v.extend(fitting);
+            if v.len() == 1 {
+                Named::One(v.remove(0).1)
+            } else {
+                Named::Several(v)
+            }
+        }
+    };
+    Some((who, bare.unwrap_or(rest).trim().to_string()))
 }
 /// The commands that begin like this, for as long as only the command is being typed.
-pub fn commands(query: &str, have: &[Tool]) -> Vec<(&'static str, Option<Tool>)> {
-    let Some(q) = query.trim_start().strip_prefix(['/', '／']) else { return vec![] };
-    let q = q.to_lowercase();
-    let mut out: Vec<(&'static str, Option<Tool>)> = vec![];
+pub fn commands(query: &str, have: &[Tool], models: &Models) -> Vec<(String, Option<Who>)> {
+    let Some(q) = query.trim_start().strip_prefix(['/', '／']).filter(|q| !q.contains(char::is_whitespace)) else { return vec![] };
+    let q = slug(q);
+    let mut out: Vec<(String, Option<Who>)> = vec![];
     if "ai".starts_with(&q) {
-        out.push(("ai", None));
+        out.push(("ai".into(), None));
     }
     for t in have {
         if let Some(k) = t.keys().iter().find(|k| k.starts_with(&q) && !out.iter().any(|o| o.0 == **k)) {
-            out.push((k, Some(*t)));
+            out.push((k.to_string(), Some((*t).into())));
         }
     }
+    out.extend(model_keys(have, models).into_iter().filter(|(k, _)| k.starts_with(&q)).map(|(k, w)| (k, Some(w))));
     out
 }
 
@@ -292,6 +403,8 @@ pub enum Why {
     Late,
     /// The program on this computer has no model yet.
     NoModel,
+    /// It has some, but no longer the one that was asked.
+    Gone,
     /// It is there, but does not answer other programs.
     Asleep,
     /// In the words of the tool, or empty.
@@ -524,9 +637,16 @@ pub struct Talk {
     pub id: u64,
     #[serde(deserialize_with = "known_tool")]
     pub tool: Tool,
+    /// The model of it that answers, or empty.
+    pub model: String,
     /// The last answer, in seconds since 1970.
     pub at: i64,
     pub turns: Vec<Turn>,
+}
+impl Talk {
+    pub fn who(&self) -> Who {
+        Who::of(self.tool, &self.model)
+    }
 }
 /// One that a later version knew must not cost the whole file.
 fn known_tool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tool, D::Error> {
@@ -544,7 +664,7 @@ const TURNS: usize = 40;
 const TEXT: usize = 400_000;
 impl Talks {
     /// Write down how far one has got; 0 is a new one. Returns its number.
-    pub fn keep(&mut self, id: u64, tool: Tool, at: i64, turns: &[Turn]) -> u64 {
+    pub fn keep(&mut self, id: u64, who: &Who, at: i64, turns: &[Turn]) -> u64 {
         let turns: Vec<Turn> = turns.iter().filter(|t| !t.answer.is_empty()).cloned().collect();
         if turns.is_empty() {
             return id;
@@ -552,7 +672,7 @@ impl Talks {
         let id = if id == 0 { self.all.iter().map(|t| t.id).max().unwrap_or(0) + 1 } else { id };
         self.all.retain(|t| t.id != id);
         let from = turns.len().saturating_sub(TURNS);
-        self.all.insert(0, Talk { id, tool, at, turns: turns[from..].to_vec() });
+        self.all.insert(0, Talk { id, tool: who.tool, model: who.model.clone(), at, turns: turns[from..].to_vec() });
         self.trim();
         id
     }
@@ -598,21 +718,23 @@ mod tests {
     #[test]
     fn commands_are_told_from_searches() {
         let both = [Codex, Claude];
-        let c = |q: &str| command(q, &both);
-        assert_eq!(c("/ai why is the sky blue"), Some((None, "why is the sky blue".into())));
-        assert_eq!(c("  /AI \"text\" "), Some((None, "text".into())), "the quotes only hold the question");
-        assert_eq!(c("/ai what is \"this\""), Some((None, "what is \"this\"".into())));
-        assert_eq!(c("/ai \"a\" or \"b\""), Some((None, "\"a\" or \"b\"".into())));
-        assert_eq!(c("／ai hi"), Some((None, "hi".into())));
-        assert_eq!(c("/claude hi"), Some((Some(Claude), "hi".into())));
-        assert_eq!(c("/ChatGPT hi"), Some((Some(Codex), "hi".into())));
-        assert_eq!(c("/ai"), Some((None, String::new())));
-        for q in ["ai hi", "/aid hi", "/", "", "/gemini hi", "a /ai b"] {
+        let none = Models::new();
+        let c = |q: &str| command(q, &both, &none);
+        let usual = |q: &str| Some((Named::Usual, q.to_string()));
+        assert_eq!(c("/ai why is the sky blue"), usual("why is the sky blue"));
+        assert_eq!(c("  /AI \"text\" "), usual("text"), "the quotes only hold the question");
+        assert_eq!(c("/ai what is \"this\""), usual("what is \"this\""));
+        assert_eq!(c("/ai \"a\" or \"b\""), usual("\"a\" or \"b\""));
+        assert_eq!(c("／ai hi"), usual("hi"));
+        assert_eq!(c("/claude hi"), Some((Named::One(Claude.into()), "hi".into())));
+        assert_eq!(c("/ChatGPT hi"), Some((Named::One(Codex.into()), "hi".into())));
+        assert_eq!(c("/ai"), usual(""));
+        for q in ["ai hi", "/aid hi", "/", "/ hi", "", "/gemini hi", "a /ai b"] {
             assert_eq!(c(q), None, "{q}");
         }
-        assert_eq!(command("/claude hi", &[Codex]), None);
-        assert_eq!(command("/ai hi", &[]), Some((None, "hi".into())), "so that it can be said how to get one");
-        let k = |q: &str| commands(q, &both).iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(command("/claude hi", &[Codex], &none), None);
+        assert_eq!(command("/ai hi", &[], &none), usual("hi"), "so that it can be said how to get one");
+        let k = |q: &str| commands(q, &both, &none).into_iter().map(|c| c.0).collect::<Vec<_>>();
         assert_eq!(k("/"), ["ai", "codex", "claude"]);
         assert_eq!(k("/c"), ["codex", "claude"]);
         assert_eq!(k("/ch"), ["chatgpt"]);
@@ -620,15 +742,67 @@ mod tests {
     }
     #[test]
     fn both_programs_of_google_can_be_reached() {
-        assert_eq!(command("/gemini hi", &[GeminiCli]).unwrap().0, Some(GeminiCli));
-        assert_eq!(command("/gemini hi", &Tool::ALL).unwrap().0, Some(Gemini));
-        assert_eq!(command("/gemini-cli hi", &Tool::ALL).unwrap().0, Some(GeminiCli));
-        assert_eq!(command("/local hi", &Tool::ALL).unwrap().0, Some(Ollama));
-        let all = commands("/", &Tool::ALL);
-        let mut keys: Vec<_> = all.iter().map(|k| k.0).collect();
+        let one = |q: &str, have: &[Tool]| match command(q, have, &Models::new()).unwrap().0 {
+            Named::One(w) => w.tool,
+            w => panic!("{w:?}"),
+        };
+        assert_eq!(one("/gemini hi", &[GeminiCli]), GeminiCli);
+        assert_eq!(one("/gemini hi", &Tool::ALL), Gemini);
+        assert_eq!(one("/gemini-cli hi", &Tool::ALL), GeminiCli);
+        assert_eq!(one("/local hi", &Tool::ALL), Ollama);
+        let all = commands("/", &Tool::ALL, &Models::new());
+        let mut keys: Vec<_> = all.iter().map(|k| k.0.clone()).collect();
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), 7, "each has one of its own: {all:?}");
+    }
+    fn some_models() -> Models {
+        let v = |m: &[&str]| m.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        Models::from([(Ollama, v(&["gemma4-e4b:latest", "qwen3:4b", "qwen3:8b", "hf.co/someone/Story:Q4_K_M", "claude:latest", "cosy"])), (LmStudio, v(&["cosy", "maker/tiny"]))])
+    }
+    #[test]
+    fn every_model_has_a_command() {
+        let (all, m) = (Tool::ALL, some_models());
+        let keys: Vec<String> = model_keys(&all, &m).into_iter().map(|k| k.0).collect();
+        assert_eq!(keys, ["gemma4-e4b", "qwen3-4b", "qwen3-8b", "story-q4_k_m", "claude-ollama", "cosy-ollama", "cosy-lms", "tiny"]);
+        for (k, w) in model_keys(&all, &m) {
+            assert_eq!(command(&format!("/{k} hi"), &all, &m), Some((Named::One(w.clone()), "hi".into())), "{k}");
+            assert!(commands("/", &all, &m).contains(&(k, Some(w))));
+        }
+        assert!(model_keys(&[Codex], &m).is_empty(), "the program is gone, and its models with it");
+        // Two of the same name, from two people.
+        let m = Models::from([(Ollama, vec!["hf.co/a/x:latest".into(), "hf.co/b/x:latest".into(), "x".into()])]);
+        assert_eq!(model_keys(&all, &m).into_iter().map(|k| k.0).collect::<Vec<_>>(), ["hf.co-a-x", "hf.co-b-x", "x-ollama"]);
+    }
+    #[test]
+    fn the_beginning_of_a_model_is_enough() {
+        let m = some_models();
+        let c = |q: &str| command(q, &Tool::ALL, &m).map(|c| c.0);
+        let gemma = Some(Named::One(Who::of(Ollama, "gemma4-e4b:latest")));
+        assert_eq!(c("/gemma4 why is the sky blue"), gemma);
+        assert_eq!(c("/GEMMA4-E4B hi"), gemma);
+        assert_eq!(c("/gemma4"), None, "it may still become longer");
+        assert_eq!(commands("/gemma4", &Tool::ALL, &m).len(), 1);
+        assert_eq!(c("/qwen3:8b hi"), Some(Named::One(Who::of(Ollama, "qwen3:8b"))), "as Ollama writes it");
+        let several = |q: &str| match c(q) {
+            Some(Named::Several(v)) => v.into_iter().map(|w| w.0).collect::<Vec<_>>(),
+            w => panic!("{w:?}"),
+        };
+        assert_eq!(several("/qwen3 hi"), ["qwen3-4b", "qwen3-8b"]);
+        assert_eq!(several("/gem hi"), ["gemini", "gemini-cli", "gemma4-e4b"]);
+        assert_eq!(c("/claude hi"), Some(Named::One(Claude.into())), "a tool wins over a model of that name");
+        assert_eq!(c("/ollama hi"), Some(Named::One(Ollama.into())));
+        assert_eq!(c("/cod hi"), None, "no model is called that");
+    }
+    #[test]
+    fn everybody_who_answers_is_there_once() {
+        let m = some_models();
+        let names = |have: &[Tool]| answerers(have, &m).iter().map(|w| w.name().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&[Codex, LmStudio]), ["Codex", "cosy", "tiny"]);
+        assert_eq!(names(&[Codex]), ["Codex"]);
+        assert_eq!(answerers(&[Ollama], &Models::from([(Ollama, vec![])])), [Who::from(Ollama)], "it is there, whatever it has");
+        assert_eq!(Who::of(Ollama, "hf.co/someone/Story:Q4_K_M").name(), "Story:Q4_K_M");
+        assert_eq!(Who::of(Ollama, "gemma4-e4b:latest").name(), "gemma4-e4b");
     }
     #[test]
     fn who_is_asked_without_a_name() {
@@ -809,25 +983,28 @@ mod tests {
     fn talks_are_kept_within_bounds() {
         let t = |q: &str, a: &str| Turn { question: q.into(), answer: a.into() };
         let mut k = Talks::default();
-        assert_eq!(k.keep(0, Codex, 1, &[t("lost", "")]), 0, "nothing was said");
-        let a = k.keep(0, Codex, 1, &[t("the sky", "blue")]);
-        let b = k.keep(0, Claude, 2, &[t("grass", "green, not blue")]);
+        assert_eq!(k.keep(0, &Codex.into(), 1, &[t("lost", "")]), 0, "nothing was said");
+        let a = k.keep(0, &Codex.into(), 1, &[t("the sky", "blue")]);
+        let b = k.keep(0, &Claude.into(), 2, &[t("grass", "green, not blue")]);
         assert_eq!((a, b, k.all[0].id), (1, 2, 2));
-        k.keep(a, Codex, 3, &[t("the sky", "blue"), t("why", "light")]);
+        k.keep(a, &Codex.into(), 3, &[t("the sky", "blue"), t("why", "light")]);
         assert_eq!((k.all.len(), k.all[0].id, k.all[0].turns.len()), (2, a, 2), "the same one, on top again");
         assert_eq!(k.find("BLUE", 9).len(), 2);
         assert_eq!(k.find("grass", 9)[0].id, b);
         assert!(k.find("red", 9).is_empty());
         for n in 0..200 {
-            k.keep(0, Codex, n, &[t("q", "a")]);
+            k.keep(0, &Codex.into(), n, &[t("q", "a")]);
         }
         assert_eq!(k.all.len(), TALKS);
-        k.keep(0, Codex, 9, &[t("q", &"x".repeat(TEXT * 2))]);
+        k.keep(0, &Codex.into(), 9, &[t("q", &"x".repeat(TEXT * 2))]);
         assert_eq!(k.all.len(), 1, "a very long one leaves no room, but stays");
         let many: Vec<_> = (0..100).map(|n| t(&n.to_string(), "a")).collect();
-        k.keep(0, Codex, 9, &many);
+        k.keep(0, &Codex.into(), 9, &many);
         assert_eq!((k.all[0].turns.len(), k.all[0].turns[TURNS - 1].question.as_str()), (TURNS, "99"));
         let later: Talks = serde_json::from_str(r#"{"all":[{"id":3,"tool":"somebody new","turns":[{"question":"q","answer":"a"}]}]}"#).unwrap();
-        assert_eq!((later.all[0].tool, later.all[0].id), (Codex, 3));
+        assert_eq!((later.all[0].tool, later.all[0].id, later.all[0].model.as_str()), (Codex, 3, ""));
+        k.keep(0, &Who::of(Ollama, "m:1b"), 9, &[t("q", "a")]);
+        let again: Talks = serde_json::from_str(&serde_json::to_string(&k).unwrap()).unwrap();
+        assert_eq!(again.all[0].who(), Who::of(Ollama, "m:1b"));
     }
 }

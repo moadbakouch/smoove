@@ -495,6 +495,11 @@ impl App {
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
+                // An automatic check has no business in the browser of whoever sits here.
+                if self.run.hands_off {
+                    let _ = std::fs::write(crate::app::file("opened.txt"), &u);
+                    return;
+                }
                 let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
                     if shot {
@@ -530,10 +535,9 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
-            Act::Ask(tool, q) => self.ask_new(tool, &q),
+            Act::Ask(who, q) => self.ask_new(who, &q),
             Act::AskUsual(q) => self.ask_usual(&q),
-            Act::AskChoose(tool) => self.ask_choose(tool),
-            Act::AskModel(tool, name) => self.set(|c| drop(c.search.models.insert(tool, name))),
+            Act::AskChoose(who) => self.ask_choose(who),
             Act::AskNew => self.ask_fresh(),
             Act::AskPast => {
                 // From the settings there is no search yet to show it in.

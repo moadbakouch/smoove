@@ -174,7 +174,7 @@ pub fn key(st: &State, w: &What) -> Key {
         // The results are chrome, not a list, and the panel changes size: a page change.
         // One answer is a list like any other: a new question brings a new one.
         What::Start if st.chatting && st.ask_view != AskView::Talk => ("ask".into(), format!("{:?}{}", st.ask_view, st.ai.is_empty())),
-        What::Start if st.chatting => ("ask".into(), st.chat.as_ref().map_or(String::new(), |c| format!("{}{:?}{}", c.id, c.tool, c.turns.last().map_or("", |t| &t.question)))),
+        What::Start if st.chatting => ("ask".into(), st.chat.as_ref().map_or(String::new(), |c| format!("{}{:?}{}", c.id, c.who(), c.turns.last().map_or("", |t| &t.question)))),
         What::Start => (format!("start{:?}{}", st.start_style(), st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),

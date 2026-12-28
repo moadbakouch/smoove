@@ -3,15 +3,15 @@ use crate::app::{App, Tick};
 use crate::jobs;
 use crate::state::*;
 use crate::views::topic;
-use smooth_core::ask::{self, Heard, Tool, Turn, Why};
+use smooth_core::ask::{self, Heard, Named, Turn, Who, Why};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_platform::child::Leash;
 use smooth_platform::util;
 
 impl Chat {
-    pub fn new(tool: Tool) -> Chat {
-        Chat { id: 0, tool, turns: vec![], stage: Asked::Ready }
+    pub fn new(who: Who) -> Chat {
+        Chat { id: 0, tool: who.tool, model: who.model, turns: vec![], stage: Asked::Ready }
     }
     /// Another question. Returns everything the tool has to be told.
     fn begin(&mut self, question: &str) -> jobs::Question {
@@ -19,7 +19,7 @@ impl Chat {
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
         self.stage = Asked::Thinking;
-        jobs::Question { tool: self.tool, model: String::new(), before, text: question.into() }
+        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into() }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
@@ -33,7 +33,7 @@ impl Chat {
             Err(why) => {
                 // Half an answer is not one.
                 t.answer.clear();
-                let said = crate::views::start::trouble(self.tool, &why).0;
+                let said = crate::views::start::trouble(&self.who(), &why).0;
                 self.stage = Asked::Failed(why);
                 Some(said)
             }
@@ -58,16 +58,16 @@ impl Chat {
 
 impl App {
     /// The first question of a talk, or an empty one to only get ready.
-    pub fn ask_new(&mut self, tool: Tool, question: &str) {
+    pub fn ask_new(&mut self, who: Who, question: &str) {
         self.ask_drop();
-        self.st.chat = Some(Chat::new(tool));
+        self.st.chat = Some(Chat::new(who));
         self.ask_view(AskView::Talk);
         self.ask(question, false);
     }
     /// The same with the usual one, or the user says who that is.
     pub fn ask_usual(&mut self, question: &str) {
         match self.st.answers_usually() {
-            Some(t) => self.ask_new(t, question),
+            Some(w) => self.ask_new(w, question),
             None => {
                 self.ask_drop();
                 self.st.drafts.insert(Field::Search, TextBox::new(question));
@@ -76,22 +76,47 @@ impl App {
             }
         }
     }
-    /// What was typed in the search is a question, whatever else it may find.
-    pub fn ask_typed(&mut self) {
+    /// Shift + Enter: what was typed goes to an AI, or to the web where Enter asks already.
+    pub fn other_enter(&mut self) {
         let text = self.st.draft(Field::Search).trim().to_string();
-        match ask::command(&text, &self.st.ai) {
-            Some((Some(t), q)) => self.ask_new(t, &q),
-            Some((None, q)) => self.ask_usual(&q),
-            None => self.ask_usual(&text),
+        if self.is_command(&text) {
+            // A command means the same with both keys.
+            if let Some(h) = self.st.results.get(self.st.selected).cloned() {
+                self.act(h.act, self.keyboard());
+            }
+        } else if self.st.enter_asks() && !text.is_empty() {
+            self.act(Act::Url(self.st.cfg.search.engine.url(&text)), self.keyboard());
+        } else {
+            self.ask_usual(&text);
         }
     }
+    fn is_command(&self, text: &str) -> bool {
+        ask::command(text, &self.st.ai, &self.st.models).is_some() || !ask::commands(text, &self.st.ai, &self.st.models).is_empty()
+    }
     /// From now on this one answers, beginning with what stands in the field.
-    pub fn ask_choose(&mut self, tool: Tool) {
-        self.set(|c| c.search.ai = Some(tool));
+    pub fn ask_choose(&mut self, who: Who) {
+        self.set(|c| {
+            c.search.ai = Some(who.tool);
+            if !who.model.is_empty() {
+                c.search.models.insert(who.tool, who.model.clone());
+            }
+        });
         if self.st.chatting && self.st.ask_view == AskView::Who {
             let q = self.st.draft(Field::Search).trim().to_string();
-            self.ask_new(tool, &q);
+            self.ask_new(who, &q);
         }
+    }
+    /// Somebody else can answer than a moment ago.
+    pub fn others_answer(&mut self) {
+        let st = &mut self.st;
+        if st.chatting && st.ask_view == AskView::Who {
+            st.selected = 0;
+        } else if !st.chatting && !st.draft(Field::Search).trim().is_empty() {
+            let was = st.results.get(st.selected).cloned();
+            st.results = crate::search::refresh(st, st.draft(Field::Search), &st.results);
+            crate::search::stay(st, was);
+        }
+        self.dirty |= topic::VIEW | topic::SEARCH;
     }
     fn ask_view(&mut self, v: AskView) {
         (self.st.chatting, self.st.ask_view, self.st.selected) = (true, v, 0);
@@ -102,7 +127,7 @@ impl App {
     pub fn ask_rows(&self) -> usize {
         match self.st.ask_view {
             AskView::Talk => 0,
-            AskView::Who => self.st.ai.len(),
+            AskView::Who => self.st.answerers().len(),
             AskView::Past => crate::views::start::past(&self.st).len(),
         }
     }
@@ -111,8 +136,8 @@ impl App {
         match self.st.ask_view {
             AskView::Talk => self.ask_next(text),
             AskView::Who => {
-                if let Some(t) = self.st.ai.get(self.st.selected).copied() {
-                    self.ask_choose(t);
+                if let Some(w) = self.st.answerers().get(self.st.selected).cloned() {
+                    self.ask_choose(w);
                 }
             }
             AskView::Past => {
@@ -133,7 +158,7 @@ impl App {
     pub fn ask_talk(&mut self, id: u64) {
         let Some(t) = self.st.talks.get(id).cloned() else { return };
         self.ask_drop();
-        self.st.chat = Some(Chat { id, tool: t.tool, turns: t.turns, stage: Asked::Ready });
+        self.st.chat = Some(Chat { id, tool: t.tool, model: t.model, turns: t.turns, stage: Asked::Ready });
         self.st.drafts.insert(Field::Search, TextBox::default());
         self.ask_view(AskView::Talk);
     }
@@ -166,8 +191,8 @@ impl App {
     }
     /// Another question that has nothing to do with the last ones.
     pub fn ask_fresh(&mut self) {
-        if let Some(t) = self.st.chat.as_ref().map(|c| c.tool) {
-            self.ask_new(t, "");
+        if let Some(w) = self.st.chat.as_ref().map(Chat::who) {
+            self.ask_new(w, "");
         }
     }
     pub fn ask_look(&mut self) {
@@ -180,11 +205,20 @@ impl App {
         if text.is_empty() || thinking {
             return;
         }
-        match ask::command(text, &self.st.ai) {
+        match ask::command(text, &self.st.ai, &self.st.models) {
             // Somebody else, or something new.
-            Some((Some(tool), q)) => self.ask_new(tool, &q),
-            Some((None, q)) => self.ask_usual(&q),
-            None => self.ask(text, false),
+            Some((Named::One(w), q)) => {
+                let w = if w.model.is_empty() { self.st.with_model(w.tool) } else { w };
+                self.ask_new(w, &q);
+            }
+            Some((Named::Usual, q)) => self.ask_usual(&q),
+            // The search shows which ones there are.
+            None if !self.is_command(text) => self.ask(text, false),
+            _ => {
+                self.ask_drop();
+                self.edited(Field::Search);
+                self.dirty |= topic::EDIT | topic::VIEW;
+            }
         }
     }
     fn ask(&mut self, question: &str, anyway: bool) {
@@ -192,8 +226,7 @@ impl App {
         self.set_field(Some(Field::Search));
         self.dirty |= topic::EDIT | topic::VIEW;
         let Some(c) = self.st.chat.as_mut().filter(|_| !question.is_empty()) else { return };
-        let mut q = c.begin(question);
-        q.model = self.st.cfg.search.models.get(&c.tool).cloned().unwrap_or_default();
+        let q = c.begin(question);
         self.asked += 1;
         // The tools would try for half a minute. One on this computer needs no connection.
         if !self.st.net.online && !anyway && !c.tool.local() {
@@ -212,7 +245,7 @@ impl App {
         if let Some(said) = c.hear(h) {
             self.asking = None;
             if c.stage == Asked::Ready && self.st.cfg.search.talks {
-                c.id = self.st.talks.keep(c.id, c.tool, util::now(), &c.turns);
+                c.id = self.st.talks.keep(c.id, &c.who(), util::now(), &c.turns);
                 self.talks_changed();
             }
             crate::uia::announce(self, &said);
@@ -282,6 +315,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::jobs::{Link, Msg};
+    use smooth_core::ask::Tool;
     use std::time::{Duration, Instant};
 
     fn heard(text: &str, end: Option<Result<(), Why>>) -> Heard {
@@ -291,7 +325,7 @@ mod tests {
     }
     #[test]
     fn a_talk_goes_on_and_can_be_stopped() {
-        let mut c = Chat::new(Tool::Codex);
+        let mut c = Chat::new(Tool::Codex.into());
         assert!(c.begin("one").before.is_empty());
         assert_eq!(c.hear(heard("**A", None)), None);
         assert_eq!((c.turns[0].answer.as_str(), &c.stage), ("**A", &Asked::Thinking));
@@ -310,6 +344,13 @@ mod tests {
         c.rest();
         assert_eq!((c.turns.len(), &c.stage), (1, &Asked::Ready));
     }
+    #[test]
+    fn a_talk_stays_with_its_model() {
+        let mut c = Chat::new(Who::of(Tool::Ollama, "m:1b"));
+        assert_eq!(c.begin("one").model, "m:1b");
+        assert!(c.hear(heard("", Some(Err(Why::Gone)))).unwrap().contains("m:1b"));
+        assert_eq!(c.begin("one").model, "m:1b", "and nobody takes its place");
+    }
     /// With the account of whoever runs it: `cargo test -p smooth-shell real_tools -- --ignored --nocapture`.
     #[test]
     #[ignore = "asks the real tools"]
@@ -327,8 +368,8 @@ mod tests {
             }
             None
         };
-        let one = |tool: Tool, text: &str| Chat::new(tool).begin(text);
-        let mut c = Chat::new(Tool::Codex);
+        let one = |tool: Tool, text: &str| Chat::new(tool.into()).begin(text);
+        let mut c = Chat::new(Tool::Codex.into());
         for (i, q) in ["What is the capital of Morocco? One word.", "And how many people live there, roughly? One line."].iter().enumerate() {
             let q = c.begin(q);
             jobs::ask(&link, Leash::new().unwrap(), i as u64, q);

@@ -219,6 +219,8 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    /// Everything is painted here, also what would move on its own.
+    pub plain: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -240,7 +242,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, plain: st.flat }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -335,8 +337,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.spot(r, label, radius, act).role = Role::Radio(on);
     }
     pub fn moving(&mut self, kind: &str, name: &str, r: Rect, list: Vec<Piece>, under: bool) {
-        // A card on the pointer lies above the others, with everything on it. And a picture does not move.
-        if self.st.flat || self.st.quick_drag.is_some() {
+        if self.plain {
             return list.iter().for_each(|(p, q, c)| self.p.fill(p.offset(r.x, r.y), *q, *c));
         }
         let start = format!("{kind}{name}#");

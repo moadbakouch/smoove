@@ -16,6 +16,8 @@ const GAP: f32 = 8.0;
 const FOOT_H: f32 = 42.0;
 const EDIT_HINT_H: f32 = 22.0;
 const TRAY_COLS: usize = 8;
+/// Around a tile that is being arranged, for the button that sticks out.
+pub const CARD_ROOM: f32 = 6.0;
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| !i.hidden && !i.of_windows() && i.image.is_some()).map(|(i, _)| i).collect()
@@ -581,6 +583,9 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
         Control::Tray => {
             let icons = tray(st);
             let mut a = r;
+            if !interactive {
+                ui.p.fill(r, 16.0, c.card);
+            }
             let title_r = a.cut_top(28.0);
             ui.text(tr("In the background"), rect(title_r.x + if interactive { 4.0 } else { 22.0 }, title_r.y, title_r.w - 24.0, title_r.h), 12.5, 600, c.dim);
             if interactive {
@@ -596,9 +601,10 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                     }
                 }
             } else {
-                ui.p.fill(a.inset(0.0, 2.0), 12.0, c.card);
-                for (i, cell) in icons.iter().take(TRAY_COLS).zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                    ui.picture(&IconRef::File(format!("tray:{i}")), cell.center(16.0, 16.0));
+                for row in icons.chunks(TRAY_COLS) {
+                    for (i, cell) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+                        ui.picture(&IconRef::File(format!("tray:{i}")), cell.center(16.0, 16.0));
+                    }
                 }
             }
         }
@@ -638,65 +644,91 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
     }
 }
 
-/// Handles to move, resize and remove a tile.
-fn draw_edit_chrome(ui: &mut Ui, ctrl: Control, r: Rect) {
+fn card_radius(r: Rect) -> f32 {
+    if r.h <= 42.0 {
+        r.h / 2.0
+    } else {
+        16.0
+    }
+}
+fn remove_button(r: Rect) -> Rect {
+    rect(r.x - 4.0, r.y - 4.0, 20.0, 20.0)
+}
+fn resize_button(r: Rect) -> Rect {
+    rect(r.right() - 22.0, r.bottom() - 22.0, 20.0, 20.0)
+}
+/// The tiles while they are arranged: how many columns, where on the page, and whether it is on the pointer. Each is a layer of its own.
+pub fn cards(st: &State, ctx: Ctx, w: f32, h: f32) -> Vec<(Control, usize, Rect, bool)> {
+    if !st.quick_edit {
+        return vec![];
+    }
+    let (rects, _) = layout_rects(st, ctx, &st.cfg.quick.controls, w - 2.0 * GRID_PAD, GRID_PAD + EDIT_HINT_H + 6.0);
+    let place = |(ctrl, span, r): (Control, usize, Rect)| match st.quick_drag.filter(|d| d.ctrl == ctrl) {
+        Some(d) => {
+            let x = (d.pos.0 - d.grab.0).clamp(GRID_PAD, (w - GRID_PAD - r.w).max(GRID_PAD));
+            let y = (d.pos.1 - d.grab.1).clamp(GRID_PAD, (h - GRID_PAD - r.h).max(GRID_PAD));
+            (ctrl, span, rect(x, y, r.w, r.h), true)
+        }
+        None => (ctrl, span, r, false),
+    };
+    rects.into_iter().map(place).collect()
+}
+/// One of them, at `r`.
+pub fn card(ui: &mut Ui, ctrl: Control, span: usize, r: Rect, held: bool) {
     let c = ui.c;
-    let radius = if r.h <= 42.0 { r.h / 2.0 } else { 16.0 };
+    let radius = card_radius(r);
+    ui.plain = true;
+    if held {
+        ui.p.fill(r, radius, c.solid);
+    }
+    draw_control(ui, ctrl, r, span, false);
+    if held {
+        return ui.p.stroke(r, radius, 1.8, c.accent);
+    }
     ui.p.stroke(r, radius, 1.3, c.accent.alpha(0.5));
-
-    // First, so that the buttons on top get the click.
-    let drag_spot = ui.spot(r, control_label(ctrl), radius, Act::None);
-    drag_spot.drag = Some(format!("qc:{}", ctrl.key()));
-
-    let rm = rect(r.x - 4.0, r.y - 4.0, 20.0, 20.0);
+    let rm = remove_button(r);
     ui.p.circle(rm.cx(), rm.cy(), 9.5, c.bad);
     ui.p.fill(rect(rm.cx() - 4.5, rm.cy() - 1.0, 9.0, 2.0), 1.0, smooth_core::color::Color::WHITE);
-    let s = ui.spot(rm.inset(-2.0, -2.0), &format!("{} {}", tr("Remove"), control_label(ctrl)), 11.0, Act::QuickRemove(ctrl));
-    s.tip = Some(tr("Remove").into());
-
     if ctrl.resizable() {
-        let rz = rect(r.right() - 22.0, r.bottom() - 22.0, 20.0, 20.0);
+        let rz = resize_button(r);
         ui.p.fill(rect(rz.right() - 12.0, rz.bottom() - 4.5, 10.0, 2.5), 1.25, c.text.alpha(0.78));
         ui.p.fill(rect(rz.right() - 4.5, rz.bottom() - 12.0, 2.5, 10.0), 1.25, c.text.alpha(0.78));
-        let s = ui.spot(rz, tr("Resize"), 8.0, Act::QuickResize(ctrl));
+    }
+}
+/// Where a tile is taken, resized and removed.
+fn edit_spots(ui: &mut Ui, ctrl: Control, r: Rect) {
+    // First, so that the buttons on top get the click. No light on it: it would wash over the whole tile.
+    let s = ui.spot(r, control_label(ctrl), card_radius(r), Act::None);
+    s.drag = Some(format!("qc:{}", ctrl.key()));
+    s.glow = None;
+    let s = ui.spot(remove_button(r).inset(-2.0, -2.0), &format!("{} {}", tr("Remove"), control_label(ctrl)), 11.0, Act::QuickRemove(ctrl));
+    s.tip = Some(tr("Remove").into());
+    if ctrl.resizable() {
+        let s = ui.spot(resize_button(r), tr("Resize"), 8.0, Act::QuickResize(ctrl));
         s.tip = Some(tr("Resize").into());
     }
 }
 
 fn main_body(ui: &mut Ui, a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let edit = st.quick_edit;
-    let y0 = if edit {
-        ui.center(tr("Drag controls to arrange · click corner to resize"), rect(GRID_PAD, GRID_PAD, a.w - 2.0 * GRID_PAD, EDIT_HINT_H), 11.5, 400, c.faint);
-        GRID_PAD + EDIT_HINT_H + 6.0
-    } else {
-        GRID_PAD
-    };
-    let (rects, _) = layout_rects(st, ui.ctx, &st.cfg.quick.controls, a.w - 2.0 * GRID_PAD, y0);
-    let dragged = st.quick_drag;
-
-    for (ctrl, span, r) in rects {
-        if edit && dragged.is_some_and(|d| d.ctrl == ctrl) {
-            let radius = if r.h <= 42.0 { r.h / 2.0 } else { 16.0 };
-            ui.p.fill(r, radius, c.accent.alpha(0.14));
-            ui.p.stroke(r, radius, 1.6, c.accent.alpha(0.72));
-            continue;
-        }
-        draw_control(ui, ctrl, r, span, !edit);
-        if edit {
-            draw_edit_chrome(ui, ctrl, r);
-        }
+    if !st.quick_edit {
+        let (rects, _) = layout_rects(st, ui.ctx, &st.cfg.quick.controls, a.w - 2.0 * GRID_PAD, GRID_PAD);
+        return rects.into_iter().for_each(|(ctrl, span, r)| draw_control(ui, ctrl, r, span, true));
     }
-
-    if let Some(d) = dragged.filter(|_| edit) {
-        let span = span_of(st, d.ctrl);
-        let x = (d.pos.0 - d.grab.0).clamp(GRID_PAD, (a.w - GRID_PAD - d.size.0).max(GRID_PAD));
-        let y = (d.pos.1 - d.grab.1).clamp(GRID_PAD, (a.h - GRID_PAD - d.size.1).max(GRID_PAD));
-        let r = rect(x, y, d.size.0, d.size.1);
-        let radius = if r.h <= 42.0 { r.h / 2.0 } else { 16.0 };
-        ui.p.fill(r, radius, c.solid);
-        draw_control(ui, d.ctrl, r, span, false);
-        ui.p.stroke(r, radius, 1.8, c.accent);
+    ui.center(tr("Drag controls to arrange · click corner to resize"), rect(GRID_PAD, GRID_PAD, a.w - 2.0 * GRID_PAD, EDIT_HINT_H), 11.5, 400, c.faint);
+    let (rects, _) = layout_rects(st, ui.ctx, &st.cfg.quick.controls, a.w - 2.0 * GRID_PAD, GRID_PAD + EDIT_HINT_H + 6.0);
+    for (ctrl, _, r) in rects {
+        if st.quick_drag.is_some_and(|d| d.ctrl == ctrl) {
+            // Where it would go.
+            ui.p.fill(r, card_radius(r), c.accent.alpha(0.14));
+            ui.p.stroke(r, card_radius(r), 1.6, c.accent.alpha(0.72));
+        }
+        edit_spots(ui, ctrl, r);
+    }
+    if st.flat {
+        let mut all = cards(st, ui.ctx, a.w, a.h);
+        all.sort_by_key(|x| x.3);
+        all.into_iter().for_each(|(ctrl, span, r, held)| card(ui, ctrl, span, r, held));
     }
 }
 

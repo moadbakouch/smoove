@@ -738,7 +738,6 @@ pub struct QuickDrag {
     pub pos: (f32, f32),
     /// From the corner of the tile to where it was grabbed.
     pub grab: (f32, f32),
-    pub size: (f32, f32),
 }
 
 /// Something the pill or a banner says for a few seconds.

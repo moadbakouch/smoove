@@ -1117,21 +1117,27 @@ impl App {
         let Some(s) = self.screens[n].surface(slot) else { return };
         let Some((bx, by)) = s.page.body_point(x - s.rect.x, y - s.rect.y) else { return };
         let ctx = self.screens[n].ctx;
-        self.st.quick_drag = Some(QuickDrag { ctrl, pos: (bx, by), grab, size });
+        if self.st.quick_drag.replace(QuickDrag { ctrl, pos: (bx, by), grab }).is_none() {
+            // It has just been taken: its place shows where it would go.
+            self.dirty |= topic::VIEW;
+        }
         let center = (bx - grab.0 + size.0 / 2.0, by - grab.1 + size.1 / 2.0);
         if let Some(target) = crate::views::quick::drop_index(&self.st, ctx, ctrl, center) {
             if let Some(from) = self.st.cfg.quick.controls.iter().position(|c| *c == ctrl) {
                 if target != from {
-                    self.set(|c| {
-                        if let Some(i) = c.quick.controls.iter().position(|x| *x == ctrl) {
-                            let item = c.quick.controls.remove(i);
-                            c.quick.controls.insert(target.min(c.quick.controls.len()), item);
-                        }
-                    });
+                    // Not through `set`: that looks at every setting, in the middle of a drag.
+                    let all = &mut self.st.cfg.quick.controls;
+                    let item = all.remove(from);
+                    all.insert(target.min(all.len()), item);
+                    self.keep_config();
+                    self.dirty |= topic::VIEW;
                 }
             }
         }
-        self.dirty |= topic::VIEW;
+        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let what = s.what.clone();
+            s.page.carry_card(cx, &what)
+        });
     }
 
     /// The button has a place of its own on every screen, and the pill keeps its own. `x`: where its middle would be.
@@ -1361,10 +1367,19 @@ impl App {
                 return;
             }
         }
-        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+        let rolls = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
-            s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
+            let rolls = s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)?;
+            if rolls && !cx.motion.content_in().is_zero() {
+                s.page.roll(cx, true)?;
+            }
+            Ok::<_, windows::core::Error>(rolls)
         });
+        if !matches!(rolls, Some(Ok(true))) {
+            return;
+        }
+        // About as long as it takes to come to rest.
+        self.later(Tick::Rolled, self.motion.content_in().as_millis() as u64 + 90);
         self.hover = None;
         self.point(n, Some((x, y)));
         crate::uia::publish(self);

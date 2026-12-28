@@ -172,9 +172,9 @@ impl Motion {
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
     }
-    /// A slider or a bar going to another value. `held`: it is following the pointer.
+    /// A slider or a bar going to another value. `held`: it is on the pointer, and nothing that comes after the hand feels like it is held.
     pub fn level(&self, held: bool) -> Option<Spring> {
-        self.spring(if held { 75.0 } else { 24.0 }, 1.0)
+        self.spring(24.0, 1.0).filter(|_| !held)
     }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)

@@ -1129,6 +1129,13 @@ impl Overlay {
         }?;
         Some(f(&cx, surface))
     }
+    /// Whatever was scrolled has come to rest.
+    pub fn rest(&mut self, st: &State, motion: Motion) {
+        let bars: Vec<Slot> = self.bar.iter().map(|b| Slot::Bar(b.0)).collect();
+        for slot in [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain((0..self.banners.len()).map(Slot::Banner)).chain(bars) {
+            let _ = self.with(st, motion, slot, |cx, s| s.page.roll(cx, false));
+        }
+    }
     /// No ring fills any more.
     pub fn stop_waiting(&mut self) {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain(&mut self.pop).chain(&mut self.sheet) {

@@ -196,7 +196,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if let Some(i) = st.cfg.quick.controls.iter().position(|c| *c == Control::Brightness) {
                 st.cfg.quick.controls.insert(i + 1, Control::Mixer);
             }
-            st.quick_drag = Some(QuickDrag { ctrl: Control::Mixer, pos: (190.0, 215.0), grab: (170.0, 44.0), size: (360.0, 88.0) });
+            st.quick_drag = Some(QuickDrag { ctrl: Control::Mixer, pos: (190.0, 215.0), grab: (170.0, 44.0) });
             What::Quick(Quick::Main)
         }
         "quick-add" => What::Quick(Quick::Add),

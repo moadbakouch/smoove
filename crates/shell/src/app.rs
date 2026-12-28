@@ -54,6 +54,8 @@ pub enum Tick {
     Tip,
     /// Programs have said how far they are.
     Marks,
+    /// A list has come to rest after the wheel.
+    Rolled,
     /// Something that is being dragged has rested on an app.
     Carry,
     /// Is it still being dragged?
@@ -892,6 +894,11 @@ impl App {
             Tick::Tour => self.begin_tour(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
+            Tick::Rolled => {
+                for s in self.screens.every_mut() {
+                    s.rest(&self.st, self.motion);
+                }
+            }
             Tick::News => self.tell_news(),
             Tick::Marks => {
                 for (h, k) in std::mem::take(&mut self.marks_new) {

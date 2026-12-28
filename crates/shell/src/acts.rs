@@ -551,6 +551,7 @@ impl App {
             Act::AskForget(id) => self.ask_forget(id),
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),
+            Act::Fold => self.fold(),
             Act::SearchHere => self.search_here(""),
             Act::AskShow => self.ask_show(),
             Act::AskAgain => self.ask_again(),

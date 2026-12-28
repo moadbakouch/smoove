@@ -690,7 +690,11 @@ impl App {
         }
         // Only run the edge-watcher on desktop auto-hide screens — never on fullscreen monitors
         // (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
-        let hidden_edge = self.visible && !self.game && !self.run.hands_off && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
+        let hidden_edge = self.visible
+            && !self.st.floating()
+            && !self.game
+            && !self.run.hands_off
+            && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.watch_edge();
         } else if !hidden_edge {
@@ -1740,6 +1744,7 @@ impl App {
             keys::ALT_TAB.store(false, Relaxed);
             keys::VOLUME.store(false, Relaxed);
             keys::CLIPS.store(false, Relaxed);
+            keys::FOLD.store(false, Relaxed);
             if start || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -1751,7 +1756,9 @@ impl App {
             keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
             keys::VOLUME.store(on && g.media_keys, Relaxed);
             keys::CLIPS.store(on && clips, Relaxed);
-            if on && (g.win_key || g.alt_tab || g.media_keys || clips || games.win_lock_key || locked) {
+            let fold = g.fold_key && self.st.floating();
+            keys::FOLD.store(on && fold, Relaxed);
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || games.win_lock_key || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2002,6 +2009,17 @@ impl App {
             }
         }
     }
+    /// Fold a floating bar into its button, or bring it back.
+    pub fn fold(&mut self) {
+        if !self.st.floating() {
+            return;
+        }
+        let folded = !self.st.cfg.bar.folded;
+        if folded {
+            self.close(true);
+        }
+        self.set(|c| c.bar.folded = folded);
+    }
     /// The pointer has called the bar on this screen.
     fn reveal_on(&mut self, id: isize) {
         (self.revealed, self.revealed_left) = (Some(id), None);
@@ -2048,9 +2066,12 @@ impl App {
             let s = &self.screens[n];
             // While somebody chooses how it should look, it can be seen.
             let shown = matches!(self.panel(), Some(What::Welcome(_)));
-            let away = full || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
+            // Folded by hand; the edge does not bring it back, and it leaves from under the pointer.
+            let floating = self.st.floating();
+            let folded = floating && self.st.cfg.bar.folded && !shown;
+            let away = full || folded || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
+            if away && !full && !floating && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
                 self.after(Tick::Look, 400);
             }
@@ -2066,10 +2087,11 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
             let side = Side::of(Scene {
                 away,
-                revealed: !full && self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                revealed: !full && !floating && self.revealed == Some(id),
+                used: panel == Some(false) && !shot || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),
                 middle: panel == Some(true) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: !full && (pointed || shot || self.news(false)),
+                folded: folded && !full && !played && !self.game,
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -3294,11 +3316,14 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key), c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        }
+        if was.bar.folded != now.bar.folded {
+            self.aside();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();

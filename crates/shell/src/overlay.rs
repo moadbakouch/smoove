@@ -91,6 +91,8 @@ pub enum Side {
     Here,
     /// Only the pill, because it has something to say.
     Pill,
+    /// Only the button a floating bar folds into.
+    Folded,
     /// Nothing of it, but there is a panel in the middle of the screen.
     Panel,
     /// Nothing at all, and the window is gone too.
@@ -108,12 +110,15 @@ pub struct Scene {
     pub used: bool,
     pub middle: bool,
     pub news: bool,
+    /// Folded by hand, on a screen where that leaves a button.
+    pub folded: bool,
 }
 impl Side {
     pub fn of(s: Scene) -> Side {
         match s {
             _ if !s.away || s.revealed || s.used => Side::Here,
             _ if s.news => Side::Pill,
+            _ if s.folded => Side::Folded,
             _ if s.middle => Side::Panel,
             _ => Side::Gone,
         }
@@ -124,7 +129,7 @@ impl Side {
     pub fn shows_for(self, i: Island, home: Island) -> bool {
         match self {
             Side::Here => true,
-            Side::Pill => i == home,
+            Side::Pill | Side::Folded => i == home,
             Side::Panel | Side::Gone => false,
         }
     }
@@ -523,12 +528,22 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or(mixer).or_else(|| mine(&shown.tip)));
         let home = home_island(st);
         let (mut places, grown) = layout::opened(st, &sh, &mut self.ctx, panel.as_ref().map(|p| (&p.what, p.from)));
-        if self.alone && !st.cfg.bar.free {
+        // What it says comes out of the button, wherever that is.
+        let button = st.floating() && matches!(self.side, Side::Pill | Side::Folded);
+        if button {
+            let at = self.button(st, &places);
+            if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
+                p.1 = match self.side {
+                    Side::Folded => at,
+                    _ => rect((at.cx() - p.1.w / 2.0).clamp(layout::MARGIN, (self.ctx.w - layout::MARGIN - p.1.w).max(layout::MARGIN)), p.1.y, p.1.w, p.1.h),
+                };
+            }
+        } else if self.alone && !st.cfg.bar.free {
             if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held.filter(|_| !st.cfg.bar.free) {
+        if let Some((i, x)) = shown.held.filter(|_| !st.cfg.bar.free && !button) {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = x - p.1.w / 2.0;
             }
@@ -540,15 +555,16 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        let mut turned = None;
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
-            let what = panel.as_ref().map(|p| &p.what).filter(|_| grown == Some(*i)).cloned().unwrap_or(What::Island(*i));
+            let what = panel.as_ref().map(|p| &p.what).filter(|_| grown == Some(*i)).cloned().unwrap_or(if self.side == Side::Folded && *i == home { What::Folded } else { What::Island(*i) });
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
                     let held = shown.held.is_some_and(|h| h.0 == *i) || shown.sized == Some(*i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
-                    let closes = !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
+                    let closes = !matches!(s.what, What::Island(_) | What::Folded) && matches!(what, What::Island(_) | What::Folded);
                     // Growing swings a little, going back does not.
                     let spring = if held || unseen {
                         None
@@ -557,7 +573,11 @@ impl Overlay {
                     } else {
                         motion.panel()
                     };
+                    let folds = (s.what == What::Folded) != (what == What::Folded);
                     s.update(&cx, &what, *r, dirty, spring)?;
+                    if folds {
+                        turned = Some((*i, what != What::Folded));
+                    }
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -593,6 +613,10 @@ impl Overlay {
             s.glass.pop_out(motion.popover())?;
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
             self.leaving.push((s, c));
+        }
+
+        if let Some((i, clear)) = turned {
+            self.dim(i, clear, motion);
         }
 
         // Not when the others leave no room for it there.
@@ -724,6 +748,16 @@ impl Overlay {
         }
         self.mask(st);
         Ok(())
+    }
+
+    /// Where the button of a folded bar is.
+    fn button(&self, st: &State, places: &[(Island, Rect)]) -> Rect {
+        let pill = places.iter().find(|p| p.0 == home_island(st)).map_or(self.ctx.w / 2.0, |p| p.1.cx());
+        layout::button(st, self.ctx, st.cfg.bar.folds.get(&self.m.name).copied(), pill)
+    }
+    /// Is only the button there, or what comes out of it?
+    pub fn folded(&self, st: &State) -> bool {
+        st.floating() && matches!(self.side, Side::Pill | Side::Folded)
     }
 
     /// What the settings grow out of: the panel they were opened from, or the pill.
@@ -953,14 +987,16 @@ impl Overlay {
     fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
-        if self.side != Side::Here && !self.kept_off {
+        // Over the apps nothing takes a click but what can be seen.
+        let floating = st.floating();
+        if self.side != Side::Here && !self.kept_off && !floating {
             // A 4px edge strip catches fast pointer flicks without intruding into apps.
             let strip = (4.0 * k).round().max(4.0) as i32;
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
         let home = home_island(st);
-        let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows_for(b.0, home) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
+        let resting: Vec<Rect> = self.bar.iter().filter(|b| !floating && self.side.shows_for(b.0, home) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect).collect();
         for r in resting {
             let r = px(self.to_the_edge(st, r), k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
@@ -1038,7 +1074,7 @@ impl Overlay {
         out
     }
     pub fn desktop_rect(&self, st: &State) -> Option<Rect> {
-        (st.cfg.bar.show_desktop && !self.kept_off).then(|| layout::desktop(self.ctx))
+        (st.cfg.bar.show_desktop && !self.kept_off && !st.floating()).then(|| layout::desktop(self.ctx))
     }
     pub fn surface(&self, s: Slot) -> Option<&Surface> {
         match s {
@@ -1076,7 +1112,7 @@ impl Overlay {
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
         if let Some(hit) = slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
-            let below = || matches!(f.what, What::Island(_)).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
+            let below = || (matches!(f.what, What::Island(_)) && !st.floating()).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         }) {
@@ -1170,10 +1206,12 @@ impl Overlay {
         }
         let home = home_island(st);
         if side.shows_for(home, home) {
-            let alone = side == Side::Pill;
+            let alone = matches!(side, Side::Pill | Side::Folded);
             self.unseen |= !was.shows_for(home, home) && self.alone != alone;
             self.alone = alone;
         }
+        // The bar comes out of the button and goes back into it.
+        let from = if st.floating() { self.button(st, &layout::islands(st, &self.gfx.shared, &mut self.ctx.clone())).cx().into() } else { from };
         self.carry(st, motion, from, |i| Some(side.shows_for(i, home)).filter(|on| *on != was.shows_for(i, home)));
         if side == Side::Gone {
             // Like Windows' own auto-hide taskbar, keep `self.show` alive with visuals parked off-screen
@@ -1212,8 +1250,17 @@ impl Overlay {
         }
         let _ = self.touch.at(x * self.scale, if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
     }
+    /// The button is a little see-through until the pointer is on it.
+    fn dim(&self, i: Island, clear: bool, motion: Motion) {
+        if let Some((_, c)) = self.carriers.iter().find(|c| c.0 == i) {
+            let _ = c.dim(if clear { 1.0 } else { 0.72 }, motion.popover());
+        }
+    }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
+        if self.surface(Slot::Bar(i)).is_some_and(|s| s.what == What::Folded) {
+            return self.dim(i, up, motion);
+        }
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
@@ -1412,6 +1459,12 @@ mod tests {
         assert_eq!(Side::of(Scene { used: true, news: true, ..away }), Side::Here);
         assert_eq!(Side::of(Scene { news: true, middle: true, ..away }), Side::Pill);
         assert_eq!(Side::of(Scene { middle: true, ..away }), Side::Panel);
+        let folded = Scene { folded: true, ..away };
+        assert_eq!(Side::of(folded), Side::Folded);
+        assert_eq!(Side::of(Scene { middle: true, ..folded }), Side::Folded, "it stays beside what is in the middle");
+        assert_eq!(Side::of(Scene { news: true, ..folded }), Side::Pill, "news comes out of it");
+        assert_eq!(Side::of(Scene { used: true, news: true, ..folded }), Side::Here);
+        assert!(Side::Folded.shows(Island::Pill) && !Side::Folded.shows(Island::Apps));
         assert!(Side::Pill.shows(Island::Pill) && !Side::Pill.shows(Island::Apps));
     }
     #[test]

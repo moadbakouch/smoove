@@ -17,8 +17,8 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
-    /// When the bar leaves by itself.
-    Hide { Never, Covered, Always }
+    /// When the bar leaves by itself. `Floating` never does: it lies over the apps, and folds into one button when it is told to.
+    Hide { Never, Covered, Always, Floating }
 );
 choice!(
     /// Which limit of an account stands for all of them.
@@ -273,6 +273,8 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Ctrl+Alt+B folds a floating bar and brings it back.
+    pub fold_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -318,6 +320,10 @@ pub struct Bar {
     pub order: Vec<Island>,
     pub all_screens: bool,
     pub hide: Hide,
+    /// Floating, and only the button is there.
+    pub folded: bool,
+    /// Where that button is along the edge, like `spots`, by the name of the screen. Until it is moved it is where the pill was.
+    pub folds: BTreeMap<String, f32>,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     pub magnify: bool,
@@ -485,6 +491,7 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            fold_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -547,6 +554,8 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
             all_screens: true,
             hide: Hide::Always,
+            folded: false,
+            folds: BTreeMap::new(),
             reserve_space: true,
             magnify: true,
             magnify_style: MagnifyStyle::Wide,

@@ -67,6 +67,10 @@ impl Carrier {
         drift(&self.visual, h!("Scale.X"), 0.98, time)?;
         drift(&self.visual, h!("Scale.Y"), 0.98, time)
     }
+    /// See-through while nobody needs it.
+    pub fn dim(&self, to: f32, time: Duration) -> Result<()> {
+        drift(&self.visual, h!("Opacity"), to, time)
+    }
     /// Follow the pointer sideways, in pixels.
     pub fn drag(&self, dx: f32, opacity: f32) -> Result<()> {
         crate::glass::put(&self.visual, h!("Offset.X"), dx)?;

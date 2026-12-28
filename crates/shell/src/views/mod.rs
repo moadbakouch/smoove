@@ -79,6 +79,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Tip(t) => t.clone(),
         What::AppVolume => tr("Volume").into(),
         What::Banner(_) => tr("Notification").into(),
+        What::Folded => tr("Show the bar").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -119,7 +120,7 @@ pub fn topics(w: &What) -> u32 {
         What::Windows(_) => APPS | ICONS | MEDIA | SOUND,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
-        What::Tip(_) => 0,
+        What::Tip(_) | What::Folded => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
         What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
         What::Settings(_) | What::Welcome(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
@@ -191,6 +192,7 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Folded => (bar::pill_h(st), bar::pill_h(st)),
         What::Home => home::size(st, ctx),
         What::PillApps | What::BarApps => home::choose_size(ctx),
         What::StartApps => start::choose_size(ctx),
@@ -252,7 +254,7 @@ pub fn radius(st: &State, w: &What, h: f32) -> f32 {
         return 0.0;
     }
     let round = match w {
-        What::Island(_) => (h / 2.0).min(24.0),
+        What::Island(_) | What::Folded => (h / 2.0).min(24.0),
         What::Menu(_) | What::FolderMenu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
@@ -269,6 +271,7 @@ pub fn radius(st: &State, w: &What, h: f32) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Folded => bar::folded(ui),
         What::Home => home::draw(ui),
         What::PillApps => home::choose(ui, Pins::Pill),
         What::BarApps => home::choose(ui, Pins::Bar),

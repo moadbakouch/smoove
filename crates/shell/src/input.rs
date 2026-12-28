@@ -41,6 +41,8 @@ pub enum Grab {
     App(Carried, isize),
     /// And how far from its middle it was taken.
     Island(Island, f32),
+    /// The button of a folded bar, and how far from its middle it was taken.
+    Folded(f32),
     /// A pill being resized by one of its edges.
     Edge(Edge),
     /// An app of the line in the pill.
@@ -137,7 +139,7 @@ impl App {
 
     /// The pointer moved on screen `n`; if the bar is away, see whether it is being called.
     fn at_the_edge(&mut self, n: usize, dragging_file: bool) {
-        if n == DESK || self.game || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
+        if n == DESK || self.game || self.st.floating() || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
             return;
         }
         // Like Windows' native auto-hide, don't pop up while dragging a scrollbar/selection in another app.
@@ -250,6 +252,15 @@ impl App {
                         self.grab = Grab::App(Carried { id: key, row }, h);
                         self.drag_app(n, x, y);
                     }
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.screens[n].folded(&self.st) => {
+                        let (i, place) = (*i, *place);
+                        let off = x - self.screens[n].island(i).map_or(x, |r| r.cx());
+                        self.hide_tip();
+                        self.squeeze(n, Slot::Bar(i), false);
+                        self.feel(n, Slot::Bar(i), place, None);
+                        self.grab = Grab::Folded(off);
+                        self.drag_button(n, x - off);
+                    }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && self.is_island(n, *slot) => {
                         let (i, place) = (*i, *place);
                         // From where it is, so it does not jump.
@@ -304,6 +315,10 @@ impl App {
             Grab::Island(i, off) => {
                 let (i, off) = (*i, *off);
                 self.drag_island(n, i, x - off);
+            }
+            Grab::Folded(off) => {
+                let off = *off;
+                self.drag_button(n, x - off);
             }
             Grab::Edge(_) => self.drag_edge(n, x),
             Grab::Banner { seq, start_x, width, .. } => {
@@ -676,6 +691,7 @@ impl App {
             }
             Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, true),
             Grab::Island(..) => self.drop_island(Some(n)),
+            Grab::Folded(..) => self.drop_button(),
             Grab::Edge(e) => self.drop_edge(n, e),
             Grab::Banner { seq, width, dx, .. } => {
                 if dx > width * 0.28 {
@@ -756,6 +772,7 @@ impl App {
             }
             Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, false),
             Grab::Island(..) => self.drop_island(None),
+            Grab::Folded(..) => self.drop_button(),
             Grab::Edge(e) => {
                 win::edge_cursor(false);
                 if let Some(n) = self.screens.iter().position(|s| s.island(e.island).is_some()) {
@@ -1072,6 +1089,20 @@ impl App {
         self.dirty |= topic::VIEW;
     }
 
+    /// The button has a place of its own on every screen, and the pill keeps its own. `x`: where its middle would be.
+    fn drag_button(&mut self, n: usize, x: f32) {
+        let s = &self.screens[n];
+        let (name, w, d) = (s.m.name.clone(), s.ctx.w, crate::views::bar::pill_h(&self.st));
+        self.shown.held = Some((crate::overlay::home_island(&self.st), x));
+        self.st.cfg.bar.folds.insert(name, pin(x - d / 2.0, d, w, MARGIN));
+        self.dirty |= topic::VIEW;
+    }
+    fn drop_button(&mut self) {
+        self.shown.held = None;
+        self.dirty |= topic::VIEW;
+        self.keep_config();
+    }
+
     /// `x`: where the middle of the island would be.
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
@@ -1135,7 +1166,7 @@ impl App {
     }
     fn edge_at(&self, n: usize, slot: Slot, x: f32) -> Option<bool> {
         let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
-        let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot))?;
+        let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot) && !self.screens[n].folded(&self.st))?;
         if x < r.x + EDGE {
             Some(false)
         } else {
@@ -1884,6 +1915,12 @@ impl App {
             Key::Win => {
                 self.called_in_game();
                 toggle(self, What::Start, true)
+            }
+            // What is being moved or written is finished first.
+            Key::Fold => {
+                if matches!(self.grab, Grab::None) && self.st.field.is_none() {
+                    self.fold();
+                }
             }
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),

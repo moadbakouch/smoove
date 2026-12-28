@@ -63,6 +63,7 @@ fn any(d: &mut Dice) -> (State, Ctx, Vec<u64>) {
     b.gap = d.of(&[0.0, 8.0, 60.0]);
     b.free = d.roll(2) == 0;
     b.launcher = d.roll(4) == 0;
+    (b.hide, b.folded) = (d.of(smooth_core::config::Hide::ALL), d.roll(2) == 0);
     b.icon_hover = d.roll(2) == 0;
     b.magnify = d.roll(2) == 0;
     b.order = Island::ALL.to_vec();

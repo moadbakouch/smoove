@@ -50,6 +50,10 @@ pub enum Tick {
     /// Fallback cursor-at-edge watcher while hidden (immune to Z-order hijacking).
     Edge,
     Tip,
+    /// Something that is being dragged has rested on an app.
+    Carry,
+    /// Is it still being dragged?
+    Carried,
     /// Show the tour, if nothing speaks against it.
     Tour,
     /// Say that a small version is here, once somebody is there to see it.
@@ -278,6 +282,7 @@ pub struct App {
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
+    pub carry: Option<crate::carry::Carry>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     /// The colours have changed.
@@ -440,6 +445,7 @@ impl App {
             clip_pictures: vec![],
             sketch: None,
             taking: None,
+            carry: None,
             reveal: false,
             recolour: false,
             desk_active: false,
@@ -830,6 +836,8 @@ impl App {
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
             Tick::News => self.tell_news(),
+            Tick::Carry => self.carry_rested(),
+            Tick::Carried => self.carried(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1083,7 +1091,8 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Drop(files, text) => self.dropped(files, text),
+            Ev::Carries(files) => self.carries(files),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1300,6 +1309,8 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
+            Msg::Openers(files, v) => self.openers_known(files, v),
+            Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.

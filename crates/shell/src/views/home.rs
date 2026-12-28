@@ -394,7 +394,7 @@ fn copied(ui: &mut Ui, mut r: Rect, i: &StashItem) {
     let sub = if matches!(i.kind, StashKind::Code { .. }) { super::clips::about(i) } else { String::new() };
     let s = ui.spot(hit, &format!("{}: {title}", tr("Copy")), 12.0, Act::StashCopy(i.id));
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
-    s.take = Some(i.id);
+    s.take = Some(Take::Kept(i.id));
     r.cut_left(6.0);
     super::clips::tile(ui, i, r.cut_left(34.0).center(34.0, 34.0), 9.0);
     r.cut_left(10.0);

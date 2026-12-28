@@ -1,0 +1,420 @@
+//! Something is being dragged over the bar: files or text from another program, or out of Smoove itself. Resting on an app brings
+//! its window forward, and letting go on it opens the files with it.
+use crate::app::{App, Tick};
+use crate::jobs;
+use crate::overlay::{Panel, Slot};
+use crate::state::*;
+use crate::views::topic;
+use crate::win;
+use smooth_core::config::Island;
+use smooth_core::i18n::tr;
+use smooth_core::stash::StashKind;
+use smooth_platform::{openers, util, wins};
+use std::time::Duration;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
+
+/// What the pointer is on, as far as it matters to what it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// An app: how many windows it has, whether it runs as administrator, and whether it opens these files.
+    App { windows: usize, admin: bool, opens: bool },
+    /// The picture of one window, in a preview or in the switcher.
+    Window { admin: bool },
+    /// The dots, or a folder.
+    Door,
+    /// The button a floating bar is folded into.
+    House,
+    /// The pill that keeps things, or what it has opened.
+    Home,
+    /// Between the pictures, or on the button that closes a window.
+    Gap,
+    /// Anywhere else on what is ours.
+    Elsewhere,
+}
+/// What happens after resting on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    Nothing,
+    Front,
+    Previews,
+    Open,
+    Unfold,
+}
+/// What happens when it is let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fall {
+    Nothing,
+    OpenWith,
+    Keep,
+}
+/// `ours`: it comes out of Smoove, so it is not kept a second time.
+pub fn plan(over: Over, files: bool, ours: bool) -> (Rest, Fall) {
+    let keep = if ours { Fall::Nothing } else { Fall::Keep };
+    match over {
+        Over::App { windows, admin, opens } => {
+            let rest = match windows {
+                _ if admin => Rest::Nothing,
+                0 => Rest::Nothing,
+                1 => Rest::Front,
+                _ => Rest::Previews,
+            };
+            (rest, if opens && files { Fall::OpenWith } else { Fall::Nothing })
+        }
+        Over::Window { admin } => (if admin { Rest::Nothing } else { Rest::Front }, Fall::Nothing),
+        Over::Door => (Rest::Open, Fall::Nothing),
+        Over::House => (Rest::Unfold, Fall::Nothing),
+        Over::Gap => (Rest::Nothing, Fall::Nothing),
+        Over::Home | Over::Elsewhere => (Rest::Nothing, keep),
+    }
+}
+
+/// An app or a window under the pointer.
+#[derive(Clone, Default)]
+struct Aim {
+    name: String,
+    windows: Vec<isize>,
+    /// How Windows may call the program: its paths, its id, the folder it lives in, its name.
+    exes: Vec<String>,
+    id: String,
+    place: String,
+}
+/// Whether this entry of *Open with* is that app.
+fn is_it(handler: &str, a: &Aim) -> bool {
+    let h = handler.replace('/', "\\");
+    if !h.contains('\\') {
+        return !h.is_empty() && h.eq_ignore_ascii_case(&a.name);
+    }
+    let low = h.to_lowercase();
+    let inside = |p: &str| p.contains(":\\") && low.starts_with(&format!("{}\\", p.trim_end_matches('\\').to_lowercase()));
+    // A store app may be listed by the short way to it, which has its family in it.
+    let family = a.id.split_once('!').is_some_and(|(f, _)| !f.is_empty() && low.contains(&format!("\\{}\\", f.to_lowercase())));
+    family || inside(&a.place) || a.exes.iter().any(|e| openers::same(e, &h))
+}
+
+/// What is under way.
+#[derive(Default)]
+pub struct Carry {
+    pub ours: bool,
+    /// `None` until they are known, or if it is text.
+    pub files: Option<Vec<String>>,
+    /// Who opens all of them; `None` while Windows is still being asked.
+    openers: Option<Vec<String>>,
+    /// The bar was folded, and folds again.
+    unfolded: bool,
+}
+
+impl App {
+    /// Something of ours goes onto the pointer.
+    pub fn carry_ours(&mut self, files: Option<Vec<String>>) {
+        self.carry = Some(Carry { ours: true, ..Default::default() });
+        self.after(Tick::Carried, 200);
+        if let Some(f) = files {
+            self.carries(f);
+        }
+    }
+    /// It is known which files they are.
+    pub fn carries(&mut self, files: Vec<String>) {
+        let Some(c) = &mut self.carry else { return };
+        if c.files.as_ref() == Some(&files) {
+            return;
+        }
+        (c.files, c.openers) = (Some(files.clone()), None);
+        jobs::openers(&self.link, files);
+    }
+    pub fn openers_known(&mut self, files: Vec<String>, v: Vec<String>) {
+        let Some(c) = self.carry.as_mut().filter(|c| c.files.as_ref() == Some(&files)) else { return };
+        c.openers = Some(v);
+        self.carry_judge(true);
+    }
+
+    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+        let Some(n) = self.index(h) else { return };
+        let Some((sx, sy)) = at else {
+            self.point(n, None);
+            // Only a panel this has opened: over a gap on the way to it, the pointer has left as well.
+            return self.after(Tick::Unhover, 350);
+        };
+        if self.carry.is_none() {
+            self.carry = Some(Carry::default());
+        }
+        self.after(Tick::Carried, 200);
+        self.last = (sx, sy);
+        self.at_the_edge(n, true);
+        if self.switch_cursor.is_some_and(|p| p != (sx, sy)) {
+            (self.switch_cursor, self.hover) = (None, None);
+        }
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
+        self.point(n, Some((x, y)));
+    }
+    /// The pointer has come to something else with it.
+    pub fn carry_over(&mut self) {
+        self.cancel(Tick::Tip);
+        self.cancel(Tick::Carry);
+        for s in &mut self.screens {
+            s.stop_waiting();
+        }
+        let over_it = match self.hover {
+            Some((_, Slot::Pop | Slot::Sheet, _)) => true,
+            Some((_, Slot::Bar(i), _)) => self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i)),
+            _ => false,
+        };
+        if !self.soft || over_it {
+            self.cancel(Tick::Unhover);
+        } else {
+            self.after(Tick::Unhover, 350);
+        }
+        let Some((over, _)) = self.carry_judge(false) else { return };
+        let Some((win, slot, place)) = self.hover else { return };
+        let Some(n) = self.index(win) else { return };
+        let ours = self.carry.as_ref().is_some_and(|c| c.ours);
+        if over == Over::Home && !ours && self.shown.panel.is_none() && matches!(slot, Slot::Bar(_)) && (self.st.cfg.home.stash || self.st.cfg.home.clips) {
+            (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
+            let home = crate::overlay::home_island(&self.st);
+            if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(home)) {
+                self.open_soft(What::Home, m, r);
+            }
+        }
+        if plan(over, true, ours).0 == Rest::Nothing || self.game {
+            return;
+        }
+        // Never so short that something jumps forward under a pointer passing by.
+        let time = self.motion.dwell().max(Duration::from_millis(400));
+        self.after(Tick::Carry, time.as_millis() as u64);
+        if let Some(p) = place {
+            let motion = self.motion;
+            let _ = self.screens[n].with(&self.st, motion, slot, |cx, s| s.page.wait(cx, p, time));
+        }
+    }
+    /// What is under the pointer and what would happen there. Tells Windows, which shows it on the pointer, and says it in words.
+    fn carry_judge(&mut self, news: bool) -> Option<(Over, Aim)> {
+        let c = self.carry.as_ref()?;
+        let (ours, files) = (c.ours, c.files.is_some());
+        let (over, aim, r) = self.under()?;
+        let (rest, fall) = plan(over, files, ours);
+        crate::drop::verdict(fall != Fall::Nothing);
+        // Files are only fetched from the program they come from once that matters.
+        if matches!(over, Over::App { .. }) && !ours && !files {
+            crate::drop::want();
+        }
+        let text = match over {
+            Over::App { .. } if fall == Fall::OpenWith => format!("{} {}", tr("Open with"), aim.name),
+            Over::App { admin: true, windows: 1.., .. } | Over::Window { admin: true } => tr("Runs as administrator: Windows lets nothing be dropped there").into(),
+            Over::App { .. } if rest != Rest::Nothing => tr("Hold to bring {} forward").replace("{}", &aim.name),
+            Over::App { .. } if files && self.carry.as_ref().is_some_and(|c| c.openers.is_some()) => tr("{} cannot open this").replace("{}", &aim.name),
+            _ => String::new(),
+        };
+        if !text.is_empty() {
+            if let Some(m) = self.hover.and_then(|h| self.index(h.0)).map(|n| self.screens[n].m.id) {
+                // Over a panel that has opened from it, the words would be in the way.
+                if !self.soft || matches!(over, Over::Window { .. }) {
+                    self.shown.tip = Some(Panel { what: What::Tip(text), monitor: m, from: r });
+                    self.dirty |= topic::VIEW;
+                }
+            }
+        } else if (!news || self.shown.tip.is_some()) && self.shown.tip.take().is_some() {
+            self.dirty |= topic::VIEW;
+        }
+        Some((over, aim))
+    }
+    fn under(&self) -> Option<(Over, Aim, smooth_core::Rect)> {
+        let (win, slot, place) = self.hover?;
+        let n = self.index(win)?;
+        let home = crate::overlay::home_island(&self.st);
+        let spot = place.and_then(|p| self.screens[n].spot(slot, p));
+        let r = spot.as_ref().map(|s| s.1).unwrap_or_default();
+        let st = &self.st;
+        let of = |id: &str| {
+            let windows = st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default();
+            let a = st.app(id);
+            let mut exes: Vec<String> = st.wins.iter().filter(|w| windows.contains(&w.hwnd)).map(|w| w.exe.clone()).collect();
+            exes.push(id.into());
+            exes.extend(a.map(|a| a.target.clone()));
+            Aim { name: st.app_name(id), windows, exes, id: id.into(), place: a.map(|a| a.place.clone()).unwrap_or_default() }
+        };
+        let judge = |aim: Aim| {
+            let admin = aim.windows.first().is_some_and(|h| self.above_us(*h));
+            let opens = self.carry.as_ref().and_then(|c| c.openers.as_ref()).is_some_and(|v| v.iter().any(|h| is_it(h, &aim)));
+            (Over::App { windows: aim.windows.len(), admin, opens }, aim, r)
+        };
+        let act = spot.map(|s| s.0.act.clone());
+        Some(match &act {
+            Some(Act::App(id)) => judge(of(id)),
+            Some(Act::FolderLaunch(f, i, _)) => {
+                let item = st.folder(*f)?.items.iter().find(|x| x.id == *i)?;
+                let id = item.target.strip_prefix("shell:AppsFolder\\").unwrap_or(&item.target);
+                let running = st.tasks.iter().find(|t| t.id.eq_ignore_ascii_case(id) || st.wins.iter().any(|w| t.windows.contains(&w.hwnd) && openers::same(&w.exe, id)));
+                judge(Aim { name: item.name.clone(), ..of(running.map_or(id, |t| &t.id)) })
+            }
+            Some(Act::Window(h)) => (Over::Window { admin: self.above_us(*h) }, Aim { windows: vec![*h], ..Default::default() }, r),
+            Some(Act::Toggle(What::Widget(Island::Apps) | What::FolderMenu(_)) | Act::FolderEnter(_) | Act::FolderPage(_)) => (Over::Door, Aim::default(), r),
+            Some(Act::Fold) if st.cfg.bar.folded => (Over::House, Aim::default(), r),
+            _ => {
+                let over = match (slot, self.panel()) {
+                    (Slot::Bar(i), _) if i == home => Over::Home,
+                    (Slot::Pop, Some(What::Home)) => Over::Home,
+                    (Slot::Pop | Slot::Sheet, Some(What::Windows(_) | What::Switcher | What::Widget(Island::Apps) | What::FolderMenu(_))) => Over::Gap,
+                    _ => Over::Elsewhere,
+                };
+                (over, Aim::default(), r)
+            }
+        })
+    }
+    /// Windows lets nothing be dropped into a program that runs as administrator, unless we do too.
+    fn above_us(&self, h: isize) -> bool {
+        wins::elevated(wins::pid(util::hwnd(h))) && !wins::elevated(std::process::id())
+    }
+
+    /// It has rested there long enough.
+    pub fn carry_rested(&mut self) {
+        let Some(ours) = self.carry.as_ref().map(|c| c.ours) else { return };
+        let (Some((over, aim, r)), Some((win, slot, place))) = (self.under(), self.hover) else { return };
+        let Some(n) = self.index(win) else { return };
+        let mon = self.screens[n].m.id;
+        for s in &mut self.screens {
+            s.stop_waiting();
+        }
+        match plan(over, true, ours).0 {
+            Rest::Nothing => {}
+            Rest::Front => {
+                let Some(h) = aim.windows.first().copied() else { return };
+                self.hide_tip();
+                if self.panel() == Some(&What::Switcher) {
+                    self.end_switch();
+                } else if self.soft {
+                    self.close(false);
+                }
+                if self.run.hands_off {
+                    let _ = std::fs::write(crate::app::file("forward.txt"), h.to_string());
+                } else {
+                    wins::activate(h);
+                }
+            }
+            Rest::Previews => {
+                self.hide_tip();
+                self.open_soft(What::Windows(aim.id), mon, r);
+            }
+            Rest::Open => {
+                let act = place.and_then(|p| self.screens[n].spot(slot, p)).map(|s| s.0.act.clone());
+                match act {
+                    Some(Act::Toggle(w)) => {
+                        if self.panel() != Some(&w) && (self.soft || self.shown.panel.is_none()) {
+                            self.open_soft(w, mon, r);
+                        }
+                    }
+                    Some(a) => {
+                        self.act(a, self.keyboard());
+                        // The next page may have something else under the same number.
+                        self.hover = None;
+                    }
+                    None => {}
+                }
+            }
+            // Only for this drag, so it is not written down.
+            Rest::Unfold => {
+                self.st.cfg.bar.folded = false;
+                if let Some(c) = &mut self.carry {
+                    c.unfolded = true;
+                }
+                self.dirty |= topic::VIEW;
+            }
+        }
+    }
+
+    pub fn dropped(&mut self, files: Vec<String>, text: Option<String>) {
+        let found = self.under();
+        let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
+        let c = self.carry.take().unwrap_or_default();
+        let v: Vec<String> = c.openers.iter().flatten().filter(|h| is_it(h, &aim)).cloned().collect();
+        self.carry_end(c.unfolded);
+        match plan(over, !files.is_empty(), c.ours).1 {
+            Fall::Nothing => {}
+            Fall::OpenWith => {
+                self.close(false);
+                wins::let_forward();
+                jobs::open_with(&self.link, files, v, self.run.hands_off);
+            }
+            Fall::Keep if !files.is_empty() => self.keep(StashKind::Files(files)),
+            Fall::Keep => {
+                if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+                    self.keep(StashKind::Text(t));
+                }
+            }
+        }
+        self.after(Tick::Unhover, 1200);
+    }
+    /// Is it still being dragged? Nobody says so when it ends somewhere else, or when the program it came from is gone.
+    pub fn carried(&mut self) {
+        let Some(c) = &self.carry else { return };
+        let held = if self.run.hands_off { crate::drop::rehearsed() } else { win::down(VK_LBUTTON) || win::down(VK_RBUTTON) };
+        if held || c.ours && crate::take::OURS.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.after(Tick::Carried, 200);
+        }
+        let unfolded = c.unfolded;
+        self.carry = None;
+        self.carry_end(unfolded);
+        if self.soft {
+            self.after(Tick::Unhover, 350);
+        }
+    }
+    fn carry_end(&mut self, unfolded: bool) {
+        self.cancel(Tick::Carry);
+        self.cancel(Tick::Carried);
+        self.hide_tip();
+        for s in &mut self.screens {
+            s.stop_waiting();
+        }
+        if let Some((win, ..)) = self.hover {
+            if let Some(n) = self.index(win) {
+                self.point(n, None);
+            }
+        }
+        if unfolded && self.st.floating() {
+            self.st.cfg.bar.folded = true;
+            self.dirty |= topic::VIEW;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_combination_of_what_and_where() {
+        for files in [false, true] {
+            for ours in [false, true] {
+                let keep = if ours { Fall::Nothing } else { Fall::Keep };
+                for over in [Over::Home, Over::Elsewhere] {
+                    assert_eq!(plan(over, files, ours), (Rest::Nothing, keep));
+                }
+                assert_eq!(plan(Over::Gap, files, ours), (Rest::Nothing, Fall::Nothing), "not on the X either");
+                assert_eq!(plan(Over::Door, files, ours), (Rest::Open, Fall::Nothing));
+                assert_eq!(plan(Over::House, files, ours), (Rest::Unfold, Fall::Nothing));
+                assert_eq!(plan(Over::Window { admin: false }, files, ours), (Rest::Front, Fall::Nothing));
+                assert_eq!(plan(Over::Window { admin: true }, files, ours), (Rest::Nothing, Fall::Nothing));
+                for opens in [false, true] {
+                    let fall = if opens && files { Fall::OpenWith } else { Fall::Nothing };
+                    for (windows, admin, rest) in
+                        [(0, false, Rest::Nothing), (1, false, Rest::Front), (2, false, Rest::Previews), (9, false, Rest::Previews), (1, true, Rest::Nothing), (3, true, Rest::Nothing)]
+                    {
+                        assert_eq!(plan(Over::App { windows, admin, opens }, files, ours), (rest, fall));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn an_app_is_found_among_those_that_open_a_file() {
+        let program = Aim { name: "Word".into(), exes: vec![r"C:\Program Files\Office\WINWORD.EXE".into(), String::new()], ..Default::default() };
+        assert!(is_it(r"c:\program files\office\Winword.exe", &program));
+        assert!(!is_it(r"C:\Program Files\Office\EXCEL.EXE", &program) && !is_it("", &program));
+        let paint = Aim { name: "Paint".into(), id: "Microsoft.Paint_8wekyb3d8bbwe!App".into(), place: r"C:\Program Files\WindowsApps\Microsoft.Paint_11".into(), ..Default::default() };
+        assert!(is_it(r"C:\Program Files\WindowsApps\Microsoft.Paint_11\PaintApp\mspaint.exe", &paint));
+        assert!(is_it(r"C:\x\WindowsApps\Microsoft.Paint_8wekyb3d8bbwe\mspaint.exe", &paint) && is_it("paint", &paint));
+        assert!(!is_it(r"C:\Program Files\WindowsApps\Microsoft.Paint_112\a.exe", &paint), "another folder that begins the same");
+        // An address is no folder.
+        let game = Aim { name: "Game".into(), id: "steam:1".into(), place: "steam://run/1".into(), ..Default::default() };
+        assert!(!is_it(r"C:\Windows\notepad.exe", &game));
+        assert!(!is_it("Photo Viewer", &Aim::default()) && !is_it("", &Aim::default()));
+    }
+}

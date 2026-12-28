@@ -347,6 +347,14 @@ pub enum Session {
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
+/// What can be dragged out into another program.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Take {
+    /// Something from the list of what is kept.
+    Kept(u64),
+    File(String),
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {

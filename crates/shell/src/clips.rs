@@ -14,7 +14,7 @@ use smooth_compose::Bitmap;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
-use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
+use smooth_core::stash::{is_shot, Picture, Sort, StashItem, StashKind};
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, clipboard, keys, util, wins};
 use std::rc::Rc;
@@ -31,7 +31,8 @@ pub struct Pasting {
 }
 /// On the pointer, on its way into another program.
 pub struct Taking {
-    id: u64,
+    /// `None`: it is not one of those that are kept.
+    id: Option<u64>,
     /// What hangs on the pointer, and how large.
     look: Rc<Bitmap>,
     pub size: (f32, f32),
@@ -406,8 +407,15 @@ impl App {
 
     // Dragging it into another program.
 
-    pub fn take_out(&mut self, id: u64, scale: f32) {
-        let Some(item) = self.st.stash.get(id).cloned() else { return };
+    pub fn take_out(&mut self, what: Take, scale: f32) {
+        let (id, item) = match what {
+            Take::Kept(id) => match self.st.stash.get(id).cloned() {
+                Some(i) => (Some(id), i),
+                None => return,
+            },
+            // As if it were kept: it looks the same on the pointer.
+            Take::File(p) => (None, StashItem { id: 0, at: 0, pinned: false, kind: StashKind::Files(vec![p]), picture: None }),
+        };
         let load = match &item.kind {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Load::Text(t.clone()),
             StashKind::Files(f) => Load::Files(f.clone()),
@@ -448,7 +456,7 @@ impl App {
         // Back to the program the user came from, which is often where it goes.
         self.close(true);
         // It is on the pointer now, and no longer in the pill.
-        if let Some(s) = self.st.shot.as_mut().filter(|s| s.id == id) {
+        if let Some(s) = self.st.shot.as_mut().filter(|s| Some(s.id) == id) {
             s.away = true;
             self.stop_flight();
             self.dirty |= topic::PILL;
@@ -456,6 +464,7 @@ impl App {
         self.taking = Some(Taking { id, look: Bitmap::new(pw, ph, bgra), size: (w, h), face, at: self.pointer(), when: Instant::now(), speed: 0.0, lean: 0.0 });
         self.aside();
         self.hang();
+        self.carry_ours(if let Load::Files(f) = &load { Some(f.clone()) } else { None });
         if self.run.hands_off || !take::start(&self.link, load) {
             self.taken(false);
         }
@@ -497,7 +506,8 @@ impl App {
     pub fn taken(&mut self, yes: bool) {
         let Some(t) = self.taking.take() else { return };
         self.cancel(Tick::Level);
-        let shot = self.st.shot.filter(|s| s.id == t.id);
+        self.after(Tick::Carried, 0);
+        let shot = self.st.shot.filter(|s| Some(s.id) == t.id);
         // A screenshot nobody wanted returns to the pill.
         let back = t.face.filter(|_| shot.is_some() && !yes && !self.motion.flight().is_zero());
         for s in &mut self.screens {

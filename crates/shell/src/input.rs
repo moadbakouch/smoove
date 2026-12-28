@@ -32,7 +32,7 @@ pub enum Grab {
         x: f32,
         y: f32,
         drag: Option<String>,
-        take: Option<u64>,
+        take: Option<Take>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
@@ -97,7 +97,7 @@ const WINDOW_DRAG: f32 = 14.0;
 const NOTCH: f32 = 92.0;
 
 impl App {
-    fn index(&self, win: isize) -> Option<usize> {
+    pub fn index(&self, win: isize) -> Option<usize> {
         self.screens.number(win)
     }
 
@@ -106,7 +106,7 @@ impl App {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
-                if matches!(self.grab, Grab::None) && !self.run.hands_off {
+                if matches!(self.grab, Grab::None) && !self.run.hands_off && self.carry.is_none() {
                     if let Some(n) = self.index(h) {
                         self.point(n, None);
                     }
@@ -138,7 +138,7 @@ impl App {
     // The mouse.
 
     /// The pointer moved on screen `n`; if the bar is away, see whether it is being called.
-    fn at_the_edge(&mut self, n: usize, dragging_file: bool) {
+    pub fn at_the_edge(&mut self, n: usize, dragging_file: bool) {
         if n == DESK || self.game || self.st.floating() || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
             return;
         }
@@ -189,14 +189,14 @@ impl App {
                     self.drag_edge(n, x);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, take: Some(id), button: Button::Left, .. } => {
+            Grab::Press { slot, place, x: px, y: py, take: Some(what), button: Button::Left, .. } => {
                 if (x - px).hypot(y - py) > TAKE_DRAG {
-                    let (id, slot, place, scale) = (*id, *slot, *place, self.screens[n].scale);
+                    let (what, slot, place, scale) = (what.clone(), *slot, *place, self.screens[n].scale);
                     self.grab = Grab::None;
                     self.squeeze(n, slot, false);
                     self.feel(n, slot, place, None);
                     self.point(n, None);
-                    self.take_out(id, scale);
+                    self.take_out(what, scale);
                 }
             }
             Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
@@ -383,7 +383,8 @@ impl App {
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         win::edge_cursor(at.zip(hit).is_some_and(|((x, _), (_, slot, _))| self.edge_at(n, slot, x).is_some()));
-        let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        // While something is dragged the icons keep their size: a ring fills around the one it rests on.
+        let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _))) && self.carry.is_none();
         self.dots_shut &= hit.is_some_and(|h| self.on_dots(h));
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
@@ -442,6 +443,9 @@ impl App {
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
+        if self.carry.is_some() {
+            return self.carry_over();
+        }
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
@@ -640,7 +644,7 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take.clone() }
             }
         };
     }
@@ -2004,7 +2008,11 @@ impl App {
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
         let filter = !self.st.draft(Field::Filter).is_empty();
         match k {
-            VK_ESCAPE => return self.end_switch(),
+            VK_ESCAPE => {
+                // The program that drags does not hear of the key. A drag of ours ends with it.
+                crate::take::GIVEN_UP.store(self.carry.as_ref().is_some_and(|c| c.ours), Relaxed);
+                return self.end_switch();
+            }
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
@@ -2137,37 +2145,6 @@ impl App {
         }
     }
 
-    // Dragging from other programs.
-
-    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
-        let Some(n) = self.index(h) else { return };
-        match at {
-            Some((sx, sy)) => {
-                self.last = (sx, sy);
-                self.at_the_edge(n, true);
-                let (x, y) = self.screens[n].desktop_point(sx, sy);
-                let home = crate::overlay::home_island(&self.st);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(i), _)) if i == home);
-                if on_pill && self.shown.panel.is_none() && (self.st.cfg.home.stash || self.st.cfg.home.clips) {
-                    (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
-                    if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(home)) {
-                        self.open_soft(What::Home, m, r);
-                    }
-                }
-                self.cancel(Tick::Unhover);
-            }
-            None => self.after(Tick::Unhover, 350),
-        }
-    }
-    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
-        use smooth_core::stash::StashKind;
-        if !files.is_empty() {
-            self.keep(StashKind::Files(files));
-        } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
-            self.keep(StashKind::Text(t));
-        }
-        self.after(Tick::Unhover, 1200);
-    }
     /// Asked for by a screen reader.
     pub fn asked(&mut self, h: isize, id: usize, what: Ask) {
         let Some((slot, place)) = crate::uia::decode(id) else { return };

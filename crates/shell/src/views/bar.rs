@@ -181,7 +181,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             s.glow = None;
         }
         s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
+        s.take = st.shot.map(|s| Take::Kept(s.id)).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
     }
@@ -838,7 +838,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
         let r = rect(start_x, 3.0, (end_x - start_x).max(28.0), f.h - 6.0);
         let s = ui.spot(r, &label, (r.h / 2.0).min(14.0), act);
         s.alt = Act::Open(What::Menu(super::menu::main_pill(st)));
-        s.take = st.shot.map(|s| s.id).filter(|_| st.pill() == Pill::Shot);
+        s.take = st.shot.map(|s| Take::Kept(s.id)).filter(|_| st.pill() == Pill::Shot);
         // Over the big one, so it comes after it.
         if let Some(x) = cover {
             player(ui, rect(x, 0.0, 24.0, f.h).center(28.0, 28.0));

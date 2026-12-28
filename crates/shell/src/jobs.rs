@@ -41,6 +41,10 @@ pub enum Msg {
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
+    /// These files are opened by these programs.
+    Openers(Vec<String>, Vec<String>),
+    /// The program did not take them.
+    NotOpened,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
     Icon(String, Option<Pixels>),
@@ -302,6 +306,36 @@ pub fn describe(link: &Link, exe: String) {
     thread("name", move || {
         let name = os::wins::describe(&exe);
         link.send(Msg::Name(exe, name));
+    });
+}
+/// Which programs open all of these files.
+pub fn openers(link: &Link, files: Vec<String>) {
+    let link = link.clone();
+    apartment("openers", move || {
+        let v = os::openers::all(&files);
+        link.send(Msg::Openers(files, v));
+    });
+}
+/// Open files with one of these programs. `only_say`: write it down instead, for tests.
+pub fn open_with(link: &Link, files: Vec<String>, with: Vec<String>, only_say: bool) {
+    let link = link.clone();
+    apartment("open with", move || {
+        if only_say {
+            let _ = std::fs::write(crate::app::file("opened.txt"), format!("{}\n{}", files.join("|"), with.join("|")));
+        } else if !os::openers::open(&files, &with, |f| unsafe { crate::take::files(f) }) {
+            link.send(Msg::NotOpened);
+        }
+    });
+}
+/// The shell wants a thread of its own kind, where programs may put up a window.
+fn apartment(name: &str, f: impl FnOnce() + Send + 'static) {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || unsafe {
+        let ole = OleInitialize(None);
+        f();
+        if ole.is_ok() {
+            OleUninitialize();
+        }
     });
 }
 pub fn recent(link: &Link) {

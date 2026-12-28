@@ -1101,6 +1101,12 @@ impl Overlay {
         }?;
         Some(f(&cx, surface))
     }
+    /// No ring fills any more.
+    pub fn stop_waiting(&mut self) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain(&mut self.pop).chain(&mut self.sheet) {
+            s.page.stop_waiting();
+        }
+    }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu];

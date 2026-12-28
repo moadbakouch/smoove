@@ -1131,9 +1131,15 @@ impl Overlay {
     }
     /// Whatever was scrolled has come to rest.
     pub fn rest(&mut self, st: &State, motion: Motion) {
+        self.each(st, motion, |cx, s| s.page.roll(cx, false));
+    }
+    pub fn slide(&mut self, st: &State, motion: Motion, slide: &Slide, v: f32) {
+        self.each(st, motion, |cx, s| s.page.slide(cx, slide, v));
+    }
+    fn each(&mut self, st: &State, motion: Motion, f: impl Fn(&Cx, &mut Surface) -> Result<()>) {
         let bars: Vec<Slot> = self.bar.iter().map(|b| Slot::Bar(b.0)).collect();
-        for slot in [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain((0..self.banners.len()).map(Slot::Banner)).chain(bars) {
-            let _ = self.with(st, motion, slot, |cx, s| s.page.roll(cx, false));
+        for slot in [Slot::Menu, Slot::Tip, Slot::Sheet, Slot::Pop].into_iter().chain((0..self.banners.len()).map(Slot::Banner)).chain(bars) {
+            let _ = self.with(st, motion, slot, &f);
         }
     }
     /// No ring fills any more.

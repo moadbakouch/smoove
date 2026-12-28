@@ -502,8 +502,11 @@ impl App {
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
             self.close_menu();
-            // The menu was in the way of whatever is under it: this click only closed it.
-            return;
+            // The menu was in the way of whatever is under it: this click only closed it. The right button on the bar asks
+            // for the menu of another pill, though, and gets it.
+            if button != Button::Right || !matches!(hit, Some((Slot::Bar(_), _))) {
+                return;
+            }
         }
         let Some((slot, place)) = hit else { return };
         if slot == Slot::Desktop {
@@ -524,7 +527,7 @@ impl App {
             if let Some(id) = inside.filter(|_| button == Button::Right) {
                 self.open_menu(What::Menu(Menu::FolderInside(id)), self.screens[n].m.id, x, y);
             } else if self.is_island(n, slot) && button == Button::Right {
-                let menu = if slot == Slot::Bar(Island::Folders) { Menu::FoldersBar } else { Menu::Bar };
+                let menu = self.menu_of(slot);
                 self.open_menu(What::Menu(menu), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
@@ -637,7 +640,7 @@ impl App {
                             self.dirty |= topic::SEARCH;
                         }
                         let act = match (&spot.alt, slot) {
-                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(if slot == Slot::Bar(Island::Folders) { Menu::FoldersBar } else { Menu::Bar })),
+                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
                                 Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
                                 _ => spot.alt,
@@ -1065,6 +1068,14 @@ impl App {
     }
 
     /// Whether `x` is on an edge by which this pill can be resized, and whether that is the right one.
+    /// For a place on a pill that has no menu of its own.
+    fn menu_of(&self, slot: Slot) -> Menu {
+        match slot {
+            Slot::Bar(Island::Folders) => Menu::FoldersBar,
+            Slot::Bar(i) => crate::views::menu::of(&self.st, i),
+            _ => Menu::Home,
+        }
+    }
     fn edge_at(&self, n: usize, slot: Slot, x: f32) -> Option<bool> {
         let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
         let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot))?;

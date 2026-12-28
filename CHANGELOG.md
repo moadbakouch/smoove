@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.1
+
+### Better
+
+- A right click on a pill offers what fits it. The clock has timers and the date settings, the sound and network icons have mute, output and Wi-Fi, the bell has *Do not disturb* (or the clock, if notifications have no pill of their own), memory and processor lead to the Task Manager, and workspaces open right from the menu. The main pill follows what it shows: play and skip for music, pause for a timer.
+- Every pill leads to its own settings if it has some, and the ones that show something can be taken off the bar right there.
+- With a menu open, a right click on another pill opens the menu of that one right away.
+- What concerns all of Smoove or Windows, like *What is on the bar*, *Restart Explorer* and *Quit Smoove*, is in the menu of the home icon.
+
 ## 0.6.0
 
 ### New

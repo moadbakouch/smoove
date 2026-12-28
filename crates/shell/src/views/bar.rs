@@ -176,11 +176,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let round = super::radius(st, &What::Island(i), a.h);
         let s = ui.spot(a, &whole.0, 0.0, whole.1);
         s.glow = Some(round);
-        s.alt = Act::Open(What::Menu(match i {
-            Island::Folders => only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
-            i if i.info() => Menu::Pill(i),
-            _ => Menu::Bar,
-        }));
+        s.alt = Act::Open(What::Menu(super::menu::of(st, i)));
         if i == Island::Folders && !st.cfg.bar.icon_hover {
             s.glow = None;
         }
@@ -400,7 +396,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         Island::Status => {
             f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, menu: Menu, draw: &mut dyn FnMut(&mut Flow)| {
                 let from = f.x;
                 // The clickable area goes under what is drawn, so reserve it first.
                 f.gap(9.0);
@@ -409,19 +405,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                 if let Some(ui) = &mut f.ui {
                     let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.alt = Act::Open(What::Menu(menu));
                     s.detail = detail;
                 }
             };
             if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), Menu::Weather, &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), Menu::Quick, &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
@@ -441,7 +437,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+            chunk(f, tr("Home"), now, Act::Toggle(What::Home), Menu::Clock, &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
@@ -825,7 +821,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
     if let (Some(ui), Some((label, act))) = (&mut f.ui, whole(st, Island::Pill)) {
         let r = rect(start_x, 3.0, (end_x - start_x).max(28.0), f.h - 6.0);
         let s = ui.spot(r, &label, (r.h / 2.0).min(14.0), act);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = Act::Open(What::Menu(super::menu::main_pill(st)));
         s.take = st.shot.map(|s| s.id).filter(|_| st.pill() == Pill::Shot);
         // Over the big one, so it comes after it.
         if let Some(x) = cover {

@@ -1827,7 +1827,7 @@ fn gradient_slider(ui: &mut Ui, mut row: Rect, label: &str, value: f32, stops: &
     let track = rect(row.x, row.cy() - 6.5, row.w, 13.0);
     ui.p.fill_gradient(track, 6.5, stops, true);
     ui.p.stroke(track, 6.5, 1.0, c.line);
-    let v = value.clamp(0.0, 1.0);
+    let v = ui.held(&slide, value);
     let cx = track.x + 6.5 + (track.w - 13.0).max(0.0) * v;
     ui.p.circle(cx, track.cy(), 7.5, smooth_core::color::Color::WHITE);
     ui.p.ring(cx, track.cy(), 7.5, 1.5, 1.0, smooth_core::color::rgb(0x101014).alpha(0.45), smooth_core::color::rgb(0x101014).alpha(0.45));

@@ -356,11 +356,15 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         self.moving("l", name, all, list, under);
     }
+    /// Where a slider stands: on the pointer while it is held.
+    pub fn held(&self, s: &Slide, value: f32) -> f32 {
+        self.st.sliding.as_ref().filter(|h| h.0 == *s).map_or(value, |h| h.1).clamp(0.0, 1.0)
+    }
     /// A thick slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {
         let v = value.clamp(0.0, 1.0);
-        let q = r.h / 2.0;
-        self.level(label, r, rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h), self.c.accent, None, true);
+        let (q, at) = (r.h / 2.0, self.held(&slide, v));
+        self.level(label, r, rect(r.x, r.y, (r.h + (r.w - r.h) * at).max(r.h), r.h), self.c.accent, None, true);
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }

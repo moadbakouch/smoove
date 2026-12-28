@@ -4,7 +4,7 @@ use crate::util::{process_path, take};
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -234,6 +234,8 @@ impl Ears {
     }
 }
 
+/// So long after the last value of a slider everything is looked up again.
+const SETTLE: Duration = Duration::from_millis(120);
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -251,6 +253,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
+        // A slider is on its way: looking up every device and every app for each of its values would keep all of this busy, and make the volume late.
+        let mut quiet: Option<Instant> = None;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
         loop {
@@ -328,21 +332,28 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), stepped: stepped.clone(), ..Default::default() };
-            if let Some((d, v, _)) = &open {
-                now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-                now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
-                    now.sessions = sessions(d);
-                }
+            if matches!(next, Cmd::Volume(_) | Cmd::Session(..)) {
+                quiet = Some(Instant::now() + SETTLE);
             }
-            if now != last || stepped.is_some() {
-                last = Sound { stepped: None, ..now.clone() };
-                post(now);
+            let left = quiet.map(|q| q.saturating_duration_since(Instant::now())).filter(|l| !l.is_zero() && matches!(next, Cmd::Volume(_) | Cmd::Session(..) | Cmd::Refresh));
+            if left.is_none() {
+                quiet = None;
+                let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), stepped: stepped.clone(), ..Default::default() };
+                if let Some((d, v, _)) = &open {
+                    now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+                    now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
+                    if watch {
+                        now.sessions = sessions(d);
+                    }
+                }
+                if now != last || stepped.is_some() {
+                    last = Sound { stepped: None, ..now.clone() };
+                    post(now);
+                }
             }
             next = match kept.take() {
                 Some(c) => c,
-                None => match if watch { rx.recv_timeout(Duration::from_millis(900)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
+                None => match if let Some(t) = left.or(watch.then_some(Duration::from_millis(900))) { rx.recv_timeout(t) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => Cmd::Refresh,
                     Err(_) => break,

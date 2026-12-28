@@ -930,8 +930,8 @@ pub struct State {
     pub desk: isize,
     /// For a picture: nothing is left to the compositor.
     pub flat: bool,
-    /// A slider is being dragged.
-    pub sliding: bool,
+    /// The slider that is being dragged, and where the pointer is on it. It shows that, and not its value: many go in steps.
+    pub sliding: Option<(Slide, f32)>,
     /// The island on the pointer, for which the others make room.
     pub lead: Option<Island>,
     /// The apps used the most, and how far the line of apps in the pill has been scrolled.
@@ -1129,7 +1129,7 @@ impl State {
             quick_drag: None,
             desk: 0,
             flat: false,
-            sliding: false,
+            sliding: None,
             lead: None,
             often: vec![],
             strip_at: 0,

@@ -444,7 +444,7 @@ fn media(ui: &mut Ui, r: Rect) {
     if t.duration > 0.0 {
         let line = rect(a.x, a.y + 3.0, a.w, 14.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
+        let v = ui.held(&Slide::Seek, (now / t.duration) as f32);
         ui.level(&t.title, bar, rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), tint, t.can_seek.then(|| (5.0, tint.mix(c.text, 0.3))), false);
         if t.can_seek {
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));

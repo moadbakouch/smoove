@@ -1459,6 +1459,7 @@ impl App {
                 let old = std::mem::take(&mut self.st.results);
                 self.st.results = crate::search::narrowed(&self.st, self.st.draft(f), old);
                 (self.st.selected, self.st.finding) = (0, self.st.only.files().is_some());
+                self.just_first = None;
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
@@ -1618,12 +1619,14 @@ impl App {
                 }
                 return;
             }
-            // Enter does what the results say, and with Shift an AI answers.
-            VK_RETURN if shift && self.focus.is_none() && self.panel() == Some(&What::Start) && !chatting && !menu && !desk => return self.ask_typed(),
+            // Enter does what the results say, and with Shift an AI answers, or the web where Enter asks already.
+            VK_RETURN if shift && self.focus.is_none() && self.panel() == Some(&What::Start) && !chatting && !menu && !desk => return self.other_enter(),
             VK_RETURN if self.focus.is_none() && self.st.field.is_none_or(|f| f.lines().is_none()) => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
-                    if let Some(h) = hit {
+                    // Files come a moment later. Whoever presses Enter just then means what was there before.
+                    let before = self.just_first.take().filter(|b| self.st.selected == 0 && b.0.elapsed() < Duration::from_millis(350)).map(|b| b.1);
+                    if let Some(h) = before.or(hit) {
                         let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
                         self.act(admin.unwrap_or(h.act), self.keyboard());
                     }

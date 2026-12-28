@@ -83,8 +83,9 @@ fn draw_overview(ui: &mut Ui, mut a: Rect) {
     ui.text(tr("What is new, and what is easy to miss. It takes a minute."), rect(hero.x, hero.y + 29.0, hero.w, 20.0), 13.0, 400, c.dim);
     a.cut_top(18.0);
 
+    let ask = tr("Type a question, press {}, and go on asking.").replace("{}", ui.st.search_keys().0);
     let cards = [
-        (g::SEND, tr("Ask an AI right in the search"), tr("Type a question, press Shift + Enter, and go on asking."), What::Tour(1)),
+        (g::SEND, tr("Ask an AI right in the search"), &*ask, What::Tour(1)),
         (g::APPS, tr("A bar you shape by hand"), tr("Resize pills by their edges, and drag apps out of the box behind the dots."), What::Tour(2)),
         (g::LAMP, tr("Hints"), tr("Volume by scrolling, windows by typing, and more that no button tells you about."), What::Settings(Page::Hints)),
     ];
@@ -117,7 +118,8 @@ fn draw_ask(ui: &mut Ui, mut a: Rect) {
     ui.p.stroke(field, 9.0, 1.0, c.accent.alpha(0.6));
     ui.p.icon(g::SEARCH, rect(field.x + 7.0, field.y + 6.0, 16.0, 16.0), 11.0, c.accent);
     ui.text(tr("Why is the sky blue?"), rect(field.x + 28.0, field.y, field.w - 34.0, field.h), 11.5, 400, c.text);
-    for (i, (key, does, on)) in [("↵", tr("Search the web"), false), ("Shift + ↵", tr("Ask the AI"), true)].into_iter().enumerate() {
+    let (ask, web) = ui.st.search_signs();
+    for (i, (key, does, on)) in [(web, tr("Search the web"), false), (ask, tr("Ask the AI"), true)].into_iter().enumerate() {
         let r = rect(left.x, field.bottom() + 6.0 + i as f32 * 26.0, left.w, 24.0);
         if on {
             ui.p.fill(r, 7.0, c.accent.alpha(0.18));

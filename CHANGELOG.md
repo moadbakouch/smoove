@@ -10,10 +10,19 @@ those who use Smoove: what they will notice, in plain words.
 - Every window in Alt + Tab has an X that closes it, without leaving the switcher. Del and a middle click still do the same.
 - The three dots on the bar open their box when you point at them. A click still works, and keeps it open.
 - *Quiet Windows taskbar* under *Settings → General*: the taskbar of Windows hides by itself, shows no badges, does not flash and stays on one screen, also while Smoove is not running. Switching it off puts everything back as it was. It is off for you, and on for new users, who are asked first.
+- Every model of Ollama and LM Studio can be the one that answers. They stand in one list with Codex, Claude and Gemini under *Settings → AI assistants*, and stay there while Ollama is off.
+- Each model has its own command in the search, and its beginning is enough: `/gemma4 why is the sky blue`. If several fit, you see all of them and nobody is asked.
+- *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better
 
+- A conversation goes on with the model it began with. If that one is gone, you are told, and no other one answers in its place.
+- Files that are found a moment later no longer move the row you have gone to, and Enter pressed at that very moment still does what you saw.
 - For new users the bar hides by itself, and the first setup asks how it should be. Yours stays as you have set it.
+
+### Fixed
+
+- Choosing a model of Ollama made two circles look chosen, and somebody else went on answering.
 
 ## 0.6.4
 

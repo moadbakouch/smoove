@@ -1,5 +1,6 @@
 //! Settings, and the search through them.
 use super::bar::{limit, utc};
+use super::start::how;
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -728,51 +729,56 @@ pub fn order(p: Page) -> usize {
     nav_groups(true).iter().flat_map(|g| g.1).position(|x| *x == p).unwrap_or(0)
 }
 
+macro_rules! picks {
+    ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
+        &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
+    };
+}
+
+/// On two pages, because it belongs to both.
+fn what_enter_does(l: &mut List) {
+    let cfg = &l.ui.st.cfg;
+    l.tags("ai ask enter return key web search shift default").pick(
+        tr("Enter"),
+        tr("With something that is not found. Shift + Enter does the other one"),
+        picks!(cfg.search.enter, search.enter; tr("Searches the web") => Enter::Web, tr("Asks the AI") => Enter::Ai),
+    );
+}
 /// Who answers, how to ask, and what was asked.
 fn assistants(l: &mut List) {
     use smooth_core::ask::Tool;
     let st = l.ui.st;
-    let usual = st.answers_usually();
-    let sub = |t: Tool| {
-        let key = format!("/{}", t.keys()[0]);
-        if t.local() {
-            tr("On this PC; {} asks it directly").replace("{}", &key)
-        } else {
-            tr("With your account in {}").replace("{}", t.product()) + " · " + &key
-        }
-    };
-    let row = |l: &mut List, t: Tool| {
-        l.tags("ai ask assistant default codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local model");
-        if st.ai.contains(&t) {
-            l.choice(t.name(), &sub(t), usual == Some(t), Act::AskChoose(t));
-        } else {
-            l.button(t.name(), &tr("Not on this PC. It needs {}").replace("{}", t.product()), tr("Get it"), Act::Url(t.site().into()));
-        }
-    };
+    let (all, usual) = (st.answerers(), st.usual_row());
+    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local";
     l.group(tr("Who answers"), |l| {
-        for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
+        // One list, and exactly one of them is the usual one.
+        for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli, Tool::Ollama, Tool::LmStudio] {
+            for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
+                let sub = if !w.model.is_empty() {
+                    format!("{} · {} · {}", how(t), t.name(), st.command_of(w))
+                } else if t.local() {
+                    tr("Its models appear here once it is running").into()
+                } else {
+                    format!("{} · {}", how(t), st.command_of(w))
+                };
+                l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
+            }
             // The older one only where it is in use.
-            if t != Tool::GeminiCli || st.ai.contains(&t) {
-                row(l, t);
+            if t != Tool::GeminiCli && !st.ai.contains(&t) {
+                l.tags(TAGS).button(t.name(), &tr("Not on this PC. It needs {}").replace("{}", t.product()), tr("Get it"), Act::Url(t.site().into()));
             }
         }
-        if usual.is_none() && !st.ai.is_empty() {
-            l.note(tr("Choose who answers when you press Shift + Enter. The others answer to their own command."));
+        if usual.is_none() && !all.is_empty() {
+            l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
-    });
-    l.group(tr("On this PC (beta)"), |l| {
-        for t in [Tool::Ollama, Tool::LmStudio] {
-            row(l, t);
-            let all = st.models.get(&t).filter(|_| st.ai.contains(&t)).map_or(&[][..], |v| &v[..]);
-            let chosen = st.cfg.search.models.get(&t).filter(|m| all.contains(m)).or(all.first());
-            for m in all.iter().take(12) {
-                l.tags("model local ollama lm studio").choice(m, &tr("Model of {}").replace("{}", t.name()), chosen == Some(m), Act::AskModel(t, m.clone()));
-            }
+        if st.ai.iter().any(|t| t.local()) {
+            l.note(tr("Nothing runs while you are not asking. Ollama is started for a question if it has to be, and ends with the answer."));
         }
-        l.note(tr("Nothing runs while you are not asking. Ollama is started for a question if it has to be, and ends with the answer."));
     });
     l.group(tr("How to ask"), |l| {
-        for (k, t) in [("Shift + ↵", tr("Ask whatever you typed in the search")), ("/ai", tr("The same as a command")), ("↵", tr("Search the web, as before"))] {
+        what_enter_does(l);
+        let (ask, web) = st.search_signs();
+        for (k, t) in [(ask, tr("Ask whatever you typed in the search")), ("/ai", tr("The same as a command")), (web, tr("Search the web"))] {
             l.tags("ai ask shortcut command shift enter").shortcut_row(k, t);
         }
         l.tags("ai sign in login look detect find").button(tr("Look again"), tr("After you have installed one"), tr("Look again"), Act::AskLook);
@@ -792,12 +798,6 @@ fn assistants(l: &mut List) {
             }
         }
     });
-}
-
-macro_rules! picks {
-    ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
-        &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
-    };
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -1218,13 +1218,15 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
                 );
-                let usual = st.answers_usually().map_or(tr("Nobody chosen yet"), |t| t.name());
+                let usual = st.answers_usually();
+                let usual = usual.as_ref().map_or(tr("Nobody chosen yet"), |w| w.name());
                 l.tags("ai ask codex chatgpt openai claude anthropic gemini google ollama question answer chat /ai shift enter").button(
                     tr("Ask an AI"),
-                    &tr("Shift + Enter in the search. Who answers: {}").replace("{}", usual),
+                    &tr("{} in the search. Who answers: {}").replacen("{}", st.search_keys().0, 1).replacen("{}", usual, 1),
                     tr("Set up"),
                     Act::Open(What::Settings(Page::Ask)),
                 );
+                what_enter_does(l);
                 l.tags("files index windows search documents folders").toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             });
             l.group(tr("Tips"), |l| {
@@ -1316,7 +1318,7 @@ fn rows(l: &mut List, p: Page) {
                     ("Win + V", tr("What you copied")),
                     ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
                     ("Alt + Tab", tr("Switch windows")),
-                    ("Shift + ↵", tr("Ask an AI what you typed in the search")),
+                    ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
                     ("Ctrl + ↵", tr("Open a result as administrator")),
                     ("Ctrl + 1…4", tr("Only apps, files or media in the search")),
                     ("Esc", tr("Close")),
@@ -1453,7 +1455,7 @@ fn rows(l: &mut List, p: Page) {
                 l.hint(g::CAMERA, tr("Drag a new screenshot"), tr("out of the pill, straight into a chat"));
             });
             l.group(tr("Search"), |l| {
-                l.hint(g::AI, "Shift + ↵", tr("asks an AI whatever you typed, and you can go on asking"));
+                l.hint(g::AI, st.search_signs().0, tr("asks an AI whatever you typed, and you can go on asking"));
                 l.hint(g::PICTURE, "Ctrl + 1…4", tr("shows only apps, files or media"));
                 l.hint(g::TERMINAL, "/codex, /claude, /gemini", tr("asks this one, whoever usually answers"));
                 l.hint(g::TIMER, "timer 10", tr("starts a timer of ten minutes"));

@@ -147,6 +147,7 @@ pub struct Unsaved {
     pub folders: bool,
     pub notes: bool,
     pub talks: bool,
+    pub models: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -222,6 +223,8 @@ pub struct App {
     pub soft: bool,
     /// The box with the other apps was closed by a click on the dots, and the pointer has not left them since.
     pub dots_shut: bool,
+    /// Files have just pushed this from the first place in the search.
+    pub just_first: Option<(Instant, Hit)>,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -346,6 +349,7 @@ impl App {
         st.sync_notes_view();
         st.talks = store::load(&file("talks.json"));
         st.talks.trim();
+        st.models = store::load(&file("ai-models.json"));
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         // Older versions wrote login codes down.
@@ -395,6 +399,7 @@ impl App {
             focus_name: String::new(),
             soft: false,
             dots_shut: false,
+            just_first: None,
             before: 0,
             passing: None,
             active: false,
@@ -853,7 +858,7 @@ impl App {
             }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                let ask = self.st.chatting || smooth_core::ask::command(&q, &self.st.ai).is_some();
+                let ask = self.st.chatting || smooth_core::ask::command(&q, &self.st.ai, &self.st.models).is_some();
                 let only = self.st.only;
                 // Who asks for files gets them, even if they are left out otherwise.
                 let wanted = only.files().is_some() || only == Only::All && self.st.cfg.search.files && q.chars().count() >= 2;
@@ -1350,28 +1355,31 @@ impl App {
             Msg::AiTools(v) => {
                 if st.ai != v {
                     st.ai = v;
-                    if st.chatting && st.ask_view != AskView::Talk {
-                        st.selected = 0;
-                    } else if !st.chatting && !st.draft(Field::Search).trim().is_empty() {
-                        st.results = crate::search::refresh(st, st.draft(Field::Search), &st.results);
-                        st.selected = st.selected.min(st.results.len().saturating_sub(1));
-                    }
-                    self.dirty |= topic::VIEW | topic::SEARCH;
+                    self.others_answer();
                 }
             }
             Msg::AiModels(v) => {
-                if st.models != v {
-                    st.models = v;
-                    self.dirty |= topic::VIEW;
+                // Those that are not running say nothing, and what they had last time still counts.
+                let mut all = st.models.clone();
+                all.extend(v);
+                if st.models != all {
+                    st.models = all;
+                    self.unsaved.models = true;
+                    self.later(Tick::Save, 500);
+                    self.others_answer();
                 }
             }
             Msg::Asked(id, h) => self.answered(id, h),
             Msg::Files(q, only, v, all) => {
                 if st.draft(Field::Search).trim() == q && st.only == only {
                     st.finding = !all;
+                    let was = st.results.get(st.selected).cloned();
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
+                    if let Some(h) = crate::search::stay(st, was) {
+                        self.just_first = Some((Instant::now(), h));
+                    }
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -2434,6 +2442,7 @@ impl App {
             What::Start => {
                 self.st.chatting = false;
                 jobs::ai_tools(&self.link);
+                jobs::ai_models(&self.link);
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 (self.st.only, self.st.finding) = (Only::All, false);
@@ -2517,6 +2526,7 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
                 jobs::ai_tools(&self.link);
+                jobs::ai_models(&self.link);
             }
             _ => {}
         }
@@ -3312,6 +3322,9 @@ impl App {
         }
         if u.talks {
             ok &= store::save(&file("talks.json"), &st.talks).is_ok();
+        }
+        if u.models {
+            ok &= store::save(&file("ai-models.json"), &st.models).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

@@ -335,7 +335,7 @@ pub fn ai_tools(link: &Link) {
 #[derive(Clone, Debug)]
 pub struct Question {
     pub tool: Tool,
-    /// For those on this computer; empty: the first there is.
+    /// For those on this computer; empty: the first there is. Nobody else answers in its place.
     pub model: String,
     pub before: Vec<Turn>,
     pub text: String,
@@ -441,9 +441,17 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
         }
     }
     let all = models(leash, q.tool)?;
-    let Some(model) = all.iter().find(|m| **m == q.model).or(all.first()) else {
-        h.end = Some(Err(if leash.is_cut() { Why::Late } else { Why::NoModel }));
-        return Ok(if leash.is_cut() { os::child::End::Cut } else { os::child::End::Done(String::new()) });
+    if leash.is_cut() {
+        return Ok(os::child::End::Cut);
+    }
+    link.send(Msg::AiModels([(q.tool, all.clone())].into()));
+    let model = match all.iter().find(|m| **m == q.model) {
+        Some(m) => m,
+        None if q.model.is_empty() && !all.is_empty() => &all[0],
+        _ => {
+            h.end = Some(Err(if all.is_empty() { Why::NoModel } else { Why::Gone }));
+            return Ok(os::child::End::Done(String::new()));
+        }
     };
     let path = if q.tool == Tool::Ollama { "/api/chat" } else { "/v1/chat/completions" };
     let body = smooth_core::ask::request(q.tool, model, &q.before, &q.text);

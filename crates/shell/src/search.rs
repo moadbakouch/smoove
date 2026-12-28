@@ -1,9 +1,10 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
+use smooth_core::ask::{self, Named, Who};
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
-use smooth_core::{ask, calc, quickadd, search};
+use smooth_core::{calc, quickadd, search};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -104,10 +105,22 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if q.is_empty() {
         return vec![];
     }
-    let asks = |t: Option<ask::Tool>| t.map_or(tr("Ask an AI").to_string(), |t| tr("Ask {}").replace("{}", t.name()));
-    if let Some((tool, question)) = ask::command(q, &st.ai) {
-        let who = asks(tool.or(st.answers_usually()));
-        let act = tool.map_or(Act::AskUsual(question.clone()), |t| Act::Ask(t, question.clone()));
+    let asks = |w: Option<Who>| w.map_or(tr("Ask an AI").to_string(), |w| tr("Ask {}").replace("{}", w.name()));
+    // A program on this computer answers with the model that was chosen for it.
+    let whole = |w: Who| if w.model.is_empty() { st.with_model(w.tool) } else { w };
+    if let Some((named, question)) = ask::command(q, &st.ai, &st.models) {
+        let one = match named {
+            Named::Usual => None,
+            Named::One(w) => Some(whole(w)),
+            // Nobody is asked before the user has said which.
+            Named::Several(v) => {
+                let row =
+                    |(i, (key, w)): (usize, (String, Who))| hit(&format!("/{key}"), &asks(Some(w.clone())), IconRef::Glyph(g::AI), tr("AI"), Act::Ask(whole(w), question.clone()), 2000 - i as i32);
+                return v.into_iter().enumerate().map(row).collect();
+            }
+        };
+        let who = asks(one.clone().or(st.answers_usually()));
+        let act = one.map_or(Act::AskUsual(question.clone()), |w| Act::Ask(w, question.clone()));
         let mut v = vec![if question.is_empty() {
             hit(&who, tr("Write your question, or press Enter first"), IconRef::Glyph(g::AI), tr("AI"), act, 2000)
         } else {
@@ -123,9 +136,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return v;
     }
     let mut v = vec![];
-    for (i, (key, tool)) in ask::commands(q, &st.ai).into_iter().enumerate() {
-        let act = tool.map_or(Act::AskUsual(String::new()), |t| Act::Ask(t, String::new()));
-        v.push(hit(&format!("/{key}"), &asks(tool.or(st.answers_usually())), IconRef::Glyph(g::AI), tr("AI"), act, 1980 - i as i32));
+    for (i, (key, who)) in ask::commands(q, &st.ai, &st.models).into_iter().enumerate() {
+        let who = who.map(whole);
+        let act = who.clone().map_or(Act::AskUsual(String::new()), |w| Act::Ask(w, String::new()));
+        v.push(hit(&format!("/{key}"), &asks(who.or(st.answers_usually())), IconRef::Glyph(g::AI), tr("AI"), act, 1980 - i as i32));
     }
     if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
         let s = calc::show(x);
@@ -225,7 +239,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let e = st.cfg.search.engine;
     v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
-    v.push(hit(q, &asks(st.answers_usually()), IconRef::Glyph(g::AI), tr("AI"), Act::AskUsual(q.into()), 39));
+    let ask = if st.enter_asks() { 41 } else { 39 };
+    v.push(hit(q, &asks(st.answers_usually()), IconRef::Glyph(g::AI), tr("AI"), Act::AskUsual(q.into()), ask));
     v.retain(|h| fits(st.only, h));
     sort(&mut v);
     v
@@ -250,6 +265,17 @@ pub fn narrowed(st: &State, query: &str, old: Vec<Hit>) -> Vec<Hit> {
 }
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
+}
+/// After files have come: the row that was gone to stays the chosen one. Where nobody went anywhere the first one is, and
+/// what was the first until now is returned.
+pub fn stay(st: &mut State, was: Option<Hit>) -> Option<Hit> {
+    let was = was?;
+    let at = st.results.iter().take(crate::views::start::ROWS).position(|h| h.same(&was));
+    if st.selected > 0 {
+        st.selected = at.unwrap_or(st.selected).min(st.results.len().saturating_sub(1));
+        return None;
+    }
+    (at != Some(0) && !matches!(was.icon, IconRef::File(_))).then_some(was)
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
@@ -308,11 +334,11 @@ mod tests {
         st.ai = vec![Tool::Codex];
         let r = results(&st, "/ai why is the sky blue");
         assert!(r.len() == 1 && matches!(&r[0].act, Act::AskUsual(q) if q == "why is the sky blue") && r[0].sub == "Ask Codex");
-        assert!(matches!(&results(&st, "/chatgpt hi")[0].act, Act::Ask(Tool::Codex, q) if q == "hi"));
+        assert!(matches!(&results(&st, "/chatgpt hi")[0].act, Act::Ask(w, q) if w.tool == Tool::Codex && q == "hi"));
         assert_eq!(results(&st, "/")[0].title, "/ai");
-        assert!(matches!(&results(&st, "/co")[0].act, Act::Ask(Tool::Codex, q) if q.is_empty()));
+        assert!(matches!(&results(&st, "/co")[0].act, Act::Ask(w, q) if w.tool == Tool::Codex && q.is_empty()));
         assert_eq!(results(&st, "/ai").len(), 1);
-        st.chat = Some(Chat { id: 0, tool: Tool::Codex, turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
+        st.chat = Some(Chat { id: 0, tool: Tool::Codex, model: String::new(), turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
         assert!(matches!(results(&st, "/ai")[1].act, Act::AskShow));
         assert!(matches!(results(&st, "/claude hi")[0].act, Act::Url(_)), "not on this computer");
         // Whatever is typed can be a question, right after the web.
@@ -323,8 +349,63 @@ mod tests {
         assert_eq!(results(&st, "zzzz")[1].sub, "Ask an AI");
         st.cfg.search.ai = Some(Tool::Claude);
         assert_eq!(results(&st, "zzzz")[1].sub, "Ask Claude");
-        st.talks.keep(0, Tool::Codex, 1, &[Turn { question: "q".into(), answer: "a".into() }]);
+        st.talks.keep(0, &Tool::Codex.into(), 1, &[Turn { question: "q".into(), answer: "a".into() }]);
         assert!(results(&st, "/ai").iter().any(|h| matches!(h.act, Act::AskPast)));
+    }
+    #[test]
+    fn models_are_asked_by_their_names() {
+        use smooth_core::ask::Tool;
+        let mut st = state();
+        st.ai = vec![Tool::Claude, Tool::Ollama];
+        st.models.insert(Tool::Ollama, vec!["qwen3:4b".into(), "qwen3:8b".into(), "gemma4-e4b:latest".into()]);
+        assert!(matches!(&results(&st, "/gemma4 hi")[..], [h] if matches!(&h.act, Act::Ask(w, q) if w.model == "gemma4-e4b:latest" && q == "hi") && h.sub == "Ask gemma4-e4b"));
+        let both = results(&st, "/qwen3 hi");
+        assert_eq!(both.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["/qwen3-4b", "/qwen3-8b"]);
+        assert!(both.iter().all(|h| matches!(&h.act, Act::Ask(w, q) if w.model.starts_with("qwen3") && q == "hi")));
+        assert!(matches!(&results(&st, "/gemma")[0].act, Act::Ask(w, q) if w.model == "gemma4-e4b:latest" && q.is_empty()));
+        // The program itself asks the one that was chosen for it.
+        st.cfg.search.models.insert(Tool::Ollama, "qwen3:8b".into());
+        assert!(matches!(&results(&st, "/ollama hi")[0].act, Act::Ask(w, _) if w.model == "qwen3:8b"));
+        st.cfg.search.ai = Some(Tool::Ollama);
+        assert_eq!(results(&st, "zzzz")[1].sub, "Ask qwen3:8b");
+    }
+    #[test]
+    fn enter_can_ask_instead_of_searching() {
+        use smooth_core::ask::Tool;
+        use smooth_core::config::Enter;
+        let mut st = state();
+        let ai = |h: &Hit| matches!(h.act, Act::AskUsual(_));
+        st.cfg.search.enter = Enter::Ai;
+        assert!(matches!(results(&st, "zzzz")[0].act, Act::Url(_)), "without an AI it stays with the web");
+        assert_eq!(st.search_signs(), ("Shift + ↵", "↵"));
+        st.ai = vec![Tool::Claude];
+        let r = results(&st, "zzzz");
+        assert!(ai(&r[0]) && matches!(r[1].act, Act::Url(_)));
+        assert_eq!(results(&st, "notep")[0].title, "Notepad", "what is found still opens");
+        assert_eq!(st.search_signs(), ("↵", "Shift + ↵"));
+        st.cfg.search.enter = Enter::Web;
+        assert!(ai(&results(&st, "zzzz")[1]));
+    }
+    #[test]
+    fn files_that_come_late_do_not_take_the_place_of_what_was_chosen() {
+        let mut st = state();
+        let file = file_hit(&smooth_platform::files::Hit { name: "zzzz.txt".into(), path: r"C:\zzzz.txt".into(), folder: false });
+        let come = |st: &mut State, at: usize| {
+            st.results = results(st, "zzzz");
+            st.selected = at;
+            let was = st.results.get(at).cloned();
+            st.results.push(file.clone());
+            sort(&mut st.results);
+            stay(st, was)
+        };
+        let first = come(&mut st, 0).unwrap();
+        assert!(matches!(first.act, Act::Url(_)) && st.selected == 0 && st.results[0].title == "zzzz.txt", "the web was meant until a moment ago");
+        assert!(come(&mut st, 1).is_none());
+        assert!(matches!(st.results[st.selected].act, Act::AskUsual(_)), "the row that was gone to");
+        // The same file again is nothing new.
+        let was = st.results.first().cloned();
+        st.selected = 0;
+        assert!(stay(&mut st, was).is_none());
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

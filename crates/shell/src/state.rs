@@ -1,5 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
+use smooth_core::ask::{self, Who};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{AlertPlace, Config, Island};
 use smooth_core::date::Date;
@@ -187,9 +188,11 @@ impl Page {
             Page::Search => {
                 let own = to.search.clone();
                 (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
-                (to.search.ai, to.search.talks, to.search.models) = (own.ai, own.talks, own.models);
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter) = (own.ai, own.talks, own.models, own.enter);
             }
-            Page::Ask => (to.search.ai, to.search.talks, to.search.models) = (c.search.ai, c.search.talks, c.search.models),
+            Page::Ask => {
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter) = (c.search.ai, c.search.talks, c.search.models, c.search.enter);
+            }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
@@ -435,12 +438,11 @@ pub enum Act {
     Autostart(bool),
     ClaudeSetup,
     /// Ask an AI, or only get ready to when there is no question yet.
-    Ask(smooth_core::ask::Tool, String),
+    Ask(smooth_core::ask::Who, String),
     /// The same with the usual one. Where there is none yet, the user chooses.
     AskUsual(String),
     /// This one from now on, and what stands in the field right away.
-    AskChoose(smooth_core::ask::Tool),
-    AskModel(smooth_core::ask::Tool, String),
+    AskChoose(smooth_core::ask::Who),
     /// Something else, to the same one.
     AskNew,
     /// What was asked before, one of these, and to forget it.
@@ -556,6 +558,12 @@ pub struct Hit {
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
 }
+impl Hit {
+    /// Whether both lead to the same.
+    pub fn same(&self, o: &Hit) -> bool {
+        (&self.title, &self.sub, self.kind) == (&o.title, &o.sub, o.kind)
+    }
+}
 
 /// What is being talked about with an AI in the search.
 #[derive(Clone, Debug, PartialEq)]
@@ -563,9 +571,16 @@ pub struct Chat {
     /// Its number among those that are kept, or 0.
     pub id: u64,
     pub tool: smooth_core::ask::Tool,
+    /// The model it began with, and goes on with. Empty: whichever the program has.
+    pub model: String,
     /// The last one is the one being asked, unless `stage` is `Ready`.
     pub turns: Vec<smooth_core::ask::Turn>,
     pub stage: Asked,
+}
+impl Chat {
+    pub fn who(&self) -> smooth_core::ask::Who {
+        smooth_core::ask::Who::of(self.tool, &self.model)
+    }
 }
 /// What the search is narrowed down to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1070,8 +1085,47 @@ impl State {
         }
     }
     /// Who answers when nobody is named.
-    pub fn answers_usually(&self) -> Option<smooth_core::ask::Tool> {
-        smooth_core::ask::usual(self.cfg.search.ai, &self.ai)
+    pub fn answers_usually(&self) -> Option<Who> {
+        ask::usual(self.cfg.search.ai, &self.ai).map(|t| self.with_model(t))
+    }
+    /// A tool with the model that was chosen for it.
+    pub fn with_model(&self, t: ask::Tool) -> Who {
+        Who::of(t, self.cfg.search.models.get(&t).filter(|_| t.local()).map_or("", |m| m))
+    }
+    /// Everybody who can answer, one row each.
+    pub fn answerers(&self) -> Vec<Who> {
+        ask::answerers(&self.ai, &self.models)
+    }
+    /// Which of them does when nobody is named. A model that is gone is none of them.
+    pub fn usual_row(&self) -> Option<usize> {
+        let u = self.answers_usually()?;
+        self.answerers().iter().position(|w| w.tool == u.tool && (w.model == u.model || w.model.is_empty() || u.model.is_empty()))
+    }
+    /// The command of one of them.
+    pub fn command_of(&self, w: &Who) -> String {
+        let key = ask::model_keys(&self.ai, &self.models).into_iter().find(|k| k.1 == *w).map(|k| k.0);
+        format!("/{}", key.unwrap_or_else(|| w.tool.keys()[0].into()))
+    }
+    /// Enter asks an AI, and Shift + Enter searches the web. Without one it stays the other way round.
+    pub fn enter_asks(&self) -> bool {
+        self.cfg.search.enter == smooth_core::config::Enter::Ai && !self.ai.is_empty()
+    }
+    /// The keys that ask an AI and that search the web.
+    pub fn search_keys(&self) -> (&'static str, &'static str) {
+        let (one, other) = (tr("Enter"), tr("Shift + Enter"));
+        if self.enter_asks() {
+            (one, other)
+        } else {
+            (other, one)
+        }
+    }
+    /// The same, short enough for a key on the screen.
+    pub fn search_signs(&self) -> (&'static str, &'static str) {
+        if self.enter_asks() {
+            ("↵", "Shift + ↵")
+        } else {
+            ("Shift + ↵", "↵")
+        }
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1394,6 +1448,7 @@ all_apps = false
 ai = "claude"
 big = false
 talks = false
+enter = "ai"
 [search.models]
 ollama = "m"
 [alerts]
@@ -1438,6 +1493,33 @@ warn = false
             }
         }
         out
+    }
+    #[test]
+    fn whoever_is_chosen_answers_and_nobody_else() {
+        use ask::Tool;
+        for some in 0u32..64 {
+            let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
+            st.ai = Tool::ALL.into_iter().enumerate().filter(|(i, _)| some & 1 << i != 0).map(|t| t.1).collect();
+            for full in [false, true] {
+                if full {
+                    st.models = [(Tool::Ollama, vec!["a:1b".into(), "b:latest".into()]), (Tool::LmStudio, vec!["b".into()])].into();
+                }
+                for (i, w) in st.answerers().into_iter().enumerate() {
+                    st.cfg.search.ai = Some(w.tool);
+                    st.cfg.search.models.remove(&w.tool);
+                    if !w.model.is_empty() {
+                        st.cfg.search.models.insert(w.tool, w.model.clone());
+                    }
+                    assert_eq!((st.usual_row(), st.answers_usually()), (Some(i), Some(w)));
+                }
+            }
+            // A model that is gone is not quietly replaced by another.
+            if st.ai.contains(&Tool::Ollama) {
+                st.cfg.search.ai = Some(Tool::Ollama);
+                st.cfg.search.models.insert(Tool::Ollama, "gone".into());
+                assert_eq!((st.usual_row(), st.answers_usually().unwrap().model.as_str()), (None, "gone"));
+            }
+        }
     }
     #[test]
     fn the_changed_settings_are_all_changed() {

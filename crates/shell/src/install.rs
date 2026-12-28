@@ -151,6 +151,7 @@ pub fn uninstall() -> Done {
     // Nobody comes after this one.
     smooth_platform::tray::end_between();
     taskbar::restore();
+    smooth_platform::quiet::undo_now();
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());

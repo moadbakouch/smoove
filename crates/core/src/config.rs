@@ -262,6 +262,8 @@ pub struct General {
     pub name: String,
     pub size: Size,
     pub replace_taskbar: bool,
+    /// Set the taskbar of Windows to match, also for when Smoove is not running.
+    pub quiet_windows: bool,
     pub win_key: bool,
     pub alt_tab: bool,
     pub media_keys: bool,
@@ -472,6 +474,7 @@ impl Default for General {
             name: String::new(),
             size: Size::Normal,
             replace_taskbar: true,
+            quiet_windows: true,
             win_key: true,
             alt_tab: true,
             media_keys: true,
@@ -683,6 +686,10 @@ impl Config {
         if said("bar", "hide").and_then(|v| v.clone().try_into::<Hide>().ok()).is_none() {
             self.bar.hide = Hide::Never;
         }
+        // Nobody's Windows changes over night because of an update.
+        if said("general", "quiet_windows").and_then(|v| v.as_bool()).is_none() {
+            self.general.quiet_windows = false;
+        }
     }
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
@@ -787,12 +794,24 @@ mod tests {
         assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).search.big);
     }
     #[test]
+    fn windows_is_only_changed_for_new_users() {
+        let quiet = |t: &str| Config::parse(t).general.quiet_windows;
+        assert!(Config::default().general.quiet_windows && quiet(""));
+        assert!(!quiet("[general]\nreplace_taskbar = true\n") && !quiet("[general]\nquiet_windows = 3\n") && quiet("[general]\nquiet_windows = true\n"));
+        // As 0.6.4 wrote it, read, saved and read again.
+        let mut old: toml::Table = toml::to_string(&Config::default()).unwrap().parse().unwrap();
+        old["general"].as_table_mut().unwrap().remove("quiet_windows");
+        let c = Config::parse(&old.to_string());
+        assert!(!c.general.quiet_windows && !quiet(&toml::to_string(&c).unwrap()));
+    }
+    #[test]
     fn only_for_new_users_the_bar_hides() {
         let hide = |t: &str| Config::parse(t).bar.hide;
         assert_eq!((Config::default().bar.hide, hide("")), (Hide::Always, Hide::Always));
         assert_eq!(Config::load(Path::new("no such file.toml")).bar.hide, Hide::Always);
         for old in ["[look]\ntint = 0.5\n", "[bar]\nedge = \"top\"\n", "[bar]\nhide = \"sideways\"\n", "not toml ["] {
             assert_eq!(hide(old), Hide::Never, "{old}");
+            assert!(!Config::parse(old).general.quiet_windows, "{old}");
         }
         for h in Hide::ALL {
             let mut c = Config::parse("[look]\ntint = 0.5\n");

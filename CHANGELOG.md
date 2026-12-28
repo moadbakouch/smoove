@@ -9,6 +9,7 @@ those who use Smoove: what they will notice, in plain words.
 
 - Every window in Alt + Tab has an X that closes it, without leaving the switcher. Del and a middle click still do the same.
 - The three dots on the bar open their box when you point at them. A click still works, and keeps it open.
+- *Quiet Windows taskbar* under *Settings → General*: the taskbar of Windows hides by itself, shows no badges, does not flash and stays on one screen, also while Smoove is not running. Switching it off puts everything back as it was. It is off for you, and on for new users, who are asked first.
 
 ### Better
 

@@ -160,6 +160,7 @@ impl Page {
             Page::General => {
                 (to.general.name, to.general.language, to.general.clock) = (c.general.name, c.general.language, c.general.clock);
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
+                to.general.quiet_windows = c.general.quiet_windows;
             }
             Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
             Page::Bar => {
@@ -1310,6 +1311,7 @@ language = "fr"
 name = "Ola"
 size = "large"
 replace_taskbar = false
+quiet_windows = false
 win_key = false
 alt_tab = false
 media_keys = false

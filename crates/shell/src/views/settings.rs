@@ -825,6 +825,14 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("autostart startup boot login launch windows").switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
                 l.tags("taskbar windows bar hide explorer shell")
                     .toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
+                if cfg.general.replace_taskbar {
+                    l.tags("taskbar windows autohide badges flashing corner desktop default").toggle(
+                        tr("Quiet Windows taskbar"),
+                        tr("Hides it by itself, without badges or flashing, on one screen only"),
+                        cfg.general.quiet_windows,
+                        |c| c.general.quiet_windows ^= true,
+                    );
+                }
             });
             l.group(tr("Start afresh"), reset_all);
         }

@@ -39,6 +39,15 @@ impl Tool {
             t => t.name(),
         }
     }
+    /// The app of its maker with a window, which cannot answer here: its name, and how its folder begins in the place
+    /// where Windows keeps the data of apps from its store.
+    pub fn apps(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Tool::Codex => &[("Codex", "OpenAI.Codex_"), ("ChatGPT", "OpenAI.ChatGPT-Desktop_")],
+            Tool::Claude => &[("Claude", "Claude_")],
+            _ => &[],
+        }
+    }
     /// Its file without the extension.
     pub fn program(self) -> &'static str {
         match self {

@@ -136,10 +136,28 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     })
 }
 
-/// Where a command line tool is: where Windows looks for programs, or in one of `also`.
-pub fn find(name: &str, also: &[PathBuf]) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).chain(also.iter().cloned()).collect();
+/// Where Windows looks for programs, as it is now and as it was when this one started: whoever installs something later
+/// does not have to start us again.
+pub fn path() -> Vec<PathBuf> {
+    use crate::util::reg_text;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let own = std::env::var("PATH").unwrap_or_default();
+    // With the variables in it already filled in.
+    let user = reg_text(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
+    let all = reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path").unwrap_or_default();
+    joined(&[&own, &user, &all])
+}
+fn joined(lists: &[&str]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for d in lists.iter().flat_map(std::env::split_paths) {
+        if d.is_absolute() && !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+/// Where a command line tool is, in the first of these folders that has it.
+pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     // The program itself before a script that starts it.
     ["exe", "cmd"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| f.is_file()))
 }
@@ -177,6 +195,24 @@ mod tests {
         l.split_whitespace().filter_map(|n| n.parse().ok()).collect()
     }
 
+    #[test]
+    fn a_tool_is_found_wherever_it_was_put() {
+        let dir = std::env::temp_dir().join(format!("smoove-find-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let dirs = [a.clone(), b.clone()];
+        assert_eq!(find("tool", &dirs), None);
+        std::fs::write(a.join("tool.cmd"), "").unwrap();
+        assert_eq!(find("tool", &dirs), Some(a.join("tool.cmd")));
+        std::fs::write(b.join("tool.exe"), "").unwrap();
+        assert_eq!(find("tool", &dirs), Some(b.join("tool.exe")), "the program before a script");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(joined(&[r"C:\a;b;C:\b", r"C:\b;;C:\c"]), [r"C:\a", r"C:\b", r"C:\c"].map(PathBuf::from));
+        let now = path();
+        assert!(now.iter().any(|d| d.join("cmd.exe").is_file()) && !now.iter().any(|d| d.to_string_lossy().contains('%')));
+    }
     #[test]
     fn it_hears_the_question_and_answers() {
         let mut said = vec![];

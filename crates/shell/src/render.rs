@@ -204,7 +204,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.chatting, st.field) = (true, Some(Field::Search));
             What::Start
         }
-        "ask-who" | "ask-none" | "ask-past" | "ask-local" | "start-big" | "start-asked" | "start-last" | "start-last-small" | "settings-ask-models" => {
+        "ask-who" | "ask-none" | "ask-past" | "ask-local" | "start-big" | "start-asked" | "start-last" | "start-last-small" | "settings-ask-models" | "settings-ask-app" => {
             use smooth_core::ask::{Tool, Turn};
             let now = os::util::now();
             for (i, (t, q)) in [
@@ -244,6 +244,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             if name != "start-asked" {
                 (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, name != "start-last-small");
+            }
+            if name == "settings-ask-app" {
+                st.ai = vec![Tool::Ollama];
+                (st.ai_apps, st.ai_looked) = (vec![(Tool::Codex, "ChatGPT"), (Tool::Claude, "Claude")], true);
+                st.field = None;
+                return Some(vec![What::Settings(Page::Ask)]);
             }
             if name == "settings-ask-models" {
                 (st.cfg.search.ai, st.cfg.search.enter) = (Some(Tool::Ollama), smooth_core::config::Enter::Ai);

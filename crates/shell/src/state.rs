@@ -898,6 +898,10 @@ pub struct State {
     pub results: Vec<Hit>,
     /// The AI tools on this computer.
     pub ai: Vec<smooth_core::ask::Tool>,
+    /// The apps of those who make them, which are here but cannot answer.
+    pub ai_apps: Vec<(smooth_core::ask::Tool, &'static str)>,
+    /// Somebody has asked to look for them again, and wants to know what was found.
+    pub ai_looked: bool,
     pub chat: Option<Chat>,
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
@@ -1053,6 +1057,8 @@ impl State {
             ai: vec![],
             chat: None,
             chatting: false,
+            ai_apps: vec![],
+            ai_looked: false,
             last_answer: false,
             ask_view: AskView::Talk,
             only: Only::All,
@@ -1090,6 +1096,19 @@ impl State {
     /// Who answers when nobody is named.
     pub fn answers_usually(&self) -> Option<Who> {
         ask::usual(self.cfg.search.ai, &self.ai).map(|t| self.with_model(t))
+    }
+    /// What was found, one line each. Without paths, because the name of the user is in them.
+    pub fn ai_found(&self, say: fn(&'static str) -> &'static str) -> Vec<String> {
+        let line = |name: &str, on: bool| format!("{name}: {}", say(if on { "found" } else { "not found" }));
+        let mut v = vec![];
+        for t in ask::Tool::ALL {
+            let on = self.ai.contains(&t);
+            if on || t != ask::Tool::GeminiCli {
+                v.push(line(t.product(), on));
+            }
+            v.extend(self.ai_apps.iter().filter(|a| a.0 == t).map(|a| line(&say("{} app").replace("{}", a.1), true)));
+        }
+        v
     }
     /// A tool with the model that was chosen for it.
     pub fn with_model(&self, t: ask::Tool) -> Who {

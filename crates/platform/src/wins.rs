@@ -895,6 +895,14 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    /// For a look at what counts as an app right now.
+    #[test]
+    #[ignore = "prints the windows of whoever runs it"]
+    fn list_the_windows() {
+        for w in Lister::default().list() {
+            println!("{} minimized {}", w.exe, w.minimized);
+        }
+    }
     #[test]
     fn a_process_that_ended_is_told_from_one_that_runs() {
         assert!(!ended(std::process::id()));

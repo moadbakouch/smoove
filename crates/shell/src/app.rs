@@ -1361,10 +1361,17 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
-            Msg::AiTools(v) => {
+            Msg::AiTools(v, apps) => {
+                if st.ai_apps != apps {
+                    st.ai_apps = apps;
+                    self.dirty |= topic::VIEW;
+                }
                 if st.ai != v {
                     st.ai = v;
                     self.others_answer();
+                }
+                if !self.st.about.is_empty() {
+                    self.st.about = self.about_this();
                 }
             }
             Msg::AiModels(v) => {
@@ -2584,6 +2591,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.ai_looked = false;
                 self.st.about = self.about_this();
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
@@ -3028,6 +3036,9 @@ impl App {
             format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.edge, c.bar.hide, c.bar.free, c.general.size),
             format!("Look: {:?}, {:?}, {:?}, {:?}, corners {}", c.look.theme, c.look.glass, c.look.style, c.look.speed, c.look.corners),
         ];
+        if !self.st.ai.is_empty() || !self.st.ai_apps.is_empty() {
+            v.push(self.st.ai_found(|s| s).join(", "));
+        }
         v.extend(last_crash().map(|p| format!("Last crash: {p}")));
         v
     }

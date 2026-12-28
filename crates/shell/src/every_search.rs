@@ -65,7 +65,11 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
             }
             What::Start
         }
-        6..8 => What::Home,
+        6 => What::Home,
+        7 => {
+            st.drafts.insert(Field::PillApps, TextBox::new(text));
+            What::StartApps
+        }
         _ => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new(d.of(&["", "", "", "ai", "small", "zzzz"])));
             st.talks_doomed = d.roll(2) == 0;

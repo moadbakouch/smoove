@@ -1263,6 +1263,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::StartApps => Some(Field::PillApps),
             _ => None,
         }
     }
@@ -1463,12 +1464,17 @@ impl App {
             VK_ESCAPE if chatting && self.st.ask_view == AskView::Who => return self.ask_leave(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
                     }
                     _ if chatting => self.ask_leave(),
+                    // Where they were chosen from.
+                    _ if self.panel() == Some(&What::StartApps) && !desk => {
+                        let monitor = self.shown.panel.as_ref().map(|p| p.monitor);
+                        self.open(What::Start, monitor, None);
+                    }
                     // The search came out of the open pill, and goes back into it.
                     _ if self.st.here && self.panel() == Some(&What::Start) && !desk => self.back_home(),
                     Some(Field::SpaceRename) => {

@@ -293,10 +293,14 @@ fn apps(ui: &mut Ui, r: Rect) {
 pub fn choose_size(ctx: Ctx) -> (f32, f32) {
     (W, 600.0f32.min(ctx.h - 24.0))
 }
-/// All apps to choose from, for the bar or for the pill: the chosen ones first, in their order.
-pub fn choices(st: &State, bar: bool) -> Vec<(&str, &str, bool)> {
+/// All apps to choose from: the chosen ones first, in their order.
+pub fn choices(st: &State, of: Pins) -> Vec<(&str, &str, bool)> {
     let q = st.draft(Field::PillApps).trim();
-    let pins = if bar { st.pins() } else { &st.cfg.home.app_pins };
+    let pins = match of {
+        Pins::Pill => &st.cfg.home.app_pins[..],
+        Pins::Start => st.cfg.bar.start_pins.as_deref().unwrap_or(st.pins()),
+        Pins::Bar => st.pins(),
+    };
     let mut rest: Vec<_> = st.apps.iter().filter(|a| !pins.contains(&a.id)).map(|a| (a.id.as_str(), a.name.as_str())).collect();
     rest.sort_by_key(|a| a.1.to_lowercase());
     let name = |id: &str| st.app(id).map(|a| a.name.as_str());
@@ -309,38 +313,42 @@ pub fn choices(st: &State, bar: bool) -> Vec<(&str, &str, bool)> {
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     hits.into_iter().map(|h| h.1).collect()
 }
-pub fn choose(ui: &mut Ui, bar: bool) {
+pub fn choose(ui: &mut Ui, of: Pins) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(36.0);
-    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(if bar { What::Settings(Page::Apps) } else { What::Home }));
+    let (name, back) = match of {
+        Pins::Bar => (tr("Apps on the bar"), What::Settings(Page::Apps)),
+        Pins::Pill => (tr("Apps in the pill"), What::Home),
+        Pins::Start => (tr("Apps in Start"), What::Start),
+    };
+    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(back));
     head.cut_left(8.0);
-    ui.text(if bar { tr("Apps on the bar") } else { tr("Apps in the pill") }, head, 15.0, 600, c.text);
+    ui.text(name, head, 15.0, 600, c.text);
     a.cut_top(10.0);
     ui.field(a.cut_top(38.0), Field::PillApps, tr("Search for an app"), Some(g::SEARCH), 13.5);
     a.cut_top(10.0);
-    let n = choices(st, bar).len();
+    let n = choices(st, of).len();
     if n == 0 {
         ui.empty(a, g::SEARCH, tr("Nothing matches"), "");
     } else {
         ui.out.body = Some((a, n as f32 * 46.0));
     }
 }
-pub fn choose_body(ui: &mut Ui, bar: bool) {
+pub fn choose_body(ui: &mut Ui, of: Pins) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    for (id, name, on) in choices(st, bar) {
+    for (id, name, on) in choices(st, of) {
         let mut r = a.cut_top(46.0);
         ui.spot(
             r.inset(0.0, 1.0),
             name,
             12.0,
-            if !bar {
-                Act::PillPin(id.to_string())
-            } else if on {
-                Act::Unpin(id.to_string())
-            } else {
-                Act::Pin(id.to_string())
+            match of {
+                Pins::Pill => Act::PillPin(id.to_string()),
+                Pins::Start => Act::StartPin(id.to_string(), !on),
+                Pins::Bar if on => Act::Unpin(id.to_string()),
+                Pins::Bar => Act::Pin(id.to_string()),
             },
         )
         .role = Role::Toggle(on);
@@ -639,6 +647,19 @@ fn calendar(ui: &mut Ui, mut a: Rect, most: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_place_has_apps_of_its_own() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.pins = Some(vec!["a".into()]);
+        st.cfg.home.app_pins = vec!["b".into()];
+        let on = |st: &State, of| choices(st, of).into_iter().filter(|c| c.2).map(|c| c.0.to_string()).collect::<Vec<_>>();
+        assert_eq!((on(&st, Pins::Bar), on(&st, Pins::Pill)), (vec!["a".to_string()], vec!["b".to_string()]));
+        assert_eq!(on(&st, Pins::Start), ["a"], "those of the bar until some are chosen");
+        st.cfg.bar.start_pins = Some(vec![]);
+        assert!(on(&st, Pins::Start).is_empty());
+        assert_eq!(on(&st, Pins::Bar), ["a"]);
+    }
     #[test]
     fn whatever_is_in_it_fits_the_screen() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };

@@ -161,6 +161,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::AppVolume
         }
         "start" => What::Start,
+        "start-apps" => {
+            st.cfg.search.style = smooth_core::config::StartStyle::Pill;
+            What::StartApps
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);

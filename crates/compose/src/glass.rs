@@ -339,6 +339,15 @@ impl Glass {
         self.fade_until.set(Some(Instant::now() + after + time));
         fade(&self.root, None, 0.0, time, after)
     }
+    /// Whether it throws a shadow. In a window that ends where the glass does, only scraps of it would be left in the corners,
+    /// so it fades on the way there and comes back on the way out.
+    pub fn shade(&self, on: bool, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            self.shadow.StopAnimation(h!("Opacity"))?;
+            return self.shadow.SetOpacity(on as u8 as f32);
+        }
+        fade(&self.shadow, None, on as u8 as f32, time, Duration::ZERO)
+    }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))
     }

@@ -32,6 +32,8 @@ pub enum What {
     BarApps,
     Notifications,
     Start,
+    /// Which apps are pinned in there.
+    StartApps,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -60,6 +62,19 @@ pub enum What {
     Welcome(u8),
     /// Interactive post-update feature tour (`0..tour::STEPS`).
     Tour(u8),
+}
+impl What {
+    /// Start, or the choice of its apps, which takes its place.
+    pub fn start(&self) -> bool {
+        matches!(self, What::Start | What::StartApps)
+    }
+}
+/// The places that have apps of one's own choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pins {
+    Bar,
+    Pill,
+    Start,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -306,20 +306,13 @@ pub fn desk(name: &str, x: i32, y: i32, w: i32, h: i32, dark: bool) -> Result<is
             let _ = DwmSetWindowAttribute(win, what, &v as *const _ as _, 4);
         };
         set(DWMWA_USE_HOSTBACKDROPBRUSH, 1);
-        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32);
+        // The corners are ours. What Windows cuts off is smaller, and its shadow would show in what is left.
+        set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
         set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32);
         // Ours is part of the picture.
         set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         let _ = SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         Ok(id(win))
-    }
-}
-/// Its shadow is that of a window with round corners, or with square ones.
-pub fn corners(h: isize, round: bool) {
-    use windows::Win32::Graphics::Dwm::*;
-    let v = if round { DWMWCP_ROUND.0 } else { DWMWCP_DONOTROUND.0 };
-    unsafe {
-        let _ = DwmSetWindowAttribute(hwnd(h), DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as _, 4);
     }
 }
 /// Out of sight, though Windows takes it for open: it can have the keyboard and is painted.

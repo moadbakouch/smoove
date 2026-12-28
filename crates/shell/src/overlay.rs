@@ -63,8 +63,8 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     match w {
         What::Home | What::PillApps | What::BarApps | What::Code | What::Shot | What::Update => Some(home),
         // Over the apps it floats, so that they stay where they are.
-        What::Start if start_over_apps(st) => None,
-        What::Start | What::Clips if st.start_style() == StartStyle::Panel => Some(home),
+        What::Start | What::StartApps if start_over_apps(st) => None,
+        What::Start | What::StartApps | What::Clips if st.start_style() == StartStyle::Panel => Some(home),
         What::Notifications => Some(Island::Notifications),
         What::Quick(_) | What::Weather => Some(Island::Status),
         // They can be opened from a menu too, without an island of their own.
@@ -76,13 +76,13 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(st: &State, w: &What) -> bool {
-    matches!(w, What::Welcome(_) | What::Tour(_) | What::Switcher | What::Folders) || (matches!(w, What::Start | What::Clips) && st.start_style() == StartStyle::Pill)
+    matches!(w, What::Welcome(_) | What::Tour(_) | What::Switcher | What::Folders) || (matches!(w, What::Start | What::StartApps | What::Clips) && st.start_style() == StartStyle::Pill)
 }
 
 /// Whether a panel keeps to itself in the middle and leaves the bar where it is. Over a game and whatever else is full
 /// screen the bar comes with Start, as the taskbar of Windows does.
 pub fn alone(st: &State, w: &What, over: bool) -> bool {
-    in_the_middle(st, w) && !(over && *w == What::Start)
+    in_the_middle(st, w) && !(over && w.start())
 }
 
 /// How much of the bar a screen shows.
@@ -316,8 +316,6 @@ pub struct Overlay {
     hide_at: Option<Instant>,
     /// What of this screen the settings take while they fly over it, in pixels. In their own window: they are elsewhere.
     flying: Option<Rect>,
-    /// Whether the window of the settings has round corners.
-    round: Option<bool>,
 }
 
 impl Overlay {
@@ -403,7 +401,6 @@ impl Overlay {
             vanished: false,
             hide_at: None,
             flying: None,
-            round: None,
         };
         Ok(o)
     }
@@ -570,7 +567,7 @@ impl Overlay {
                         }
                     }
                     if *i == Island::Apps && matches!(what, What::Island(Island::Apps)) {
-                        s.page.started(&cx, panel.as_ref().is_some_and(|p| p.what == What::Start))?;
+                        s.page.started(&cx, panel.as_ref().is_some_and(|p| p.what.start()))?;
                     }
                     self.bar.push((*i, s));
                 }
@@ -624,7 +621,7 @@ impl Overlay {
         let magnified = |p: &Panel| apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy()));
         let rect_of = |p: &Panel| layout::floating(st, &sh, cx.ctx, &p.what, p.from, magnified(p));
         let sheet = floating(&panel, true);
-        let sheet_anchor = if sheet.as_ref().is_some_and(|p| p.what == What::Start && st.start_style() == StartStyle::Pill) { (0.5, 0.0) } else { (0.5, 0.5) };
+        let sheet_anchor = if sheet.as_ref().is_some_and(|p| p.what.start() && st.start_style() == StartStyle::Pill) { (0.5, 0.0) } else { (0.5, 0.5) };
         // The pictures of windows come and go with the glass they lie on.
         let (mut came, mut went) = (None, None);
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, sheet, sheet_anchor), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
@@ -638,7 +635,7 @@ impl Overlay {
                     }
                     let spring = if jump {
                         None
-                    } else if p.what == What::Start && st.start_style() == StartStyle::Pill {
+                    } else if p.what.start() && st.start_style() == StartStyle::Pill {
                         if r.w <= s.rect.w && r.h <= s.rect.h {
                             motion.retreat()
                         } else {
@@ -666,7 +663,7 @@ impl Overlay {
                     };
                     let time = motion.popover();
                     let at = (at.0 * self.scale, at.1 * self.scale);
-                    if in_the_middle(st, &p.what) && p.what != What::Switcher || p.what == What::Start {
+                    if in_the_middle(st, &p.what) && p.what != What::Switcher || p.what.start() {
                         s.glass.spring_in(at, motion.panel(), time)?;
                     } else {
                         let size = if p.what == What::Switcher { 0.97 } else { POP };
@@ -753,6 +750,7 @@ impl Overlay {
         // What is on it stays at the edge it comes from.
         s.glass.set_anchor(0.5, if st.cfg.bar.edge == Edge::Bottom { 1.0 } else { 0.0 })?;
         s.emerge(&cx, from, motion.panel())?;
+        s.glass.shade(false, s.glass.rest_in(Instant::now()))?;
         let r = px(s.rect, self.scale).offset(at.0, at.1);
         (self.flying, screen.flying) = (Some(r), Some(r));
         screen.mask(st);
@@ -766,6 +764,7 @@ impl Overlay {
         let Some(s) = &mut self.sheet else { return Ok(()) };
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         s.rehost(&self.panels, (self.m.w as f32, self.m.h as f32), (0.0, 0.0))?;
+        s.glass.shade(false, Duration::ZERO)?;
         s.arrive(&cx)
     }
     /// The settings are on their way over this screen, or no longer.
@@ -788,6 +787,8 @@ impl Overlay {
             s.arrive(&cx)?;
             s.glass.set_anchor(0.5, if st.cfg.bar.edge == Edge::Bottom { 1.0 } else { 0.0 })?;
         }
+        // They may turn back before they have arrived.
+        s.glass.shade(true, motion.popover())?;
         s.sink(&cx, to)?;
         screen.leaving.push((s, None));
         Ok(true)
@@ -798,15 +799,11 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
         let (what, all) = (What::Settings(page), rect(0.0, 0.0, self.ctx.w, self.ctx.h));
-        // Windows cuts off 8 pixels at most; anything rounder is ours, with our shadow in what is left.
-        let round = views::radius(st, &what, all.h) >= 8.0;
-        if self.round.replace(round) != Some(round) {
-            win::corners(self.show, round);
-        }
         match &mut self.sheet {
             Some(s) => s.update(&cx, &what, all, dirty, motion.panel().filter(|_| self.flying.is_some()))?,
             None => {
                 let mut s = Surface::new(&cx, &self.style, size, &what, all, (0.0, 0.0))?;
+                s.glass.shade(false, Duration::ZERO)?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                 if let Some(y) = shown.still {
                     s.page.scroll_to(&cx, &what, y)?;

@@ -1287,13 +1287,25 @@ impl App {
                 clear(self);
             }
             Field::PillApps => {
-                let bar = self.panel() == Some(&What::BarApps);
-                let Some(id) = crate::views::home::choices(&self.st, bar).first().map(|a| a.0.to_string()).filter(|_| !text.is_empty()) else { return };
-                let mut pins = if bar { self.st.pins().to_vec() } else { self.st.cfg.home.app_pins.clone() };
+                let of = match self.panel() {
+                    Some(What::BarApps) => Pins::Bar,
+                    Some(What::StartApps) => Pins::Start,
+                    _ => Pins::Pill,
+                };
+                let Some(id) = crate::views::home::choices(&self.st, of).first().map(|a| a.0.to_string()).filter(|_| !text.is_empty()) else { return };
+                let mut pins = match of {
+                    Pins::Bar => self.st.pins().to_vec(),
+                    Pins::Pill => self.st.cfg.home.app_pins.clone(),
+                    Pins::Start => crate::views::start::pinned(&self.st),
+                };
                 if !pins.contains(&id) {
                     pins.push(id);
                 }
-                self.set(|c| if bar { c.bar.pins = Some(pins) } else { c.home.app_pins = pins });
+                self.set(|c| match of {
+                    Pins::Bar => c.bar.pins = Some(pins),
+                    Pins::Pill => c.home.app_pins = pins,
+                    Pins::Start => c.bar.start_pins = Some(pins),
+                });
                 clear(self);
             }
             Field::SpaceName => {

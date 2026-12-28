@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
+use crate::state::{Field, Quick, State, What};
 use crate::ui::{door, doorway, draw_sprite, house, Ctx, Drawn, Moving, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{cross, fade, go, scale, zoom};
@@ -8,7 +8,7 @@ use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Piec
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::{Edge, MagnifyStyle};
+use smooth_core::config::{Control, Edge, MagnifyStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
 use std::cell::Cell;
@@ -51,11 +51,19 @@ struct Moves {
     low: ContainerVisual,
     high: ContainerVisual,
     list: HashMap<String, (Pieces, bool)>,
+    /// The tiles of the quick settings while they are arranged, each in a layer of its own, and above all else what holds them.
+    deck: ContainerVisual,
+    cards: HashMap<Control, Card>,
+}
+struct Card {
+    layer: Layer,
+    size: Rect,
+    held: bool,
 }
 impl Moves {
     fn new(cx: &Cx) -> Result<Moves> {
         let c = &cx.gfx.compositor;
-        Ok(Moves { low: c.CreateContainerVisual()?, high: c.CreateContainerVisual()?, list: HashMap::new() })
+        Ok(Moves { low: c.CreateContainerVisual()?, high: c.CreateContainerVisual()?, list: HashMap::new(), deck: c.CreateContainerVisual()?, cards: HashMap::new() })
     }
     /// `soft`: the scrolled view they are in: what moves it, its height and that of all of it.
     fn update(&mut self, cx: &Cx, list: &[Moving], soft: Option<(&Visual, f32, f32)>) -> Result<()> {
@@ -90,13 +98,51 @@ impl Moves {
                     p
                 }
             };
-            if let Some((scroller, view, total)) = soft.filter(|s| s.2 > s.1) {
+            if let Some((scroller, view, total)) = soft.filter(|s| s.2 >= s.1 + k) {
                 p.soften(scroller, view, total, SOFT * k)?;
             }
             self.list.insert(m.key.clone(), (p, m.under));
         }
         for (p, under) in old.into_values() {
             self.host(under).Children()?.Remove(&p.visual)?;
+        }
+        Ok(())
+    }
+    /// Every tile glides to its place, and the one on the pointer is where the pointer is. Its place is all that changes while it
+    /// is carried, so nothing is painted for that. `again`: what is on them may have changed.
+    fn deal(&mut self, cx: &Cx, w: &What, area: Rect, total: f32, again: bool) -> Result<()> {
+        let list = match w {
+            What::Quick(Quick::Main) => views::quick::cards(cx.st, cx.ctx, area.w, total),
+            _ => vec![],
+        };
+        let (k, room) = (cx.scale, views::quick::CARD_ROOM);
+        let kids = self.deck.Children()?;
+        self.cards.retain(|c, card| {
+            let stays = list.iter().any(|x| x.0 == *c);
+            if !stays {
+                let _ = kids.Remove(&card.layer.visual);
+            }
+            stays
+        });
+        let carrying = list.iter().any(|x| x.3);
+        for (ctrl, span, r, held) in list {
+            let size = rect(0.0, 0.0, r.w, r.h);
+            let fresh = !self.cards.contains_key(&ctrl);
+            if fresh {
+                let layer = cx.gfx.layer()?;
+                kids.InsertAtTop(&layer.visual)?;
+                self.cards.insert(ctrl, Card { layer, size: Rect::default(), held });
+            }
+            let card = self.cards.get_mut(&ctrl).unwrap();
+            if held && !card.held {
+                kids.Remove(&card.layer.visual)?;
+                kids.InsertAtTop(&card.layer.visual)?;
+            }
+            if card.size != size || card.held != held || card.layer.stale() || again && !carrying {
+                card.layer.paint(r.w + 2.0 * room, r.h + 2.0 * room, k, |p| views::quick::card(&mut Ui::new(p, cx.st, cx.ctx), ctrl, span, size.offset(room, room), held))?;
+                (card.size, card.held) = (size, held);
+            }
+            glide(&card.layer.visual, ((r.x - room) * k).round(), ((r.y - room) * k).round(), if held || fresh { None } else { cx.motion.follow() })?;
         }
         Ok(())
     }
@@ -145,7 +191,7 @@ impl Body {
         clip.Children()?.InsertAtTop(&scroller)?;
         let moves = moves.map_or_else(|| Moves::new(cx), Ok)?;
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
-        for v in [&moves.low.cast::<Visual>()?, &moves.high.cast()?, &hover.visual.cast()?] {
+        for v in [&moves.low.cast::<Visual>()?, &moves.high.cast()?, &moves.deck.cast()?, &hover.visual.cast()?] {
             if let Ok(p) = v.Parent() {
                 p.Children()?.Remove(v)?;
             }
@@ -212,6 +258,7 @@ impl Body {
             }
         }
         self.moves.update(cx, &self.out.moving, Some((&self.scroller.cast()?, view_px, total_px)))?;
+        self.moves.deal(cx, w, self.area, self.total, again)?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -258,8 +305,9 @@ impl Body {
             Ok(())
         }
     }
+    /// Less than a pixel is a rounding error and nothing to scroll.
     fn limit(&self) -> f32 {
-        (self.total - self.area.h).max(0.0)
+        Some(self.total - self.area.h).filter(|l| *l >= 1.0).unwrap_or(0.0)
     }
     /// Put the mark on the right edge where the scrolling has got to.
     fn mark(&self, k: f32, spring: Option<Spring>) -> Result<()> {
@@ -373,6 +421,8 @@ pub struct Page {
     body: Option<Body>,
     /// What the pointer is on.
     over: Option<Place>,
+    /// The list is on its way, so nothing in it is lit: the light would be where a row is going, and not where it is.
+    rolling: bool,
     hover: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -416,6 +466,7 @@ impl Page {
             moves,
             body: None,
             over: None,
+            rolling: false,
             hover: None,
             ring: None,
             focus: None,
@@ -931,7 +982,7 @@ impl Page {
         let near = p.and_then(|p| self.spot(p)).and_then(|s| s.pic.as_ref()).is_some_and(|key| self.is_mark(key));
         self.visit(cx, Visit { near, ..self.visit })?;
         let k = cx.scale;
-        let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
+        let glow = p.filter(|p| !self.rolling || matches!(p, Place::Chrome(_))).and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let spring = cx.motion.pointer();
         // Between two places the pointer is on nothing for a moment.
         let (wait, out) = (if glow.is_none() { time } else { Duration::ZERO }, time * 2);
@@ -1030,13 +1081,25 @@ impl Page {
     pub fn scroll_to(&mut self, cx: &Cx, w: &What, y: f32) -> Result<()> {
         self.body.as_mut().map_or(Ok(()), |b| b.go(cx, w, y, None))
     }
-    /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
+    /// Returns whether it moved. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
-        match self.body.as_mut().filter(|b| b.limit() > 0.0) {
-            Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
-            None => Ok(false),
+        let Some(b) = self.body.as_mut().filter(|b| b.limit() > 0.0) else { return Ok(false) };
+        let was = b.scroll;
+        b.go(cx, w, was + by, spring)?;
+        Ok(b.scroll != was)
+    }
+    /// The list starts to roll, or has come to rest.
+    pub fn roll(&mut self, cx: &Cx, on: bool) -> Result<()> {
+        if self.rolling == on {
+            return Ok(());
         }
+        self.rolling = on;
+        self.light(cx, self.over.filter(|p| self.spot(*p).is_some()), if on { Duration::ZERO } else { cx.motion.light() })
+    }
+    /// Only the tile on the pointer has moved.
+    pub fn carry_card(&mut self, cx: &Cx, w: &What) -> Result<()> {
+        self.body.as_mut().map_or(Ok(()), |b| b.moves.deal(cx, w, b.area, b.total, false))
     }
 
     fn leave(&self, time: Duration) -> Result<()> {

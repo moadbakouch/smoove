@@ -61,7 +61,7 @@ pub fn start_over_apps(st: &State) -> bool {
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     let home = home_island(st);
     match w {
-        What::Home | What::PillApps | What::BarApps | What::Code | What::Shot | What::Update => Some(home),
+        What::Home | What::PillApps | What::BarApps | What::Code | What::Shot | What::Update | What::Shutdown => Some(home),
         // Over the apps it floats, so that they stay where they are.
         What::Start | What::StartApps if start_over_apps(st) => None,
         What::Start | What::StartApps | What::Clips if st.start_style() == StartStyle::Panel => Some(home),
@@ -1416,7 +1416,7 @@ mod tests {
     }
     #[test]
     fn widgets_grow_from_their_islands_and_start_follows_style() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         assert_eq!(grows_from(&st, &What::Widget(Island::Network)), Some(Island::Network));
         assert_eq!(grows_from(&st, &What::Widget(Island::Cpu)), Some(Island::Cpu));

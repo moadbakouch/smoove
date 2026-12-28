@@ -96,7 +96,7 @@ pub mod tests {
 
     #[test]
     fn minimized_windows_have_a_picture_too() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         for (hwnd, minimized) in [(1, false), (2, true)] {
             st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 0 });
@@ -119,7 +119,7 @@ pub mod tests {
 
     #[test]
     fn selection_border_is_painted_in_place_without_animated_ring() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         for hwnd in [1, 2] {
             st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 });

@@ -462,7 +462,7 @@ fn past_body(ui: &mut Ui) {
         ui.icon_button(bin, g::DELETE, tr("Delete"), Act::AskForget(t.id)).detail = asked.clone();
         let r = r.inset(12.0, 0.0);
         ui.text(asked, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
-        let n = plural(t.turns.len() as u64, "question", "questions", ["pytanie", "pytania", "pytań"]);
+        let n = plural(t.turns.len() as u64, "question", "questions", ["question", "questions"]);
         ui.text(&format!("{} · {n} · {}", t.tool.name(), when(st, t.at)), rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
     }
 }

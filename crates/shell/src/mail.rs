@@ -288,7 +288,7 @@ impl App {
                         let reading = self.shown.desk == Some(Page::Users);
                         if let Some((name, line)) = newest.filter(|_| new.unseen > before && !older && !reading) {
                             let title = if new.unseen > 1 {
-                                plural(new.unseen as u64, "new report", "new reports", ["nowe zgłoszenie", "nowe zgłoszenia", "nowych zgłoszeń"])
+                                plural(new.unseen as u64, "new report", "new reports", ["nouveau rapport", "nouveaux rapports"])
                             } else {
                                 format!("{}: {}", tr("New report"), who(&name))
                             };

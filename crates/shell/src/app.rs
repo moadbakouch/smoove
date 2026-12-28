@@ -38,6 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Tick {
     Minute,
     Second,
+    /// The time until the PC shuts down.
+    Shutdown,
     Stats,
     /// Something the pill shows has run out.
     Pill,
@@ -619,6 +621,10 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        if let Some(s) = &self.st.shutdown {
+            let wait = smooth_core::shutdown::wait(s.left().as_millis() as i64);
+            self.after(Tick::Shutdown, wait);
+        }
         // When does something shown for a moment run out?
         let now = Instant::now();
         let ends = [self.st.volume_until, self.st.app_mixer.as_ref().map(|m| m.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)]
@@ -666,6 +672,7 @@ impl App {
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
+            Tick::Shutdown => self.shutdown_comes(),
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(Island::Memory)) => Some(true),
@@ -1492,10 +1499,10 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
+        smooth_core::i18n::set_french(match cfg.general.language {
+            Lang::Auto => sys.french,
             Lang::En => false,
-            Lang::Pl => true,
+            Lang::Fr => true,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -2426,6 +2433,7 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
+            What::Shutdown => drop(self.st.drafts.remove(&Field::Shutdown)),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
@@ -2775,6 +2783,14 @@ impl App {
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
         }
+        let kept = file("shutdown.json");
+        if kept.exists() {
+            let t: KeptTimer = store::load(&kept);
+            let _ = std::fs::remove_file(kept);
+            if let Some(ms) = t.now(util::now()) {
+                self.st.shutdown = Some(Shutdown { total: t.total, ends: Instant::now() + Duration::from_millis(ms as u64), warned: false });
+            }
+        }
         let was = self.memory.clone();
         let own = Version::own();
         let news = self.memory.begin(own);
@@ -2969,6 +2985,10 @@ impl App {
             let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
             let _ = store::save(&file("timer.json"), &t);
         }
+        if let Some(s) = &self.st.shutdown {
+            let t = KeptTimer { total: s.total, left: s.left().as_millis() as i64, at: util::now(), ..Default::default() };
+            let _ = store::save(&file("shutdown.json"), &t);
+        }
     }
 
     fn timer_done(&mut self) {
@@ -2979,6 +2999,39 @@ impl App {
         let len = smooth_core::date::exact(t.total);
         self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
         self.dirty |= topic::TIMER;
+    }
+
+    fn shutdown_comes(&mut self) {
+        use smooth_core::shutdown::{due, Due};
+        let Some(s) = &mut self.st.shutdown else { return };
+        let now = Instant::now();
+        let left = s.left().as_millis() as i64 - now.saturating_duration_since(s.ends).as_millis() as i64;
+        self.dirty |= topic::TIMER;
+        match due(left, s.warned) {
+            Due::Not => {}
+            Due::Warn => {
+                s.warned = true;
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+                }
+                self.say_update(tr("The PC shuts down in a minute"), tr("Save what is open, or click here to change the time."), To::Shutdown, 8);
+            }
+            Due::Missed => {
+                self.st.shutdown = None;
+                self.say(tr("The PC was not shut down"), tr("It was asleep when the time was up."));
+            }
+            Due::Now => {
+                self.st.shutdown = None;
+                self.close(false);
+                self.save();
+                // A copy that is being tried out leaves the PC alone.
+                if self.run.trial || self.run.hands_off {
+                    self.say(tr("Shut down"), "--try");
+                } else {
+                    util::session::shut_down();
+                }
+            }
+        }
     }
 
     // Settings and files.
@@ -3251,7 +3304,7 @@ mod tests {
 
     #[test]
     fn a_panel_by_pointing_takes_the_place_of_a_folder() {
-        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Config::default(), look);
         (st.active_folder, st.folder_at, st.folder_selected) = (Some(1), Some(2), Some(1));
         let (mut shown, mut soft, mut dirty) = (Shown::default(), false, 0);

@@ -917,7 +917,7 @@ mod tests {
     use super::*;
     #[test]
     fn brightness_never_controls_a_different_screen() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
@@ -928,7 +928,7 @@ mod tests {
 
     #[test]
     fn dragging_mixer_right_under_brightness_places_it_there() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         st.quick_edit = true;
         st.cfg.quick.controls.push(Control::Mixer);

@@ -203,6 +203,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     let go = if t.paused.is_some() { i(g::PLAY, tr("Resume"), Act::TimerPause) } else { i(g::PAUSE, tr("Pause"), Act::TimerPause) };
                     vec![go, i(g::STOP, tr("End"), Act::TimerStop)]
                 }),
+                Pill::Shutdown => vec![i(g::TIMER, tr("Change the time…"), Act::Open(What::Shutdown)), i(g::CLOSE, tr("Cancel the shutdown"), Act::ShutdownStop)],
                 Pill::Volume => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
                 Pill::Code => vec![i(g::COPY, tr("Copy"), Act::CopyCode)],
                 Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
@@ -343,6 +344,12 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
                 i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
             ]);
+            match &st.shutdown {
+                None => v.push(i(g::TIMER, tr("Shut down in…"), Act::Open(What::Shutdown))),
+                Some(s) => {
+                    v.extend([i(g::TIMER, &tr("Shuts down in {}").replace("{}", &super::shutdown::left(s)), Act::Open(What::Shutdown)), i(g::CLOSE, tr("Cancel the shutdown"), Act::ShutdownStop)])
+                }
+            }
             if *m == Menu::Home {
                 v.extend([None, i(g::CLOSE, tr("Quit Smoove"), Act::Quit)]);
             }
@@ -446,7 +453,7 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
 mod tests {
     use super::*;
     fn state() -> State {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         State::new(Default::default(), look)
     }
     fn words(st: &State, m: &Menu) -> Vec<String> {
@@ -457,7 +464,7 @@ mod tests {
     fn every_pill_has_a_menu_of_its_own() {
         let mut st = state();
         let mut seen: Vec<Vec<String>> = vec![];
-        let more = [Menu::Weather, Menu::Clock, Menu::Main(Pill::Volume), Menu::Main(Pill::Code), Menu::Main(Pill::Next(0))];
+        let more = [Menu::Weather, Menu::Clock, Menu::Main(Pill::Volume), Menu::Main(Pill::Code), Menu::Main(Pill::Next(0)), Menu::Main(Pill::Shutdown)];
         for m in Island::ALL.iter().map(|i| of(&st, *i)).chain(more) {
             let w = words(&st, &m);
             assert!(!w.is_empty(), "{m:?}");

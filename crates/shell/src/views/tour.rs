@@ -10,7 +10,7 @@ use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
 pub const SIZE: (f32, f32) = (600.0, 470.0);
-pub const STEPS: u8 = 5;
+pub const STEPS: u8 = 4;
 
 /// The version it is about, as people say it.
 pub fn version() -> String {
@@ -70,7 +70,6 @@ pub fn draw(ui: &mut Ui, step: u8) {
         0 => draw_overview(ui, a),
         1 => draw_ask(ui, a),
         2 => draw_bar(ui, a),
-        3 => draw_hidden(ui, a),
         _ => draw_ready(ui, a),
     }
 }
@@ -85,14 +84,14 @@ fn draw_overview(ui: &mut Ui, mut a: Rect) {
     a.cut_top(18.0);
 
     let cards = [
-        (g::SEND, tr("Ask an AI right in the search"), tr("Type a question, press Shift + Enter, and go on asking."), 1),
-        (g::APPS, tr("A bar you shape by hand"), tr("Resize pills by their edges, and drag apps out of the box behind the dots."), 2),
-        (g::STAR, tr("Tricks that are easy to miss"), tr("Volume by scrolling, windows by typing, and more that no button tells you about."), 3),
+        (g::SEND, tr("Ask an AI right in the search"), tr("Type a question, press Shift + Enter, and go on asking."), What::Tour(1)),
+        (g::APPS, tr("A bar you shape by hand"), tr("Resize pills by their edges, and drag apps out of the box behind the dots."), What::Tour(2)),
+        (g::LAMP, tr("Hints"), tr("Volume by scrolling, windows by typing, and more that no button tells you about."), What::Settings(Page::Hints)),
     ];
     for (glyph, title, desc, to) in cards {
         let r = a.cut_top(76.0).inset(0.0, 4.0);
         ui.card(r);
-        ui.spot(r, title, 16.0, Act::Open(What::Tour(to)));
+        ui.spot(r, title, 16.0, Act::Open(to));
         let mut q = r.inset(14.0, 10.0);
         let ico = q.cut_left(38.0).center(38.0, 38.0);
         ui.p.fill(ico, 11.0, c.accent.alpha(0.15));
@@ -192,31 +191,6 @@ fn draw_bar(ui: &mut Ui, mut a: Rect) {
     action(ui, &mut row, g::BRUSH, tr("Colours, size and motion"), Kind::Normal, Act::Open(What::Settings(Page::Look)));
 }
 
-fn draw_hidden(ui: &mut Ui, mut a: Rect) {
-    let c = ui.c;
-    title_block(ui, &mut a, tr("Tricks that are easy to miss"), tr("No button tells you about these."));
-    let tips = [
-        (g::VOLUME[3], tr("Scroll over an app"), tr("changes the volume of that app alone")),
-        (g::ADD, tr("Middle click an app"), tr("opens a new window of it")),
-        (g::PAUSE, tr("Point at a running app"), tr("to pause it, mute it or close it")),
-        (g::KEYBOARD, tr("Win + 1 to 9"), tr("opens that app on the bar")),
-        (g::WINDOW, tr("Type during Alt + Tab"), tr("to find a window; Del closes it")),
-        (g::CAMERA, tr("Drag a new screenshot"), tr("out of the pill, straight into a chat")),
-        (g::MUSIC, tr("Click the cover in the pill"), tr("to get to the app that plays")),
-        (g::SCREEN, tr("The bottom right corner"), tr("shows the desktop, and brings all back")),
-    ];
-    let (w, h) = ((a.w - 10.0) / 2.0, (a.h / 4.0).min(66.0));
-    for (i, (glyph, title, sub)) in tips.into_iter().enumerate() {
-        let r = rect(a.x + (i % 2) as f32 * (w + 10.0), a.y + (i / 2) as f32 * h, w, h - 8.0);
-        ui.card(r);
-        let mut q = r.inset(12.0, 0.0);
-        ui.p.icon(glyph, q.cut_left(22.0).center(20.0, 20.0), 15.0, c.accent);
-        q.cut_left(10.0);
-        ui.text(title, rect(q.x, q.cy() - 19.0, q.w, 19.0), 13.0, 600, c.text);
-        ui.text(sub, rect(q.x, q.cy(), q.w, 18.0), 11.5, 400, c.dim);
-    }
-}
-
 fn draw_ready(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     title_block(ui, &mut a, tr("Folders and workspaces"), tr("Two pills that not everybody needs. Switch on what you want on your bar."));
@@ -271,7 +245,7 @@ fn draw_ready(ui: &mut Ui, mut a: Rect) {
     action(ui, &mut row, g::SPACES, tr("Open Workspaces"), Kind::Normal, Act::Open(What::Widget(Island::Spaces)));
 
     a.cut_top(16.0);
-    ui.para(tr("You can see this tour again under Settings → About."), a, 12.0, c.faint);
+    ui.para(tr("This tour and all hints are always there, under Settings → Hints."), a, 12.0, c.faint);
 }
 
 /// A button as wide as its words, at the left of what is left of the row.

@@ -238,6 +238,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Shutdown => (tr("Shuts down in {}").replace("{}", &super::shutdown::left(st.shutdown.as_ref()?)), Act::Toggle(What::Shutdown)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Notifications => Some((tr("Notifications").to_string(), Act::Toggle(What::Notifications))),
@@ -646,7 +647,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["fenêtre", "fenêtres"])) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -761,6 +762,18 @@ fn inline_pill(f: &mut Flow, st: &State) {
                 });
                 f.gap(7.0);
                 f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 13.0, 600, c.text);
+                f.gap(8.0);
+            }
+        }
+        Pill::Shutdown => {
+            if let Some(s) = &st.shutdown {
+                f.gap(6.0);
+                f.add(22.0, |ui, r| {
+                    ui.p.ring(r.cx(), r.cy(), 9.5, 2.4, s.left().as_secs_f32() / s.total.max(1) as f32, c.accent, c.track);
+                    ui.p.icon(g::POWER, r, 9.0, c.dim);
+                });
+                f.gap(7.0);
+                f.sized(&super::shutdown::left(s), if s.close() { "4:59" } else { "" }, 13.0, 600, c.text);
                 f.gap(8.0);
             }
         }
@@ -945,6 +958,19 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap((8.0 * s).round());
+        }
+        Pill::Shutdown => {
+            let Some(t) = &st.shutdown else { return };
+            f.gap((10.0 * s).round());
+            f.add((28.0 * s).round(), |ui, r| {
+                ui.p.ring(r.cx(), r.cy(), 12.0 * s, 3.0 * s, t.left().as_secs_f32() / t.total.max(1) as f32, c.accent, c.track);
+                ui.p.icon(g::POWER, r, 10.5 * s, c.dim);
+            });
+            f.gap((10.0 * s).round());
+            f.sized(&super::shutdown::left(t), if t.close() { "4:59" } else { "" }, 15.0 * s, 600, c.text);
+            f.gap((8.0 * s).round());
+            f.text(tr("until shutdown"), 12.5 * s, 400, c.dim);
+            f.gap((16.0 * s).round());
         }
         Pill::Toast => {
             let Some(t) = st.pill_toast() else { return };

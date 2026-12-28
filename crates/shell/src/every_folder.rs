@@ -47,7 +47,7 @@ fn fill(st: &mut State, id: u64, n: usize) {
     }
 }
 fn state() -> State {
-    State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false })
+    State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false })
 }
 /// Any settings, any screen, any folders.
 fn any(d: &mut Dice) -> (State, Ctx, Vec<u64>) {

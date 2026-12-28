@@ -25,7 +25,7 @@ const SAID: &[&str] = &[
 const ANSWERS: &[&str] = &["", "Rabat.", "# Heading\n\n- one\n- two **bold**\n\n```rust\nfn main() { println!(\"a line of code that is far too long for the panel, whatever its size\"); }\n```\nend"];
 
 fn any(d: &mut Dice) -> (State, Ctx, What) {
-    let look = smooth_platform::util::SystemLook { dark: d.roll(2) == 0, transparency: true, animations: true, h24: d.roll(2) == 0, polish: false };
+    let look = smooth_platform::util::SystemLook { dark: d.roll(2) == 0, transparency: true, animations: true, h24: d.roll(2) == 0, french: false };
     let mut st = State::new(Config::default(), look);
     let (w, h) = d.of(&[(1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 1080.0), (1366.0, 768.0), (1280.0, 720.0), (1080.0, 1920.0), (800.0, 1280.0)]);
     let k = d.of(&[1.0, 1.25, 1.5]) * d.of(&[Size::Small, Size::Normal, Size::Large, Size::Larger]).factor();

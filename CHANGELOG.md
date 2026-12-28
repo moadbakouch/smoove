@@ -7,6 +7,9 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
+- *Shut down in…* turns the PC off after a while. Slide to set the time, or click the number and type it, like `45` or `1h30`. It is in the menu of the home icon, beside the other power buttons, and in the search: `shutdown 30`. There is a warning one minute before, and until then you can change or cancel it. If the PC was asleep when the time was up, it is not shut down.
+- Smoove speaks French. *Automatic* follows the language of Windows, and you can choose it under *Settings → General*. Polish is no longer there; whoever had it gets the automatic choice.
+- *Hints*, with a lamp, is a new page in the settings. All the tricks that no button tells you about are there, and the tour is shorter for it.
 - A plus beside *Pinned* in the search and in Start: choose there which apps you want in it. You can type a name and press Enter, or click as many as you like.
 
 ### Better
@@ -20,6 +23,8 @@ those who use Smoove: what they will notice, in plain words.
 ### Fixed
 
 - The window of the settings no longer has dark, square corners behind its round ones.
+- `1h30` and `1h 30` work for a timer, as its field always said.
+- On a very low screen the last pages of the settings can still be reached.
 - In a chooser of apps, Esc first empties the field, as in the other searches, and does not close everything at once.
 
 ## 0.6.0

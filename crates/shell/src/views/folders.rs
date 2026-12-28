@@ -410,10 +410,10 @@ fn arrows(ui: &mut Ui, q: &mut Rect, wide: f32, up: bool, down: bool, act: impl 
 
 /// How much is in a folder, in words.
 fn contents(st: &State, f: &Folder) -> String {
-    let items = plural(f.items.len() as u64, "item", "items", ["rzecz", "rzeczy", "rzeczy"]);
+    let items = plural(f.items.len() as u64, "item", "items", ["élément", "éléments"]);
     match inside(&st.folders, f.id).count() as u64 {
         0 => items,
-        n => format!("{} · {items}", plural(n, "folder", "folders", ["folder", "foldery", "folderów"])),
+        n => format!("{} · {items}", plural(n, "folder", "folders", ["dossier", "dossiers"])),
     }
 }
 
@@ -738,7 +738,7 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
                     SearchMode::ProgramsOnly if st.folder_indexing => tr("Indexing apps, games, and shortcuts…").to_string(),
                     SearchMode::ProgramsOnly => {
                         let total = (st.apps.len() + st.folder_index.len()) as u64;
-                        let count = plural(total, "program", "programs", ["program", "programy", "programów"]);
+                        let count = plural(total, "program", "programs", ["programme", "programmes"]);
                         format!("{} · {count}", tr("Apps, EXEs & shortcuts first"))
                     }
                     SearchMode::AllFiles => tr("Searching all files and folders").to_string(),
@@ -910,7 +910,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.bar.pill_size = pill_size;
         cfg.bar.edge = edge;
-        let mut st = State::new(cfg, SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(cfg, SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
         let fid = add_folder(&mut st.folders, "Apps");
         for i in 0..total_items {
             add_item(&mut st.folders, fid, FolderItem { id: 0, name: format!("App {i}"), target: format!(r"C:\Apps\app{i}.exe"), args: String::new(), icon: String::new() });

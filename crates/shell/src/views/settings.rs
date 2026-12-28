@@ -36,6 +36,7 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits"), tr("Usage sources, bar display and limit alerts")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
+        Page::Hints => (g::LAMP, tr("Hints"), tr("What is easy to miss, all in one place")),
         Page::About => (g::INFO, tr("About"), tr("Version, updates and application controls")),
         Page::Report => (g::SEND, tr("Report a bug"), tr("It goes straight to the maker of Smoove")),
         Page::Users => (g::PERSON, tr("Users"), tr("What people wrote about bugs")),
@@ -47,7 +48,7 @@ fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
         (tr("Interface"), &[Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps]),
         (tr("Everyday"), &[Page::Search, Page::Alerts, Page::Keys, Page::Games]),
         (tr("Connections"), &[Page::Ask, Page::Ai, Page::Feeds]),
-        (tr("System"), if mine { &[Page::Privacy, Page::About, Page::Users] } else { &[Page::Privacy, Page::About] }),
+        (tr("System"), if mine { &[Page::Hints, Page::Privacy, Page::About, Page::Users] } else { &[Page::Hints, Page::Privacy, Page::About] }),
     ]
 }
 
@@ -96,22 +97,25 @@ pub fn draw(ui: &mut Ui, p: Page) {
     // On a very narrow screen the pages need the room more.
     let mut nav = a.cut_left((a.w * 0.32).clamp(148.0, NAV)).inset(12.0, 14.0);
 
-    let mut top = nav.cut_top(34.0);
-    top.cut_left(6.0);
-    mark(ui, top.cut_left(22.0).center(20.0, 20.0));
-    top.cut_left(9.0);
-    let ver = format!("v{}", Version::own());
-    let vw = ui.p.measure(&ver, 11.0, 400) + 4.0;
-    ui.right(&ver, top.cut_right(vw), 11.0, 400, c.faint);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
-    nav.cut_top(8.0);
+    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
+    // On a very low screen the pages need the height too.
+    if nav.h >= 86.0 + count * 15.0 {
+        let mut top = nav.cut_top(34.0);
+        top.cut_left(6.0);
+        mark(ui, top.cut_left(22.0).center(20.0, 20.0));
+        top.cut_left(9.0);
+        let ver = format!("v{}", Version::own());
+        let vw = ui.p.measure(&ver, 11.0, 400) + 4.0;
+        ui.right(&ver, top.cut_right(vw), 11.0, 400, c.faint);
+        ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+        nav.cut_top(8.0);
+    }
 
     let search_r = nav.cut_top(34.0);
     draw_search_box(ui, search_r, searching);
     nav.cut_top(10.0);
 
     // On a small screen the pages move closer together, and on a very small one they do without headings.
-    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
     let headed = nav.h >= count * 24.0 + 4.0 * 20.0 + 3.0 * 6.0;
     let row = ((nav.h - if headed { 4.0 * 20.0 + 3.0 * 6.0 } else { 0.0 }) / count).clamp(12.0, 33.0);
     for (gi, (label, pages)) in nav_groups(ui.st.inbox.mine).into_iter().enumerate() {
@@ -165,11 +169,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.p.icon(g::SEARCH, badge, 16.0, c.accent);
         head.cut_left(12.0);
         ui.text(tr("Search results"), rect(head.x, head.y + 2.0, head.w, 24.0), 18.5, 600, c.text);
-        let sub = if hits.is_empty() {
-            tr("No matching settings").to_string()
-        } else {
-            plural(hits.len() as u64, "matching setting", "matching settings", ["pasujące ustawienie", "pasujące ustawienia", "pasujących ustawień"])
-        };
+        let sub = if hits.is_empty() { tr("No matching settings").to_string() } else { plural(hits.len() as u64, "matching setting", "matching settings", ["réglage trouvé", "réglages trouvés"]) };
         ui.text(&sub, rect(head.x, head.y + 27.0, head.w, 17.0), 12.0, 400, c.faint);
         a.cut_top(10.0);
 
@@ -650,6 +650,29 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.center(key, kr, 12.0, 600, c.dim);
         self.ui.text(title, rect(q.x, q.y, q.w - kw - 12.0, q.h), 13.0, 400, c.text);
     }
+    /// Something that can be done, and what comes of it.
+    fn hint(&mut self, glyph: char, title: &str, sub: &str) {
+        self.tags("hint tip trick hidden gesture help lamp");
+        if !self.begin_item(title, sub) {
+            return;
+        }
+        let r = self.a.cut_top(56.0);
+        if self.is_dry() {
+            return;
+        }
+        let c = self.ui.c;
+        if self.in_group {
+            if self.group_rows > 0 {
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
+            }
+            self.group_rows += 1;
+        }
+        let mut q = r.inset(ROW_PAD, 0.0);
+        self.ui.p.icon(glyph, q.cut_left(22.0).center(20.0, 20.0), 15.0, c.accent);
+        q.cut_left(12.0);
+        self.ui.text(title, rect(q.x, q.y + 9.0, q.w, 20.0), 13.5, 400, c.text);
+        self.ui.text(sub, rect(q.x, q.y + 28.0, q.w, 18.0), 12.0, 400, c.faint);
+    }
     /// Two columns of switches; single rows among search results.
     fn grid_toggles(&mut self, items: Vec<(char, &'static str, &'static str, bool, Act)>) {
         if !self.is_normal() {
@@ -759,7 +782,7 @@ fn assistants(l: &mut List) {
             .toggle(tr("Remember questions and answers"), tr("On this PC only, to read them again or go on asking"), st.cfg.search.talks, |c| c.search.talks ^= true);
         let n = st.talks.all.len();
         if n > 0 {
-            let kept = plural(n as u64, "conversation", "conversations", ["rozmowa", "rozmowy", "rozmów"]);
+            let kept = plural(n as u64, "conversation", "conversations", ["conversation", "conversations"]);
             l.tags("ai history questions answers").button(tr("Earlier questions"), &kept, tr("Show"), Act::AskPast);
             l.tags("ai history delete clear forget questions privacy");
             if st.talks_doomed {
@@ -784,10 +807,10 @@ fn rows(l: &mut List, p: Page) {
         Page::General => {
             l.group(tr("You"), |l| {
                 l.tags("name user profile greeting call").field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
-                l.tags("language locale english polish polski").pick(
+                l.tags("language locale english french francais langue").pick(
                     tr("Language"),
                     "",
-                    picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl),
+                    picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Français" => Lang::Fr),
                 );
             });
             l.group(tr("Time"), |l| {
@@ -1093,7 +1116,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Custom folders"), |l| {
                 let n = st.folders.len();
-                let sub = if n == 0 { tr("Group apps, shortcuts, and links into bar menus").to_string() } else { plural(n as u64, "folder", "folders", ["folder", "foldery", "folderów"]) };
+                let sub = if n == 0 { tr("Group apps, shortcuts, and links into bar menus").to_string() } else { plural(n as u64, "folder", "folders", ["dossier", "dossiers"]) };
                 l.tags("custom folders app folder menu bar shortcuts droptop manage").button(tr("App folders"), &sub, tr("Manage folders…"), Act::Open(What::Folders));
             });
             l.group(tr("Icons on the bar"), |l| {
@@ -1301,7 +1324,7 @@ fn rows(l: &mut List, p: Page) {
                     let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                     let sub = match st.found.own.get(i) {
                         Some(0) => tr("No limits in there").to_string(),
-                        Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]),
+                        Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["compte avec limites", "comptes avec limites"]),
                         None => String::new(),
                     };
                     let gone = s.clone();
@@ -1400,6 +1423,42 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("New versions are checked unless you switch that off. The rest only if you switch it on: weather (Open-Meteo) and calendars at the addresses you add. Web searches open in your browser, and a question goes only to the AI you ask."));
             });
         }
+        Page::Hints => {
+            l.group(tr("Apps on the bar"), |l| {
+                l.hint(g::VOLUME[3], tr("Scroll over an app"), tr("changes the volume of that app alone"));
+                l.hint(g::ADD, tr("Middle click an app"), tr("opens a new window of it"));
+                l.hint(g::PAUSE, tr("Point at a running app"), tr("to pause it, mute it or close it"));
+                l.hint(g::KEYBOARD, tr("Win + 1 to 9"), tr("opens that app on the bar"));
+                l.hint(g::MORE, tr("Drag an app onto the dots"), tr("puts it into the box behind them, and out again the same way"));
+            });
+            l.group(tr("Pills"), |l| {
+                l.hint(g::SWITCH, tr("Right click a pill"), tr("shows what fits it, and turns one like memory into another"));
+                l.hint(g::DOCK, tr("Pull an edge"), tr("makes the app pill or the main pill wider or narrower"));
+                l.hint(g::MUSIC, tr("Click the cover in the pill"), tr("to get to the app that plays"));
+                l.hint(g::CAMERA, tr("Drag a new screenshot"), tr("out of the pill, straight into a chat"));
+            });
+            l.group(tr("Search"), |l| {
+                l.hint(g::AI, "Shift + ↵", tr("asks an AI whatever you typed, and you can go on asking"));
+                l.hint(g::TERMINAL, "/codex, /claude, /gemini", tr("asks this one, whoever usually answers"));
+                l.hint(g::TIMER, "timer 10", tr("starts a timer of ten minutes"));
+                l.hint(g::POWER, "shutdown 30", tr("shuts the PC down in half an hour"));
+                l.hint(g::CALC, "12 * 7", tr("shows the result, and Enter copies it"));
+            });
+            l.group(tr("Windows and PC"), |l| {
+                l.hint(g::WINDOW, tr("Type during Alt + Tab"), tr("to find a window; Del closes it"));
+                l.hint(g::SCREEN, tr("The bottom right corner"), tr("shows the desktop, and brings all back"));
+                l.hint(g::POWER, tr("Shut down in…"), tr("is in the menu of the home icon, and beside the other power buttons"));
+                l.hint(g::RESTART, tr("Quit Smoove"), tr("brings the taskbar of Windows back at any time"));
+            });
+            l.group(tr("Help"), |l| {
+                l.tags("tour tutorial guide introduction whats new hidden tips tricks gestures").button(
+                    tr("Feature tour"),
+                    tr("The big things, in a minute"),
+                    tr("Start tour"),
+                    Act::Open(What::Tour(0)),
+                );
+            });
+        }
         Page::Report => super::reports::write(l, &st.about),
         Page::Users => super::reports::users(l),
         Page::About => {
@@ -1436,12 +1495,6 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Help"), |l| {
-                l.tags("tour tutorial guide introduction whats new hidden tips tricks gestures").button(
-                    tr("Feature tour"),
-                    tr("What is new, and what is easy to miss"),
-                    tr("Start tour"),
-                    Act::Open(What::Tour(0)),
-                );
                 l.tags("soft patch patches softpatch list changes fixes history github").button(
                     tr("Soft patches"),
                     tr("Every small fix that came by itself is listed on GitHub"),

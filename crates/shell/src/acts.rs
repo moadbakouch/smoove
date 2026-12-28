@@ -52,6 +52,7 @@ impl App {
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
+                    self.dots_shut = matches!(w, What::Widget(smooth_core::config::Island::Apps));
                     self.close(true)
                 } else {
                     let from = match &w {

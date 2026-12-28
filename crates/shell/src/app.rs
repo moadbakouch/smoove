@@ -220,6 +220,8 @@ pub struct App {
     pub focus_name: String,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// The box with the other apps was closed by a click on the dots, and the pointer has not left them since.
+    pub dots_shut: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -392,6 +394,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            dots_shut: false,
             before: 0,
             passing: None,
             active: false,

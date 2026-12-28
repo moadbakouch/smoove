@@ -263,6 +263,18 @@ is shown instead.
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
+## Introduction and suggestions
+
+`views/features.rs` is the only list of what Smoove can do: a name, a sentence, a moving picture, and where it can be set. The introduction, the page *Hints*
+and the suggestions all read it, and a test fails if a shortcut has no page there. A picture is an ordinary scene that is painted again once per beat; the
+pieces keep their names, so the compositor moves them in between. No timer runs once it is closed.
+
+*Try it* closes the introduction, puts a ring around what is meant, and waits for the same event the real thing causes. The settings it may change are
+kept beforehand, and *Put it back* restores exactly those. Nothing that closes, deletes or sends something can be tried.
+
+`core/habits.rs` decides when to suggest a quicker way, and `shell/coach.rs` tells it what was done the long way. It keeps days and counts, never names.
+At most one suggestion comes a day, not in a game, not while something is open, and never again once it was refused or the quicker way was used.
+
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
@@ -314,7 +326,8 @@ In `%LOCALAPPDATA%\Smoove` (or the folder in `SMOOVE_HOME`):
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `windows.json` | how the taskbar was set in Windows, while *Quiet Windows taskbar* is on |
 | `timer.json` | there only during an update: the timer that was running |
-| `update.json` | which version ran last, and which one you have been told about |
+| `update.json` | which version ran last, which one you have been told about, which pages of the introduction you have seen, and when you accepted the privacy text |
+| `habits.json` | how often something was done the long way, and which suggestions you do not want |
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 

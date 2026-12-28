@@ -512,14 +512,64 @@ fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Hea
     }
     h.end.is_none()
 }
-/// Somebody on this computer. Ollama is started when it does not run, and ends with the answer.
+/// The Ollama that was started from here, and how many questions it was needed for. Beginning anew for every question of a talk takes
+/// many seconds each time.
+static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64)> = Mutex::new((None, 0));
+/// So long after an answer it still waits for the next question, as the model does.
+const SERVES_ON: Duration = Duration::from_secs(120);
+/// It ends now. One that was running anyway is left alone.
+pub fn serve_no_more() {
+    if let Some(l) = SERVED.lock().unwrap().0.take() {
+        l.cut();
+    }
+}
+fn serve(exe: &Path) -> std::io::Result<()> {
+    let mut s = SERVED.lock().unwrap();
+    if let Some(old) = s.0.take() {
+        // It does not answer any more.
+        old.cut();
+    }
+    let l = os::child::Leash::new().ok_or_else(std::io::Error::last_os_error)?;
+    l.start(exe, &["serve"])?;
+    s.0 = Some(l);
+    Ok(())
+}
+/// Held while a question is asked. The last one to go sees to it that the server ends after a while.
+struct Needed;
+impl Needed {
+    fn new() -> Needed {
+        SERVED.lock().unwrap().1 += 1;
+        Needed
+    }
+}
+impl Drop for Needed {
+    fn drop(&mut self) {
+        let mut s = SERVED.lock().unwrap();
+        s.1 += 1;
+        let (now, there) = (s.1, s.0.is_some());
+        drop(s);
+        if there {
+            thread("ollama rests", move || {
+                std::thread::sleep(SERVES_ON);
+                let mut s = SERVED.lock().unwrap();
+                if s.1 == now {
+                    if let Some(l) = s.0.take() {
+                        l.cut();
+                    }
+                }
+            });
+        }
+    }
+}
+/// Somebody on this computer. Ollama is started when it does not run, and ends a while after the last answer.
 fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
     // Without a fast graphics card the first word takes its time.
     const PATIENCE: Duration = Duration::from_secs(300);
     let at = port(q.tool);
+    let _needed = (q.tool == Tool::Ollama).then(Needed::new);
     if !os::local::answers(at) {
         if q.tool == Tool::Ollama {
-            leash.start(exe, &["serve"])?;
+            serve(exe)?;
         }
         let since = Instant::now();
         while q.tool == Tool::Ollama && !os::local::answers(at) && since.elapsed() < Duration::from_secs(20) {

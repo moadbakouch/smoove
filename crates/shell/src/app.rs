@@ -2122,6 +2122,7 @@ impl App {
             if self.st.chat.as_ref().is_some_and(|c| c.tool.local()) {
                 self.ask_stop();
             }
+            jobs::serve_no_more();
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -3688,6 +3689,7 @@ impl App {
     }
     fn leave(&mut self) {
         self.ask_drop();
+        jobs::serve_no_more();
         self.screen_time();
         self.save();
         audio::stop_listening();

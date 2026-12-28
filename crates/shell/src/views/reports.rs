@@ -57,7 +57,7 @@ pub fn write(l: &mut List, about: &[String]) {
         }
     });
     l.group(tr("This goes along"), |l| l.note(&about.join("\n")));
-    l.note(tr("It goes to the maker of Smoove and is deleted after 180 days. Please check your pictures for things you do not want to show."));
+    l.note(tr("It goes to the maker of Smoove and is deleted when you ask for it. Please check your pictures for things you do not want to show."));
     l.a.cut_top(14.0);
     if let Some(q) = l.space(40.0) {
         let c = l.ui.c;

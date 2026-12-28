@@ -36,11 +36,11 @@ What you type into the search is never written to disk, unless you ask an AI wit
 
 ## Reports about bugs
 
-A report goes to the maker of Smoove and is stored at Cloudflare. Only the maker can read it. After 180 days the service deletes it with its files, or earlier if you ask for it.
+A report goes to the maker of Smoove and is stored at Cloudflare. Only the maker can read it. It stays there until the maker deletes it, and is deleted with its files if you ask for it.
 
 After sending you see a number. To have the report deleted, send another one with that number in it.
 
-Against abuse, the service keeps a code made from your IP address. The code changes every day and is deleted within two days. The address itself is not kept. Cloudflare, which runs the servers, sees it when you send.
+Against abuse, the service keeps a code made from your IP address. The code changes every day, and old ones are deleted when the next report arrives. The address itself is not kept. Cloudflare, which runs the servers, sees it when you send.
 
 Please check your pictures for things you do not want to show.
 

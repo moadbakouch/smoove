@@ -103,6 +103,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-floating" => {
+            st.cfg.bar.hide = smooth_core::config::Hide::Floating;
+            st.code = None;
+            return Some(vec![]);
+        }
+        "bar-floating-top" => {
+            (st.cfg.bar.hide, st.cfg.bar.edge) = (smooth_core::config::Hide::Floating, smooth_core::config::Edge::Top);
+            (st.code, st.track) = (None, None);
+            return Some(vec![]);
+        }
+        "folded" => What::Folded,
         "home" => What::Home,
         "home-own" => {
             use smooth_core::config::Block;

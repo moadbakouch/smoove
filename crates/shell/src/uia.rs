@@ -113,8 +113,9 @@ pub fn publish(a: &App) {
     let all = a.screens.every().map(|s| {
         let mut out = Snap { origin: (s.m.x, s.m.y), ..Default::default() };
         let slots = [Slot::Menu].into_iter().chain((0..s.banners.len()).map(Slot::Banner)).chain([Slot::Tip, Slot::Sheet, Slot::Pop, Slot::Desktop]).chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
+        let home = crate::overlay::home_island(&a.st);
         for slot in slots {
-            let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
+            let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows_for(i, home))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
             let px = |r: Rect| crate::surface::px(r, s.scale);
             let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };

@@ -186,6 +186,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Folded => vec![i(g::UP, tr("Show the bar"), Act::Fold), None, page(tr("Bar settings"), Page::Bar)],
         Menu::Main(shown) => {
             let mut v = match shown {
                 Pill::Media => st.track.as_ref().map_or(vec![], |t| {
@@ -210,6 +211,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
             };
             v.extend([None, page(tr("Pill settings"), Page::Home)]);
+            if st.floating() {
+                v.push(i(g::HIDE, tr("Hide the bar"), Act::Fold));
+            }
             v
         }
         Menu::Toast(seq) => vec![i(g::CLOSE, tr("Dismiss"), Act::ToastDismiss(*seq))],

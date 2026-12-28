@@ -844,6 +844,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
             player(ui, rect(x, 0.0, 24.0, f.h).center(28.0, 28.0));
         }
     }
+    fold_away(f, st, 0.0);
 }
 
 /// The cover, or the icon of the player: it leads to the app that plays.
@@ -883,6 +884,39 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 }
 
 fn pill(f: &mut Flow, st: &State) {
+    face(f, st);
+    // What only looks in for a moment has no use for it.
+    if !matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume) {
+        fold_away(f, st, 8.0);
+    }
+}
+/// The small arrow that folds a floating bar.
+fn fold_away(f: &mut Flow, st: &State, back: f32) {
+    if !st.floating() || st.cfg.bar.folded {
+        return;
+    }
+    // The end of the pill has room to spare.
+    f.x -= back;
+    f.add(24.0, |ui, r| {
+        let glyph = if ui.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { g::DOWN } else { g::UP };
+        ui.p.icon(glyph, r, 10.0, ui.c.dim);
+        let s = ui.spot(r.center(24.0, 28.0), tr("Hide the bar"), 9.0, Act::Fold);
+        s.tip = Some(tr("Hide the bar").into());
+        s.alt = Act::Open(What::Menu(super::menu::main_pill(st)));
+    });
+    f.gap(back);
+}
+/// The one button that is left of a folded bar.
+pub fn folded(ui: &mut Ui) {
+    let a = ui.p.area();
+    house(ui.p, &ui.c, a.center(a.h * 0.58, a.h * 0.58));
+    door(ui.p, &ui.c, doorway(a.center(a.h * 0.58, a.h * 0.58)));
+    let round = super::radius(ui.st, &What::Folded, a.h);
+    let s = ui.spot(a, tr("Show the bar"), 0.0, Act::Fold);
+    s.glow = Some(round);
+    s.alt = Act::Open(What::Menu(Menu::Folded));
+}
+fn face(f: &mut Flow, st: &State) {
     let c = f.c;
     let s = st.cfg.bar.pill_size;
     match st.pill() {

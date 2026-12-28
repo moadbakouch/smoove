@@ -925,14 +925,19 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
                     tr("Hide by itself"),
-                    tr("Touch the edge of the screen to bring it back"),
-                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
+                    if matches!(cfg.bar.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
+                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
                 );
                 match cfg.bar.hide {
                     Hide::Never => l
                         .tags("workarea reserve space maximized windows overlap")
                         .toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                     Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
+                    Hide::Floating => l.note(if cfg.general.fold_key {
+                        tr("Stays on top of your apps without taking room from them. The house button or Ctrl + Alt + B hides it and brings it back.")
+                    } else {
+                        tr("Stays on top of your apps without taking room from them. The arrow on the pill hides it, and the house button brings it back.")
+                    }),
                     Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
                 }
             });
@@ -1318,6 +1323,14 @@ fn rows(l: &mut List, p: Page) {
                     |c| c.general.clips_key ^= true,
                 );
             });
+            l.group(tr("Bar"), |l| {
+                l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(
+                    "Ctrl + Alt + B",
+                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
+                    cfg.general.fold_key,
+                    |c| c.general.fold_key ^= true,
+                );
+            });
             l.group(tr("All shortcuts"), |l| {
                 for (k, t) in [
                     ("Win", tr("Start and search")),
@@ -1328,6 +1341,7 @@ fn rows(l: &mut List, p: Page) {
                     ("Win + V", tr("What you copied")),
                     ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
                     ("Alt + Tab", tr("Switch windows")),
+                    ("Ctrl + Alt + B", tr("Hide or show a floating bar")),
                     ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
                     ("Ctrl + ↵", tr("Open a result as administrator")),
                     ("Ctrl + 1…4", tr("Only apps, files or media in the search")),

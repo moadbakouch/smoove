@@ -55,9 +55,13 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.text(tr("Hide by itself"), a.cut_top(26.0), 12.5, 600, c.dim);
             let h = st.cfg.bar.hide;
             let set = |h: Hide| Act::Set(Rc::new(move |c| c.bar.hide = h));
-            let choices = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always)];
+            let choices = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
             ui.segments(a.cut_top(42.0), &choices.map(|(t, x)| (t.into(), h == x, set(x))));
-            let hint = if h == Hide::Never { tr("The bar is always there.") } else { tr("Touch the edge of the screen to bring it back") };
+            let hint = match h {
+                Hide::Never => tr("The bar is always there."),
+                Hide::Floating => tr("It lies on top of your apps. Ctrl + Alt + B hides it and brings it back."),
+                _ => tr("Touch the edge of the screen to bring it back"),
+            };
             ui.text(hint, a.cut_top(24.0), 12.0, 400, c.dim);
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));

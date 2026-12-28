@@ -201,6 +201,15 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     placed.into_iter().map(place).collect()
 }
 
+/// The button of a folded bar, at `at` along the edge like a pill with a place of its own, or where the middle of the pill was.
+pub fn button(st: &State, ctx: Ctx, at: Option<f32>, pill: f32) -> Rect {
+    let d = bar::pill_h(st);
+    let room = (ctx.w - 2.0 * MARGIN - d).max(0.0);
+    let x = at.map_or(pill - d / 2.0, |a| MARGIN + a.clamp(0.0, 1.0) * room).clamp(MARGIN, MARGIN + room);
+    let beside = (d.max(bar::H) - d) / 2.0 + MARGIN;
+    rect(x, if st.cfg.bar.edge == Edge::Bottom { ctx.h - beside - d } else { beside }, d, d)
+}
+
 /// The same with a panel open, and the island it has grown out of. On a screen that has no room for that island there is none:
 /// then the panel floats. `from`: what was clicked for it.
 pub fn opened(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<(&What, Rect)>) -> (Vec<(Island, Rect)>, Option<Island>) {
@@ -508,6 +517,29 @@ pub mod tests {
                 assert!(folders.w > 0.0 && folders.h == bar::H);
                 assert!(folders.x >= MARGIN && folders.right() <= ctx.w - MARGIN);
                 assert!(folders.y >= 0.0 && folders.bottom() <= ctx.h);
+            }
+        }
+    }
+    #[test]
+    fn the_button_of_a_folded_bar_stays_on_the_screen() {
+        for edge in [Edge::Bottom, Edge::Top] {
+            for pill in [0.8, 1.0, 1.35] {
+                for w in [400.0, 1080.0, 3840.0] {
+                    let (ctx, mut st) = screen(w, 800.0);
+                    (st.cfg.bar.edge, st.cfg.bar.pill_size) = (edge, pill);
+                    let before = st.cfg.clone();
+                    for at in [None, Some(-1.0), Some(0.0), Some(0.3), Some(1.0), Some(9.0)] {
+                        for x in [0.0, w / 2.0, w] {
+                            let b = button(&st, ctx, at, x);
+                            assert!(b.w == b.h && b.x >= MARGIN - 0.01 && b.right() <= w - MARGIN + 0.01 && b.y >= MARGIN - 0.01 && b.bottom() <= 800.0 - MARGIN + 0.01, "{b:?}");
+                        }
+                    }
+                    let mid = button(&st, ctx, None, w / 2.0);
+                    assert!((mid.cx() - w / 2.0).abs() < 0.01, "where the pill was");
+                    // Dropped there, it is there.
+                    assert!((button(&st, ctx, Some(pin(mid.x, mid.w, w, MARGIN)), 0.0).x - mid.x).abs() < 0.01);
+                    assert_eq!(st.cfg, before);
+                }
             }
         }
     }

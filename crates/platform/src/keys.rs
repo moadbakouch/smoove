@@ -31,6 +31,8 @@ pub enum Key {
     Mute,
     /// Ctrl+Alt+Win toggled Windows key lock (mimics Fn+Win on gaming keyboards).
     WinLock(bool),
+    /// Ctrl+Alt+B: fold the bar, or bring it back.
+    Fold,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -39,6 +41,7 @@ pub static START: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+pub static FOLD: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
 pub static WIN_LOCK_KEY: AtomicBool = AtomicBool::new(false);
 /// When true, plain Windows key presses are swallowed (zero SendInput).
@@ -95,6 +98,7 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    fold: bool,
     switching: bool,
     win_lock_key: bool,
     win_locked: bool,
@@ -236,6 +240,12 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
         }
+        // AltGr is Ctrl and the right Alt to Windows, and writes a letter on many keyboards.
+        let left = self.alt && self.down[VK_LMENU.0 as usize] && !self.down[VK_RMENU.0 as usize];
+        if on.fold && vk == 0x42 && left && !self.win && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+            self.alt_kept = true;
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Fold) };
+        }
         if on.switching && self.alt {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
@@ -327,6 +337,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
+                    fold: FOLD.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
                     win_locked: WIN_LOCKED.load(Relaxed),
@@ -425,7 +436,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, start: false, alt_tab: true, volume: true, clips: true, switching: false, win_lock_key: false, win_locked: false };
+    const ALL: On = On { win: true, start: false, alt_tab: true, volume: true, clips: true, fold: false, switching: false, win_lock_key: false, win_locked: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -438,6 +449,22 @@ mod tests {
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (LWIN, true), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         assert!(v.iter().all(|v| !v.swallow));
+    }
+    #[test]
+    fn ctrl_alt_b_folds_and_altgr_writes() {
+        let on = On { fold: true, ..ALL };
+        let (ctrl, right, b) = (VK_LCONTROL.0, VK_RMENU.0, 0x42);
+        let v = run(&mut Machine::default(), &on, &[(ctrl, true), (ALT, true), (b, true), (b, true), (b, false), (ALT, false), (ctrl, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Fold) });
+        assert!(v[3].swallow && v[3].key.is_none() && v[4].swallow, "held down it is still one press");
+        assert!(v[5].mask, "Alt alone would open a menu");
+        // AltGr comes as Ctrl and the right Alt.
+        assert!(run(&mut Machine::default(), &on, &[(ctrl, true), (right, true), (b, true), (b, false)]).iter().all(|v| !v.swallow && v.key.is_none()));
+        for keys in [&[(ctrl, true), (b, true)][..], &[(ALT, true), (b, true)], &[(ctrl, true), (ALT, true), (VK_LSHIFT.0, true), (b, true)]] {
+            assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| !v.swallow && v.key.is_none()));
+        }
+        let v = run(&mut Machine::default(), &ALL, &[(ctrl, true), (ALT, true), (b, true)]);
+        assert!(!v[2].swallow && v[2].key.is_none(), "it belongs to others while nothing floats");
     }
     #[test]
     fn windows_shortcuts_stay_with_windows() {
@@ -586,7 +613,7 @@ mod tests {
     }
     #[test]
     fn a_win_key_that_went_down_unseen() {
-        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, fold: false, switching: false, win_lock_key: false, win_locked: false };
         let win = Held { win: true, alt: false, shift: false, ctrl: false };
         for on in [ALL, GAME] {
             for vk in [LWIN, VK_RWIN.0] {
@@ -616,7 +643,7 @@ mod tests {
     }
     #[test]
     fn in_a_game_only_the_windows_key_alone_is_ours() {
-        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, fold: false, switching: false, win_lock_key: false, win_locked: false };
         let mut m = Machine::default();
         assert_eq!(run(&mut m, &GAME, &[(LWIN, true), (LWIN, false)])[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         // Win+1, Win+A, Win+G and Win+V, Alt+Tab, the volume and the keys of the game itself.
@@ -630,7 +657,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, start: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: false, win_locked: false };
+        let off = On { win: false, start: false, alt_tab: false, volume: false, clips: false, fold: false, switching: false, win_lock_key: false, win_locked: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
@@ -638,7 +665,7 @@ mod tests {
     fn ctrl_alt_win_toggles_win_lock_and_swallows_win_keys() {
         const CTRL: u16 = VK_LCONTROL.0;
         let mut m = Machine::default();
-        let mut on = On { win: false, start: false, alt_tab: false, volume: false, clips: false, switching: false, win_lock_key: true, win_locked: false };
+        let mut on = On { win: false, start: false, alt_tab: false, volume: false, clips: false, fold: false, switching: false, win_lock_key: true, win_locked: false };
         // Hold Ctrl + Alt and tap Win -> toggles Win lock ON without letting Win through.
         let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, true), (CTRL, false), (ALT, false), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(true)) });

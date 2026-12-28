@@ -12,6 +12,7 @@ those who use Smoove: what they will notice, in plain words.
 - *Quiet Windows taskbar* under *Settings → General*: the taskbar of Windows hides by itself, shows no badges, does not flash and stays on one screen, also while Smoove is not running. Switching it off puts everything back as it was. It is off for you, and on for new users, who are asked first.
 - Every model of Ollama and LM Studio can be the one that answers. They stand in one list with Codex, Claude and Gemini under *Settings → AI assistants*, and stay there while Ollama is off.
 - Each model has its own command in the search, and its beginning is enough: `/gemma4 why is the sky blue`. If several fit, you see all of them and nobody is asked.
+- *Floating*, a new choice under *Settings → Bar → Hiding*: the bar lies on top of your apps and takes no room from them. The small arrow on the pill or Ctrl + Alt + B folds it into one round button with the house, and a click on that brings it back. The button can be dragged along the edge, and every screen remembers its own place. Notifications, codes and the volume come out of it. In this mode a click beside the pills always goes to the app below.
 - *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better

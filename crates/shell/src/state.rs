@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
+    /// The button a floating bar folds into, in place of the pill.
+    Folded,
     Home,
     /// Which apps are in there.
     PillApps,
@@ -100,6 +102,8 @@ pub enum Menu {
     File(String),
     /// What fits this pill, and its own settings.
     Pill(Island),
+    /// The button of a folded bar.
+    Folded,
     /// The main pill, with what it showed when it was clicked. It may show something else by now.
     Main(Pill),
     /// A word from Smoove itself, which no notification stands behind.
@@ -170,6 +174,7 @@ impl Page {
                 (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap);
                 (to.bar.edge, to.bar.all_screens, to.bar.show_desktop, to.bar.space_hide_others) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop, c.bar.space_hide_others);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
+                (to.bar.folded, to.bar.folds) = (c.bar.folded, c.bar.folds);
                 if !apps {
                     to.bar.order.retain(|i| *i != Island::Apps);
                 }
@@ -196,7 +201,7 @@ impl Page {
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
-                (to.general.media_keys, to.general.clips_key) = (c.general.media_keys, c.general.clips_key);
+                (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -374,6 +379,8 @@ pub enum Act {
     AppButton(isize, u32),
     Timer(i64),
     Focus,
+    /// Fold a floating bar, or bring it back.
+    Fold,
     TimerPause,
     TimerStop,
     /// Shut the PC down in so many minutes, instead of whenever that was planned before.
@@ -1097,6 +1104,10 @@ impl State {
     pub fn answers_usually(&self) -> Option<Who> {
         ask::usual(self.cfg.search.ai, &self.ai).map(|t| self.with_model(t))
     }
+    /// The bar lies over the apps and is folded by hand.
+    pub fn floating(&self) -> bool {
+        self.cfg.bar.hide == smooth_core::config::Hide::Floating
+    }
     /// What was found, one line each. Without paths, because the name of the user is in them.
     pub fn ai_found(&self, say: fn(&'static str) -> &'static str) -> Vec<String> {
         let line = |name: &str, on: bool| format!("{name}: {}", say(if on { "found" } else { "not found" }));
@@ -1392,6 +1403,7 @@ win_key = false
 alt_tab = false
 media_keys = false
 clips_key = false
+fold_key = false
 clock = "h12"
 week_starts_monday = false
 welcomed = true
@@ -1415,6 +1427,7 @@ edge = "top"
 order = ["pill", "status", "network", "notifications"]
 all_screens = false
 hide = "covered"
+folded = true
 reserve_space = false
 magnify = false
 magnify_style = "focused"
@@ -1435,6 +1448,8 @@ hidden_apps = ["b"]
 start_pins = ["c"]
 [bar.spots]
 pill = 0.5
+[bar.folds]
+a = 0.5
 [bar.icons]
 a = "x.png"
 [home]

@@ -369,27 +369,31 @@ struct DbStamp {
     shm_hdr: [u8; 48],
 }
 
-fn read_prefix<const N: usize>(p: &Path) -> [u8; N] {
+/// Length, time and beginning of a file, opened once.
+fn front_of<const N: usize>(p: &Path) -> Option<(u64, SystemTime, [u8; N])> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let m = f.metadata().ok()?;
     let mut buf = [0u8; N];
-    if let Ok(mut f) = std::fs::File::open(p) {
-        let _ = f.read(&mut buf);
-    }
-    buf
+    let _ = f.read(&mut buf);
+    Some((m.len(), m.modified().ok()?, buf))
+}
+fn beside(list: &Path, end: &str) -> PathBuf {
+    let mut p = list.as_os_str().to_os_string();
+    p.push(end);
+    p.into()
+}
+/// The head of the index of the log. Every commit changes it, so while it stays the same there is no need to look at the rest.
+fn index(list: &Path) -> Option<[u8; 48]> {
+    front_of(&beside(list, "-shm")).map(|f| f.2).filter(|h| h.iter().any(|b| *b != 0))
 }
 
 /// Changes whenever `wpndatabase.db` commits a transaction — including when SQLite reuses
 /// pre-allocated WAL space (detected via the `-shm` WAL-index `iChange`/`mxFrame` header).
 fn stamp(list: &Path) -> Option<DbStamp> {
-    let meta = |p: &Path| std::fs::File::open(p).and_then(|f| f.metadata()).and_then(|m| Ok((m.len(), m.modified()?))).ok();
-    let mut wal = list.as_os_str().to_os_string();
-    wal.push("-wal");
-    let mut shm = list.as_os_str().to_os_string();
-    shm.push("-shm");
-    let wal_p = Path::new(&wal);
-    let shm_p = Path::new(&shm);
-    let (db_len, db_mod) = meta(list)?;
-    let (wal_len, wal_mod) = meta(wal_p)?;
-    Some(DbStamp { db_len, db_mod, db_hdr: read_prefix::<32>(list), wal_len, wal_mod, wal_hdr: read_prefix::<32>(wal_p), shm_hdr: read_prefix::<48>(shm_p) })
+    let (db_len, db_mod, db_hdr) = front_of(list)?;
+    let (wal_len, wal_mod, wal_hdr) = front_of(&beside(list, "-wal"))?;
+    let shm_hdr = front_of(&beside(list, "-shm")).map_or([0; 48], |f| f.2);
+    Some(DbStamp { db_len, db_mod, db_hdr, wal_len, wal_mod, wal_hdr, shm_hdr })
 }
 
 /// Read rich toast XML + tag/group + NotificationData bindings from `wpndatabase.db` for the given IDs.
@@ -477,6 +481,8 @@ fn ask(n: &UserNotification) -> Result<Note> {
 /// Lightweight WAL/SHM header check interval as safety net alongside event-driven `NotificationChanged` + WinEvent `wake()`.
 const LOOK: Duration = Duration::from_millis(350);
 const ANYWAY: Duration = Duration::from_secs(30);
+/// How often everything about the list is looked at, and not only the index.
+const WHOLE: Duration = Duration::from_secs(3);
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -503,7 +509,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let mut last: Vec<Note> = vec![];
         let mut initial = true;
         let mut late = 0u32;
-        let (mut stamped, mut asked) = (None, Instant::now());
+        let (mut stamped, mut asked) = (None::<DbStamp>, Instant::now());
+        let mut whole = Instant::now();
         let (mut check, mut retries) = (true, 0u32);
 
         let handle_cmd = |cmd: Cmd, check: &mut bool, retries: &mut u32| match cmd {
@@ -560,8 +567,13 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 handle_cmd(cmd, &mut check, &mut retries);
             }
 
-            let now_stamp = file.as_deref().and_then(stamp);
             let do_check = std::mem::take(&mut check);
+            let same = |f: &Path| stamped.as_ref().is_some_and(|s| index(f) == Some(s.shm_hdr));
+            if !do_check && late == 0 && retries == 0 && whole.elapsed() < WHOLE && asked.elapsed() < ANYWAY && file.as_deref().is_some_and(same) {
+                continue;
+            }
+            whole = Instant::now();
+            let now_stamp = file.as_deref().and_then(stamp);
             if !do_check && late == 0 && retries == 0 && now_stamp.is_some() && now_stamp == stamped && asked.elapsed() < ANYWAY {
                 continue;
             }
@@ -646,6 +658,8 @@ mod tests {
         buf[16] = 7;
         std::fs::write(&shm, buf).unwrap();
         let after_shm = stamp(&list);
+        assert_eq!(index(&list), after_shm.as_ref().map(|s| s.shm_hdr), "the quick look sees the same");
+        assert!(index(&list) != before.as_ref().map(|s| s.shm_hdr), "and notices what has changed");
         assert_ne!(before, after_shm);
         open.write_all(b"one more").unwrap();
         let after_wal = stamp(&list);

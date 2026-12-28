@@ -52,6 +52,8 @@ pub enum Tick {
     Tip,
     /// Show the tour, if nothing speaks against it.
     Tour,
+    /// Say that a small version is here, once somebody is there to see it.
+    News,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -127,7 +129,7 @@ const CALLED: Duration = Duration::from_millis(600);
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
-const LOOK: u64 = 6 * 60 * 60_000;
+const LOOK: u64 = 60 * 60_000;
 /// Seconds without the mouse and the keyboard after which nobody is at the computer.
 const AWAY: u32 = 60;
 /// How long the tour waits after a game, or while something else is open, in milliseconds.
@@ -783,6 +785,7 @@ impl App {
             }
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
+            Tick::News => self.tell_news(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -2823,6 +2826,19 @@ impl App {
             Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
             None => self.after_a_crash(),
         }
+        if self.memory.has_news(own_ver) {
+            self.after(Tick::News, 5_000);
+        }
+    }
+    /// It came while nobody was at the computer, so it waits for them to be back, and for the end of a game.
+    fn tell_news(&mut self) {
+        let away = !self.run.hands_off && util::idle_seconds() >= 10;
+        if away || self.game || self.quiet() || !self.st.cfg.general.welcomed {
+            return self.later(Tick::News, 10_000);
+        }
+        self.memory.news.clear();
+        let _ = store::save(&crate::update::memory_file(), &self.memory);
+        self.say_update(&tr("Smoove is now {}").replace("{}", &Version::own().to_string()), tr("Installed and ready to use"), To::Update, 8);
     }
     /// Open the tour if it is still to come. The end of a game asks again, and an open panel is not pushed aside.
     fn begin_tour(&mut self) {

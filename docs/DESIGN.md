@@ -260,9 +260,9 @@ process means nothing. An app counts as gone when its entry is, and only then do
 
 ## Updating
 
-`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every six hours, and tells about each
-version once, but only from 0.3 to 0.4. One that only raises the last number is a small fix like a soft patch: it says nothing and installs itself, unless
-that is switched off. Bigger ones do so only if `general.auto_update` is on. Either way it waits until nobody has touched the computer for a minute.
+`shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smoove looks 40 seconds after it starts and every hour, and tells about each
+version once, but only from 0.3 to 0.4. One that only raises the last number installs itself, unless that is
+switched off, and the new copy says so once somebody is back, no game is in front and nobody wants quiet. Bigger ones do so only if `general.auto_update` is on. Either way it waits until nobody has touched the computer for a minute.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smoove.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not

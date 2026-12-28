@@ -990,3 +990,4 @@ Media = Médias
 Filter = Filtrer
 Only apps, files or media in the search = Seulement applis, fichiers ou médias dans la recherche
 shows only apps, files or media = montre seulement les applis, les fichiers ou les médias
+Installed and ready to use = Installé et prêt à l'emploi

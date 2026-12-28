@@ -12,6 +12,8 @@ those who use Smoove: what they will notice, in plain words.
 ### Better
 
 - The preview of a window is bigger and says its name once. Mute and the play buttons stand beside its X.
+- After a small version has installed itself, a notification tells you once you are back, and its button shows what is new. Until now nobody was told.
+- New versions are found within an hour, not six.
 - With many windows open, the previews get smaller until all of them fit on the screen.
 
 ### Fixed

@@ -359,6 +359,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.extend([
                     i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                     i(g::DOCK, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                    i(g::LAMP, tr("Introduction"), Act::Open(What::Tour(0))),
                     i(g::BUG, tr("Report a bug"), Act::ReportBug),
                     None,
                     i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),

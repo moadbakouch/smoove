@@ -20,7 +20,8 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Limites de vos abonnements d'IA** (`claude.json`, `claude-line.txt`) : ce qui est déjà utilisé, tel que Claude Code l'indique, seulement si vous l'activez.
 - **Ce que Smoove a changé dans Windows** (`taskbar.txt`, `windows.json`) : comment était la barre des tâches avant, pour la remettre.
 - **Notes sur les pannes** (`crash.txt`, `winkey.txt`) : où Smoove a planté en dernier, et les 200 dernières fois où la touche Windows a été pressée dans un jeu ou n'est pas arrivée comme il faut. Aucune autre touche n'est notée.
-- **Mises à jour** (`update.json`) : quelle version a tourné en dernier, et quelle version de ce texte vous avez acceptée et quand.
+- **Suggestions** (`habits.json`) : combien de fois, et quels jours, vous avez fait quelque chose pour lequel il existe un geste plus rapide. Seulement des nombres et des jours, sans noms d'applications, de fichiers ou de recherches. Vous pouvez le désactiver.
+- **Mises à jour** (`update.json`) : quelle version a tourné en dernier, quelles pages de l'introduction vous avez vues, et quelle version de ce texte vous avez acceptée et quand.
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.
 

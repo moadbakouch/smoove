@@ -652,12 +652,16 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.text(title, rect(q.x, q.y, q.w - kw - 12.0, q.h), 13.0, 400, c.text);
     }
     /// Something that can be done, and what comes of it.
-    fn hint(&mut self, glyph: char, title: &str, sub: &str) {
+    fn hint(&mut self, glyph: char, title: &str, sub: &str, act: Act) {
         self.tags("hint tip trick hidden gesture help lamp");
+        let label = tr("Show me");
+        let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(label, 13.0, 600) + 32.0 };
+        let text_w = (self.a.w - 2.0 * ROW_PAD - 34.0 - w - 14.0).max(120.0);
         if !self.begin_item(title, sub) {
             return;
         }
-        let r = self.a.cut_top(56.0);
+        let high = self.ui.p.shared().measure(sub, 12.0, 400, Some(text_w)).1.ceil();
+        let r = self.a.cut_top(high + 38.0);
         if self.is_dry() {
             return;
         }
@@ -671,8 +675,9 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let mut q = r.inset(ROW_PAD, 0.0);
         self.ui.p.icon(glyph, q.cut_left(22.0).center(20.0, 20.0), 15.0, c.accent);
         q.cut_left(12.0);
-        self.ui.text(title, rect(q.x, q.y + 9.0, q.w, 20.0), 13.5, 400, c.text);
-        self.ui.text(sub, rect(q.x, q.y + 28.0, q.w, 18.0), 12.0, 400, c.faint);
+        self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail = title.into();
+        self.ui.text(title, rect(q.x, q.y + 8.0, text_w, 20.0), 13.5, 400, c.text);
+        self.ui.para(sub, rect(q.x, q.y + 28.0, text_w, high), 12.0, c.faint);
     }
     /// Two columns of switches; single rows among search results.
     fn grid_toggles(&mut self, items: Vec<(char, &'static str, &'static str, bool, Act)>) {
@@ -808,6 +813,30 @@ fn assistants(l: &mut List) {
             }
         }
     });
+}
+
+/// All of them, as they are written on the page.
+pub fn shortcuts(st: &State) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("Win", tr("Start and search")),
+        ("Win + 1…9", tr("Open or switch to an app on the bar")),
+        ("Win + Shift + 1…9", tr("New window of that app")),
+        ("Win + Ctrl + 1…9", tr("The window of that app you used last")),
+        ("Win + Alt + 1…9", tr("Menu of that app")),
+        ("Win + Ctrl + Shift + 1…9", tr("That app as administrator")),
+        ("Win + T", tr("Through the apps on the bar, with Shift backwards")),
+        ("Win + A", tr("Quick settings")),
+        ("Win + B", tr("Apps in the background")),
+        ("Win + V", tr("What you copied")),
+        ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
+        ("Alt + Tab", tr("Switch windows")),
+        ("Ctrl + Alt + Tab", tr("The same, and it stays open after letting go")),
+        ("Ctrl + Alt + B", tr("Hide or show a floating bar")),
+        ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
+        ("Ctrl + ↵", tr("Open a result as administrator")),
+        ("Ctrl + 1…4", tr("Only apps, files or media in the search")),
+        ("Esc", tr("Close")),
+    ]
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -1365,26 +1394,7 @@ fn rows(l: &mut List, p: Page) {
                 );
             });
             l.group(tr("All shortcuts"), |l| {
-                for (k, t) in [
-                    ("Win", tr("Start and search")),
-                    ("Win + 1…9", tr("Open or switch to an app on the bar")),
-                    ("Win + Shift + 1…9", tr("New window of that app")),
-                    ("Win + Ctrl + 1…9", tr("The window of that app you used last")),
-                    ("Win + Alt + 1…9", tr("Menu of that app")),
-                    ("Win + Ctrl + Shift + 1…9", tr("That app as administrator")),
-                    ("Win + T", tr("Through the apps on the bar, with Shift backwards")),
-                    ("Win + A", tr("Quick settings")),
-                    ("Win + B", tr("Apps in the background")),
-                    ("Win + V", tr("What you copied")),
-                    ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
-                    ("Alt + Tab", tr("Switch windows")),
-                    ("Ctrl + Alt + Tab", tr("The same, and it stays open after letting go")),
-                    ("Ctrl + Alt + B", tr("Hide or show a floating bar")),
-                    ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
-                    ("Ctrl + ↵", tr("Open a result as administrator")),
-                    ("Ctrl + 1…4", tr("Only apps, files or media in the search")),
-                    ("Esc", tr("Close")),
-                ] {
+                for (k, t) in shortcuts(st) {
                     l.tags("shortcut hotkey keybind keyboard").shortcut_row(k, t);
                 }
                 l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
@@ -1508,6 +1518,14 @@ fn rows(l: &mut List, p: Page) {
                     "There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere. Login codes are only saved if you pin them.",
                 ));
             });
+            l.group(tr("Suggestions"), |l| {
+                l.tags("suggestions hints counting habits tracking").toggle(
+                    tr("Suggest quicker ways"),
+                    tr("Only numbers are counted, on this PC, and no names of apps, files or searches."),
+                    cfg.general.suggest,
+                    |c| c.general.suggest ^= true,
+                );
+            });
             l.group(tr("Delete what Smoove has saved"), |l| {
                 for w in Wipe::EACH.into_iter().chain([Wipe::All]) {
                     let (title, sub) = match w {
@@ -1518,6 +1536,7 @@ fn rows(l: &mut List, p: Page) {
                         Wipe::Talks => (tr("Questions and answers"), ""),
                         Wipe::Groups => (tr("Workspaces and app folders"), ""),
                         Wipe::Faults => (tr("Notes about faults"), ""),
+                        Wipe::Habits => (tr("What was counted for suggestions"), ""),
                         Wipe::All => (tr("All of this"), tr("Your settings stay. Each page can put its own back.")),
                     };
                     l.tags("delete clear erase forget remove data privacy history");
@@ -1533,42 +1552,33 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Hints => {
-            l.group(tr("Apps on the bar"), |l| {
-                l.hint(g::VOLUME[3], tr("Scroll over an app"), tr("changes the volume of that app alone"));
-                l.hint(g::ADD, tr("Middle click an app"), tr("opens a new window of it"));
-                l.hint(g::PAUSE, tr("Point at a running app"), tr("to pause it, mute it or close it"));
-                l.hint(g::KEYBOARD, tr("Win + 1 to 9"), tr("opens that app on the bar"));
-                l.hint(g::MORE, tr("Drag an app onto the dots"), tr("puts it into the box behind them, and out again the same way"));
-            });
-            l.group(tr("Pills"), |l| {
-                l.hint(g::SWITCH, tr("Right click a pill"), tr("shows what fits it, and turns one like memory into another"));
-                l.hint(g::DOCK, tr("Pull an edge"), tr("makes the app pill or the main pill wider or narrower"));
-                l.hint(g::MUSIC, tr("Click the cover in the pill"), tr("to get to the app that plays"));
-                l.hint(g::CAMERA, tr("Drag a new screenshot"), tr("out of the pill, straight into a chat"));
-            });
-            l.group(tr("Search"), |l| {
-                l.hint(g::AI, st.search_signs().0, tr("asks an AI whatever you typed, and you can go on asking"));
-                l.hint(g::PICTURE, "Ctrl + 1…4", tr("shows only apps, files or media"));
-                l.hint(g::TERMINAL, "/codex, /claude, /gemini", tr("asks this one, whoever usually answers"));
-                l.hint(g::TIMER, "timer 10", tr("starts a timer of ten minutes"));
-                l.hint(g::POWER, "shutdown 30", tr("shuts the PC down in half an hour"));
-                l.hint(g::CALC, "12 * 7", tr("shows the result, and Enter copies it"));
-            });
-            l.group(tr("Windows and PC"), |l| {
-                l.hint(g::WINDOW, tr("Type during Alt + Tab"), tr("to find a window; Del closes it"));
-                l.hint(g::DOCK, tr("Touch the edge of the screen"), tr("brings the bar back while it is hidden"));
-                l.hint(g::SCREEN, tr("The bottom right corner"), tr("shows the desktop, and brings all back"));
-                l.hint(g::POWER, tr("Shut down in…"), tr("is in the menu of the home icon, and beside the other power buttons"));
-                l.hint(g::RESTART, tr("Quit Smoove"), tr("brings the taskbar of Windows back at any time"));
-            });
-            l.group(tr("Help"), |l| {
+            l.group(tr("Introduction"), |l| {
+                let all = super::features::all(st);
+                let seen = all.iter().filter(|f| st.seen.iter().any(|s| s == f.id)).count();
                 l.tags("tour tutorial guide introduction whats new hidden tips tricks gestures").button(
-                    tr("Feature tour"),
-                    tr("The big things, in a minute"),
-                    tr("Start tour"),
+                    tr("Show me around"),
+                    &tr("{} of {} pages seen").replacen("{}", &seen.to_string(), 1).replacen("{}", &all.len().to_string(), 1),
+                    tr("Open"),
                     Act::Open(What::Tour(0)),
                 );
+                l.tags("suggestions hints notification habits quicker faster tips").toggle(
+                    tr("Suggest quicker ways"),
+                    tr("At most one a day, when you often do something the long way"),
+                    cfg.general.suggest,
+                    |c| c.general.suggest ^= true,
+                );
+                if cfg.general.suggest {
+                    l.tags("suggestions reset forget start over").button(tr("Start over"), tr("Forgets what was counted, and what you never wanted to see again"), tr("Start over"), Act::HintsForget);
+                }
+                l.note(tr("Only numbers are counted, on this PC, and no names of apps, files or searches."));
             });
+            for (n, (_, name, _)) in super::features::chapters().into_iter().enumerate() {
+                l.group(name, |l| {
+                    for f in super::features::all(st).into_iter().filter(|f| f.chapter as usize == n) {
+                        l.hint(f.glyph, f.title, &f.text, Act::TourShow(f.id));
+                    }
+                });
+            }
         }
         Page::Report => super::reports::write(l, &st.about),
         Page::Users => super::reports::users(l),

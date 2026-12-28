@@ -7,6 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
+use smooth_core::habits::Habit;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
@@ -27,6 +28,13 @@ pub struct At {
 
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
+        if let Act::App(id) | Act::Launch(id) = &a {
+            match self.panel() {
+                Some(What::Widget(smooth_core::config::Island::Apps) | What::BarApps) if at.slot == Slot::Pop => self.long(Habit::Box),
+                Some(What::Start) if !self.st.draft(Field::Search).is_empty() => self.searched(id),
+                _ => {}
+            }
+        }
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
@@ -218,6 +226,9 @@ impl App {
                 }
             }
             Act::Only(o) => {
+                if o != Only::All {
+                    self.long(Habit::Filters);
+                }
                 // The keyboard stays with what is typed.
                 self.show_focus(None);
                 self.set_field(Some(Field::Search));
@@ -300,6 +311,10 @@ impl App {
             }
             Act::ToastOpen(seq) => {
                 let Some(t) = self.st.toast_by_seq(seq).cloned() else { return };
+                if t.to == To::Try {
+                    // A click beside the buttons is no answer.
+                    return;
+                }
                 self.hide_toast(seq);
                 if t.note.uid != 0 {
                     self.dismiss_note(t.note.uid);
@@ -307,7 +322,11 @@ impl App {
                 match t.to {
                     To::Sender => self.open_note(t.note, at),
                     To::Offer | To::Update => self.act(Act::Open(What::Update), at),
-                    To::Crash => {}
+                    To::Crash | To::Try => {}
+                    To::Hint(h) => {
+                        self.hint_never(h);
+                        self.act(Act::TourShow(h.id()), at)
+                    }
                     To::Shutdown => self.act(Act::Open(What::Shutdown), at),
                     To::Clip(p) => self.act(Act::Url(p), at),
                     To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
@@ -574,7 +593,10 @@ impl App {
             Act::AskForget(id) => self.ask_forget(id),
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),
-            Act::Fold => self.fold(),
+            Act::Fold => {
+                self.fold();
+                self.long(Habit::Fold);
+            }
             Act::SearchHere => self.search_here(""),
             Act::AskShow => self.ask_show(),
             Act::AskAgain => self.ask_again(),
@@ -605,7 +627,10 @@ impl App {
                     self.write_report();
                 }
             }
-            Act::SwitchPill(a, b) => self.switch_pill(a, b, at.monitor),
+            Act::SwitchPill(a, b) => {
+                self.way("turn");
+                self.switch_pill(a, b, at.monitor)
+            }
             Act::ReportAttach => self.attach(),
             Act::ReportDetach(i) => self.detach(i),
             Act::ReportSend => self.send_report(),
@@ -974,20 +999,19 @@ impl App {
                 }
             }
             Act::TourSkip => self.close(true),
+            Act::TourGo(r) => self.tour_go(r, at),
+            Act::TourShow(id) => self.tour_show(id, at),
+            Act::TourTry(n) => self.tour_try(n),
+            Act::TryOn => self.try_on(at),
+            Act::TryUndo => self.try_undo(),
+            Act::HintNever(h) => self.hint_never(h),
+            Act::HintsForget => self.forget_habits(),
             Act::PrivacyAccept => self.accept_privacy(),
             Act::WipeAsk(w) => {
                 self.st.wipe = w;
                 self.dirty |= topic::VIEW;
             }
             Act::Wipe(w) => self.wipe(w, at),
-            Act::TourTryFolders => {
-                if self.st.folders.is_empty() {
-                    let id = smooth_core::folders::add_folder(&mut self.st.folders, tr("Games"));
-                    self.st.folder_edit = Some(id);
-                    self.folders_changed();
-                }
-                self.open(What::Folders, Some(at.monitor), None);
-            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -1327,6 +1351,7 @@ impl App {
                 self.st.folders.clear();
                 self.folders_changed();
             }
+            Wipe::Habits => self.forget_habits(),
             Wipe::Faults => {
                 for f in ["crash.txt", "winkey.txt"] {
                     let _ = std::fs::remove_file(crate::app::file(f));

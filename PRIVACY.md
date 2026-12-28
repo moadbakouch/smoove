@@ -20,7 +20,8 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Limits of your AI plans** (`claude.json`, `claude-line.txt`): how much is used up, as Claude Code tells it, only if you switch that on.
 - **What Smoove changed in Windows** (`taskbar.txt`, `windows.json`): how the taskbar was before, to put it back.
 - **Notes about faults** (`crash.txt`, `winkey.txt`): where Smoove crashed last, and the last 200 times the Windows key was pressed in a game or did not arrive as it should. No other keys are written down.
-- **Updates** (`update.json`): which version ran last, and which version of this text you accepted and when.
+- **Suggestions** (`habits.json`): how often, and on which days, you did something for which there is a quicker way. Only numbers and days, and no names of apps, files or searches. You can switch it off.
+- **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.
 
 What you type into the search is never written to disk, unless you ask an AI with it.
 

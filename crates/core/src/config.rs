@@ -288,6 +288,8 @@ pub struct General {
     pub auto_update: bool,
     /// The same for the small fixes in between, see `release::PATCHES`.
     pub soft_patches: bool,
+    /// Say it when there is a quicker way for something that is done often.
+    pub suggest: bool,
 }
 
 /// The time in another place.
@@ -516,6 +518,7 @@ impl Default for General {
             updates: true,
             auto_update: false,
             soft_patches: true,
+            suggest: true,
         }
     }
 }

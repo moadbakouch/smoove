@@ -216,7 +216,8 @@ impl Page {
             Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
             Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
             Page::About => (to.general.updates, to.general.auto_update, to.general.soft_patches) = (c.general.updates, c.general.auto_update, c.general.soft_patches),
-            Page::Hints | Page::Report | Page::Users => {}
+            Page::Hints => to.general.suggest = c.general.suggest,
+            Page::Report | Page::Users => {}
         }
         to.repair();
     }
@@ -566,12 +567,19 @@ pub enum Act {
     FolderItemChooseIcon(u64, u64),
     FolderItemResetIcon(u64, u64),
     TourSkip,
+    /// Go through some of its pages, or open the page of one feature.
+    TourGo(Round),
+    TourShow(&'static str),
+    /// Try what page number so and so is about, on the real bar; then go on, or take back what was changed.
+    TourTry(u8),
+    TryOn,
+    TryUndo,
+    HintNever(smooth_core::habits::Habit),
+    HintsForget,
     PrivacyAccept,
     /// Ask before something that was saved is deleted.
     WipeAsk(Option<Wipe>),
     Wipe(Wipe),
-    /// Open the folders from the tour, with a first one to fill.
-    TourTryFolders,
     Quit,
     RestartExplorer,
 }
@@ -665,10 +673,12 @@ pub enum Wipe {
     Talks,
     Groups,
     Faults,
+    /// What was counted for the suggestions.
+    Habits,
     All,
 }
 impl Wipe {
-    pub const EACH: [Wipe; 7] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults];
+    pub const EACH: [Wipe; 8] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults, Wipe::Habits];
 }
 impl State {
     /// Whether the text that is in this version was accepted.
@@ -756,6 +766,42 @@ pub enum To {
     Shutdown,
     /// The film at this path.
     Clip(String),
+    /// The introduction: this card belongs to a page that is being tried.
+    Try,
+    /// A quicker way for something that is done often.
+    Hint(smooth_core::habits::Habit),
+}
+
+/// Which pages of the introduction somebody goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    Short,
+    New,
+    All,
+    Chapter(u8),
+}
+/// A page of it that is being tried on the real bar.
+#[derive(Clone, Debug)]
+pub struct Trying {
+    pub id: &'static str,
+    pub page: u8,
+    /// Where the ring is.
+    pub real: Option<Island>,
+    pub seq: u64,
+    pub done: bool,
+    /// The bar as it was, and how loud an app was.
+    pub was: Box<smooth_core::config::Bar>,
+    pub volume: Option<(String, f32)>,
+}
+impl State {
+    /// Whether trying has changed something that can be put back.
+    fn try_changed(&self) -> bool {
+        self.trying.as_ref().is_some_and(|t| {
+            let mut was = (*t.was).clone();
+            was.folded = self.cfg.bar.folded;
+            t.volume.is_some() || was != self.cfg.bar
+        })
+    }
 }
 
 /// What is known about new versions.
@@ -989,6 +1035,14 @@ pub struct State {
     pub privacy: (u32, i64),
     /// Nothing has been answered yet, and nothing in Windows is touched.
     pub new_here: bool,
+    /// The introduction: the pages of this round and of all those before, whether it is more than a chapter, whether it
+    /// came with a new version, and how far the picture is.
+    pub tour: Vec<&'static str>,
+    pub seen: Vec<String>,
+    pub tour_whole: bool,
+    pub tour_new: bool,
+    pub beat: u8,
+    pub trying: Option<Trying>,
     /// Asked whether this may be deleted.
     pub wipe: Option<Wipe>,
     /// The models of the programs on this computer, for those that are running.
@@ -1150,6 +1204,12 @@ impl State {
             talks_doomed: false,
             privacy: (0, 0),
             new_here: false,
+            tour: vec![],
+            seen: vec![],
+            tour_whole: false,
+            tour_new: false,
+            beat: 0,
+            trying: None,
             wipe: None,
             models: Default::default(),
             here: false,
@@ -1363,7 +1423,11 @@ impl State {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         self.toasts.insert(0, Toast { seq, note, until, to });
-        self.toasts.truncate(MAX_TOASTS);
+        while self.toasts.len() > MAX_TOASTS {
+            // The card of what is being tried stays until it is done.
+            let last = self.toasts.iter().rposition(|t| t.to != To::Try).unwrap_or(0);
+            self.toasts.remove(last);
+        }
         &mut self.toasts[0]
     }
     pub fn toast_by_seq(&self, seq: u64) -> Option<&Toast> {
@@ -1388,6 +1452,15 @@ impl State {
             To::Crash => vec![(tr("Report a bug"), Act::ReportBug)],
             To::Users => vec![(tr("Read"), Act::ToastOpen(t.seq))],
             To::Shutdown => vec![(tr("Cancel the shutdown"), Act::ShutdownStop)],
+            To::Hint(h) => vec![(tr("Show me"), Act::TourShow(h.id())), (tr("Never show again"), Act::HintNever(*h))],
+            To::Try => {
+                let done = self.trying.as_ref().is_some_and(|t| t.done);
+                let mut v = vec![(if done { tr("Go on") } else { tr("Skip") }, Act::TryOn)];
+                if done && self.try_changed() {
+                    v.push((tr("Put it back"), Act::TryUndo));
+                }
+                v
+            }
         }
     }
     /// How far the version it is about has come, and what is being done.
@@ -1404,15 +1477,14 @@ impl State {
             return None;
         }
         let now = Instant::now();
-        self.toasts.first().filter(|t| t.until > now)
+        self.toasts.iter().find(|t| t.to != To::Try).filter(|t| t.until > now)
     }
     /// Newest first.
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
-        if self.cfg.alerts.place != AlertPlace::TopRight {
-            return vec![];
-        }
+        // The card of what is being tried is never in the pill, which may be what is tried.
+        let here = |t: &Toast| self.cfg.alerts.place == AlertPlace::TopRight || t.to == To::Try;
         // Only what the player asked for is worth showing beside a game.
-        self.toasts.iter().filter(|t| t.until > now && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
+        self.toasts.iter().filter(|t| t.until > now && here(t) && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
@@ -1519,6 +1591,7 @@ welcomed = true
 updates = false
 auto_update = true
 soft_patches = false
+suggest = false
 [look]
 theme = "light"
 glass = "live"
@@ -1677,7 +1750,7 @@ warn = false
     #[test]
     fn every_setting_belongs_to_a_page() {
         let mut c = changed();
-        for p in Page::ALL.into_iter().filter(|p| *p != Page::Hints) {
+        for p in Page::ALL {
             assert!(!Part::Page(p).is_default(&c), "{p:?}");
             p.copy(&Config::default(), &mut c);
             assert!(Part::Page(p).is_default(&c), "{p:?}");
@@ -1689,7 +1762,7 @@ warn = false
     }
     #[test]
     fn a_reset_page_comes_back_whole() {
-        for p in Page::ALL.into_iter().filter(|p| *p != Page::Hints) {
+        for p in Page::ALL {
             let (was, mut c) = (changed(), changed());
             p.copy(&Config::default(), &mut c);
             assert_ne!(c, was, "{p:?}");

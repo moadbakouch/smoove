@@ -285,7 +285,7 @@ fn apps(ui: &mut Ui, r: Rect) {
             } else {
                 c.faint
             };
-            ui.out.sprites.push(Sprite { key: format!("dot:{id}"), r: rect(q.cx() - w / 2.0, q.bottom() - 7.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+            super::bar::under_icon(ui, id, (q.cx(), q.bottom() - 7.0), 26.0, w, col, st.mark(t).0);
         }
     }
 }

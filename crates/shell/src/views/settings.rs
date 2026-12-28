@@ -1152,6 +1152,12 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
                 l.tags("hover background gray grey glow highlight box").toggle(tr("Highlight icons on hover"), "", cfg.bar.icon_hover, |c| c.bar.icon_hover ^= true);
+                l.tags("progress download badge number unread overlay copy").toggle(
+                    tr("Progress and badges"),
+                    tr("How far a download is, and the small sign for new messages, on the icon of the app"),
+                    cfg.bar.marks,
+                    |c| c.bar.marks ^= true,
+                );
                 l.tags("tooltip names labels hover pointing").toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
                 l.tags("volume mixer scroll wheel hover app sound audio vertical").toggle(
                     tr("Scroll apps to adjust volume"),
@@ -1336,11 +1342,16 @@ fn rows(l: &mut List, p: Page) {
                     ("Win", tr("Start and search")),
                     ("Win + 1…9", tr("Open or switch to an app on the bar")),
                     ("Win + Shift + 1…9", tr("New window of that app")),
+                    ("Win + Ctrl + 1…9", tr("The window of that app you used last")),
+                    ("Win + Alt + 1…9", tr("Menu of that app")),
+                    ("Win + Ctrl + Shift + 1…9", tr("That app as administrator")),
+                    ("Win + T", tr("Through the apps on the bar, with Shift backwards")),
                     ("Win + A", tr("Quick settings")),
                     ("Win + B", tr("Apps in the background")),
                     ("Win + V", tr("What you copied")),
                     ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
                     ("Alt + Tab", tr("Switch windows")),
+                    ("Ctrl + Alt + Tab", tr("The same, and it stays open after letting go")),
                     ("Ctrl + Alt + B", tr("Hide or show a floating bar")),
                     ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
                     ("Ctrl + ↵", tr("Open a result as administrator")),

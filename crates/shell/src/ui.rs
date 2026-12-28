@@ -158,6 +158,8 @@ pub enum Drawn {
     /// A folder: its own icon, or small pictures of what is in it. `true`: something is about to be dropped into it.
     Folder(Option<Box<Drawn>>, Vec<Drawn>, bool),
     Dot(Color),
+    /// With a small picture of its own in the corner.
+    Badged(Box<Drawn>, Rc<Bitmap>),
     /// The mark of Start.
     Mark,
 }
@@ -169,6 +171,7 @@ impl PartialEq for Drawn {
             (Drawn::Glyph(a, x, p), Drawn::Glyph(b, y, q)) => a == b && x == y && p == q,
             (Drawn::Folder(a, x, p), Drawn::Folder(b, y, q)) => a == b && x == y && p == q,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Badged(a, x), Drawn::Badged(b, y)) => a == b && Rc::ptr_eq(x, y),
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -532,6 +535,11 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
             }
         }
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Badged(d, b) => {
+            draw_sprite(p, c, d, r);
+            let side = r.w * 0.54;
+            p.image_fit(b, rect(r.right() - side, r.bottom() - side, side, side), 1.0);
+        }
         Drawn::Mark => {
             house(p, c, r);
             door(p, c, doorway(r));

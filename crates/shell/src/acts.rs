@@ -154,6 +154,12 @@ impl App {
                     self.close(false);
                 }
             }
+            Act::Command(all, c) => {
+                self.close(false);
+                for h in all {
+                    wins::command(h, c);
+                }
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.leave_switcher(h);

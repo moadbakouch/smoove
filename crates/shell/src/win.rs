@@ -56,6 +56,7 @@ pub enum Ev {
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(Vec<String>, Option<String>),
+    Rehearse(usize, usize),
     /// Which files are being dragged over us.
     Carries(Vec<String>),
     /// A screen reader or another tool wants something from the place with this number.
@@ -86,6 +87,8 @@ pub const STRIP: u32 = WM_APP + 2;
 
 /// A step of a drag in a test.
 const REHEARSE: u32 = WM_APP + 3;
+/// A shortcut in a test, which has no keyboard hook.
+const REHEARSE_KEY: u32 = WM_APP + 4;
 
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
@@ -199,6 +202,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
             }
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
+            REHEARSE_KEY => push(Ev::Rehearse(w.0, l.0 as usize)),
             REHEARSE => return LRESULT(crate::drop::rehearse(me, w.0, x, y)),
             WM_CHAR => {
                 let u = w.0 as u16;

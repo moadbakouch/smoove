@@ -332,6 +332,8 @@ pub struct Bar {
     /// name it is off for everybody once, and stays as it is chosen from then on.
     #[serde(rename = "icon_highlight")]
     pub icon_hover: bool,
+    /// Progress and small pictures that programs put on their icons.
+    pub marks: bool,
     pub labels: bool,
     pub show_desktop: bool,
     /// When opening a workspace, minimize windows that are not part of it.
@@ -560,6 +562,7 @@ impl Default for Bar {
             magnify: true,
             magnify_style: MagnifyStyle::Wide,
             icon_hover: false,
+            marks: true,
             labels: true,
             show_desktop: true,
             space_hide_others: true,

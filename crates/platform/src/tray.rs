@@ -55,6 +55,8 @@ pub enum Event {
     },
     /// What a window offers under its picture now.
     Buttons(isize, Vec<Button>),
+    /// Progress and badge of a window.
+    Mark(isize, buttons::Mark),
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
@@ -373,8 +375,10 @@ unsafe extern "system" fn tasks(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     }
     buttons::relay(m, w, l, |note| {
         let news = HOST.with_borrow_mut(|host| host.as_mut().and_then(|x| note(&mut x.buttons).map(|n| (x.post.clone(), n))));
-        if let Some((p, (window, list))) = news {
-            p(Event::Buttons(window, list));
+        match news {
+            Some((p, (window, buttons::News::Buttons(list)))) => p(Event::Buttons(window, list)),
+            Some((p, (window, buttons::News::Mark(k)))) => p(Event::Mark(window, k)),
+            None => {}
         }
     })
 }

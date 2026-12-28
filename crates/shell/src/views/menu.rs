@@ -17,6 +17,8 @@ struct Item {
     label: String,
     act: Act,
     bad: bool,
+    /// It cannot be done right now, and is only there so that the others keep their places.
+    off: bool,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -62,10 +64,10 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     v
 }
 fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
-    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false });
-    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false });
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false, off: false });
+    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false, off: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, off: false });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, off: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -100,6 +102,30 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Windows(all) => {
+            use smooth_platform::wins::{allows, Allows, Command};
+            let of: Vec<Allows> = all.iter().map(|h| allows(*h)).collect();
+            let row = |glyph, label: &str, c: Command, may: fn(&Allows) -> bool| {
+                let v: Vec<isize> = all.iter().zip(&of).filter(|(_, a)| may(a)).map(|(h, _)| *h).collect();
+                Some(Item { glyph, label: label.into(), off: v.is_empty(), act: if v.is_empty() { Act::None } else { Act::Command(v, c) }, bad: false })
+            };
+            if all.len() > 1 {
+                let mut v = vec![row(g::WINDOW, tr("Restore all windows"), Command::Restore, |a| a.restore), row(g::MINIMIZE, tr("Minimise all windows"), Command::Minimize, |a| a.minimize), None];
+                if let Some(id) = st.owner.get(&all[0]) {
+                    v.push(i(g::CLOSE, tr("Close all windows"), Act::CloseApp(id.clone())));
+                }
+                return v;
+            }
+            vec![
+                row(g::WINDOW, tr("Restore"), Command::Restore, |a| a.restore),
+                row(g::PLACE, tr("Move"), Command::Move, |a| a.move_),
+                row(g::SWITCH, tr("Resize"), Command::Size, |a| a.size),
+                row(g::MINIMIZE, tr("Minimise"), Command::Minimize, |a| a.minimize),
+                row(g::SCREEN, tr("Maximise"), Command::Maximize, |a| a.maximize),
+                None,
+                i(g::CLOSE, tr("Close"), all.first().map_or(Act::None, |h| Act::CloseWindow(*h))),
+            ]
+        }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
@@ -133,7 +159,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, off: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -413,14 +439,14 @@ fn notes(st: &State) -> Vec<Option<Item>> {
     let quiet = st.cfg.alerts.do_not_disturb;
     let mut v = vec![];
     if st.unread() > 0 {
-        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false }));
+        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false, off: false }));
     }
-    v.push(Some(Item { glyph: if quiet { g::CHECK } else { g::MOON }, label: tr("Do not disturb").into(), act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)), bad: false }));
+    v.push(Some(Item { glyph: if quiet { g::CHECK } else { g::MOON }, label: tr("Do not disturb").into(), act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)), bad: false, off: false }));
     v
 }
 fn mute(st: &State) -> Option<Item> {
     let (glyph, label) = if st.sound.muted { (g::VOLUME[3], tr("Unmute")) } else { (g::MUTE, tr("Mute")) };
-    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false })
+    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false, off: false })
 }
 
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
@@ -444,10 +470,29 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        if !i.off {
+            ui.spot(r, &i.label, 11.0, i.act);
+        }
         let mut q = r.inset(11.0, 0.0);
-        let col = if i.bad { c.bad } else { c.text };
-        ui.p.icon(i.glyph, q.cut_left(16.0), 14.0, if i.bad { c.bad } else { c.dim });
+        let col = if i.off {
+            c.faint
+        } else if i.bad {
+            c.bad
+        } else {
+            c.text
+        };
+        ui.p.icon(
+            i.glyph,
+            q.cut_left(16.0),
+            14.0,
+            if i.off {
+                c.faint
+            } else if i.bad {
+                c.bad
+            } else {
+                c.dim
+            },
+        );
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
     }

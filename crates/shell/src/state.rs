@@ -95,6 +95,8 @@ pub enum Quick {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
     App(String),
+    /// What the menu of a window itself offers, for one or for all windows of an app.
+    Windows(Vec<isize>),
     StartApp(String),
     PillApp(String),
     /// Asks first: many uninstallers do not.
@@ -187,7 +189,7 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume) = (c.bar.labels, c.bar.app_scroll_volume);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -379,6 +381,7 @@ pub enum Act {
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),
+    Command(Vec<isize>, os::wins::Command),
     Media(os::media::Cmd),
     MediaFor(String, os::media::Transport),
     /// Go to the app that plays.
@@ -854,6 +857,8 @@ pub struct State {
     pub tray: Vec<os::tray::Icon>,
     /// What windows offer under their picture, such as mute and deafen in a call.
     pub app_buttons: HashMap<isize, Vec<os::buttons::Button>>,
+    /// How far windows are with something, and the picture they want on their icon.
+    pub marks: HashMap<isize, (os::buttons::Mark, Option<Rc<Bitmap>>)>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -1023,6 +1028,7 @@ impl State {
             about: vec![],
             tray: vec![],
             app_buttons: Default::default(),
+            marks: Default::default(),
             weather: None,
             towns: vec![],
             events: vec![],
@@ -1365,6 +1371,22 @@ impl State {
     pub fn dock(&self) -> Vec<&Task> {
         self.tasks.iter().filter(|t| t.pinned || !self.cfg.bar.launcher).collect()
     }
+    /// Progress, badge and what both are called, of an app.
+    pub fn mark(&self, t: &Task) -> (os::buttons::Progress, Option<Rc<Bitmap>>, String) {
+        use os::buttons::Progress;
+        if !self.cfg.bar.marks || self.marks.is_empty() {
+            return Default::default();
+        }
+        let all = || t.windows.iter().filter_map(|w| self.marks.get(w));
+        let p = Progress::of(all().map(|m| m.0.progress));
+        // Of several windows the one used last comes first.
+        let badge = all().find(|m| m.1.is_some());
+        let mut words = badge.map(|m| m.0.text.clone()).unwrap_or_default();
+        if let Some(v) = p.part() {
+            words = format!("{}{}{:.0} %", words, if words.is_empty() { "" } else { ", " }, v * 100.0);
+        }
+        (p, badge.and_then(|m| m.1.clone()), words)
+    }
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w))
     }
@@ -1440,6 +1462,7 @@ reserve_space = false
 magnify = false
 magnify_style = "focused"
 icon_highlight = true
+marks = false
 labels = false
 show_desktop = false
 space_hide_others = false

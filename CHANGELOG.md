@@ -15,6 +15,9 @@ those who use Smoove: what they will notice, in plain words.
 - *Floating*, a new choice under *Settings → Bar → Hiding*: the bar lies on top of your apps and takes no room from them. The small arrow on the pill or Ctrl + Alt + B folds it into one round button with the house, and a click on that brings it back. The button can be dragged along the edge, and every screen remembers its own place. Notifications, codes and the volume come out of it. In this mode a click beside the pills always goes to the app below.
 - Drag a file, a picture or text onto an app on the bar and rest there: its window comes forward and you can drop it inside. With several windows their previews open first. It works through the three dots, folders, a folded floating bar and Alt + Tab too. Let go right on the app, and the files open with it, if it can open them; the label says so beforehand. Programs that run as administrator take nothing, that is a rule of Windows.
 - Files found in the search, recent files and the picture in the message about a game clip can be dragged into other programs.
+- App icons show how far a download or a copy is, and the small sign programs put there for new messages. Switch it off under *Settings → Apps → Progress and badges*.
+- Shift + click opens a new window of an app, Ctrl + Shift + click opens it as administrator, and Shift + right click shows the menu of its window: restore, move, resize, minimise, maximise, close.
+- New shortcuts: Win + T goes through the apps on the bar, Win + Ctrl + 1…9 brings the window of an app you used last, Win + Alt + 1…9 opens its menu, Win + Ctrl + Shift + 1…9 starts it as administrator, and with Ctrl + Alt + Tab the switcher stays open after letting go.
 - *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better

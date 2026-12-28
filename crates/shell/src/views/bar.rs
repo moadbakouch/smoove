@@ -9,6 +9,7 @@ use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use smooth_platform::buttons::Progress;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -662,6 +663,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
+            let (progress, draw) = marked(ui, t, draw);
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
             if !t.windows.is_empty() && !plain {
                 let w = if on {
@@ -678,7 +680,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                under_icon(ui, &t.id, (r.cx(), r.bottom() - 6.0), 26.0, w, col, progress);
             }
         });
     }
@@ -696,6 +698,32 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         inline_pill(f, st);
     }
     f.gap(5.0);
+}
+
+/// The icon with the small picture its program puts on it. Its words go to the spot made last, which is that of the app.
+pub fn marked(ui: &mut Ui, t: &smooth_core::tasks::Task, draw: Drawn) -> (Progress, Drawn) {
+    let (progress, badge, words) = ui.st.mark(t);
+    if let Some(s) = ui.out.spots.last_mut().filter(|_| !words.is_empty()) {
+        s.detail = words;
+    }
+    (progress, badge.map_or(draw.clone(), |b| Drawn::Badged(Box::new(draw), b)))
+}
+/// The mark of a running app. While it is busy with something, the mark grows into a line that fills.
+pub fn under_icon(ui: &mut Ui, id: &str, (x, y): (f32, f32), wide: f32, w: f32, col: Color, p: Progress) {
+    let c = ui.c;
+    let (from, w, col) = match p {
+        Progress::None => (x - w / 2.0, w, col),
+        // No beginning and no end.
+        Progress::Unknown => (x - wide * 0.2, wide * 0.4, c.accent),
+        Progress::Normal(v) => (x - wide / 2.0, (wide * v).max(3.4), c.accent),
+        Progress::Paused(v) => (x - wide / 2.0, (wide * v).max(3.4), c.warn),
+        Progress::Error(v) => (x - wide / 2.0, (wide * v).max(3.4), c.bad),
+    };
+    ui.out.sprites.push(Sprite { key: format!("dot:{id}"), r: rect(from, y, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+    if p != Progress::None {
+        // After the line, because the later one lies below.
+        ui.out.sprites.push(Sprite { key: format!("track:{id}"), r: rect(x - wide / 2.0, y, wide, 3.4), draw: Drawn::Dot(c.track), magnify: false });
+    }
 }
 
 /// What the pill would show, inside the apps, when there is no pill.

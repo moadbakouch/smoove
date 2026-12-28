@@ -234,11 +234,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     Some(b) => Drawn::Icon(b, 1.0),
                     None => Drawn::Letter(name.clone()),
                 };
+                let (progress, draw) = super::bar::marked(ui, t, draw);
                 ui.out.sprites.push(Sprite { key: t.id.clone(), r: rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0), draw, magnify: false });
                 ui.center(&name, rect(r.x + 4.0, r.bottom() - 26.0, r.w - 8.0, 18.0), 11.5, 400, c.text);
                 if !t.windows.is_empty() && !st.cfg.bar.launcher {
                     let col = if st.alert(t) { c.warn } else { c.accent };
-                    ui.p.fill(rect(r.cx() - 3.0, r.y + 51.0, 6.0, 3.0), 1.5, col);
+                    super::bar::under_icon(ui, &t.id, (r.cx(), r.y + 51.0), 36.0, 6.0, col, progress);
                 }
             }
         }

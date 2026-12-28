@@ -47,6 +47,7 @@ pub fn draw(ui: &mut Ui) {
     }
     let (cols, w, h) = grid(st.switch.len(), ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
+    let mut closers = vec![];
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
@@ -61,7 +62,12 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
-        if i < 9 {
+        // Small tiles keep the room for the name, and only the chosen one has it.
+        let roomy = r.w >= 130.0;
+        if on || roomy {
+            closers.push((t.cut_right(24.0).center(24.0, 24.0), *hwnd, &win.title));
+        }
+        if i < 9 && (roomy || !on) {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
@@ -72,6 +78,10 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         }
         ui.out.thumbs.push((*hwnd, shot));
+    }
+    // After all the tiles, because what comes later lies on top.
+    for (r, hwnd, title) in closers {
+        ui.icon_button(r, g::CLOSE, &format!("{} {title}", tr("Close")), Act::CloseWindow(hwnd));
     }
 }
 
@@ -142,13 +152,53 @@ pub mod tests {
                 })
                 .unwrap();
             assert!(out.ring.is_none(), "switcher should not use the animated gliding ring");
-            assert_eq!(out.spots.len(), 2);
+            assert_eq!(out.spots.iter().filter(|s| matches!(s.act, Act::Window(_))).count(), 2);
             let alpha_at = |r: smooth_core::Rect| {
                 let (x, y) = (r.cx().round() as u32, (r.y + 1.0).round() as u32);
                 bgra[((y * pw + x) * 4 + 3) as usize]
             };
             assert!(alpha_at(out.spots[sel].r) > 200, "selected tile border should be painted");
             assert_eq!(alpha_at(out.spots[1 - sel].r), 0, "unselected tile should have no border");
+        }
+    }
+
+    /// One X on every tile that has room, one on the chosen tile in any case, and each on top of its own tile.
+    #[test]
+    fn a_tile_has_one_button_that_closes_it() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let gfx = test_gfx();
+        for n in [1usize, 2, 7, 12, 30, 59] {
+            for sel in [0, n - 1] {
+                let mut st = State::new(Default::default(), look);
+                for hwnd in 1..=n as isize {
+                    st.wins.push(smooth_platform::wins::Win { hwnd, title: format!("Window {hwnd}"), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 });
+                    st.switch.push(hwnd);
+                }
+                st.selected = sel;
+                let (w, h) = size(&st, ctx);
+                let mut spots = vec![];
+                gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+                    p.inner(rect(0.0, 0.0, w, h), |p| {
+                        let mut ui = Ui::new(p, &st, ctx);
+                        draw(&mut ui);
+                        spots = std::mem::take(&mut ui.out.spots);
+                    })
+                })
+                .unwrap();
+                let roomy = grid(n, ctx).1 - 8.0 >= 130.0;
+                for (i, hwnd) in st.switch.iter().enumerate() {
+                    let tile = spots.iter().position(|s| matches!(s.act, Act::Window(x) if x == *hwnd)).unwrap();
+                    let mine: Vec<usize> = (0..spots.len()).filter(|k| matches!(spots[*k].act, Act::CloseWindow(x) if x == *hwnd)).collect();
+                    assert_eq!(mine.len(), (roomy || i == sel) as usize, "{n} windows, tile {i}");
+                    for x in mine {
+                        let (x, t) = (spots[x].r, spots[tile].r);
+                        assert!(x.x >= t.x && x.y >= t.y && x.right() <= t.right() && x.bottom() <= t.bottom(), "{n} windows, tile {i}");
+                    }
+                }
+                let first = spots.iter().position(|s| matches!(s.act, Act::CloseWindow(_))).unwrap();
+                assert!(spots[first..].iter().all(|s| matches!(s.act, Act::CloseWindow(_))));
+            }
         }
     }
 

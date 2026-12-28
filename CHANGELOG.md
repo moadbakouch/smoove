@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.5
+
+### New
+
+- Every window in Alt + Tab has an X that closes it, without leaving the switcher. Del and a middle click still do the same.
+
 ## 0.6.4
 
 ### New

@@ -404,7 +404,7 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
         win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
+        if let (Some(What::Switcher), Some(Act::Window(w) | Act::CloseWindow(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
             if self.switch_cursor.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
@@ -1929,11 +1929,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::VIEW;
+                    self.act(Act::CloseWindow(h), self.keyboard());
                 }
                 return;
             }
@@ -1955,16 +1951,26 @@ impl App {
         }
         self.filter_switcher();
     }
+    /// A window that is being closed is no choice any more. The one that was chosen stays so.
+    pub fn leave_switcher(&mut self, h: isize) {
+        self.switch_all.retain(|x| *x != h);
+        let Some(i) = self.st.switch.iter().position(|x| *x == h) else { return };
+        self.st.switch.remove(i);
+        self.st.selected = after_closing(self.st.selected, i, self.st.switch.len());
+        self.dirty |= topic::VIEW;
+    }
     /// One row up or down.
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        // Only the tiles: their buttons are spots too.
+        let tiles: Vec<(usize, Rect)> = self.st.switch.iter().enumerate().filter_map(|(i, h)| s.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(w) if w == *h)).map(|s| (i, s.r))).collect();
+        let Some(here) = tiles.iter().find(|t| t.0 == self.st.selected).map(|t| t.1) else { return };
+        let best = tiles.iter().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
+            d(&a.1).total_cmp(&d(&b.1))
         });
-        if let Some((i, _)) = best {
+        if let Some(&(i, _)) = best {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
         }
@@ -2135,6 +2141,10 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
     }
 }
 
+/// Which one is chosen once `gone` has left and `left` are there: the same window, or the one that takes its place.
+fn after_closing(chosen: usize, gone: usize, left: usize) -> usize {
+    (chosen - (gone < chosen) as usize).min(left.saturating_sub(1))
+}
 fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     match *origin {
         Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
@@ -2150,6 +2160,25 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn closing_a_window_keeps_the_chosen_one() {
+        for n in 1..7usize {
+            for chosen in 0..n {
+                for gone in 0..n {
+                    let mut v: Vec<usize> = (0..n).collect();
+                    v.remove(gone);
+                    let now = after_closing(chosen, gone, v.len());
+                    if v.is_empty() {
+                        assert_eq!(now, 0);
+                    } else if gone != chosen {
+                        assert_eq!(v[now], chosen);
+                    } else {
+                        assert_eq!(v[now], if gone + 1 < n { gone + 1 } else { gone - 1 });
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {
         let controls = [(Place::Chrome(0), &Act::Wifi(true))];

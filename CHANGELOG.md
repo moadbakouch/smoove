@@ -26,6 +26,7 @@ those who use Smoove: what they will notice, in plain words.
 ### Fixed
 
 - Choosing a model of Ollama made two circles look chosen, and somebody else went on answering.
+- A minimised app stays in the app pill and in Alt + Tab when it takes its title away or hides its window in its own way. The taskbar of Windows shows those too.
 
 ## 0.6.4
 

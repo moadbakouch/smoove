@@ -79,11 +79,15 @@ pub fn has_game_files(exe: &str) -> bool {
     yes
 }
 pub(crate) fn cloaked(h: HWND) -> bool {
+    cloak(h) != 0
+}
+/// Who keeps it out of sight: 1 the app itself, 2 Windows, 4 the window it belongs to.
+fn cloak(h: HWND) -> u32 {
     let mut v = 0u32;
     unsafe {
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut _ as _, 4);
     }
-    v != 0
+    v
 }
 pub fn title(h: isize) -> String {
     let mut b = [0u16; 512];
@@ -107,19 +111,23 @@ fn on_taskbar(h: HWND) -> bool {
             return false;
         }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
-        if click_through(ex) {
-            return false;
-        }
-        let forced = ex.contains(WS_EX_APPWINDOW);
-        if !forced && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
-            return false;
-        }
-        // Apps may ask the taskbar to leave a window out.
-        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
-            return false;
-        }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        belongs(ex, || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()), || cloak(h))
+            // Apps may ask the taskbar to leave a window out.
+            && GetPropW(h, w!("ITaskList_Deleted")).is_invalid()
+            && !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
+}
+/// The part of it that depends on what kind of window it is.
+fn belongs(ex: WINDOW_EX_STYLE, owned: impl Fn() -> bool, cloak: impl Fn() -> u32) -> bool {
+    if click_through(ex) {
+        return false;
+    }
+    if !ex.contains(WS_EX_APPWINDOW) && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || owned()) {
+        return false;
+    }
+    // One on another desktop and a store app that sleeps are cloaked by Windows. One that an app cloaks by itself, as some
+    // do when they are minimised, stays on the taskbar.
+    cloak() & !1 == 0
 }
 
 fn window_aumid(h: HWND) -> Option<String> {
@@ -174,11 +182,12 @@ impl Lister {
             .into_iter()
             .filter(|h| on_taskbar(*h))
             .filter_map(|h| {
-                let t = title(id(h));
+                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h, &mut pids)).clone();
+                // Some take their title away while they are minimised, and Windows shows them all the same.
+                let t = Some(title(id(h))).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::util::file_stem(&o.exe));
                 if t.is_empty() {
                     return None;
                 }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h, &mut pids)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
                 Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
             })
@@ -895,12 +904,30 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_taskbar_shows_what_windows_shows() {
+        let none = WINDOW_EX_STYLE(0);
+        for (ex, owned, cloak, there, what) in [
+            (none, false, 0, true, "a plain window"),
+            (none, false, 1, true, "cloaked by its app"),
+            (none, false, 2, false, "on another desktop, or asleep"),
+            (none, false, 3, false, "both"),
+            (none, false, 4, false, "cloaked with its owner"),
+            (none, true, 0, false, "a dialog"),
+            (WS_EX_APPWINDOW, true, 0, true, "a dialog that wants to be there"),
+            (WS_EX_TOOLWINDOW, false, 0, false, "a palette"),
+            (WS_EX_NOACTIVATE, false, 0, false, "a keyboard on the screen"),
+            (WS_EX_TRANSPARENT | WS_EX_LAYERED, false, 0, false, "an overlay"),
+        ] {
+            assert_eq!(belongs(ex, || owned, || cloak), there, "{what}");
+        }
+    }
     /// For a look at what counts as an app right now.
     #[test]
     #[ignore = "prints the windows of whoever runs it"]
     fn list_the_windows() {
         for w in Lister::default().list() {
-            println!("{} minimized {}", w.exe, w.minimized);
+            println!("{} minimized {} cloak {} untitled {}", w.exe, w.minimized, cloak(hwnd(w.hwnd)), title(w.hwnd).is_empty());
         }
     }
     #[test]

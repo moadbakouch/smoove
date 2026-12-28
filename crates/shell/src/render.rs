@@ -281,6 +281,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "windows-sound" => {
+            let mut kept = false;
+            st.owner.retain(|_, o| o != "Notes" || !std::mem::replace(&mut kept, true));
+            st.sound.sessions.push(smooth_platform::audio::Session { exe: "Notes.exe".into(), volume: 0.6, muted: false, playing: true });
+            What::Windows("Notes".into())
+        }
         "folder-menu" => {
             st.active_folder = Some(1);
             st.folder_selected = Some(1);

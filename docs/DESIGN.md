@@ -231,6 +231,11 @@ passes it on unchanged, so Explorer stays up to date and takes over without a ga
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
 The parser accepts any bytes without panicking.
 
+A program looks for the list of tasks once and then keeps it for as long as that window lives. If it does so while Smoove restarts,
+it finds the one of Explorer and its buttons are lost to Smoove. So the guard, and the installer, keep the place with a window that
+passes everything on, until the next copy is there or five seconds are over. `cargo run -p smooth-platform --example gap` shows it on
+a desktop of its own.
+
 ## Limits and faces
 
 Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the sessions Codex writes down, what Claude Code hands to its status

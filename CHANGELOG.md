@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 0.6.3
+
+### New
+
+- Filters in the search, on the right of what you type: *All*, *Apps*, *Files* and *Media*. Files leaves out programs, and Media shows pictures, videos and music. Ctrl + 1 to 4 does the same from the keyboard.
+
+### Better
+
+- The preview of a window is bigger and says its name once. Mute and the play buttons stand beside its X.
+- With many windows open, the previews get smaller until all of them fit on the screen.
+
+### Fixed
+
+- The buttons of Discord and other programs under their preview, like mute and deafen, no longer go missing after Smoove restarts or updates. If they are missing now, close the program completely and start it once more.
+
 ## 0.6.2
 
 ### New

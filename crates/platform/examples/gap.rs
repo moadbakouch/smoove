@@ -36,7 +36,9 @@ fn send(h: HWND, add: bool) {
     LIST.with_borrow(|l| unsafe {
         let icon = LoadIconW(None, IDI_APPLICATION).unwrap();
         let mut b = THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: 7, hIcon: icon, ..Default::default() };
-        b.szTip[0] = b'M' as u16;
+        // Another one each time, like a microphone that goes on and off.
+        static TURN: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        b.szTip[0] = b'A' as u16 + TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let r = if add { l.as_ref().unwrap().ThumbBarAddButtons(h, &[b]) } else { l.as_ref().unwrap().ThumbBarUpdateButtons(h, &[b]) };
         if let Err(e) = r {
             say(&format!("program: {e}"))
@@ -178,7 +180,7 @@ fn main() {
         _ => {
             tray::start(Arc::new(|e| {
                 if let tray::Event::Buttons(_, b) = e {
-                    say(&format!("SMOOVE has {} button", b.len()))
+                    say(&format!("SMOOVE has {} button: {}", b.len(), b.first().map_or("", |b| &b.tip)))
                 }
             }));
             ms(200);

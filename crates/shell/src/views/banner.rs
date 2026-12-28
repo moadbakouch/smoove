@@ -85,7 +85,11 @@ fn measure(st: &State, sh: &Shared, seq: u64) -> Option<Metrics> {
     let app_h = if has_app { 16.0 } else { 0.0 };
     let title_h = 20.0;
     let body = clean_body(&n.body);
-    let max_body = if has_app { 38.0 } else { 52.0 };
+    let max_body = match t.to {
+        To::Try => 90.0,
+        _ if has_app => 38.0,
+        _ => 52.0,
+    };
     let body_h = if body.is_empty() { 0.0 } else { sh.measure(&body, 12.5, 400, Some(body_w)).1.clamp(18.0, max_body) };
     let gap = if body_h > 0.0 { 2.0 } else { 0.0 };
     let content_h = app_h + title_h + gap + body_h + if n.attribution.is_empty() { 0.0 } else { 15.0 };
@@ -113,6 +117,8 @@ pub fn draw(ui: &mut Ui, seq: u64) {
     let s = ui.spot(a, &label, RADIUS, Act::ToastOpen(seq));
     s.alt = if n.uid != 0 { Act::Open(What::Menu(Menu::Note(n.uid))) } else { Act::ToastDismiss(seq) };
 
+    // Skipping is not what the card asks for.
+    let waits = t.to == To::Try && st.trying.as_ref().is_some_and(|t| !t.done);
     if !m.answers.is_empty() {
         let mut row = a.cut_bottom(ANSWERS);
         row = rect(row.x + PAD_X, row.y, row.w - 2.0 * PAD_X, ANSWER);
@@ -121,7 +127,7 @@ pub fn draw(ui: &mut Ui, seq: u64) {
         } else {
             let cells = row.columns(m.answers.len(), 8.0);
             for (i, ((label, act), r)) in m.answers.into_iter().zip(cells).enumerate() {
-                ui.button(r, None, label, if i == 0 { Kind::Primary } else { Kind::Normal }, act);
+                ui.button(r, None, label, if i == 0 && !waits { Kind::Primary } else { Kind::Normal }, act);
             }
         }
     }

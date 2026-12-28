@@ -44,7 +44,7 @@ Needs Windows 11 on x64.
 - **Game clips**: when the Game Bar has saved one, Smoove shows it, ready to watch or to find in its folder.
 - **Your own look**: colours, corners from round to square, spacing, size and motion.
 - **Settings with search** that forgives typos.
-- **A short tour** of what is new and what is easy to miss, under *Settings → Hints*.
+- **An introduction** that shows every feature with a moving picture, in one minute or in five, and lets you try things on your real bar. It is always there under *Settings → Hints*.
 - **Show Desktop** in the bottom right corner, which puts every window back where it was.
 - **Out of the way in games.** No overlays, no shortcuts and no handles to anti-cheats while you play. Only the Windows key still opens Start; switch that off under *Settings → Games* and there is no keyboard hook either.
 

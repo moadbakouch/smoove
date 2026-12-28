@@ -4,6 +4,7 @@ mod app;
 mod ask;
 mod carry;
 mod clips;
+mod coach;
 mod drop;
 #[cfg(test)]
 mod every_folder;

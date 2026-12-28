@@ -10,7 +10,7 @@ use smooth_compose::glass::{Shape, POP, POP_OUT};
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{AlertPlace, Edge, Island, StartFrom, StartStyle};
+use smooth_core::config::{Edge, Island, StartFrom, StartStyle};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -165,6 +165,8 @@ pub struct Shown {
     /// The panel was here before, scrolled that far: it does not come in again.
     pub still: Option<f32>,
     pub cargo: Option<Cargo>,
+    /// The screen and the pill where something is to be tried.
+    pub ring: Option<(isize, Island)>,
 }
 
 /// The overlays of all screens, and the window of the settings while it is open. Whoever goes through
@@ -300,6 +302,8 @@ pub struct Overlay {
     target: Option<[Frame; 2]>,
     /// The line that marks the middle for a dragged island.
     guide: Option<Frame>,
+    /// Around the pill where something is to be tried.
+    ring: Option<Frame>,
     leaving: Vec<(Surface, Option<Carrier>)>,
     /// Drag previews fading out after a drop, and when to remove them.
     fading_drags: Vec<(ContainerVisual, Instant)>,
@@ -394,6 +398,7 @@ impl Overlay {
             cargo: None,
             target: None,
             guide: None,
+            ring: None,
             leaving: vec![],
             fading_drags: vec![],
             shot_flight: None,
@@ -469,6 +474,9 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
+        if let Some(g) = self.ring.take() {
+            self.bars.Children()?.Remove(&g.visual)?;
+        }
         if let Some(g) = self.guide.take() {
             self.bars.Children()?.Remove(&g.visual)?;
         }
@@ -635,6 +643,25 @@ impl Overlay {
             g.hide(motion.popover(), Duration::ZERO)?;
         }
 
+        match shown.ring.filter(|r| r.0 == self.m.id).and_then(|(_, i)| places.iter().find(|p| p.0 == i)) {
+            Some((_, at)) => {
+                if self.ring.is_none() {
+                    let g = Frame::new(&self.gfx, size, 3.0 * self.scale, st.pal.accent)?;
+                    self.bars.Children()?.InsertAtTop(&g.visual)?;
+                    self.ring = Some(g);
+                }
+                if let Some(g) = &self.ring {
+                    let r = px(at.inset(-6.0, -6.0), self.scale);
+                    g.go(r, (at.h / 2.0 + 6.0) * st.cfg.look.corners * self.scale, motion.follow(), motion.popover())?;
+                }
+            }
+            None => {
+                if let Some(g) = &self.ring {
+                    g.hide(motion.popover(), Duration::ZERO)?;
+                }
+            }
+        }
+
         if first && !std::mem::take(&mut self.still) {
             self.carry(st, motion, None, |i| self.side.shows_for(i, home).then_some(true));
         }
@@ -710,7 +737,7 @@ impl Overlay {
             }
         }
         let now = Instant::now();
-        let wanted_banners = if st.cfg.alerts.place == AlertPlace::TopRight && shown.banner_monitor == Some(self.m.id) { st.banner_ids(now) } else { vec![] };
+        let wanted_banners = if shown.banner_monitor == Some(self.m.id) { st.banner_ids(now) } else { vec![] };
         let b_places = layout::banners(st, &sh, cx.ctx, &wanted_banners);
         let mut old_banners = std::mem::take(&mut self.banners);
         for (id, r) in b_places {

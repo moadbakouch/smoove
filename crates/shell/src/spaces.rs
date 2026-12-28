@@ -143,6 +143,7 @@ impl App {
 
     pub fn space_open(&mut self, id: u64) {
         let Some(space) = self.st.spaces.iter().find(|s| s.id == id).cloned() else { return };
+        self.way("spaces");
         if space.windows.is_empty() {
             return self.say(&space.name, tr("This workspace has no saved windows"));
         }

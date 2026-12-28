@@ -2,6 +2,7 @@
 pub mod banner;
 pub mod bar;
 pub mod clips;
+pub mod features;
 pub mod folders;
 pub mod home;
 pub mod menu;
@@ -40,6 +41,8 @@ pub mod topic {
     pub const TIMER: u32 = 1 << 13;
     pub const SEARCH: u32 = 1 << 14;
     pub const LIMITS: u32 = 1 << 15;
+    /// The picture in the introduction.
+    pub const SCENE: u32 = 1 << 16;
     pub const SCREEN: u32 = 1 << 17;
     pub const WALL: u32 = 1 << 18;
     pub const EDIT: u32 = 1 << 19;
@@ -75,7 +78,10 @@ pub fn title(st: &State, w: &What) -> String {
         What::Settings(_) => tr("Settings").into(),
         What::Welcome(_) => smooth_core::APP.into(),
         What::Privacy(_) => tr("Privacy").into(),
-        What::Tour(_) => tr("What's new in {}").replace("{}", &tour::version()),
+        What::Tour(n) => match tour::page(st, *n) {
+            Some(f) => format!("{}. {} {}", f.title, f.whom, f.text),
+            None => tr("Get to know Smoove").into(),
+        },
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
@@ -126,7 +132,8 @@ pub fn topics(w: &What) -> u32 {
         What::Tip(_) | What::Folded => 0,
         What::AppVolume => SOUND | ICONS | VIEW,
         What::Banner(_) => NOTES | ICONS | UPDATE | EDIT | VIEW,
-        What::Settings(_) | What::Welcome(_) | What::Privacy(_) | What::Tour(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Settings(_) | What::Welcome(_) | What::Privacy(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Tour(_) => VIEW | ICONS | SCENE,
     }
 }
 

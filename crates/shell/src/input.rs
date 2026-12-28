@@ -940,6 +940,9 @@ impl App {
     }
     fn slide_end(&mut self, s: &Slide) {
         self.st.sliding = false;
+        if matches!(s, Slide::App(_)) {
+            self.long(smooth_core::habits::Habit::Volume);
+        }
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
@@ -1178,6 +1181,9 @@ impl App {
     /// its own and goes back there when there is room, and a narrow display does not move them on the others.
     fn drop_island(&mut self, n: Option<usize>) {
         let held = self.shown.held.take();
+        if held.is_some() && n.is_some() {
+            self.way("move");
+        }
         let centred = self.shown.centred.take();
         self.dirty |= topic::VIEW;
         if self.st.lead.take().is_none() {
@@ -1241,6 +1247,7 @@ impl App {
         if self.shown.sized.take().is_none() {
             return;
         }
+        self.way("resize");
         self.dirty |= topic::VIEW;
         self.keep_config();
         crate::layout::resized(&mut self.st, &self.gfx.shared, self.screens[n].ctx, e.island);
@@ -1288,6 +1295,8 @@ impl App {
                         if notches != 0 {
                             self.turned -= notches * 120;
                             let by = notches * 2;
+                            self.before_volume(&exe);
+                            self.way("volume");
                             self.hide_tip();
                             if self.soft && matches!(self.panel(), Some(What::Windows(_))) {
                                 self.close(false);
@@ -1659,6 +1668,7 @@ impl App {
             }
             _ if self.clips_key(k, ctrl) => return,
             VK_1 | VK_2 | VK_3 | VK_4 if ctrl && searching && !win::held(VK_MENU) => {
+                self.way("filters");
                 return self.act(Act::Only(Only::ALL[(k.0 - VK_1.0) as usize]), self.keyboard());
             }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
@@ -1696,8 +1706,8 @@ impl App {
                 if let Some(&What::Tour(n)) = self.panel() {
                     if k == VK_LEFT && n > 0 {
                         self.act(Act::Open(What::Tour(n - 1)), self.keyboard());
-                    } else if k == VK_RIGHT && n + 1 < crate::views::tour::STEPS {
-                        self.act(Act::Open(What::Tour(n + 1)), self.keyboard());
+                    } else if k == VK_RIGHT && (n == 0 || (n as usize) < self.st.tour.len()) {
+                        self.act(crate::views::tour::next(&self.st, n), self.keyboard());
                     }
                 }
                 return;
@@ -1737,9 +1747,8 @@ impl App {
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
                     self.act(next, self.keyboard());
-                } else if let Some(What::Tour(n)) = self.panel() {
-                    let next = if *n + 1 < crate::views::tour::STEPS { Act::Open(What::Tour(n + 1)) } else { Act::TourSkip };
-                    self.act(next, self.keyboard());
+                } else if let Some(&What::Tour(n)) = self.panel() {
+                    self.act(crate::views::tour::next(&self.st, n), self.keyboard());
                 }
                 return;
             }
@@ -1971,6 +1980,7 @@ impl App {
             // What is being moved or written is finished first.
             Key::Fold => {
                 if matches!(self.grab, Grab::None) && self.st.field.is_none() {
+                    self.way("floating");
                     self.fold();
                 }
             }
@@ -1989,16 +1999,19 @@ impl App {
             }
             Key::AppMenu(n) => {
                 if let Some((id, at)) = self.nth_app(n) {
+                    self.way("keys");
                     self.act(Act::Open(What::Menu(Menu::App(id))), at);
                 }
             }
             Key::AppAdmin(n) => {
                 if let Some((id, at)) = self.nth_app(n) {
+                    self.way("keys");
                     self.act(if id.starts_with("steam:") { Act::Launch(id) } else { Act::Admin(id) }, at);
                 }
             }
             Key::AppLast(n) => {
                 if let Some((id, at)) = self.nth_app(n) {
+                    self.way("keys");
                     // They are listed from front to back.
                     let last = self.windows_of(&id).first().copied();
                     self.act(last.map_or(Act::App(id), Act::Window), at);
@@ -2145,6 +2158,7 @@ impl App {
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {
+            self.coach.steps += 1;
             self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
             self.dirty |= topic::VIEW;
         }
@@ -2159,6 +2173,7 @@ impl App {
         keys::STAYING.store(false, Relaxed);
         keys::SWITCHING.store(false, Relaxed);
         self.staying = false;
+        self.switched();
         self.st.switch.clear();
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
@@ -2196,6 +2211,7 @@ impl App {
                 let c = unsafe { char::from_u32(MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_CHAR) & 0xffff) };
                 let Some(c) = c.filter(|c| c.is_alphanumeric() || *c == ' ') else { return };
                 self.st.drafts.entry(Field::Filter).or_default().insert(&c.to_lowercase().to_string());
+                self.way("type");
             }
         }
         self.filter_switcher();

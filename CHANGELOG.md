@@ -26,6 +26,8 @@ those who use Smoove: what they will notice, in plain words.
 - *Settings → Privacy* can delete what Smoove has saved, piece by piece or all of it.
 - Before your first question to an AI that is not on this PC, Smoove says where it goes.
 - A report about a bug has a number, with which you can ask for it to be deleted.
+- A new introduction shows every feature on a page of its own, with a moving picture. Take the short round, all of it, or only one chapter, and try things right on your bar; what you changed that way can be put back. It opens once after this update and is always there in the menu of the home icon and under *Settings → Hints*.
+- Smoove tells you when there is a quicker way for something you do often, at most once a day, and each of them can be silenced for good. It only counts, on your PC. Switch it off under *Settings → Hints*.
 - *Enter* can ask the AI: under *Settings → AI assistants* or *Start and search*. What is found still opens, and Shift + Enter searches the web then.
 
 ### Better

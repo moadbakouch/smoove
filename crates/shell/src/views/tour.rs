@@ -1,275 +1,805 @@
-//! What is new, and what is easy to miss. It opens once after a big update and at the end of the first run, and can be
-//! seen again from the settings.
+//! The introduction: one page for each feature, with a picture that moves. What is told is in `features`.
+use super::features::{all, chapters, Feature, On, Pick, Scene};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::Island;
+use smooth_core::color::Color;
+use smooth_core::config::{Config, Hide, Island, MotionSpeed, MotionStyle, Size, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::release::TOUR_VERSION;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
+use std::time::Duration;
 
-pub const SIZE: (f32, f32) = (600.0, 470.0);
-pub const STEPS: u8 = 4;
+pub const SIZE: (f32, f32) = (600.0, 482.0);
+/// A gesture and what comes of it, in so many steps, and then again.
+pub const BEATS: u8 = 4;
 
 /// The version it is about, as people say it.
 pub fn version() -> String {
-    format!("{}.{}", TOUR_VERSION.0, TOUR_VERSION.1)
-}
-
-pub fn draw(ui: &mut Ui, step: u8) {
-    let step = step.min(STEPS - 1);
-    let c = ui.c;
-    let mut a = ui.p.area().inset(30.0, 26.0);
-
-    // Top row: version badge on the left, Skip always visible on the right.
-    let mut top = a.cut_top(28.0);
-    let skip_lbl = tr("Skip");
-    let skip_w = ui.p.measure(skip_lbl, 12.5, 600) + 24.0;
-    ui.button(top.cut_right(skip_w), None, skip_lbl, Kind::Quiet, Act::TourSkip);
-
-    let pill_lbl = tr("What's new in {}").replace("{}", &version());
-    let pill_w = ui.p.measure(&pill_lbl, 11.5, 600) + 20.0;
-    let badge_r = top.cut_left(pill_w).center(pill_w, 24.0);
-    ui.p.fill(badge_r, 12.0, c.accent.alpha(0.16));
-    ui.center(&pill_lbl, badge_r, 11.5, 600, c.accent);
-    a.cut_top(12.0);
-
-    // Bottom navigation footer: clickable step dots on left, Back + Next/Done on right.
-    let mut foot = a.cut_bottom(38.0);
-    a.cut_bottom(12.0);
-    let mut dx = foot.x;
-    for i in 0..STEPS {
-        let on = i == step;
-        let w = if on { 22.0 } else { 8.0 };
-        let dot_r = rect(dx, foot.cy() - 4.0, w, 8.0);
-        ui.p.fill(dot_r, 4.0, if on { c.accent } else { c.track });
-        let hit = rect(dx - 3.0, foot.y + 4.0, w + 6.0, foot.h - 8.0);
-        let lbl = tr("Step {}").replace("{}", &(i + 1).to_string());
-        let s = ui.spot(hit, &lbl, 8.0, Act::Open(What::Tour(i)));
-        s.role = Role::Radio(on);
-        s.glow = Some(8.0);
-        dx += w + 7.0;
+    match TOUR_VERSION.2 {
+        0 => format!("{}.{}", TOUR_VERSION.0, TOUR_VERSION.1),
+        _ => TOUR_VERSION.to_string(),
     }
-
-    let next_lbl = match step {
-        0 => tr("Start tour"),
-        s if s + 1 >= STEPS => tr("Finish"),
-        _ => tr("Next"),
+}
+/// How long a step of the picture lasts. What came of it stays the longest.
+pub fn beat(st: &State) -> Duration {
+    let all = match st.cfg.look.speed {
+        MotionSpeed::Snappy => 0.8,
+        MotionSpeed::Normal => 1.0,
+        MotionSpeed::Relaxed => 1.2,
     };
-    let next_w = (ui.p.measure(next_lbl, 13.0, 600) + 36.0).max(116.0);
-    let next_act = if step + 1 < STEPS { Act::Open(What::Tour(step + 1)) } else { Act::TourSkip };
-    ui.button(foot.cut_right(next_w), None, next_lbl, Kind::Primary, next_act);
-    if step > 0 {
-        foot.cut_right(8.0);
-        let back_w = (ui.p.measure(tr("Back"), 13.0, 600) + 28.0).max(84.0);
-        ui.button(foot.cut_right(back_w), None, tr("Back"), Kind::Normal, Act::Open(What::Tour(step - 1)));
-    }
-
-    match step {
-        0 => draw_overview(ui, a),
-        1 => draw_ask(ui, a),
-        2 => draw_bar(ui, a),
-        _ => draw_ready(ui, a),
+    Duration::from_millis(([900.0, 1000.0, 1000.0, 2200.0][(st.beat % BEATS) as usize] * all) as u64)
+}
+/// The pages of a round, by their names.
+pub fn round(st: &State, r: Round) -> Vec<&'static str> {
+    let takes = |f: &Feature| match r {
+        Round::Short => f.short,
+        Round::New => f.new,
+        Round::All => true,
+        Round::Chapter(n) => f.chapter == n,
+    };
+    all(st).iter().filter(|f| takes(f)).map(|f| f.id).collect()
+}
+/// What page `n` of the round is about; 0 is the start, which is about nothing.
+pub fn page(st: &State, n: u8) -> Option<Feature> {
+    let id = st.tour.get((n as usize).checked_sub(1)?)?;
+    all(st).into_iter().find(|f| f.id == *id)
+}
+/// Why this cannot be tried right now, if it cannot.
+pub fn missing(st: &State, f: &Feature) -> Option<&'static str> {
+    let bar = &st.cfg.bar;
+    let hidden = f.real.is_some_and(|i| !bar.order.contains(&i));
+    match f.id {
+        "search" | "filters" | "keys" | "walk" | "clipboard" if !st.cfg.general.win_key => Some(tr("The Windows key belongs to Windows right now. The settings can change that.")),
+        "volume" if !bar.app_scroll_volume => Some(tr("This is switched off in the settings.")),
+        "marks" if !bar.marks => Some(tr("This is switched off in the settings.")),
+        "clipboard" if !st.cfg.feeds.clipboard => Some(tr("This is switched off in the settings.")),
+        "volume" | "peek" if !st.dock().iter().any(|t| !t.windows.is_empty()) => Some(tr("No app is open right now. Open one to try it.")),
+        "ask" | "commands" if st.ai.is_empty() => Some(tr("There is no AI program on this PC yet. The settings say which ones fit.")),
+        "floating" if !st.floating() => Some(tr("This is for a floating bar.")),
+        "corner" if st.floating() || !bar.show_desktop => Some(tr("A bar that floats has no corner, and it can be switched off.")),
+        _ if hidden => Some(tr("This pill is not on your bar right now.")),
+        _ => None,
     }
 }
 
-fn draw_overview(ui: &mut Ui, mut a: Rect) {
-    let c = ui.c;
-    let mut hero = a.cut_top(52.0);
+pub fn draw(ui: &mut Ui, n: u8) {
+    match page(ui.st, n) {
+        Some(f) => draw_page(ui, n, &f),
+        None => draw_start(ui),
+    }
+}
+
+/// Where Enter and the right arrow lead.
+pub fn next(st: &State, n: u8) -> Act {
+    match n {
+        0 => Act::TourGo(if st.tour_new { Round::New } else { Round::Short }),
+        n if (n as usize) < st.tour.len() => Act::Open(What::Tour(n + 1)),
+        // Whoever looked at one chapter may want another.
+        _ if st.tour_whole => Act::TourSkip,
+        _ => Act::Open(What::Tour(0)),
+    }
+}
+
+fn draw_start(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(30.0, 28.0);
+    let mut hero = a.cut_top(50.0);
     mark(ui, hero.cut_left(44.0).center(42.0, 42.0));
     hero.cut_left(14.0);
-    ui.text(&tr("Welcome to Smoove {}").replace("{}", &version()), rect(hero.x, hero.y, hero.w, 28.0), 22.0, 600, c.text);
-    ui.text(tr("What is new, and what is easy to miss. It takes a minute."), rect(hero.x, hero.y + 29.0, hero.w, 20.0), 13.0, 400, c.dim);
+    let label = tr("Not now");
+    let w = ui.p.measure(label, 12.5, 600) + 24.0;
+    ui.button(hero.cut_right(w).center(w, 30.0), None, label, Kind::Quiet, Act::TourSkip);
+    ui.text(&if st.tour_new { tr("What's new in {}").replace("{}", &version()) } else { tr("Get to know Smoove").into() }, rect(hero.x, hero.y, hero.w, 28.0), 21.0, 600, c.text);
+    ui.text(tr("You can leave at any time, and go on later."), rect(hero.x, hero.y + 29.0, hero.w, 20.0), 13.0, 400, c.dim);
+    a.cut_top(20.0);
+
+    let all = all(st);
+    let seen = |f: &&Feature| st.seen.iter().any(|s| s == f.id);
+    let some = all.iter().filter(seen).count();
+    let whole = if some > 0 && some < all.len() { tr("Continue") } else { tr("Everything (5 minutes)") };
+    let short = (tr("Short (1 minute)"), Act::TourGo(Round::Short));
+    let news = (if st.tour_new { tr("What is new (1 minute)") } else { tr("What is new") }, Act::TourGo(Round::New));
+    let whole = (whole, Act::TourGo(Round::All));
+    let row = if st.tour_new { [news, whole, short] } else { [short, whole, news] };
+    for (i, ((label, act), r)) in row.into_iter().zip(a.cut_top(40.0).columns(3, 10.0)).enumerate() {
+        ui.button(r, None, label, if i == 0 { Kind::Primary } else { Kind::Normal }, act);
+    }
     a.cut_top(18.0);
 
-    let ask = tr("Type a question, press {}, and go on asking.").replace("{}", ui.st.search_keys().0);
-    let cards = [
-        (g::SEND, tr("Ask an AI right in the search"), &*ask, What::Tour(1)),
-        (g::APPS, tr("A bar you shape by hand"), tr("Resize pills by their edges, and drag apps out of the box behind the dots."), What::Tour(2)),
-        (g::LAMP, tr("Hints"), tr("Volume by scrolling, windows by typing, and more that no button tells you about."), What::Settings(Page::Hints)),
-    ];
-    for (glyph, title, desc, to) in cards {
-        let r = a.cut_top(76.0).inset(0.0, 4.0);
-        ui.card(r);
-        ui.spot(r, title, 16.0, Act::Open(to));
-        let mut q = r.inset(14.0, 10.0);
-        let ico = q.cut_left(38.0).center(38.0, 38.0);
+    let high = (a.h - 2.0 * 10.0) / 3.0;
+    for (i, (glyph, name, about)) in chapters().into_iter().enumerate() {
+        let col = rect(a.x + (i % 2) as f32 * (a.w + 10.0) / 2.0, a.y + (i / 2) as f32 * (high + 10.0), (a.w - 10.0) / 2.0, high);
+        let pages: Vec<&Feature> = all.iter().filter(|f| f.chapter as usize == i).collect();
+        let done = pages.iter().filter(|f| seen(f)).count();
+        ui.card(col);
+        let s = ui.spot(col, name, 16.0, Act::TourGo(Round::Chapter(i as u8)));
+        s.detail = tr("{} of {} pages seen").replacen("{}", &done.to_string(), 1).replacen("{}", &pages.len().to_string(), 1);
+        let mut q = col.inset(14.0, 0.0);
+        let ico = q.cut_left(36.0).center(36.0, 36.0);
         ui.p.fill(ico, 11.0, c.accent.alpha(0.15));
-        ui.p.icon(glyph, ico, 17.0, c.accent);
-        q.cut_left(14.0);
-        ui.p.icon(g::RIGHT, q.cut_right(18.0).center(16.0, 16.0), 12.0, c.faint);
-        ui.text(title, rect(q.x, q.y - 1.0, q.w, 20.0), 14.0, 600, c.text);
-        ui.para(desc, rect(q.x, q.y + 19.0, q.w, 34.0), 12.0, c.dim);
-    }
-}
-
-fn draw_ask(ui: &mut Ui, mut a: Rect) {
-    let c = ui.c;
-    title_block(ui, &mut a, tr("Ask an AI right in the search"), tr("Codex, Claude Code and Gemini answer with the account you have there. Ollama and LM Studio answer on this PC (beta)."));
-
-    // The search with a question in it, and the answer below.
-    let art = a.cut_top(142.0);
-    ui.card(art);
-    let mut inner = art.inset(14.0, 12.0);
-    let left = inner.cut_left(246.0);
-    let field = rect(left.x, left.y, left.w, 28.0);
-    ui.p.fill(field, 9.0, c.raised);
-    ui.p.stroke(field, 9.0, 1.0, c.accent.alpha(0.6));
-    ui.p.icon(g::SEARCH, rect(field.x + 7.0, field.y + 6.0, 16.0, 16.0), 11.0, c.accent);
-    ui.text(tr("Why is the sky blue?"), rect(field.x + 28.0, field.y, field.w - 34.0, field.h), 11.5, 400, c.text);
-    let (ask, web) = ui.st.search_signs();
-    for (i, (key, does, on)) in [(web, tr("Search the web"), false), (ask, tr("Ask the AI"), true)].into_iter().enumerate() {
-        let r = rect(left.x, field.bottom() + 6.0 + i as f32 * 26.0, left.w, 24.0);
-        if on {
-            ui.p.fill(r, 7.0, c.accent.alpha(0.18));
-        }
-        let w = ui.p.measure(key, 10.0, 600) + 14.0;
-        let cap = rect(r.right() - w - 5.0, r.y + 4.0, w, 16.0);
-        ui.p.fill(cap, 5.0, c.track);
-        ui.center(key, cap, 10.0, 600, c.dim);
-        ui.text(does, rect(r.x + 9.0, r.y, r.w - w - 20.0, r.h), 11.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-    }
-    for (i, w) in [226.0, 168.0].into_iter().enumerate() {
-        ui.p.fill(rect(left.x + 9.0, left.bottom() - 20.0 + i as f32 * 11.0, w, 5.0), 2.5, c.track);
-    }
-    inner.cut_left(16.0);
-    bullets(ui, inner, &[(g::SEND, tr("Go on asking about an answer")), (g::CLOCK, tr("Earlier questions are kept on this PC only")), (g::TERMINAL, tr("Or pick one: /codex, /claude, /gemini"))]);
-
-    a.cut_top(14.0);
-    let mut row = a.cut_top(38.0);
-    action(ui, &mut row, g::SETTINGS, tr("Choose who answers"), Kind::Primary, Act::Open(What::Settings(Page::Ask)));
-    action(ui, &mut row, g::SEARCH, tr("Open the search"), Kind::Normal, Act::Open(What::Start));
-}
-
-fn draw_bar(ui: &mut Ui, mut a: Rect) {
-    let c = ui.c;
-    title_block(ui, &mut a, tr("A bar you shape by hand"), tr("Everything here works with the mouse, right on the bar."));
-
-    // The app pill with its edges, and the box behind the dots above it.
-    let art = a.cut_top(142.0);
-    ui.card(art);
-    let mut inner = art.inset(14.0, 12.0);
-    let left = inner.cut_left(246.0);
-    let app = |r: Rect, glyph: char, on: bool| {
-        ui.p.fill(r, 8.0, if on { c.accent } else { c.track });
-        ui.p.icon(glyph, r, 13.0, if on { c.on_accent } else { c.text });
-    };
-    let boxed = rect(left.right() - 124.0, left.y, 124.0, 44.0);
-    ui.p.fill(boxed, 14.0, c.raised);
-    ui.p.stroke(boxed, 14.0, 1.0, c.line);
-    for (i, gl) in [g::GAME, g::CODE, g::CAMERA].into_iter().enumerate() {
-        app(rect(boxed.x + 11.0 + i as f32 * 36.0, boxed.y + 8.0, 28.0, 28.0), gl, false);
-    }
-    // One of them on its way down.
-    app(rect(left.x + 86.0, left.y + 38.0, 28.0, 28.0), g::MUSIC, true);
-    let pill = rect(left.x + 14.0, left.bottom() - 44.0, left.w - 28.0, 44.0);
-    ui.p.fill(pill, 22.0, c.raised);
-    ui.p.stroke(pill, 22.0, 1.0, c.line);
-    for (i, gl) in [Some(g::GLOBE), None, Some(g::FOLDER), Some(g::CALC), Some(g::MORE)].into_iter().enumerate() {
-        let r = rect(pill.x + 19.0 + i as f32 * 38.0, pill.y + 8.0, 28.0, 28.0);
-        match gl {
-            Some(gl) => app(r, gl, false),
-            None => ui.p.stroke(r, 8.0, 1.0, c.accent.alpha(0.7)),
-        }
-    }
-    for x in [pill.x, pill.right()] {
-        ui.p.fill(rect(x - 2.0, pill.cy() - 11.0, 4.0, 22.0), 2.0, c.accent);
-    }
-    inner.cut_left(16.0);
-    bullets(
-        ui,
-        inner,
-        &[
-            (g::DOCK, tr("Pull an edge of the app pill or the main pill to resize it")),
-            (g::MORE, tr("Drag apps between the bar and the box behind the dots")),
-            (g::SWITCH, tr("Right click a pill, like memory, to turn it into another")),
-        ],
-    );
-
-    a.cut_top(14.0);
-    let mut row = a.cut_top(38.0);
-    action(ui, &mut row, g::APPS, tr("Apps on the bar"), Kind::Primary, Act::Open(What::Settings(Page::Apps)));
-    action(ui, &mut row, g::BRUSH, tr("Colours, size and motion"), Kind::Normal, Act::Open(What::Settings(Page::Look)));
-}
-
-fn draw_ready(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    title_block(ui, &mut a, tr("Folders and workspaces"), tr("Two pills that not everybody needs. Switch on what you want on your bar."));
-
-    let folders_on = st.cfg.bar.order.contains(&Island::Folders);
-    let spaces_on = st.cfg.bar.order.contains(&Island::Spaces);
-    let rows: [(char, &str, &str, bool, Act); 2] = [
-        (
-            g::FOLDER,
-            tr("App folders"),
-            tr("Your games, apps and links in a menu on the bar"),
-            folders_on,
-            Act::Set(Rc::new(move |cfg| {
-                if cfg.bar.order.contains(&Island::Folders) {
-                    cfg.bar.order.retain(|i| *i != Island::Folders);
-                } else {
-                    let pos = cfg.bar.order.iter().position(|i| *i == Island::Apps).map_or(cfg.bar.order.len(), |i| i + 1);
-                    cfg.bar.order.insert(pos, Island::Folders);
-                }
-            })),
-        ),
-        (
-            g::SPACES,
-            tr("Workspaces"),
-            tr("Save which windows are open and where, and bring them back"),
-            spaces_on,
-            Act::Set(Rc::new(move |cfg| {
-                if cfg.bar.order.contains(&Island::Spaces) {
-                    cfg.bar.order.retain(|i| *i != Island::Spaces);
-                } else {
-                    cfg.bar.order.push(Island::Spaces);
-                }
-            })),
-        ),
-    ];
-
-    for (glyph, title, sub, on, act) in rows {
-        let r = a.cut_top(62.0).inset(0.0, 4.0);
-        ui.card(r);
-        let pad = 14.0;
-        let mut q = r.inset(pad, 0.0);
-        ui.p.icon(glyph, q.cut_left(24.0).center(20.0, 20.0), 16.0, if on { c.accent } else { c.dim });
+        ui.p.icon(glyph, ico, 16.0, c.accent);
         q.cut_left(12.0);
-        ui.text(title, rect(q.x, q.y + 8.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
-        ui.text(sub, rect(q.x, q.y + 28.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
-        ui.toggle(r, pad, 16.0, on, title, act);
+        let end = q.cut_right(36.0);
+        if done == pages.len() {
+            ui.p.icon(g::CHECK, rect(end.right() - 18.0, end.cy() - 9.0, 18.0, 18.0), 13.0, c.accent);
+        } else {
+            ui.p.text(
+                &format!("{done}/{}", pages.len()),
+                rect(end.x, end.cy() - 9.0, end.w, 18.0),
+                smooth_compose::TextStyle { size: 11.5, weight: 400, align: smooth_compose::Align::Right, color: c.faint, wrap: false },
+            );
+        }
+        ui.text(name, rect(q.x, q.cy() - 27.0, q.w, 20.0), 14.0, 600, c.text);
+        ui.para(about, rect(q.x, q.cy() - 6.0, q.w, 34.0), 12.0, c.dim);
     }
+}
 
+fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
+    let (st, c) = (ui.st, ui.c);
+    let count = st.tour.len() as u8;
+    let mut a = ui.p.area().inset(30.0, 26.0);
+
+    // The chapter leads back to all of them.
+    let mut top = a.cut_top(28.0);
+    let skip = tr("Skip");
+    let w = ui.p.measure(skip, 12.5, 600) + 24.0;
+    ui.button(top.cut_right(w), None, skip, Kind::Quiet, Act::TourSkip);
+    // What can be chosen here needs no way to the settings beside it.
+    if let Some(p) = f.page.filter(|_| f.pick == Pick::No) {
+        let label = tr("Settings");
+        let w = ui.p.measure(label, 12.5, 600) + 24.0;
+        ui.button(top.cut_right(w), None, label, Kind::Quiet, Act::Open(What::Settings(p)));
+    }
+    let (_, chapter, _) = chapters()[f.chapter as usize];
+    let w = ui.p.measure(chapter, 11.5, 600) + 40.0;
+    let badge = top.cut_left(w).center(w, 24.0);
+    ui.p.fill(badge, 12.0, c.accent.alpha(0.16));
+    ui.p.icon(g::BACK, rect(badge.x + 9.0, badge.y, 14.0, badge.h), 10.0, c.accent);
+    ui.center(chapter, rect(badge.x + 18.0, badge.y, badge.w - 22.0, badge.h), 11.5, 600, c.accent);
+    ui.spot(badge, tr("All chapters"), 12.0, Act::Open(What::Tour(0))).detail = chapter.into();
     a.cut_top(12.0);
-    let mut row = a.cut_top(38.0);
-    action(ui, &mut row, g::FOLDER, tr("Open App folders"), Kind::Normal, Act::TourTryFolders);
-    action(ui, &mut row, g::SPACES, tr("Open Workspaces"), Kind::Normal, Act::Open(What::Widget(Island::Spaces)));
 
-    a.cut_top(16.0);
-    ui.para(tr("This tour and all hints are always there, under Settings → Hints."), a, 12.0, c.faint);
+    let mut foot = a.cut_bottom(38.0);
+    a.cut_bottom(14.0);
+    let last = n >= count;
+    let label = if last { tr("Done") } else { tr("Next") };
+    let w = (ui.p.measure(label, 13.0, 600) + 36.0).max(108.0);
+    ui.button(foot.cut_right(w), None, label, Kind::Primary, next(st, n));
+    foot.cut_right(8.0);
+    let w = (ui.p.measure(tr("Back"), 13.0, 600) + 28.0).max(84.0);
+    ui.button(foot.cut_right(w), None, tr("Back"), Kind::Normal, Act::Open(What::Tour(n - 1)));
+    let why = missing(st, f);
+    if f.real.is_some() && why.is_none() {
+        let label = tr("Try it");
+        let w = ui.p.measure(label, 13.0, 600) + 54.0;
+        ui.button(foot.cut_left(w), Some(g::PLAY), label, Kind::Normal, Act::TourTry(n));
+        foot.cut_left(14.0);
+    }
+    let at = tr("{} of {}").replacen("{}", &n.to_string(), 1).replacen("{}", &count.to_string(), 1);
+    ui.text(&at, foot, 12.0, 400, c.faint);
+
+    ui.text(f.title, a.cut_top(30.0), 21.0, 600, c.text);
+    if !f.whom.is_empty() {
+        ui.text(f.whom, a.cut_top(20.0), 13.0, 600, c.accent);
+    }
+    let high = ui.para(&f.text, a, 13.0, c.dim);
+    a.cut_top(high + 12.0);
+
+    let below = f.pick != Pick::No || why.is_some();
+    if below {
+        let mut row = a.cut_bottom(36.0);
+        a.cut_bottom(10.0);
+        match (f.pick, why) {
+            (Pick::No, Some(why)) => {
+                ui.p.icon(g::INFO, rect(row.x, row.y, 18.0, row.h), 13.0, c.faint);
+                row.cut_left(24.0);
+                let h = ui.p.shared().measure(why, 12.0, 400, Some(row.w)).1;
+                ui.para(why, rect(row.x, row.cy() - h / 2.0, row.w, h + 1.0), 12.0, c.dim);
+            }
+            (p, _) => pick(ui, row, p),
+        }
+    }
+    ui.card(a);
+    // What moves stays inside.
+    scene(ui, a, f.scene, f.glyph);
 }
 
-/// A button as wide as its words, at the left of what is left of the row.
-fn action(ui: &mut Ui, row: &mut Rect, glyph: char, label: &str, kind: Kind, act: Act) {
-    let w = ui.p.measure(label, 13.0, 600) + 54.0;
-    ui.button(row.cut_left(w), Some(glyph), label, kind, act);
-    row.cut_left(10.0);
+fn set(f: impl Fn(&mut Config) + 'static) -> Act {
+    Act::Set(Rc::new(f))
+}
+fn pick(ui: &mut Ui, r: Rect, p: Pick) {
+    let cfg = &ui.st.cfg;
+    match p {
+        Pick::No => {}
+        Pick::Hide => {
+            let now = cfg.bar.hide;
+            let v = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
+            ui.segments(r, &v.map(|(l, h)| (l.to_string(), now == h, set(move |c| c.bar.hide = h))));
+        }
+        Pick::Motion => {
+            let (style, speed) = (cfg.look.style, cfg.look.speed);
+            let mut r = r;
+            let left = r.cut_left(r.w * 0.4);
+            r.cut_left(10.0);
+            let v = [(tr("Springy"), MotionStyle::Springy), (tr("Calm"), MotionStyle::Calm)];
+            ui.segments(left, &v.map(|(l, s)| (l.to_string(), style == s, set(move |c| c.look.style = s))));
+            let v = [(tr("Relaxed"), MotionSpeed::Relaxed), (tr("Normal"), MotionSpeed::Normal), (tr("Snappy"), MotionSpeed::Snappy)];
+            ui.segments(r, &v.map(|(l, s)| (l.to_string(), speed == s, set(move |c| c.look.speed = s))));
+        }
+        Pick::Colours => {
+            let (theme, size) = (cfg.look.theme, cfg.general.size);
+            let mut r = r;
+            let left = r.cut_left(r.w * 0.44);
+            r.cut_left(10.0);
+            let v = [(tr("Dark"), Theme::Dark), (tr("Light"), Theme::Light), (tr("Auto"), Theme::Auto)];
+            ui.segments(left, &v.map(|(l, t)| (l.to_string(), theme == t, set(move |c| c.look.theme = t))));
+            let v = [(tr("Small"), Size::Small), (tr("Normal"), Size::Normal), (tr("Large"), Size::Large), (tr("Larger"), Size::Larger)];
+            ui.segments(r, &v.map(|(l, s)| (l.to_string(), size == s, set(move |c| c.general.size = s))));
+        }
+        Pick::Switch(i) => {
+            let on = cfg.bar.order.contains(&i);
+            let label = match i {
+                Island::Folders => tr("Show my folders on the bar"),
+                Island::Spaces => tr("Show workspaces on the bar"),
+                _ => tr("Show memory on the bar"),
+            };
+            ui.p.fill(r, 12.0, ui.c.card);
+            ui.text(label, rect(r.x + 14.0, r.y, r.w - 80.0, r.h), 13.0, 400, ui.c.text);
+            ui.toggle(
+                r,
+                12.0,
+                12.0,
+                on,
+                label,
+                set(move |c| {
+                    if on {
+                        c.bar.order.retain(|o| *o != i);
+                    } else {
+                        // Folders belong beside the apps.
+                        let at = c.bar.order.iter().position(|o| *o == Island::Apps).filter(|_| i == Island::Folders).map_or(c.bar.order.len(), |p| p + 1);
+                        c.bar.order.insert(at, i);
+                    }
+                }),
+            );
+        }
+    }
 }
 
-fn title_block(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
-    ui.text(title, a.cut_top(32.0), 21.0, 600, ui.c.text);
-    let h = ui.para(sub, *a, 13.0, ui.c.dim);
-    a.cut_top(h + 14.0);
+/// A small screen with a bar at the bottom, on which the pictures play.
+struct Stage<'u, 'a, 'p> {
+    ui: &'u mut Ui<'a, 'p>,
+    r: Rect,
+    /// 0 to 3, or the third one with a trail when nothing is to move.
+    beat: u8,
+    still: bool,
+}
+const TILE: f32 = 26.0;
+impl Stage<'_, '_, '_> {
+    fn bar_y(&self) -> f32 {
+        self.r.bottom() - 54.0
+    }
+    fn apps(&self) -> Rect {
+        rect(self.r.x + 22.0, self.bar_y(), 186.0, 40.0)
+    }
+    fn main(&self) -> Rect {
+        rect(self.r.x + 222.0, self.bar_y(), 160.0, 40.0)
+    }
+    fn status(&self) -> Rect {
+        rect(self.r.right() - 22.0 - 122.0, self.bar_y(), 122.0, 40.0)
+    }
+    fn tile(&self, i: usize) -> Rect {
+        let a = self.apps();
+        rect(a.x + 9.0 + i as f32 * 35.5, a.y + 7.0, TILE, TILE)
+    }
+    fn plate(&self, r: Rect, q: f32) {
+        self.ui.p.fill(r, q, self.ui.c.raised);
+        self.ui.p.stroke(r, q, 1.0, self.ui.c.line);
+    }
+    fn icon(&self, r: Rect, glyph: char, on: bool) {
+        let c = self.ui.c;
+        self.ui.p.fill(r, 7.0, if on { c.accent } else { c.track });
+        self.ui.p.icon(glyph, r, r.h * 0.46, if on { c.on_accent } else { c.text });
+    }
+    fn line(&self, x: f32, y: f32, w: f32) {
+        self.ui.p.fill(rect(x, y, w, 5.0), 2.5, self.ui.c.track);
+    }
+    /// The dots stand in for the last app.
+    fn draw_dots(&mut self) {
+        self.plate(self.apps(), 20.0);
+        mark(self.ui, self.tile(0));
+        for (i, gl) in [g::GLOBE, g::MUSIC].into_iter().enumerate() {
+            self.icon(self.tile(i + 1), gl, false);
+        }
+        self.ui.p.icon(g::MORE, self.tile(4), 14.0, self.ui.c.text);
+    }
+    fn draw_apps(&mut self, marked: Option<usize>) {
+        self.plate(self.apps(), 20.0);
+        mark(self.ui, self.tile(0));
+        for (i, gl) in [g::GLOBE, g::MUSIC, g::FOLDER, g::CODE].into_iter().enumerate() {
+            self.icon(self.tile(i + 1), gl, marked == Some(i + 1));
+        }
+    }
+    fn draw_main(&self) {
+        let (r, c) = (self.main(), self.ui.c);
+        self.plate(r, 20.0);
+        self.ui.p.icon(g::MUSIC, rect(r.x + 12.0, r.y, 18.0, r.h), 13.0, c.accent);
+        self.line(r.x + 40.0, r.y + 13.0, 82.0);
+        self.line(r.x + 40.0, r.y + 22.0, 54.0);
+    }
+    fn draw_status(&self) {
+        let (r, c) = (self.status(), self.ui.c);
+        self.plate(r, 20.0);
+        for (i, gl) in [g::WIFI[4], g::VOLUME[3]].into_iter().enumerate() {
+            self.ui.p.icon(gl, rect(r.x + 12.0 + i as f32 * 22.0, r.y, 18.0, r.h), 12.0, c.text);
+        }
+        self.ui.center("14:30", rect(r.x + 58.0, r.y, r.w - 68.0, r.h), 12.0, 600, c.text);
+    }
+    fn draw_bar(&mut self, marked: Option<usize>) {
+        self.draw_apps(marked);
+        self.draw_main();
+        self.draw_status();
+    }
+    /// A window with some lines in it.
+    fn window(&self, r: Rect, glyph: char, on: bool) {
+        self.plate(r, 10.0);
+        self.ui.p.icon(glyph, rect(r.x + 8.0, r.y + 6.0, 14.0, 14.0), 10.0, if on { self.ui.c.accent } else { self.ui.c.dim });
+        self.line(r.x + 28.0, r.y + 11.0, (r.w - 40.0).max(8.0) * 0.6);
+        for i in 0..((r.h - 32.0) / 13.0) as usize {
+            self.line(r.x + 10.0, r.y + 28.0 + i as f32 * 13.0, (r.w - 20.0) * [0.9, 0.7, 0.8][i % 3]);
+        }
+    }
+    /// The hand, where it is in each step, and in which of them it holds the button.
+    fn hand(&mut self, at: [(f32, f32); 4], held: [bool; 4]) {
+        let c = self.ui.c;
+        if self.still {
+            // Where it came from: dots that grow towards where it goes.
+            let (from, to) = (at[0], at[self.beat as usize]);
+            for i in 0..6 {
+                let k = i as f32 / 7.0;
+                self.ui.p.circle(from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k, 1.5 + i as f32 * 0.35, c.accent.alpha(0.75));
+            }
+        }
+        let b = self.beat as usize;
+        let ((x, y), q) = (at[b], if held[b] { 15.0 } else { 10.0 });
+        let box_ = rect(x - 16.0, y - 16.0, 32.0, 32.0);
+        let round = |q: f32| rect(16.0 - q, 16.0 - q, 2.0 * q, 2.0 * q);
+        self.ui.moving(
+            "p",
+            "hand",
+            box_,
+            vec![(round(q), q, c.accent.alpha(if held[b] { 0.5 } else { 0.32 })), (round(8.0), 8.0, c.on_accent), (round(6.0), 6.0, c.accent), (round(2.5), 2.5, c.on_accent)],
+            false,
+        );
+    }
+    /// A piece that is carried or that grows. It has no picture on it, because it glides.
+    fn piece(&mut self, name: &str, r: Rect, q: f32, col: Color) {
+        self.ui.moving("p", name, r, vec![(rect(0.0, 0.0, r.w, r.h), q, col)], false);
+    }
+    fn menu(&mut self, r: Rect, lines: [(char, &str); 4], on: usize) {
+        let c = self.ui.c;
+        self.plate(r, 12.0);
+        for (i, (gl, t)) in lines.into_iter().enumerate() {
+            let l = rect(r.x + 5.0, r.y + 5.0 + i as f32 * 23.0, r.w - 10.0, 22.0);
+            if i == on && self.beat == 3 {
+                self.ui.p.fill(l, 7.0, c.accent.alpha(0.2));
+            }
+            self.ui.p.icon(gl, rect(l.x + 6.0, l.y, 16.0, l.h), 11.0, if i == on { c.accent } else { c.dim });
+            self.ui.text(t, rect(l.x + 28.0, l.y, l.w - 32.0, l.h), 11.5, if i == on { 600 } else { 400 }, if i == on { c.text } else { c.dim });
+        }
+    }
 }
 
-fn bullets(ui: &Ui, mut r: Rect, items: &[(char, &str)]) {
+fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
+    let still = !ui.st.look.animations;
+    let beat = if still { BEATS - 1 } else { ui.st.beat % BEATS };
     let c = ui.c;
-    let step_h = (r.h / items.len().max(1) as f32).min(38.0);
-    for &(glyph, text) in items {
-        let mut row = r.cut_top(step_h);
-        ui.p.icon(glyph, rect(row.x, row.y + 3.0, 18.0, 18.0), 13.0, c.accent);
-        row.cut_left(24.0);
-        ui.para(text, rect(row.x, row.y + 1.0, row.w, row.h), 12.0, c.text);
+    let mut s_ = Stage { ui, r, beat, still };
+    let t = &mut s_;
+    let mid = |r: Rect| (r.cx(), r.cy());
+    let up = |r: Rect, y: f32| (r.cx() + 46.0, r.cy() - y);
+    let top = r.y + 12.0;
+    // The room above the bar.
+    let room = t.bar_y() - 10.0 - top;
+    match s {
+        Scene::Open(big) => {
+            t.draw_bar(None);
+            let on = if big { t.main() } else { t.status() };
+            if beat >= 2 {
+                let w = if big { 236.0 } else { 176.0 };
+                let high = room.min(if big { 150.0 } else { 94.0 });
+                let p = rect((on.cx() - w / 2.0).min(r.right() - w - 14.0), top + room - high, w, high);
+                t.plate(p, 14.0);
+                if big {
+                    t.icon(rect(p.x + 12.0, p.y + 12.0, 38.0, 38.0), g::MUSIC, true);
+                    t.line(p.x + 60.0, p.y + 20.0, 120.0);
+                    t.line(p.x + 60.0, p.y + 32.0, 76.0);
+                    for (i, gl) in [g::TIMER, g::PASTE, g::TODO, g::CALENDAR].into_iter().enumerate() {
+                        t.icon(rect(p.x + 12.0 + i as f32 * 54.5, p.bottom() - 36.0, 48.0, 26.0), gl, false);
+                    }
+                } else {
+                    for (i, gl) in [g::WIFI[4], g::BLUETOOTH, g::MOON].into_iter().enumerate() {
+                        t.icon(rect(p.x + 12.0 + i as f32 * 52.0, p.y + 12.0, 46.0, 28.0), gl, i == 0);
+                    }
+                    for (y, w) in [(56.0, 0.7), (74.0, 0.45)] {
+                        t.line(p.x + 12.0, p.y + y, p.w - 24.0);
+                        t.ui.p.fill(rect(p.x + 12.0, p.y + y, (p.w - 24.0) * w, 5.0), 2.5, c.accent);
+                    }
+                }
+            }
+            t.hand([up(on, 60.0), mid(on), mid(on), (on.cx() + 30.0, on.cy() + 4.0)], [false, false, true, false]);
+        }
+        Scene::Front => {
+            t.draw_bar(None);
+            let on = t.main();
+            t.window(rect(r.x + 40.0, top + 8.0, 150.0, room - 12.0), g::GLOBE, false);
+            if beat >= 2 {
+                t.window(rect(r.x + 100.0, top, 210.0, room), g::MUSIC, true);
+            }
+            let at = (on.x + 21.0, on.cy());
+            t.hand([up(on, 50.0), at, at, at], [false, false, true, false]);
+        }
+        Scene::Folder => {
+            t.draw_bar(Some(3));
+            let on = t.tile(3);
+            if beat >= 2 {
+                let p = rect(on.cx() - 74.0, top, 148.0, room);
+                t.plate(p, 14.0);
+                let high = ((room - 28.0) / 2.0).min(30.0);
+                for (i, gl) in [g::GAME, g::CAMERA, g::CODE, g::MUSIC, g::LINK, g::FOLDER].into_iter().enumerate() {
+                    t.icon(rect(p.x + 14.0 + (i % 3) as f32 * 45.0, p.y + 10.0 + (i / 3) as f32 * (high + 8.0), 30.0, high), gl, false);
+                }
+            }
+            t.hand([up(on, 60.0), mid(on), mid(on), mid(on)], [false, false, true, false]);
+        }
+        Scene::Menu(on) => {
+            t.draw_apps(None);
+            t.draw_status();
+            if on != On::Pill {
+                t.draw_main();
+            }
+            let (at, lines, which) = match on {
+                On::Home => (t.tile(0), [(g::SETTINGS, tr("Settings")), (g::LAMP, tr("Introduction")), (g::LOCK, tr("Lock")), (g::CLOSE, tr("Quit Smoove"))], 3),
+                On::Off => (t.tile(0), [(g::LOCK, tr("Lock")), (g::MOON, tr("Sleep")), (g::POWER, tr("Shut down")), (g::TIMER, tr("Shut down in…"))], 3),
+                On::App => (t.tile(4), [(g::FILE, tr("Last files")), (g::ADD, tr("New window")), (g::MORE, tr("Window")), (g::PIN, tr("Pin"))], 0),
+                On::Pill => {
+                    let m = t.main();
+                    t.plate(m, 20.0);
+                    t.ui.p.icon(g::MEMORY, rect(m.x + 40.0, m.y, 18.0, m.h), 13.0, c.accent);
+                    t.ui.text("48 %", rect(m.x + 66.0, m.y, 60.0, m.h), 13.0, 600, c.text);
+                    (m, [(g::SWITCH, tr("Switch pill…")), (g::SPEED, tr("Task Manager")), (g::HIDE, tr("Hide")), (g::SETTINGS, tr("Settings"))], 0)
+                }
+            };
+            if beat >= 2 {
+                t.menu(rect((at.cx() - 40.0).max(r.x + 14.0), t.bar_y() - 108.0, 190.0, 102.0), lines, which);
+            }
+            let line = (at.cx() + 60.0, t.bar_y() - 108.0 + 16.0 + which as f32 * 23.0);
+            t.hand([up(at, 50.0), mid(at), mid(at), line], [false, false, true, false]);
+        }
+        Scene::Keys(keys) => {
+            let down = beat == 1 || beat == 2 || still;
+            let widths: Vec<f32> = keys.iter().map(|k| (t.ui.p.measure(k, 16.0, 600) + 34.0).max(56.0)).collect();
+            let all = widths.iter().sum::<f32>() + 12.0 * (keys.len() - 1) as f32;
+            let mut x = r.cx() - all / 2.0;
+            let y = r.y + (r.h - 54.0 - 54.0).max(20.0) / 2.0;
+            for (k, w) in keys.iter().zip(widths) {
+                let cap = rect(x, y + if down { 3.0 } else { 0.0 }, w, 48.0);
+                t.ui.p.fill(rect(x, y + 6.0, w, 48.0), 12.0, c.line);
+                t.ui.p.fill(cap, 12.0, if down { c.accent } else { c.raised });
+                t.ui.p.stroke(cap, 12.0, 1.0, c.line);
+                t.ui.center(k, cap, 16.0, 600, if down { c.on_accent } else { c.text });
+                x += w + 12.0;
+            }
+            // Something comes of it.
+            if beat >= 2 {
+                let y = y + 48.0 + (r.bottom() - y - 48.0 - 44.0) / 2.0;
+                t.icon(rect(r.cx() - 22.0, y, 44.0, 44.0), glyph, false);
+            }
+        }
+        Scene::Type(q, answer) => {
+            let field = rect(r.x + 60.0, r.y + 18.0, r.w - 120.0, 38.0);
+            t.plate(field, 12.0);
+            t.ui.p.stroke(field, 12.0, 1.0, c.accent.alpha(0.6));
+            t.ui.p.icon(g::SEARCH, rect(field.x + 12.0, field.y, 18.0, field.h), 13.0, c.accent);
+            let n = q.chars().count();
+            let typed: String = q.chars().take([0, n.div_ceil(2), n, n][beat as usize]).collect();
+            t.ui.text(&typed, rect(field.x + 40.0, field.y, field.w - 50.0, field.h), 14.0, 400, c.text);
+            let w = t.ui.p.measure(&typed, 14.0, 400);
+            t.piece("caret", rect(field.x + 41.0 + w, field.y + 10.0, 1.5, 18.0), 0.7, c.accent);
+            if beat == 3 {
+                let a = rect(field.x, field.bottom() + 10.0, field.w, 46.0);
+                t.ui.p.fill(a, 12.0, c.accent.alpha(0.16));
+                t.ui.p.icon(g::SEND, rect(a.x + 12.0, a.y, 18.0, a.h), 13.0, c.accent);
+                t.ui.text(answer, rect(a.x + 40.0, a.y, a.w - 50.0, a.h), 14.0, 600, c.text);
+            }
+        }
+        Scene::Move => {
+            t.draw_apps(None);
+            let (m, s) = (t.main(), t.status());
+            let moved = beat >= 2;
+            let w = s.w;
+            let m2 = if moved { rect(r.right() - 22.0 - m.w, m.y, m.w, m.h) } else { m };
+            let s2 = match beat {
+                1 => s.offset(-30.0, -14.0),
+                2 => rect(m.x + 14.0, m.y - 14.0, w, s.h),
+                3 => rect(m.x, m.y, w, s.h),
+                _ => s,
+            };
+            for (name, p, on) in [("main", m2, false), ("status", s2, true)] {
+                let lines = vec![
+                    (rect(0.0, 0.0, p.w, p.h), 20.0, if on { c.accent } else { c.raised }),
+                    (rect(16.0, 13.0, p.w - 50.0, 5.0), 2.5, if on { c.on_accent.alpha(0.7) } else { c.track }),
+                    (rect(16.0, 22.0, p.w - 74.0, 5.0), 2.5, if on { c.on_accent.alpha(0.7) } else { c.track }),
+                ];
+                t.ui.moving("p", name, p, lines, false);
+            }
+            let to = (m.x + w / 2.0, m.cy());
+            t.hand([(s.cx(), s.y - 40.0), (s.cx() - 30.0, s.cy() - 14.0), (to.0 + 14.0, to.1 - 14.0), to], [false, true, true, false]);
+        }
+        Scene::Edge => {
+            t.draw_status();
+            let a = t.apps();
+            let more = [0.0, 0.0, 84.0, 84.0][beat as usize];
+            let m = t.main();
+            let p = rect(a.x, a.y, a.w + more, a.h);
+            let mut list = vec![(rect(0.0, 0.0, p.w, p.h), 20.0, c.raised)];
+            list.extend((0..5).map(|i| (rect(9.0 + i as f32 * (35.5 + more / 5.0), 7.0, TILE, TILE), 7.0, if i == 0 { c.accent } else { c.track })));
+            list.push((rect(p.w - 3.0, 9.0, 4.0, 22.0), 2.0, c.accent));
+            t.ui.moving("p", "apps", p, list, false);
+            let q = rect(m.x + more, m.y, m.w - more, m.h);
+            t.piece("main", q, 20.0, c.raised);
+            t.hand([(a.right() + 40.0, a.y - 40.0), (a.right(), a.cy()), (a.right() + 84.0, a.cy()), (a.right() + 84.0, a.cy())], [false, true, true, false]);
+        }
+        Scene::Box => {
+            t.draw_dots();
+            t.draw_main();
+            t.draw_status();
+            let dots = t.tile(4);
+            let b = rect(dots.cx() - 62.0, t.bar_y() - 66.0, 124.0, 46.0);
+            if beat >= 1 {
+                t.plate(b, 14.0);
+                t.icon(rect(b.x + 12.0, b.y + 10.0, TILE, TILE), g::GAME, false);
+                t.icon(rect(b.x + 49.0, b.y + 10.0, TILE, TILE), g::CAMERA, false);
+            }
+            let from = rect(b.x + 86.0, b.y + 10.0, TILE, TILE);
+            let to = t.tile(3);
+            if beat >= 2 {
+                t.piece("app", if beat == 2 { from } else { to }, 7.0, c.accent);
+            }
+            t.hand([up(dots, 60.0), mid(dots), mid(from), mid(to)], [false, false, true, true]);
+        }
+        Scene::Between => {
+            t.draw_main();
+            t.draw_status();
+            let a = t.apps();
+            t.plate(a, 20.0);
+            let gap = beat >= 2;
+            mark(t.ui, t.tile(0));
+            for (i, gl) in [g::GLOBE, g::MUSIC, g::FOLDER].into_iter().enumerate() {
+                t.icon(t.tile(i + 1 + (gap && i > 0) as usize), gl, false);
+            }
+            let from = rect(r.x + 250.0, top + 14.0, TILE, TILE);
+            let to = t.tile(2);
+            t.piece("app", [from, from, to.offset(6.0, -22.0), to][beat as usize], 7.0, c.accent);
+            t.hand([(from.x + 60.0, from.y + 30.0), mid(from), (to.cx() + 6.0, to.cy() - 22.0), mid(to)], [false, true, true, false]);
+        }
+        Scene::Hide => {
+            let w = rect(r.x + 110.0, top, r.w - 220.0, r.h - 34.0);
+            t.window(w, g::GLOBE, false);
+            let y = if beat == 0 || beat == 3 { t.bar_y() + 6.0 } else { r.bottom() - 7.0 };
+            let shown = beat == 0 || beat == 3;
+            for (name, p) in [("apps", t.apps()), ("main", t.main()), ("status", t.status())] {
+                let h = if shown { 40.0 } else { 5.0 };
+                t.piece(name, rect(p.x, y, p.w, h), h / 2.0, if shown { c.accent.alpha(0.85) } else { c.track });
+            }
+            t.hand([(r.cx() + 40.0, top + 40.0), (r.cx() + 60.0, top + 30.0), (r.cx(), r.bottom() - 12.0), (r.cx(), r.bottom() - 30.0)], [false; 4]);
+        }
+        Scene::Scroll => {
+            t.draw_bar(Some(2));
+            let on = t.tile(2);
+            let b = rect(on.cx() - 19.0, top, 38.0, room - 4.0);
+            t.plate(b, 14.0);
+            let track = rect(b.cx() - 5.0, b.y + 12.0, 10.0, b.h - 24.0);
+            t.ui.p.fill(track, 5.0, c.track);
+            let k = [0.25, 0.25, 0.6, 0.95][beat as usize];
+            let h = track.h * k;
+            t.piece("level", rect(track.x, track.bottom() - h, track.w, h), 5.0, c.accent);
+            for (i, gl) in [g::UP, g::DOWN].into_iter().enumerate() {
+                t.ui.p.icon(gl, rect(on.right() + 8.0, on.y - 34.0 + i as f32 * 14.0, 14.0, 14.0), 10.0, if beat >= 2 && i == 0 { c.accent } else { c.faint });
+            }
+            t.hand([up(on, 50.0), mid(on), mid(on), mid(on)], [false; 4]);
+        }
+        Scene::Middle => {
+            t.draw_bar(Some(3));
+            let on = t.tile(3);
+            t.window(rect(r.x + 60.0, top + 6.0, 170.0, room - 6.0), g::FOLDER, false);
+            if beat >= 2 {
+                t.window(rect(r.x + 250.0, top + 6.0, 170.0, room - 6.0), g::FOLDER, true);
+            }
+            t.hand([up(on, 50.0), mid(on), mid(on), mid(on)], [false, false, true, false]);
+        }
+        Scene::Peek => {
+            t.draw_bar(Some(2));
+            let on = t.tile(2);
+            if beat >= 1 {
+                let p = rect(on.cx() - 86.0, top, 172.0, room);
+                t.plate(p, 14.0);
+                t.line(p.x + 14.0, p.y + 13.0, 90.0);
+                t.ui.p.icon(g::CLOSE, rect(p.right() - 26.0, p.y + 7.0, 16.0, 16.0), 10.0, c.dim);
+                let play = rect(p.x + 14.0, p.bottom() - 34.0, 144.0, 24.0);
+                t.ui.p.fill(rect(p.x + 14.0, p.y + 28.0, 144.0, (p.h - 28.0 - 42.0).max(4.0)), 7.0, c.accent.alpha(0.22));
+                for (i, gl) in [g::PREV, if beat == 3 { g::PLAY } else { g::PAUSE }, g::NEXT, g::MUTE].into_iter().enumerate() {
+                    t.icon(rect(play.x + i as f32 * 37.0, play.y, 33.0, play.h), gl, i == 1);
+                }
+            }
+            let pause = (on.cx() - 86.0 + 14.0 + 37.0 + 16.0, top + room - 22.0);
+            t.hand([up(on, 50.0), mid(on), pause, pause], [false, false, false, true]);
+        }
+        Scene::Tab => {
+            let w = 100.0;
+            for (i, (gl, name)) in [(g::GLOBE, "Web"), (g::MUSIC, "Music"), (g::CODE, "Code"), (g::FOLDER, "Files")].into_iter().enumerate() {
+                let on = i == 1;
+                if beat >= 2 && !on {
+                    continue;
+                }
+                let x = if beat >= 2 { r.cx() - w / 2.0 } else { r.cx() - 2.0 * w - 18.0 + i as f32 * (w + 12.0) };
+                let p = rect(x, r.y + 18.0, w, r.h - 82.0);
+                t.window(p, gl, on);
+                if beat >= 2 {
+                    t.ui.p.stroke(p.inset(-3.0, -3.0), 12.0, 2.0, c.accent);
+                }
+                t.ui.center(name, rect(x, p.bottom() + 3.0, w, 16.0), 11.0, 600, if on { c.text } else { c.dim });
+            }
+            let typed = ["", "m", "mus", "mus"][beat as usize];
+            let field = rect(r.cx() - 70.0, r.bottom() - 36.0, 140.0, 26.0);
+            t.plate(field, 9.0);
+            t.ui.center(typed, field, 13.0, 600, c.accent);
+        }
+        Scene::Carry => {
+            t.draw_bar(Some(4));
+            let on = t.tile(4);
+            let w = rect(r.x + 250.0, top, 190.0, room);
+            if beat >= 2 {
+                t.window(w, g::CODE, true);
+            }
+            let from = rect(r.x + 34.0, top + 14.0, 22.0, 28.0);
+            let hang = |p: (f32, f32)| rect(p.0 + 4.0, p.1 - 30.0, 22.0, 28.0);
+            let at = [(from.cx(), from.cy()), mid(on), mid(on), (w.cx(), w.cy() + 14.0)];
+            t.piece("file", if beat == 0 { from } else { hang(at[beat as usize]) }, 4.0, c.accent);
+            t.hand(at, [false, true, true, true]);
+        }
+        Scene::Shot => {
+            t.draw_apps(None);
+            t.draw_status();
+            let m = t.main();
+            t.plate(m, 20.0);
+            t.line(m.x + 78.0, m.y + 18.0, 60.0);
+            let chat = rect(r.x + 40.0, top, 170.0, room);
+            t.window(chat, g::PERSON, false);
+            let from = rect(m.x + 12.0, m.y + 5.0, 54.0, 30.0);
+            let to = rect(chat.x + 30.0, chat.bottom() - 48.0, 72.0, 40.0);
+            t.piece("shot", [from, from, to.offset(40.0, 10.0), to][beat as usize], 7.0, c.accent);
+            t.hand([(m.cx() + 50.0, m.y - 40.0), mid(from), (to.cx() + 40.0, to.cy() + 10.0), mid(to)], [false, true, true, false]);
+        }
+        Scene::Corner => {
+            t.draw_bar(None);
+            let there = beat != 2 && !(still && beat == 3);
+            if there {
+                t.window(rect(r.x + 70.0, top, 180.0, room), g::GLOBE, false);
+                t.window(rect(r.x + 210.0, top + 14.0, 190.0, room - 14.0), g::MUSIC, true);
+            } else {
+                for i in 0..3 {
+                    t.icon(rect(r.x + 24.0, top + 2.0 + i as f32 * 32.0, TILE, TILE), [g::FOLDER, g::FILE, g::PICTURE][i], false);
+                }
+            }
+            let at = (r.right() - 8.0, r.bottom() - 8.0);
+            t.ui.p.fill(rect(r.right() - 5.0, r.bottom() - 26.0, 2.0, 18.0), 1.0, c.accent);
+            t.hand([(r.right() - 90.0, top + 30.0), at, at, at], [false, false, true, true]);
+        }
+        Scene::Progress => {
+            let (a, k) = (rect(r.cx() - 130.0, r.cy() - 38.0, 260.0, 76.0), [0.15, 0.45, 0.75, 1.0][beat as usize]);
+            t.plate(a, 28.0);
+            let big = |i: f32| rect(a.x + 20.0 + i * 80.0, a.y + 12.0, 48.0, 48.0);
+            t.icon(big(0.0), g::DOWNLOAD, false);
+            t.icon(big(1.0), g::PERSON, false);
+            t.icon(big(2.0), g::FOLDER, false);
+            let one = big(0.0);
+            t.ui.p.fill(rect(one.x, one.bottom() + 5.0, one.w, 5.0), 2.5, c.track);
+            t.piece("bar", rect(one.x, one.bottom() + 5.0, one.w * k, 5.0), 2.5, c.accent);
+            let two = big(1.0);
+            if beat >= 2 {
+                t.ui.p.circle(two.right() - 2.0, two.y + 2.0, 10.0, c.accent);
+                t.ui.center("3", rect(two.right() - 12.0, two.y - 8.0, 20.0, 20.0), 11.0, 600, c.on_accent);
+            }
+        }
+        Scene::Windows => {
+            t.draw_bar(None);
+            let m = t.main();
+            let small = rect(m.cx() - 14.0, m.cy() - 9.0, 28.0, 18.0);
+            let half = (r.w - 80.0) / 2.0;
+            let to = [rect(r.x + 34.0, top, half, room), rect(r.x + 46.0 + half, top, half, (room - 8.0) / 2.0), rect(r.x + 46.0 + half, top + (room + 8.0) / 2.0, half, (room - 8.0) / 2.0)];
+            for (i, p) in to.into_iter().enumerate() {
+                let p = if beat >= 2 { p } else { small };
+                t.piece(["one", "two", "three"][i], p, 9.0, [c.accent, c.accent.alpha(0.6), c.accent.alpha(0.35)][i]);
+            }
+            t.hand([up(m, 50.0), mid(m), mid(m), mid(m)], [false, true, true, false]);
+        }
+        Scene::Pills => {
+            t.draw_bar(None);
+            for (i, (gl, v)) in [(g::MEMORY, "48 %"), (g::CPU, "12 %"), (g::NETWORK, "3 MB/s")].into_iter().enumerate() {
+                if beat as usize > i || still {
+                    let p = rect(r.cx() - 192.0 + i as f32 * 132.0, top + (room - 44.0) / 2.0, 120.0, 40.0);
+                    t.plate(p, 20.0);
+                    t.ui.p.icon(gl, rect(p.x + 14.0, p.y, 18.0, p.h), 13.0, c.accent);
+                    t.ui.text(v, rect(p.x + 40.0, p.y, 74.0, p.h), 13.0, 600, c.text);
+                }
+            }
+        }
+        Scene::Banner => {
+            t.draw_bar(None);
+            if beat >= 1 {
+                let p = rect(r.right() - 14.0 - 230.0, top, 230.0, 60.0);
+                t.plate(p, 14.0);
+                let film = rect(p.x + 10.0, p.y + 10.0, 66.0, 40.0);
+                t.icon(film, g::PLAY, true);
+                t.ui.text(tr("Clip saved"), rect(p.x + 88.0, p.y + 10.0, p.w - 96.0, 20.0), 12.5, 600, c.text);
+                t.line(p.x + 88.0, p.y + 38.0, 90.0);
+                let at = (film.cx(), film.cy());
+                t.hand([at, (at.0, at.1 + 60.0), at, at], [false, false, false, true]);
+            }
+        }
+        Scene::Clocks => {
+            t.draw_bar(None);
+            let on = t.status();
+            if beat >= 1 {
+                let p = rect(r.right() - 14.0 - 190.0, t.bar_y() - 74.0, 190.0, 64.0);
+                t.plate(p, 14.0);
+                for (i, (town, time)) in [("Tokyo", "22:30"), ("New York", "08:30")].into_iter().enumerate() {
+                    let y = p.y + 8.0 + i as f32 * 24.0;
+                    t.ui.text(town, rect(p.x + 14.0, y, 100.0, 24.0), 12.5, 400, c.dim);
+                    t.ui.text(time, rect(p.right() - 56.0, y, 46.0, 24.0), 12.5, 600, c.text);
+                }
+            }
+            t.hand([up(on, 70.0), (on.right() - 34.0, on.cy()), (on.right() - 34.0, on.cy()), (on.right() - 34.0, on.cy())], [false; 4]);
+        }
+        Scene::Look => {
+            t.draw_bar(None);
+            let at = |i: usize| (r.cx() - 96.0 + i as f32 * 64.0, top + room / 2.0);
+            let cols = [Color::parse("#5b8def"), Color::parse("#e2745b"), Color::parse("#4fae7b"), Color::parse("#a878e0")];
+            for (i, col) in cols.into_iter().enumerate() {
+                let (x, y) = at(i);
+                t.ui.p.circle(x, y, 18.0, col.unwrap_or(c.accent));
+            }
+            let (x, y) = at(beat as usize);
+            let m = t.main();
+            t.piece("chosen", rect(m.x + 6.0, m.bottom() - 6.0, m.w - 12.0, 3.0), 1.5, cols[beat as usize].unwrap_or(c.accent));
+            t.ui.p.stroke(rect(x - 23.0, y - 23.0, 46.0, 46.0), 23.0, 2.5, c.text);
+            t.hand([at(0), at(1), at(2), at(3)], [true; 4]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds() {
+        let mut st = State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
+        assert_eq!(round(&st, Round::All).len(), all(&st).len());
+        assert_eq!((0..6).map(|n| round(&st, Round::Chapter(n)).len()).sum::<usize>(), all(&st).len());
+        assert!(page(&st, 0).is_none() && page(&st, 1).is_none());
+        st.tour = round(&st, Round::Short);
+        assert_eq!(page(&st, 1).unwrap().id, "pill");
+        assert!(page(&st, st.tour.len() as u8).is_some() && page(&st, 200).is_none());
+    }
+    #[test]
+    fn nothing_dangerous_can_be_tried() {
+        let st = State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
+        let tried: Vec<_> = all(&st).into_iter().filter(|f| f.real.is_some()).map(|f| f.id).collect();
+        assert_eq!(tried, ["pill", "search", "quick", "move", "resize", "filters", "volume", "peek"]);
+        // With nothing open there is no app to scroll over.
+        assert!(all(&st).iter().filter(|f| f.id == "volume").all(|f| missing(&st, f).is_some()));
     }
 }

@@ -514,10 +514,32 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.wipe = Some(Wipe::Screen);
             What::Settings(Page::Privacy)
         }
-        "tour0" => What::Tour(0),
-        "tour1" => What::Tour(1),
-        "tour2" => What::Tour(2),
-        "tour3" => What::Tour(3),
+        "tour" | "tour-new" => {
+            st.tour_new = name == "tour-new";
+            st.seen = ["pill", "search", "quick", "back", "volume"].map(String::from).into();
+            What::Tour(0)
+        }
+        "banner-try" | "banner-tried" | "banner-hint" => {
+            let f = crate::views::features::all(st).into_iter().find(|f| f.id == "resize")?;
+            let (to, title, body) = match name {
+                "banner-try" => (To::Try, f.title, f.text.as_str()),
+                "banner-tried" => (To::Try, tr("That is it!"), tr("This is how it works from now on.")),
+                _ => (To::Hint(smooth_core::habits::Habit::Volume), tr("A quicker way"), crate::views::features::quicker(smooth_core::habits::Habit::Volume)),
+            };
+            let n = os::notify::Note { app: smooth_core::APP.into(), title: title.into(), body: body.into(), at: os::util::now(), ..Default::default() };
+            let seq = st.push_toast(n, Instant::now() + Duration::from_secs(60), to).seq;
+            let mut was = Box::new(st.cfg.bar.clone());
+            was.pill_width += 40.0;
+            st.trying = Some(Trying { id: f.id, page: 1, real: f.real, seq, done: name == "banner-tried", was, volume: None });
+            What::Banner(seq)
+        }
+        // `tour-volume`, or `tour-volume-1` for a step of its picture.
+        _ if name.starts_with("tour-") => {
+            let (id, beat) = name[5..].split_once('-').map_or((&name[5..], 3), |(a, b)| (a, b.parse().unwrap_or(3)));
+            st.beat = beat;
+            st.tour = crate::views::tour::round(st, Round::All);
+            What::Tour(st.tour.iter().position(|f| *f == id)? as u8 + 1)
+        }
         "report" | "report-failed" | "report-sending" | "report-sent" => {
             use crate::mail::Sending;
             st.about = ["Smoove 0.5.0", "Windows 26300", "Screens: 1920×1080 at 100%", "Bar: Bottom, hides: Never, free: true, size: Large"].map(String::from).into();

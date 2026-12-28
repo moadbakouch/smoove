@@ -60,6 +60,10 @@ pub enum Tick {
     Carried,
     /// Show the tour, if nothing speaks against it.
     Tour,
+    /// The picture in it goes on.
+    Scene,
+    /// Tell about a quicker way.
+    Hint,
     /// Say that a small version is here, once somebody is there to see it.
     News,
     /// The pointer left a preview.
@@ -156,6 +160,7 @@ pub struct Unsaved {
     pub notes: bool,
     pub talks: bool,
     pub models: bool,
+    pub habits: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -331,6 +336,7 @@ pub struct App {
     tour_due: bool,
     /// The privacy text is still to be shown.
     privacy_due: bool,
+    pub coach: crate::coach::Coach,
     /// What `run.trial` will be once a new user has accepted: until then nothing in Windows is touched.
     waits: Option<bool>,
     quit: bool,
@@ -491,10 +497,12 @@ impl App {
             again: false,
             tour_due: false,
             privacy_due: false,
+            coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
             waits,
         };
         a.st.privacy = (a.memory.privacy, a.memory.privacy_at);
         a.st.new_here = a.waits.is_some();
+        a.st.seen.clone_from(&a.memory.seen);
         a.tidy();
         a.look();
         a.build()?;
@@ -882,6 +890,8 @@ impl App {
             }
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
+            Tick::Scene => self.next_beat(),
+            Tick::Hint => self.say_hint(),
             Tick::News => self.tell_news(),
             Tick::Marks => {
                 for (h, k) in std::mem::take(&mut self.marks_new) {
@@ -1227,6 +1237,7 @@ impl App {
     }
     /// The icon hops until the app has a new window, or it takes too long.
     pub fn starts(&mut self, id: &str) {
+        self.started(id);
         let had = self.open_windows(id);
         self.starting.retain(|s| s.0 != id);
         // An app that is open already may only come to the front.
@@ -1997,6 +2008,7 @@ impl App {
                 self.pass_to(h);
             }
         }
+        self.look_for_mixer();
     }
 
     /// Step aside on screens where something covers everything; let go of the keys during games.
@@ -2156,6 +2168,7 @@ impl App {
             let here = self.here();
             self.shown.banner_monitor = free.iter().copied().find(|m| *m == here).or(free.first().copied());
         }
+        self.ring();
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id);
@@ -2188,7 +2201,9 @@ impl App {
             let side = Side::of(Scene {
                 away,
                 revealed: !full && !floating && self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),
+                used: self.shown.ring.is_some_and(|r| r.0 == id)
+                    || panel == Some(false) && !shot
+                    || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),
                 middle: panel == Some(true) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: !full && (pointed || shot || self.news(false)),
                 folded: folded && !full && !played && !self.game,
@@ -2532,6 +2547,7 @@ impl App {
         if !what.start() {
             self.st.here = false;
         }
+        self.opened(&what);
         let was = std::mem::take(&mut self.soft);
         self.sync_folder_menu(&what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -2629,6 +2645,7 @@ impl App {
         if matches!(&what, What::Windows(_)) {
             let _ = self.to.audio.send(audio::Cmd::Watch(true));
         }
+        self.opened(&what);
         prepare_open_soft(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, what, monitor, from);
     }
     fn sync_folder_menu(&mut self, what: &What) {
@@ -3089,11 +3106,13 @@ impl App {
         let own = own.to_string();
         match news {
             Some(News::Updated) => {
-                self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8);
+                self.rest_today();
                 if self.st.cfg.general.welcomed && self.memory.needs_tour(own_ver) {
-                    self.tour_due = true;
+                    (self.tour_due, self.st.tour_new) = (true, true);
                     // By then it is known whether a game is in front.
                     self.after(Tick::Tour, 1500);
+                } else {
+                    self.say_update(&tr("Smoove is now {}").replace("{}", &own), tr("If something is wrong with it, please say so"), To::Update, 8);
                 }
             }
             Some(News::Failed(v)) => self.say_update(&tr("Smoove {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own), To::Update, 8),
@@ -3111,6 +3130,12 @@ impl App {
         }
         self.memory.news.clear();
         let _ = store::save(&crate::update::memory_file(), &self.memory);
+        self.rest_today();
+        // The introduction says it too, and one of them is enough.
+        if self.memory.needs_tour(Version::own()) {
+            (self.tour_due, self.st.tour_new) = (true, true);
+            return self.begin_tour();
+        }
         self.say_update(&tr("Smoove is now {}").replace("{}", &Version::own().to_string()), tr("Installed and ready to use"), To::Update, 8);
     }
     /// Open the tour if it is still to come. The end of a game asks again, and an open panel is not pushed aside.
@@ -3118,7 +3143,8 @@ impl App {
         if !self.tour_due && !self.privacy_due || self.game {
             return;
         }
-        if self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.desk != 0 {
+        let away = !self.run.hands_off && util::idle_seconds() >= 30;
+        if away || !self.covered.is_empty() || self.shown.panel.is_some() || self.shown.menu.is_some() || self.st.desk != 0 {
             return self.later(Tick::Tour, TOUR_AFTER_GAME);
         }
         // First what has to be known, then what is new.
@@ -3149,6 +3175,7 @@ impl App {
     pub fn remember(&mut self) {
         let _ = store::save(&crate::update::memory_file(), &self.memory);
         self.st.privacy = (self.memory.privacy, self.memory.privacy_at);
+        self.st.seen.clone_from(&self.memory.seen);
         self.dirty |= topic::VIEW;
     }
     /// The first run and the tour are over once something else takes their place, or nothing does.
@@ -3166,6 +3193,7 @@ impl App {
     }
     /// Record that the current version's feature tour has been seen or skipped.
     pub fn mark_toured(&mut self) {
+        self.st.tour_new = false;
         if self.memory.mark_toured(Version::own()) {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
         }
@@ -3236,7 +3264,7 @@ impl App {
         self.clip_pictures.push(format!("preview:{last}"));
         self.say_update(&title, &body, To::Clip(last), 2);
     }
-    fn say_update(&mut self, title: &str, body: &str, to: To, longer: u64) {
+    pub fn say_update(&mut self, title: &str, body: &str, to: To, longer: u64) {
         self.say(title, body);
         if let Some(t) = self.st.toasts.first_mut() {
             t.to = to;
@@ -3426,6 +3454,7 @@ impl App {
             return;
         }
         self.keep_config();
+        self.pills_changed(&was, &now);
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -3588,6 +3617,9 @@ impl App {
         }
         if u.talks {
             ok &= store::save(&file("talks.json"), &st.talks).is_ok();
+        }
+        if u.habits {
+            ok &= store::save(&file("habits.json"), &self.coach.habits).is_ok();
         }
         if u.models {
             ok &= store::save(&file("ai-models.json"), &st.models).is_ok();

@@ -9,6 +9,7 @@ pub mod edit;
 pub mod feeds;
 pub mod folder_search;
 pub mod folders;
+pub mod habits;
 pub mod i18n;
 pub mod ics;
 pub mod kept;

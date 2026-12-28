@@ -332,11 +332,28 @@ pub fn draw_on(path: &str) -> bool {
         snip().is_ok() || open_with(path, "screensketch") || crate::util::edit(path)
     }
 }
-/// What a program that sends notifications calls itself; empty if nobody knows.
+/// What a program that sends notifications calls itself, or what can be read from its id if nobody knows.
 pub fn sender_name(id: &str) -> String {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
-    own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
+    own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@'))
+        .or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) })
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| readable(id))
+}
+/// `Some.Company.TheirApp_8wekyb3d8bbwe!App` and `{GUID}\Their\TheirApp.exe` are both `TheirApp`.
+fn readable(id: &str) -> String {
+    let own = id.rsplit('\\').next().unwrap_or(id);
+    let own = own.split('!').next().unwrap_or(own);
+    let own = own.split('_').next().unwrap_or(own);
+    let end = own.len().saturating_sub(4);
+    let own = if own.get(end..).is_some_and(|e| e.eq_ignore_ascii_case(".exe")) { &own[..end] } else { own };
+    let last = own.rsplit('.').find(|p| !p.trim().is_empty()).unwrap_or(own);
+    if last.trim().is_empty() {
+        id.trim().to_string()
+    } else {
+        last.trim().to_string()
+    }
 }
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
@@ -613,6 +630,21 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_sender_nobody_knows_still_has_a_name() {
+        for (id, name) in [
+            ("Some.Company.TheirApp_8wekyb3d8bbwe!App", "TheirApp"),
+            (r"{6D809377-6AF0-444B-8957-A3773F02200E}\Their\TheirApp.exe", "TheirApp"),
+            ("TheirApp", "TheirApp"),
+            ("com.squirrel.TheirApp.TheirApp", "TheirApp"),
+            ("Żółć.EXE", "Żółć"),
+            ("...", "..."),
+            ("_x", "_x"),
+        ] {
+            assert_eq!(super::readable(id), name, "{id}");
+        }
+        assert_eq!(super::sender_name("No.Such.Program.Anywhere"), "Anywhere");
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };

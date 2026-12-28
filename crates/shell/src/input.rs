@@ -116,7 +116,13 @@ impl App {
             Ev::Press(h, b, x, y) => self.press(h, b, x, y),
             Ev::Release(h, b, x, y) => self.release(h, b, x, y),
             // Letting go ourselves also reports this, perhaps after the next press.
-            Ev::Lost if !win::captured() => self.let_go(),
+            Ev::Lost if !win::captured() => {
+                self.let_go();
+                // Whatever took the mouse may have moved it as well: nothing is pointed at until it moves here again.
+                if let Some(n) = self.hover.and_then(|h| self.index(h.0)) {
+                    self.point(n, None);
+                }
+            }
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
@@ -621,42 +627,7 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
-                self.squeeze(n, slot, false);
-                self.feel(n, slot, place, None);
-                let hit = self.screens[n].hit(&self.st, x, y);
-                let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
-                // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
-                    return;
-                }
-                let at = At { monitor, slot, from, x, y };
-                match button {
-                    Button::Left => self.act(spot.act, at),
-                    Button::Right => {
-                        // The menu is about this one, so the card next to the results should be too.
-                        if let Act::Result(i) = spot.act {
-                            self.st.selected = i;
-                            self.dirty |= topic::SEARCH;
-                        }
-                        let act = match (&spot.alt, slot) {
-                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
-                            (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
-                                Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
-                                _ => spot.alt,
-                            },
-                            _ => spot.alt,
-                        };
-                        self.act(act, at);
-                    }
-                    Button::Middle => match spot.act {
-                        Act::App(id) => self.act(Act::NewWindow(id), at),
-                        Act::Window(w) => self.act(Act::CloseWindow(w), at),
-                        Act::Tray(i) => self.tray_icon(i, at, smooth_platform::tray::Click::Middle),
-                        _ => {}
-                    },
-                }
-            }
+            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => self.pressed(n, slot, place, &label, button, (x, y)),
             Grab::Press { slot, place, .. } => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
@@ -692,6 +663,43 @@ impl App {
         // What was pressed may have taken the bar off this screen.
         if let Some(n) = self.screens.number_of(monitor) {
             self.point(n, Some((x, y)));
+        }
+    }
+    /// The button came up again where it went down.
+    fn pressed(&mut self, n: usize, slot: Slot, place: Place, label: &str, button: Button, (x, y): (f32, f32)) {
+        self.squeeze(n, slot, false);
+        self.feel(n, slot, place, None);
+        let hit = self.screens[n].hit(&self.st, x, y);
+        let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
+        // The page may have changed in the meantime; then this is a different button.
+        if hit != Some((slot, Some(place))) || spot.label != label {
+            return;
+        }
+        let at = At { monitor: self.screens[n].m.id, slot, from, x, y };
+        match button {
+            Button::Left => self.act(spot.act, at),
+            Button::Right => {
+                // The menu is about this one, so the card next to the results should be too.
+                if let Act::Result(i) = spot.act {
+                    self.st.selected = i;
+                    self.dirty |= topic::SEARCH;
+                }
+                let act = match (&spot.alt, slot) {
+                    (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
+                    (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
+                        Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
+                        _ => spot.alt,
+                    },
+                    _ => spot.alt,
+                };
+                self.act(act, at);
+            }
+            Button::Middle => match spot.act {
+                Act::App(id) => self.act(Act::NewWindow(id), at),
+                Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                Act::Tray(i) => self.tray_icon(i, at, smooth_platform::tray::Click::Middle),
+                _ => {}
+            },
         }
     }
     /// The button was released where we could not see it.

@@ -225,7 +225,9 @@ pub fn floating(st: &State, sh: &Shared, ctx: Ctx, what: &What, from: Rect, magn
         What::Menu(_) => at(st, ctx, from.x, from.y, s),
         What::FolderMenu(_) => {
             let bar_h = bar::pill_h(st).max(bar::H);
-            let anchor = if from == Rect::default() { rect(ctx.w / 2.0, if st.cfg.bar.edge == Edge::Bottom { ctx.h - MARGIN - bar_h } else { MARGIN }, 0.0, bar_h) } else { from };
+            // Over what was clicked, but always from the bar: that may have been in a panel that fills the screen.
+            let (x, w) = if from == Rect::default() { (ctx.w / 2.0, 0.0) } else { (from.x, from.w) };
+            let anchor = rect(x, if st.cfg.bar.edge == Edge::Bottom { ctx.h - MARGIN - bar_h } else { MARGIN }, w, bar_h);
             smooth_core::folders::menu_rect(st.cfg.bar.edge, ctx.w, ctx.h, MARGIN, bar_h, anchor, s, 4.0)
         }
         What::Tip(_) | What::AppVolume => above(st, ctx, from, s, if magnified { 19.0 } else { 9.0 }),
@@ -286,6 +288,30 @@ pub mod tests {
     }
     pub fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    /// Found through the search of the open pill, for example: what it comes from is then as tall as the screen.
+    #[test]
+    fn a_folder_opened_from_a_tall_panel_is_as_tall_as_its_page() {
+        use smooth_core::folders::*;
+        let sh = shared();
+        for edge in [Edge::Top, Edge::Bottom] {
+            for (w, h) in [(1366.0, 768.0), (1920.0, 1080.0), (1080.0, 1920.0)] {
+                let (ctx, mut st) = screen(w, h);
+                st.cfg.bar.edge = edge;
+                let top = add_folder(&mut st.folders, "Games");
+                let inside = add_folder(&mut st.folders, "Old ones");
+                assert!(set_parent(&mut st.folders, inside, top));
+                for i in 0..30 {
+                    add_item(&mut st.folders, inside, FolderItem { name: format!("Game {i}"), target: format!(r"C:\g{i}.exe"), ..Default::default() });
+                }
+                let what = What::FolderMenu(inside);
+                let tall = rect(w / 2.0 - 228.0, MARGIN, 456.0, h - MARGIN * 2.0);
+                let r = floating(&st, &sh, ctx, &what, tall, false);
+                assert_eq!((r.w, r.h), views::size(&st, &sh, ctx, &what), "{edge:?} {w}x{h}: {r:?}");
+                assert!(r.y >= MARGIN && r.bottom() <= h - MARGIN, "{edge:?} {w}x{h}: {r:?}");
+                assert!((r.cx() - tall.cx()).abs() <= 1.0, "it still opens over what was clicked: {r:?}");
+            }
+        }
     }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {

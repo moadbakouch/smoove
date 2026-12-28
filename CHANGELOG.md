@@ -9,6 +9,16 @@ those who use Smoove: what they will notice, in plain words.
 
 - When the Game Bar has saved a clip, with Win + Alt + G for example, Smoove tells you in its own style: a picture from the clip, *Watch* and *Show in folder*. While you play, that shows on another screen; with a single one, once you are out of the game. The message of the Game Bar itself stays away then, so there is only one, on one screen. You can switch it off under *Settings → Notifications → Game clips*.
 
+### Better
+
+- Smoove gives memory back a few seconds after it has drawn something, and looks around less while nothing happens.
+
+### Fixed
+
+- The highlight no longer stays on something that has just closed, for example when you press Escape while holding a mouse button, and a menu opened again under a resting mouse shows it right away.
+- A folder inside another one, found with the search in the pill, opens at its full height. It could be a strip a few pixels tall.
+- Notifications from a program that Windows has no name for get a name read from the id of the program, not an empty heading.
+
 ## 0.6.3
 
 ### New

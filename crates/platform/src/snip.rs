@@ -430,6 +430,7 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_KEYDOWN => {
             let vk = VIRTUAL_KEY(w.0 as u16);
+            let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             let mut close = false;
             SESSION.with_borrow_mut(|slot| {
                 let Some(s) = slot.as_mut() else { return };
@@ -439,6 +440,10 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                         close = true;
                     }
                     VK_RETURN if s.editing && s.sel.is_valid() => {
+                        s.confirm();
+                        close = true;
+                    }
+                    VK_C if ctrl && s.editing && s.sel.is_valid() => {
                         s.confirm();
                         close = true;
                     }
@@ -466,6 +471,7 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_LBUTTONDOWN => {
             let (px, py) = pt_from(l);
             let mut close = false;
+            let mut capture = false;
             SESSION.with_borrow_mut(|slot| {
                 let Some(s) = slot.as_mut() else { return };
                 s.cursor = (px, py);
@@ -494,6 +500,7 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 if s.editing {
                     if s.sel.contains(px, py) {
                         s.dragging = true;
+                        capture = true;
                         s.drag_start = (px, py);
                         s.drag_prev = (px, py);
                         if s.tool == SnipTool::None {
@@ -510,6 +517,7 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 match s.mode {
                     SnipMode::Area => {
                         s.dragging = true;
+                        capture = true;
                         s.drag_start = (px, py);
                         s.sel = SnipRect { x: px, y: py, w: 0, h: 0 };
                     }
@@ -524,7 +532,9 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 if close {
                     let _ = DestroyWindow(hwnd);
                 } else {
-                    SetCapture(hwnd);
+                    if capture {
+                        SetCapture(hwnd);
+                    }
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
@@ -641,6 +651,7 @@ fn run_blocking(accent_rgb: (u8, u8, u8)) -> Option<Pixels> {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cls, w!("Smoove Snip"), WS_POPUP | WS_VISIBLE, ox, oy, vw, vh, None, None, Some(hinst.into()), None).ok()?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        crate::util::earn_foreground();
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
 

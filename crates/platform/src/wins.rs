@@ -216,6 +216,18 @@ impl Lister {
 pub fn foreground() -> isize {
     crate::winkey::behind(unsafe { id(GetForegroundWindow()) })
 }
+/// True if the current foreground window belongs to Smoove itself.
+pub fn is_own_foreground() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut p = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut p));
+        p == GetCurrentProcessId()
+    }
+}
 /// The window itself, or the main one if it is a dialog of it.
 pub fn root_owner(h: isize) -> isize {
     unsafe { id(GetAncestor(hwnd(h), GA_ROOTOWNER)) }

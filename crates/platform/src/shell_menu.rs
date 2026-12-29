@@ -222,14 +222,15 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
             let mut mode = FOLDERVIEWMODE::default();
             let mut size = 48i32;
             let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
-            let half_w = (size + 36).max(64) / 2;
-            let half_h = (size + 42).max(70) / 2;
+            let cell_w = (size + 36).max(68);
+            let cell_h = (size + 46).max(76);
             for idx in 0..count.min(400) {
                 if let Ok(pidl) = fv2.Item(idx) {
                     let pt = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok();
                     CoTaskMemFree(Some(pidl as *const _));
                     if let Some(pt) = pt {
-                        if (client.x - pt.x).abs() <= half_w && (client.y - pt.y).abs() <= half_h {
+                        // GetItemPosition returns the upper-left corner of the icon cell.
+                        if client.x >= pt.x - 12 && client.x <= pt.x + cell_w && client.y >= pt.y - 8 && client.y <= pt.y + cell_h {
                             return Some(true);
                         }
                     }
@@ -544,10 +545,21 @@ pub fn zip_files(paths: &[String]) -> Option<PathBuf> {
     let dest = out?;
     let mut cmd = std::process::Command::new("tar.exe");
     cmd.current_dir(parent).arg("-a").arg("-c").arg("-f").arg(&dest);
+    let mut added = 0usize;
     for p in paths {
-        if let Some(name) = Path::new(p).file_name() {
-            cmd.arg(name);
+        let path = Path::new(p);
+        if path.parent() == Some(parent) {
+            if let Some(name) = path.file_name() {
+                cmd.arg(name);
+                added += 1;
+            }
+        } else if path.exists() {
+            cmd.arg(path);
+            added += 1;
         }
+    }
+    if added == 0 {
+        return None;
     }
     #[cfg(windows)]
     {
@@ -604,5 +616,23 @@ mod tests {
     #[test]
     fn explorer_selection_query_never_panics() {
         let _ = selected_files(0);
+    }
+
+    #[test]
+    fn zip_files_creates_valid_archive_with_spaces_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("smoove-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("hello world.txt");
+        let f2 = dir.join("second file.txt");
+        std::fs::write(&f1, b"Smoove zip test 1").unwrap();
+        std::fs::write(&f2, b"Smoove zip test 2").unwrap();
+        let dest = zip_files(&[f1.to_string_lossy().into_owned(), f2.to_string_lossy().into_owned()]).expect("zip_files should produce a .zip");
+        assert!(dest.exists());
+        let raw = std::fs::read(&dest).unwrap();
+        let (items, count, _) = smooth_core::preview::parse_zip_central_dir(&raw, 20).expect("zip should parse cleanly");
+        assert_eq!(count, 2);
+        assert!(items.iter().any(|i| i.name.contains("hello world.txt")));
+        assert!(std::fs::remove_dir_all(&dir).is_ok());
     }
 }

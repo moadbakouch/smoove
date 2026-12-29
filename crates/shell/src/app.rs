@@ -139,6 +139,8 @@ pub enum Tick {
     Leave,
     /// Have the windows of a workspace come?
     Spaces,
+    /// Settle a restored split-screen window pair (same fast check as Workspaces).
+    PairSettle,
     /// A snoozed notification is due again.
     Snooze,
     /// Stage Manager: wait briefly (non-blocking, max 64 ms) behind Frame 0 for `ShowWindowAsync(SW_SHOWMINNOACTIVE)`
@@ -347,6 +349,7 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub bringing: Option<crate::spaces::Bringing>,
+    pub pair_restore: Option<crate::spaces::PairRestore>,
     /// The number of the last question to an AI, and what holds the tool while it answers.
     pub asked: u64,
     pub asking: Option<std::sync::Arc<os::child::Leash>>,
@@ -592,6 +595,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             bringing: None,
+            pair_restore: None,
             asked: 0,
             asking: None,
             ai_manually_unloaded: false,
@@ -1329,6 +1333,7 @@ impl App {
                 }
             }
             Tick::Spaces => self.bring(),
+            Tick::PairSettle => self.pair_settle(),
             Tick::Snooze => self.fire_snoozed(),
             Tick::StageLaunch => self.stage_launch_ready(),
             Tick::StageFinish => self.stage_finish_pending(),
@@ -2554,6 +2559,16 @@ impl App {
 
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
+        self.windows_inner(true);
+    }
+
+    /// Lightweight window-list refresh for the Alt+Tab hot path: skips per-window DWM pair scans
+    /// so opening or quick-tapping Alt+Tab stays instant (pairs stay fresh from window events).
+    pub fn windows_for_switcher(&mut self) {
+        self.windows_inner(false);
+    }
+
+    fn windows_inner(&mut self, refresh_pairs: bool) {
         let list = self.lister.list();
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
@@ -2609,44 +2624,57 @@ impl App {
         st.mark_exes.retain(|h, _| st.marks.contains_key(h));
         let active_prog_ids: std::collections::HashSet<String> = st.tasks.iter().filter(|t| st.mark(t).0 != os::buttons::Progress::None).map(|t| t.id.clone()).collect();
         st.progress_vel.retain(|id, _| active_prog_ids.contains(id));
-        // Prune Stage Manager only for truly closed windows (`!IsWindow`), NEVER wiping cloaked windows on other Virtual Desktops!
-        let valid_desks = wins::all_desktop_ids();
-        self.stage_mgr.prune_dead(wins::exists, &valid_desks);
-        self.stage_snapshots.retain(|h, _| wins::exists(*h));
+        let stage_enabled = st.cfg.bar.stage.enabled;
+        if stage_enabled {
+            // Prune StageFlow only for truly closed windows (`!IsWindow`), NEVER wiping cloaked windows on other Virtual Desktops!
+            let valid_desks = wins::all_desktop_ids();
+            self.stage_mgr.prune_dead(wins::exists, &valid_desks);
+            self.stage_snapshots.retain(|h, _| wins::exists(*h));
+        } else if !self.stage_snapshots.is_empty() {
+            self.stage_snapshots.clear();
+        }
         st.icons.borrow_mut().retain(|k, _| k.strip_prefix("button:").is_none_or(|k| k.split(':').next().and_then(|h| h.parse().ok()).is_some_and(|h: isize| st.app_buttons.contains_key(&h))));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
             self.close(!self.soft);
         }
-        // Check for Virtual Desktop switch BEFORE `activated()` so `stage_on_focus()` never runs
-        // with the new desktop's windows while `stage_mgr.current_desktop` still points at the old desktop!
-        let cur_desk = wins::current_desktop_id();
-        let desk_changed = cur_desk != self.stage_mgr.current_desktop();
-        if desk_changed {
-            (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
-            // Abort any in-flight transition on the outgoing desktop without activating its windows (avoids yanking Windows back!).
-            self.stage_abort_pending();
-            let fg_h = wins::root_owner(wins::foreground());
-            let active_for_desk = if self.st.wins.iter().any(|w| w.hwnd == fg_h) { fg_h } else { self.st.active };
-            let snap = self.stage_snapshot();
-            let work = self.stage_work_areas();
-            let cfg = self.st.cfg.bar.stage.clone();
-            let active_ok = cfg.enabled && !self.game && !self.run.trial && !self.run.hands_off;
-            let fx = self.stage_mgr.set_desktop(cur_desk, &snap, active_for_desk, &cfg, &work, active_ok);
-            if active_ok {
-                wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
-                if !fx.is_empty() {
-                    self.stage_animate_and_execute(fx, None, None);
-                } else {
-                    self.stage_sync_strips();
+        let mut desk_changed = false;
+        if stage_enabled {
+            // Check for Virtual Desktop switch BEFORE `activated()` so `stage_on_focus()` never runs
+            // with the new desktop's windows while `stage_mgr.current_desktop` still points at the old desktop!
+            let cur_desk = wins::current_desktop_id();
+            desk_changed = cur_desk != self.stage_mgr.current_desktop();
+            if desk_changed {
+                (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
+                // Abort any in-flight transition on the outgoing desktop without activating its windows (avoids yanking Windows back!).
+                self.stage_abort_pending();
+                let fg_h = wins::root_owner(wins::foreground());
+                let active_for_desk = if self.st.wins.iter().any(|w| w.hwnd == fg_h) { fg_h } else { self.st.active };
+                let snap = self.stage_snapshot();
+                let work = self.stage_work_areas();
+                let cfg = self.st.cfg.bar.stage.clone();
+                let active_ok = !self.game && !self.run.trial && !self.run.hands_off;
+                let fx = self.stage_mgr.set_desktop(cur_desk, &snap, active_for_desk, &cfg, &work, active_ok);
+                if active_ok {
+                    wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
+                    if !fx.is_empty() {
+                        self.stage_animate_and_execute(fx, None, None);
+                    } else {
+                        self.stage_sync_strips();
+                    }
                 }
             }
         }
+        let prev_active = self.st.active;
         self.activated();
-        self.update_pairs();
-        self.sync_match_dwm();
-        if !desk_changed && self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
+        if refresh_pairs {
+            self.update_pairs();
+        }
+        if self.st.active == prev_active {
+            self.sync_match_dwm();
+        }
+        if stage_enabled && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off {
             let snap = self.stage_snapshot();
             let (pend_restore, pend_tuck) = self.stage_pending_lists();
             self.stage_mgr.sync_windows_with_pending(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping, &pend_restore, &pend_tuck);
@@ -5403,6 +5431,10 @@ impl App {
                 .map(|c| smooth_core::match_win::pack_rgb((c.r * 255.0).round().clamp(0.0, 255.0) as u8, (c.g * 255.0).round().clamp(0.0, 255.0) as u8, (c.b * 255.0).round().clamp(0.0, 255.0) as u8));
             smooth_core::match_win::caption_bgr(self.effective_dark(), glass_rgb)
         });
+        if self.game || (borders.is_none() && caption.is_none()) {
+            os::match_win::sync_dwm(&[], self.st.active, None, None, self.game);
+            return;
+        }
         // Never apply DWM borders/titlebars onto any game window or fullscreen window (even on Monitor 1 while Monitor 2 has focus!).
         let hwnds: Vec<isize> = self
             .st

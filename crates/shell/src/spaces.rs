@@ -47,6 +47,21 @@ impl Drop for Bringing {
     }
 }
 
+/// Active split-pair restore state using the exact same visible-frame settle & Z-stacking flow as Workspaces.
+pub struct PairRestore {
+    back: (isize, smooth_core::Rect),
+    front: (isize, smooth_core::Rect),
+    passes_left: u8,
+    suppressed: HashSet<isize>,
+}
+impl Drop for PairRestore {
+    fn drop(&mut self) {
+        for h in self.suppressed.drain() {
+            wins::set_transitions_disabled(h, false);
+        }
+    }
+}
+
 fn screens() -> Vec<Screen> {
     util::monitors()
         .into_iter()
@@ -383,6 +398,70 @@ impl App {
         let next_tick = if !b.settling.is_empty() { LOOK_FAST } else { LOOK_LAUNCH };
         self.bringing = Some(b);
         self.later(Tick::Spaces, next_tick);
+    }
+
+    /// Restore a paired split-screen group cleanly using the same visible-rect settle & back-to-front
+    /// Z-stacking as workspace mode so both halves always land side-by-side above background windows.
+    pub fn restore_pair_like_workspace(&mut self, p: smooth_core::pairs::Pair) {
+        self.pair_restore = None;
+        self.cancel(Tick::PairSettle);
+        let (back, front) = if p.last_used == p.b { ((p.a, p.rect_a), (p.b, p.rect_b)) } else { ((p.b, p.rect_b), (p.a, p.rect_a)) };
+        let mut suppressed = HashSet::new();
+        let mut needs_settle = false;
+        for (h, vis) in [back, front] {
+            if !wins::exists(h) {
+                continue;
+            }
+            if suppressed.insert(h) {
+                wins::set_transitions_disabled(h, true);
+            }
+            let already_ok = wins::is_in_place(h, vis, true, false);
+            if !already_ok {
+                let _ = wins::put_visible(h, vis, false);
+                needs_settle = true;
+            }
+            wins::raise(h);
+        }
+        if !needs_settle {
+            if !self.run.hands_off {
+                wins::bring_stack_to_front(&[back.0, front.0]);
+            }
+            for h in suppressed {
+                wins::set_transitions_disabled(h, false);
+            }
+            return;
+        }
+        if !self.run.hands_off {
+            wins::bring_stack_to_front(&[back.0, front.0]);
+        }
+        self.pair_restore = Some(PairRestore { back, front, passes_left: PASSES_OPEN, suppressed });
+        self.later(Tick::PairSettle, LOOK_FAST);
+    }
+
+    /// Fast settle pass for a restored window pair (un-minimizing / un-maximizing / cross-DPI split halves).
+    pub fn pair_settle(&mut self) {
+        let Some(mut pr) = self.pair_restore.take() else { return };
+        let mut all_matched = true;
+        for (h, vis) in [pr.back, pr.front] {
+            if !wins::exists(h) {
+                continue;
+            }
+            if !wins::is_in_place(h, vis, true, false) {
+                all_matched = false;
+                wins::settle_visible(h, vis, false);
+            }
+        }
+        pr.passes_left = pr.passes_left.saturating_sub(1);
+        if all_matched || pr.passes_left == 0 {
+            if !self.run.hands_off {
+                wins::bring_stack_to_front(&[pr.back.0, pr.front.0]);
+            }
+            drop(pr);
+            self.windows();
+        } else {
+            self.pair_restore = Some(pr);
+            self.later(Tick::PairSettle, LOOK_FAST);
+        }
     }
 }
 

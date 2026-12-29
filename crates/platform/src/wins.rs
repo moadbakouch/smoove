@@ -302,44 +302,20 @@ pub fn frame_info(h: isize) -> Option<(Rect, bool)> {
     }
 }
 
-/// Restore two paired windows to their remembered visible frames and focus `focus`.
+/// Restore two paired windows to their remembered visible frames and focus `focus`,
+/// using the same visible-rect placement and back-to-front Z-stacking as workspace restore.
 pub fn restore_pair(a: isize, rect_a: Rect, b: isize, rect_b: Rect, focus: isize) {
-    let place = |h: isize, vis: Rect, activate_now: bool| unsafe {
-        let w = hwnd(h);
-        if !IsWindow(Some(w)).as_bool() {
-            return;
-        }
-        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
-            // Iconic windows report `(-32000, -32000)` in `GetWindowRect` and restore asynchronously;
-            // apply the target rect via `SetWindowPlacement` instead of racing `ShowWindowAsync` + `SetWindowPos`.
-            let (dl, dt, dr, db) = (7.0, 0.0, 7.0, 7.0);
-            let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
-            let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
-            let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
-            let p = WINDOWPLACEMENT {
-                length: size_of::<WINDOWPLACEMENT>() as u32,
-                flags: WPF_ASYNCWINDOWPLACEMENT,
-                showCmd: if activate_now { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 },
-                rcNormalPosition: RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 },
-                ..Default::default()
-            };
-            if SetWindowPlacement(w, &p).is_ok() {
-                return;
-            }
-            let _ = ShowWindowAsync(w, SW_RESTORE);
-        }
-        let (dl, dt, dr, db) = dwm_borders(w);
-        let x = (vis.x - dl).round() as i32;
-        let y = (vis.y - dt).round() as i32;
-        let width = (vis.w + dl + dr).round() as i32;
-        let height = (vis.h + dt + db).round() as i32;
-        let _ = SetWindowPos(w, None, x, y, width.max(100), height.max(80), SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    };
     let (back, back_r, front, front_r) = if focus == b { (a, rect_a, b, rect_b) } else { (b, rect_b, a, rect_a) };
-    place(back, back_r, false);
-    activate(back);
-    place(front, front_r, true);
-    activate(front);
+    for (h, vis) in [(back, back_r), (front, front_r)] {
+        if !exists(h) {
+            continue;
+        }
+        if !in_place_visible(h, vis) {
+            let _ = put_visible(h, vis, false);
+        }
+        raise(h);
+    }
+    bring_stack_to_front(&[back, front]);
 }
 pub fn activate(h: isize) {
     unsafe {

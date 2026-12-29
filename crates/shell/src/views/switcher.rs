@@ -142,6 +142,10 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id_b.clone()), t.cut_left(16.0).center(15.0, 15.0));
             t.cut_left(6.0);
         }
+        let roomy = r.w >= 130.0;
+        if i < 9 && (roomy || !on) {
+            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+        }
         ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         ui.p.fill(shot, 11.0, c.card);

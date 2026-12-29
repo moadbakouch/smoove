@@ -414,12 +414,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
-            if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), Menu::Weather, &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.gap(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
+            if st.cfg.weather.show_on_bar {
+                if let Some(w) = &st.weather {
+                    chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), Menu::Weather, &mut |f| {
+                        f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+                        f.gap(5.0);
+                        f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+                    });
+                }
             }
             if let Some(active) = smooth_core::kbd::active(&st.kbd_layouts, st.kbd_current) {
                 let code = smooth_core::kbd::short_code(&active.tag);

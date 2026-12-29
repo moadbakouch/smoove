@@ -297,7 +297,12 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         Menu::Toast(seq) => vec![i(g::CLOSE, tr("Dismiss"), Act::ToastDismiss(*seq))],
         Menu::Weather => {
             let (unit, label) = if st.cfg.weather.units == Units::Celsius { (Units::Fahrenheit, tr("Show in °F")) } else { (Units::Celsius, tr("Show in °C")) };
-            vec![i(g::SUN, label, Act::Set(Rc::new(move |c| c.weather.units = unit))), i(g::PLACE, tr("Another town…"), Act::Open(What::Settings(Page::Feeds)))]
+            vec![
+                i(g::SUN, label, Act::Set(Rc::new(move |c| c.weather.units = unit))),
+                i(g::PLACE, tr("Another town…"), Act::Open(What::Settings(Page::Feeds))),
+                None,
+                i(g::HIDE, tr("Hide from the bar"), Act::Set(Rc::new(|c| c.weather.show_on_bar = false))),
+            ]
         }
         Menu::Quick => {
             let mut v = vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))];

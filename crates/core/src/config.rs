@@ -442,6 +442,8 @@ pub struct QuickCfg {
 pub struct WeatherCfg {
     pub town: Option<Town>,
     pub units: Units,
+    /// Show the current weather next to the clock on the bar.
+    pub show_on_bar: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -670,7 +672,7 @@ impl Default for QuickCfg {
 }
 impl Default for WeatherCfg {
     fn default() -> Self {
-        Self { town: None, units: Units::Celsius }
+        Self { town: None, units: Units::Celsius, show_on_bar: true }
     }
 }
 impl Default for SearchCfg {

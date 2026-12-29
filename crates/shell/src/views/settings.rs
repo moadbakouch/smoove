@@ -1560,6 +1560,12 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
                 l.tags("temperature celsius fahrenheit degrees units weather").pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
+                l.tags("weather bar status pill hide show temperature clock").toggle(
+                    tr("Show weather on the bar"),
+                    tr("Weather still appears in the calendar panel when off"),
+                    cfg.weather.show_on_bar,
+                    |c| c.weather.show_on_bar ^= true,
+                );
             });
             l.group(tr("Calendars"), |l| {
                 for (i, u) in cfg.feeds.calendars.iter().enumerate() {

@@ -86,10 +86,20 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                         if cat.items.is_empty() {
                             continue;
                         }
+                        let is_folder_cat = cat.name.to_ascii_lowercase().contains("folder");
                         v.push(Some(Item { glyph: HEADER, label: cat.name.clone(), act: Act::None, bad: false, off: false, extra: vec![] }));
                         for item in cat.items.iter().take(smooth_core::jump::MAX_CATEGORY_ITEMS) {
                             let is_web = item.args.contains("http://") || item.args.contains("https://");
-                            let glyph = if is_web { g::GLOBE } else { g::FILE };
+                            let is_music = item.args.contains("spotify:");
+                            let glyph = if is_web {
+                                g::GLOBE
+                            } else if is_music {
+                                g::MUSIC
+                            } else if is_folder_cat {
+                                g::FOLDER
+                            } else {
+                                g::FILE
+                            };
                             v.push(i(glyph, &item.name, Act::JumpTask(item.target.clone(), item.args.clone(), item.dir.clone())));
                         }
                         v.push(None);
@@ -97,11 +107,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }
                 let mut shown_tasks = 0usize;
                 for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
-                    // Avoid repeating "New window" right above Smoove's own "New window" entry when open.
-                    if open && !game && task.name.eq_ignore_ascii_case("New window") && task.args.trim().is_empty() {
-                        continue;
-                    }
-                    v.push(i(g::PLAY, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
+                    let low = task.name.to_ascii_lowercase();
+                    let glyph = if low.starts_with("new ") || low.starts_with("nouvelle ") || low.starts_with("nouveau ") { g::ADD } else { g::PLAY };
+                    v.push(i(glyph, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
                     shown_tasks += 1;
                 }
                 if shown_tasks > 0 {
@@ -129,10 +137,10 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(None);
                 }
             }
-            if open && !game {
-                v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
-            } else if !open {
+            if !open {
                 v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone())));
+            } else if id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+                v.push(i(g::FOLDER, tr("Open File Explorer"), Act::NewWindow(id.clone())));
             }
             if !game {
                 v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
@@ -197,7 +205,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let pinned = st.cfg.home.app_pins.contains(id);
             let open = st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty());
             let [run, _, _] = search::with_app(st, id);
-            let mut v = vec![if open { i(g::ADD, tr("New window"), Act::NewWindow(id.clone())) } else { i(g::WINDOW, tr("Open"), Act::Launch(id.clone())) }];
+            let mut v = vec![i(g::WINDOW, tr("Open"), if open { Act::App(id.clone()) } else { Act::Launch(id.clone()) })];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.push(if pinned { i(g::UNPIN, tr("Unpin from the pill"), Act::PillPin(id.clone())) } else { i(g::PIN, tr("Pin to the pill"), Act::PillPin(id.clone())) });
@@ -722,5 +730,39 @@ mod tests {
         assert!(tk.iter().any(|x| x == "Open"));
         assert!(tk.iter().any(|x| x == "Pin"));
         assert!(tk.iter().any(|x| x == "Delete"));
+    }
+    #[test]
+    fn new_window_only_appears_when_windows_jump_list_provides_it() {
+        use smooth_platform::jump::{JumpList, TaskEntry};
+        let mut st = state();
+        st.tasks.push(smooth_core::tasks::Task { id: "com.squirrel.Discord.Discord".into(), windows: vec![101], pinned: true });
+        st.tasks.push(smooth_core::tasks::Task { id: "Brave".into(), windows: vec![202], pinned: false });
+        st.tasks.push(smooth_core::tasks::Task { id: smooth_core::tasks::EXPLORER.into(), windows: vec![303], pinned: true });
+
+        // Running app without a Jump List New window task (e.g. Discord) does not get a fake "New window".
+        let discord = words(&st, &Menu::App("com.squirrel.Discord.Discord".into()));
+        assert!(!discord.iter().any(|x| x == "New window"), "Discord should not show New window: {discord:?}");
+        let pill_discord = words(&st, &Menu::PillApp("com.squirrel.Discord.Discord".into()));
+        assert!(!pill_discord.iter().any(|x| x == "New window"), "PillApp Discord should not show New window: {pill_discord:?}");
+
+        // Running app whose Windows Jump List defines "New window" & "New private window" (e.g. Brave) shows both.
+        st.jump_list = Some((
+            "Brave".into(),
+            JumpList {
+                tasks: vec![
+                    TaskEntry { name: "New window".into(), target: "C:\\brave.exe".into(), args: String::new(), dir: String::new() },
+                    TaskEntry { name: "New private window".into(), target: "C:\\brave.exe".into(), args: "--incognito".into(), dir: String::new() },
+                ],
+                categories: vec![],
+                files: vec![],
+            },
+        ));
+        let brave = words(&st, &Menu::App("Brave".into()));
+        assert_eq!(brave[0], "New window");
+        assert_eq!(brave[1], "New private window");
+
+        // Open File Explorer shows "Open File Explorer".
+        let explorer = words(&st, &Menu::App(smooth_core::tasks::EXPLORER.into()));
+        assert!(explorer.iter().any(|x| x == "Open File Explorer"), "Explorer should show Open File Explorer: {explorer:?}");
     }
 }

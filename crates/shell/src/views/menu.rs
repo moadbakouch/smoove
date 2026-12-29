@@ -288,7 +288,8 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 .collect()
         }
         Menu::Clock => {
-            let mut v = vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), i(g::TIMER, &format!("{} 5 min", tr("Timer")), Act::Timer(5 * 60)), focus(), None];
+            let cal = if st.cfg.general.clock_calendar { What::Calendar } else { What::Home };
+            let mut v = vec![i(g::CALENDAR, tr("Calendar"), Act::Open(cal)), i(g::TIMER, &format!("{} 5 min", tr("Timer")), Act::Timer(5 * 60)), focus(), None];
             // Without a pill of their own, notifications are in the panel behind the clock.
             if st.cfg.alerts.center == NotesPlace::Home {
                 v.extend(notes(st));

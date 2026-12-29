@@ -1,5 +1,5 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{degrees, greeting, music_color, sky_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Block, Island, NotesPlace};
@@ -34,13 +34,16 @@ fn tab(st: &State) -> Option<Tab> {
     let t = tabs(st);
     t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
 }
+fn weeks_in_month(st: &State) -> usize {
+    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
+    let start = first.week_start(st.cfg.general.week_starts_monday);
+    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
+}
 fn weeks(st: &State) -> usize {
     if !st.month {
         return 1;
     }
-    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
-    let start = first.week_start(st.cfg.general.week_starts_monday);
-    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
+    weeks_in_month(st)
 }
 
 /// How much of everything there is room for.
@@ -565,30 +568,105 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect, most: usize) {
+const CAL_W: f32 = 408.0;
+
+fn weather_block_height(st: &State) -> f32 {
+    if st.weather.is_some() {
+        98.0
+    } else {
+        48.0
+    }
+}
+
+fn calendar_panel_plan(st: &State, ctx: Ctx) -> (f32, usize) {
+    let wh = weather_block_height(st);
+    let mut agenda = st.agenda(st.day).len().clamp(1, 4);
+    let calc = |ag: usize| PAD * 2.0 + wh + 12.0 + 34.0 + 22.0 + weeks_in_month(st) as f32 * 40.0 + 8.0 + ag as f32 * 40.0 + 8.0 + 40.0 + if st.places.is_empty() { 0.0 } else { 48.0 };
+    while calc(agenda) > ctx.h - 24.0 && agenda > 1 {
+        agenda -= 1;
+    }
+    (calc(agenda).min(ctx.h - 24.0), agenda)
+}
+
+pub fn calendar_panel_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    (CAL_W, calendar_panel_plan(st, ctx).0)
+}
+
+pub fn draw_calendar_panel(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let (_, agenda) = calendar_panel_plan(st, ui.ctx);
+    let mut a = ui.p.area().inset(PAD, PAD);
+
+    // Weather summary card at top.
+    let wr = a.cut_top(weather_block_height(st));
+    ui.card(wr);
+    if let Some(w) = &st.weather {
+        let mut inner = wr.inset(14.0, 10.0);
+        let mut top = inner.cut_top(48.0);
+        let gear = top.cut_right(28.0);
+        ui.icon_button(rect(gear.x, gear.y + 4.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
+        let click_r = rect(wr.x, wr.y, gear.x - wr.x - 4.0, wr.h);
+        ui.spot(click_r, tr("Weather"), 14.0, Act::Open(What::Weather));
+        ui.p.text(sky_glyph(w.sky, w.day), top.cut_left(44.0), Ui::style(32.0, 400, c.text, smooth_compose::Align::Left));
+        top.cut_left(6.0);
+        ui.text(&degrees(st, w.temp), top.cut_left(74.0), 30.0, 600, c.text);
+        top.cut_right(6.0);
+        let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
+        ui.right(town, rect(top.x, top.y + 4.0, top.w, 20.0), 14.0, 600, c.text);
+        ui.right(super::widgets::sky_name(w.sky), rect(top.x, top.y + 24.0, top.w, 18.0), 12.0, 400, c.dim);
+        inner.cut_top(6.0);
+        let row = inner.cut_top(22.0).columns(3, 4.0);
+        for (r, (l, v)) in row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} km/h", w.wind)), (tr("Humidity"), format!("{:.0}%", w.humidity))]) {
+            let lw = ui.p.measure(l, 11.5, 400) + 4.0;
+            ui.text(l, r, 11.5, 400, c.faint);
+            ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 11.5, 600, c.dim);
+        }
+    } else {
+        let mut inner = wr.inset(14.0, 0.0);
+        ui.p.icon(g::SUN, inner.cut_left(22.0), 16.0, c.dim);
+        inner.cut_left(8.0);
+        let bw = ui.p.measure(tr("Set up"), 12.5, 600) + 22.0;
+        ui.button(inner.cut_right(bw).center(bw, 28.0), None, tr("Set up"), Kind::Quiet, Act::Open(What::Settings(Page::Feeds)));
+        ui.text(tr("Weather"), inner, 13.5, 600, c.text);
+    }
+
+    a.cut_top(12.0);
+    calendar_inner(ui, a, agenda, true, true);
+}
+
+fn calendar(ui: &mut Ui, a: Rect, most: usize) {
+    calendar_inner(ui, a, most, ui.st.month, false);
+}
+
+fn calendar_inner(ui: &mut Ui, mut a: Rect, most: usize, full_month: bool, standalone: bool) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     let mut head = a.cut_top(34.0);
-    let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
+    let step = |n: i64| Act::Day(if full_month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
         ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
     let title = format!("{} {}", month(st.day.m), st.day.y);
-    let w = ui.p.measure(&title, 14.0, 600) + 34.0;
-    let mut t = head.cut_left(w);
-    ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
-    ui.text(&title, t, 14.0, 600, c.text);
+    if standalone {
+        ui.text(&title, head, 14.5, 600, c.text);
+    } else {
+        let w = ui.p.measure(&title, 14.0, 600) + 34.0;
+        let mut t = head.cut_left(w);
+        ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
+        ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+        ui.text(&title, t, 14.0, 600, c.text);
+    }
 
-    let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let first = if full_month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
-    for week in 0..weeks(st) {
+    let rows = if full_month { weeks_in_month(st) } else { weeks(st) };
+    for week in 0..rows {
         for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
@@ -600,7 +678,7 @@ fn calendar(ui: &mut Ui, mut a: Rect, most: usize) {
             }
             let col = if on {
                 c.on_accent
-            } else if st.month && d.m != st.day.m {
+            } else if full_month && d.m != st.day.m {
                 c.faint
             } else {
                 c.text

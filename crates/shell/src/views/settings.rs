@@ -868,6 +868,14 @@ fn rows(l: &mut List, p: Page) {
                     picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12),
                 );
                 l.tags("clock seconds time taskbar").toggle(tr("Show seconds"), tr("On the clock of the bar"), cfg.general.seconds, |c| c.general.seconds ^= true);
+                l.tags("clock time date click calendar weather pill home").pick(
+                    tr("Clicking the clock"),
+                    tr("With weather, without opening the pill"),
+                    &[
+                        (tr("Calendar"), cfg.general.clock_calendar, Rc::new(|c: &mut Config| c.general.clock_calendar = true)),
+                        (tr("The pill"), !cfg.general.clock_calendar, Rc::new(|c: &mut Config| c.general.clock_calendar = false)),
+                    ],
+                );
                 for (i, z) in cfg.general.clocks.iter().enumerate() {
                     let time = st.elsewhere().into_iter().nth(i).map_or(String::new(), |t| t.1);
                     l.tags("world clock time zone city").field(tr("Name of the clock"), &time, Field::ClockName(i as u8), &z.name);

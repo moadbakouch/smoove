@@ -586,7 +586,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
         }
     }
     if let Some(session) = audio {
-        controls.push((if session.muted { g::VOLUME[3] } else { g::MUTE }, if session.muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(session.exe.clone(), !session.muted)));
+        controls.push((if session.muted { g::MUTE } else { g::VOLUME[3] }, if session.muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(session.exe.clone(), !session.muted)));
     }
 
     let (cols, one) = windows_grid(st, ui.ctx, id);

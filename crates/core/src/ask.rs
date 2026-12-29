@@ -506,7 +506,7 @@ pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
         Tool::LmStudio => {
             let mut out: Vec<ModelMeta> = list("models")
                 .into_iter()
-                .filter(|m| m.get("type").and_then(Value::as_str) == Some("llm"))
+                .filter(|m| matches!(m.get("type").and_then(Value::as_str), Some("llm" | "vlm")))
                 .filter_map(|m| {
                     let name = m.get("key").and_then(Value::as_str)?.to_string();
                     if name.is_empty() || name.to_lowercase().contains("embed") {
@@ -693,7 +693,7 @@ pub fn models(tool: Tool, said: &str) -> Vec<String> {
         Tool::Ollama => list("models").iter().filter(|m| m.get("remote_host").is_none() && m.get("remote_model").is_none()).filter_map(|m| name(m, "name")).filter(|n| !n.ends_with("cloud")).collect(),
         Tool::LmStudio => {
             let mut all = list("models");
-            all.retain(|m| m.get("type").and_then(Value::as_str) == Some("llm"));
+            all.retain(|m| matches!(m.get("type").and_then(Value::as_str), Some("llm" | "vlm")));
             // Those that are in memory already answer sooner.
             all.sort_by_key(|m| m.get("loaded_instances").and_then(Value::as_array).is_none_or(|l| l.is_empty()));
             let all: Vec<String> = all.iter().filter_map(|m| name(m, "key")).collect();
@@ -791,7 +791,7 @@ impl Heard {
     }
     /// One line of what the tool writes; `true` when it told something new.
     pub fn line(&mut self, tool: Tool, line: &str) -> bool {
-        if tool == Tool::LmStudio && line == "data: [DONE]" {
+        if tool == Tool::LmStudio && line.strip_prefix("data:").is_some_and(|rest| rest.trim() == "[DONE]") {
             self.end = Some(self.good());
             return true;
         }
@@ -929,6 +929,10 @@ impl Heard {
             changed = true;
         }
         if tool == Tool::Ollama && v.get("done").and_then(Value::as_bool) == Some(true) {
+            self.end = Some(self.good());
+            return true;
+        }
+        if tool == Tool::LmStudio && v.pointer("/choices/0/finish_reason").and_then(Value::as_str).is_some_and(|r| !r.is_empty()) && !self.text.trim().is_empty() {
             self.end = Some(self.good());
             return true;
         }

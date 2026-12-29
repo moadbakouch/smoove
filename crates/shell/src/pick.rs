@@ -2,13 +2,14 @@
 use crate::jobs::{Link, Msg};
 use smooth_core::color::Color;
 use smooth_core::i18n::tr;
-use std::sync::atomic::{AtomicI64, AtomicIsize, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, AtomicU8, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -89,6 +90,8 @@ pub fn several(label: &str, spec: &str) -> Vec<String> {
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);
 static PICK_CURSOR: AtomicIsize = AtomicIsize::new(0);
+static HOOK_TID: AtomicU32 = AtomicU32::new(0);
+static HOOK_DONE: AtomicBool = AtomicBool::new(true);
 const IDLE: u8 = 0;
 const LOOKING: u8 = 1;
 const TAKEN: u8 = 2;
@@ -175,12 +178,26 @@ fn create_crosshair_cursor() -> Option<HCURSOR> {
 }
 
 unsafe extern "system" fn cursor_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if msg == WM_SETCURSOR {
-        let cur = PICK_CURSOR.load(SeqCst);
-        if cur != 0 {
-            unsafe { SetCursor(Some(HCURSOR(cur as _))) };
-            return LRESULT(1);
+    match msg {
+        WM_SETCURSOR => {
+            let cur = PICK_CURSOR.load(SeqCst);
+            if cur != 0 {
+                unsafe { SetCursor(Some(HCURSOR(cur as _))) };
+                return LRESULT(1);
+            }
         }
+        // Fallback click handlers directly on the overlay window so picking/cancelling STILL works
+        // even if Windows UIPI blocks `WH_MOUSE_LL` when an elevated window has focus!
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => return LRESULT(0),
+        WM_LBUTTONUP if STATE.load(SeqCst) == LOOKING => {
+            let (x, y) = smooth_platform::util::cursor();
+            AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
+            return finish(TAKEN);
+        }
+        WM_RBUTTONUP if STATE.load(SeqCst) == LOOKING => {
+            return finish(DROPPED);
+        }
+        _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
@@ -191,7 +208,9 @@ unsafe extern "system" fn cursor_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
 unsafe fn create_cursor_overlay(cursor: HCURSOR) -> Option<HWND> {
     let class = w!("SmooveColorPickerCursor");
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).ok()?.into() };
-    let wc = WNDCLASSW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(cursor_wnd_proc), hInstance: hinst, hCursor: cursor, lpszClassName: class, ..Default::default() };
+    // Leave `hCursor` null on the class so a destroyed cursor handle is never cached across runs;
+    // `WM_SETCURSOR` always sets the live `PICK_CURSOR`.
+    let wc = WNDCLASSW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(cursor_wnd_proc), hInstance: hinst, lpszClassName: class, ..Default::default() };
     unsafe {
         let _ = RegisterClassW(&wc);
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -253,7 +272,10 @@ pub fn colour(link: &Link) {
     }
     let (x, y) = smooth_platform::util::cursor();
     AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
+    HOOK_DONE.store(false, SeqCst);
+    HOOK_TID.store(0, SeqCst);
     smooth_platform::util::thread("colour hook", || unsafe {
+        HOOK_TID.store(GetCurrentThreadId(), SeqCst);
         let custom_cursor = create_crosshair_cursor();
         let active_cursor = custom_cursor.or_else(|| LoadCursorW(None, IDC_CROSS).ok());
         if let Some(cur) = active_cursor {
@@ -277,14 +299,27 @@ pub fn colour(link: &Link) {
             let _ = DestroyWindow(hwnd);
         }
         PICK_CURSOR.store(0, SeqCst);
+        HOOK_TID.store(0, SeqCst);
         if let Some(cur) = custom_cursor {
             let _ = DestroyIcon(HICON(cur.0));
         }
+        HOOK_DONE.store(true, SeqCst);
     });
     let link = link.clone();
     smooth_platform::util::thread("colour", move || {
         let mut last = None;
         loop {
+            // Escape backup: even if Windows UIPI blocks `WH_KEYBOARD_LL` over an elevated window,
+            // polling `GetAsyncKeyState(VK_ESCAPE)` guarantees Esc ALWAYS exits and destroys the overlay!
+            if STATE.load(SeqCst) == LOOKING && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
+                STATE.store(DROPPED, SeqCst);
+                let tid = HOOK_TID.load(SeqCst);
+                if tid != 0 {
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
             let state = STATE.load(SeqCst);
             let at = AT.load(SeqCst);
             let (x, y) = ((at >> 32) as i32, at as i32);
@@ -302,6 +337,13 @@ pub fn colour(link: &Link) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        // Wait briefly for the hook thread to finish destroying the overlay & cursor before allowing re-entry.
+        for _ in 0..25 {
+            if HOOK_DONE.load(SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         STATE.store(IDLE, SeqCst);
     });

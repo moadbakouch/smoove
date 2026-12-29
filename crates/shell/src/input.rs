@@ -543,7 +543,10 @@ impl App {
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
-            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
+            Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => {
+                let mon = hit.and_then(|h| self.index(h.0)).map(|i| self.screens[i].m.id).unwrap_or(self.st.primary_monitor);
+                (!self.st.windows_on(id, mon).is_empty()).then(|| id.clone())
+            }
             _ => None,
         };
         let wants_tip = spot.as_ref().is_some_and(|s| s.1.is_some());
@@ -615,7 +618,7 @@ impl App {
             return;
         }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
+            if !self.st.windows_on(id, mon).is_empty() {
                 if self.soft || self.shown.panel.is_none() {
                     self.open_soft(What::Windows(id.clone()), mon, r);
                 }
@@ -1396,7 +1399,7 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
-        if slot == Slot::Pop
+        if matches!(slot, Slot::Pop | Slot::Sheet)
             && self.panel() == Some(&What::Preview)
             && matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Image { .. } | smooth_core::preview::PreviewContent::Pdf { .. }))
         {
@@ -2362,11 +2365,13 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() && self.st.switch_stages.is_empty() {
+                let mut first_stage_step = true;
+                if self.st.switch.is_empty() && !self.st.switch_stage_mode {
                     self.windows();
                     let stage_mode = self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off;
                     if stage_mode {
-                        let order = self.stage_mgr.switcher_order(self.here());
+                        let primary = self.here();
+                        let order = self.stage_mgr.switcher_order(primary);
                         let mut grouped: std::collections::HashSet<isize> = std::collections::HashSet::new();
                         let mut stages = Vec::new();
                         for (mon, gid) in order {
@@ -2387,13 +2392,18 @@ impl App {
                         if !stages.is_empty() {
                             self.switch_stages_all = stages.clone();
                             self.st.switch_stages = stages;
+                            self.st.switch_stage_mode = true;
                             self.switch_all.clear();
                             self.st.switch.clear();
                             self.st.selected = 0;
                             self.st.drafts.remove(&Field::Filter);
+                            // If center stage is empty / desktop revealed, index 0 IS the most recent tucked stage:
+                            // don't skip past it on the first Alt+Tab tap!
+                            first_stage_step = self.stage_mgr.has_active_on(primary);
                             // Quick tap switches whole stages immediately without flashing the overlay!
                             self.after(Tick::Switcher, 90);
                         } else {
+                            self.st.switch_stage_mode = false;
                             self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
                             self.st.switch = self.switch_all.clone();
                             self.st.selected = 0;
@@ -2401,6 +2411,7 @@ impl App {
                             self.after(Tick::Switcher, 90);
                         }
                     } else {
+                        self.st.switch_stage_mode = false;
                         self.switch_stages_all.clear();
                         self.st.switch_stages.clear();
                         self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
@@ -2411,7 +2422,11 @@ impl App {
                         self.after(Tick::Switcher, 90);
                     }
                 }
-                self.choose(if back { -1 } else { 1 });
+                if first_stage_step {
+                    self.choose(if back { -1 } else { 1 });
+                } else {
+                    self.dirty |= topic::VIEW;
+                }
             }
             Key::SwitchStay => {
                 self.key(Key::Switch(false));
@@ -2562,6 +2577,7 @@ impl App {
         self.switch_all.clear();
         self.st.switch_stages.clear();
         self.switch_stages_all.clear();
+        self.st.switch_stage_mode = false;
         if self.panel() == Some(&What::Switcher) {
             self.close(back);
         }

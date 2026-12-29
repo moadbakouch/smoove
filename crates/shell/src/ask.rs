@@ -105,6 +105,8 @@ impl App {
             c.search.ai = Some(who.tool);
             if !who.model.is_empty() {
                 c.search.models.insert(who.tool, who.model.clone());
+            } else {
+                c.search.models.remove(&who.tool);
             }
         });
         if self.st.chatting && self.st.ask_view == AskView::Who {
@@ -208,7 +210,7 @@ impl App {
     pub fn ask_look(&mut self) {
         self.st.ai_looked = true;
         self.dirty |= topic::VIEW;
-        jobs::ai_tools(&self.link, &self.st.cfg.search.places);
+        jobs::ai_tools_fresh(&self.link, &self.st.cfg.search.places);
         jobs::ai_models(&self.link);
     }
     /// What was typed below an answer.
@@ -269,11 +271,7 @@ impl App {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;
         let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage.busy()) else { return };
         if let Some(said) = c.hear(h) {
-            let was_local = c.tool.local();
             self.asking = None;
-            if was_local {
-                jobs::ai_models(&self.link);
-            }
             if c.stage == Asked::Ready && self.st.cfg.search.talks {
                 c.id = self.st.talks.keep(c.id, &c.who(), util::now(), &c.turns);
                 self.talks_changed();

@@ -84,6 +84,12 @@ fn pressed(h: HWND, vk: u16, at: u32) {
     if by_hook {
         keys::nothing();
     } else {
+        let locked = keys::WIN_LOCKED.load(Relaxed);
+        if locked {
+            // Win key is locked (e.g. Auto-lock in games): never steal foreground from an elevated
+            // fullscreen game or inject SendInput!
+            return;
+        }
         unsafe {
             INSTEAD_OF.store(id(front), Relaxed);
             let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -96,10 +102,7 @@ fn pressed(h: HWND, vk: u16, at: u32) {
             }
             hook = ALIVE.load(Relaxed);
         }
-        let locked = keys::WIN_LOCKED.load(Relaxed);
-        if !locked {
-            ADOPT.store(vk as u32, Relaxed);
-        }
+        ADOPT.store(vk as u32, Relaxed);
         STATE.with_borrow_mut(|s| {
             if let Some(s) = s {
                 s.up = None;

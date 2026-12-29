@@ -897,8 +897,8 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
                 if cloaked(w) {
                     let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                     if GetWindowPlacement(w, &mut p).is_ok() {
-                        p.flags = WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED;
-                        p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                        p.flags = WPF_ASYNCWINDOWPLACEMENT;
+                        p.showCmd = SW_SHOWMAXIMIZED.0 as u32;
                         let _ = SetWindowPlacement(w, &p);
                     }
                 } else {
@@ -1159,10 +1159,10 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>,
             let has_p = GetWindowPlacement(w, &mut p).is_ok();
             let want_max = restore_maximized || (has_p && p.flags.contains(WPF_RESTORETOMAXIMIZED));
             if !activate_focus && cloaked(w) && has_p {
-                // Window sits on an inactive Virtual Desktop: never send `SW_SHOWMAXIMIZED`/`SW_RESTORE`
-                // which would yank Windows focus back to that desktop.
-                p.flags = if want_max { WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED } else { WPF_ASYNCWINDOWPLACEMENT };
-                p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                // Window sits on an inactive Virtual Desktop: `SetWindowPlacement` preserves maximized state
+                // without calling `SetForegroundWindow` or yanking Windows back to that desktop.
+                p.flags = WPF_ASYNCWINDOWPLACEMENT;
+                p.showCmd = if want_max { SW_SHOWMAXIMIZED.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 };
                 let _ = SetWindowPlacement(w, &p);
             } else {
                 let cmd = if want_max {

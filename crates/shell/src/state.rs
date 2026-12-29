@@ -1263,6 +1263,8 @@ pub struct State {
     pub switch: Vec<isize>,
     /// StageFlow Alt+Tab entries (populated instead of `switch` when StageFlow is active).
     pub switch_stages: Vec<SwitchStage>,
+    /// True for the entire lifetime of a StageFlow Alt+Tab session (even while a filter matches 0 stages).
+    pub switch_stage_mode: bool,
     /// What Show Desktop has hidden, front to back.
     pub desktop_saved: Vec<os::wins::Snapshot>,
     /// Those that refused to be minimised.
@@ -1470,6 +1472,7 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             switch_stages: vec![],
+            switch_stage_mode: false,
             desktop_saved: vec![],
             desktop_stubborn: vec![],
             desktop_placing: vec![],
@@ -1833,7 +1836,7 @@ impl State {
     }
     /// True while Alt+Tab is operating in StageFlow stage-switching mode.
     pub fn stage_switcher_active(&self) -> bool {
-        !self.switch_stages.is_empty()
+        self.switch_stage_mode || !self.switch_stages.is_empty()
     }
     /// Up to 3 deduplicated app IDs for a StageFlow group's windows (frontmost first for headers).
     pub fn stage_app_ids(&self, windows: &[isize]) -> Vec<String> {

@@ -1147,7 +1147,7 @@ impl Overlay {
         out
     }
     pub fn desktop_rect(&self, st: &State) -> Option<Rect> {
-        (st.cfg.bar.show_desktop && !self.kept_off && !st.floating()).then(|| layout::desktop(self.ctx))
+        (st.cfg.bar.show_desktop && !self.kept_off && !st.floating()).then(|| layout::desktop(self.ctx, st.cfg.bar.edge))
     }
     pub fn surface(&self, s: Slot) -> Option<&Surface> {
         match s {

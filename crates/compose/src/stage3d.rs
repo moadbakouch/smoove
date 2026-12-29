@@ -699,19 +699,20 @@ impl StageStripScene {
             }
         }
         let mut next_nodes = Vec::with_capacity(specs.len());
+        let shifted = window_shift.0.abs() > 0.5 || window_shift.1.abs() > 0.5;
 
         for spec in specs {
             let wkey: Vec<isize> = spec.windows.iter().map(|w| w.0).collect();
             let existing = old.iter().position(|n| n.group_id == spec.group_id).map(|i| old.remove(i));
             // Hover & dim NEVER rebuild the card or re-register DWM thumbnails -> zero blink!
-            // Retry fallback_fill cards up to 4 times so newly-opened UWP windows recover live DWM thumbs.
+            // Retry fallback_fill cards up to 8 times so newly-opened UWP windows recover live DWM thumbs.
             let same_content = existing.as_ref().is_some_and(|n| {
                 n.windows_key == wkey
                     && (n.rect.w - spec.rect.w).abs() < 2.0
                     && (n.rect.h - spec.rect.h).abs() < 2.0
                     && (n.radius - spec.radius).abs() < 0.5
                     && (n.pivot_x - spec.pivot_x).abs() < 0.05
-                    && (!n.fallback_fill || n.fallback_retries >= 4)
+                    && (!n.fallback_fill || n.fallback_retries >= 8)
                     && n.count == spec.count
                     && n.dark == spec.dark
                     && n.accent == spec.accent
@@ -727,14 +728,18 @@ impl StageStripScene {
                         || (node.tilt_x - spec.tilt_x_deg).abs() > 0.1
                         || (node.scale - spec.hover_scale).abs() > 0.005;
                     if let Some(tree) = &self.tree {
-                        if pose_changed {
+                        // CRITICAL: When `strip_bg_hwnd` shifts by `window_shift`, we MUST re-commit the DComp
+                        // transform even if `pose_changed == false` (card kept its screen pos), otherwise the GPU
+                        // renders the card at its stale window-local offset inside the shifted HWND (giant gap / overlap)!
+                        if pose_changed || shifted {
+                            let dur = if pose_changed { anim_dur } else { Duration::ZERO };
                             let persp_d = 920.0 * spec.scale.max(1.0);
                             if let Ok(t3d) = build_3d_transform(
                                 tree,
                                 (node.rect.w, node.rect.h),
                                 spec.pivot_x,
                                 persp_d,
-                                from_anchor,
+                                if pose_changed { from_anchor } else { to_anchor },
                                 to_anchor,
                                 (node.scale, node.scale),
                                 (spec.hover_scale, spec.hover_scale),
@@ -742,7 +747,7 @@ impl StageStripScene {
                                 spec.tilt_y_deg,
                                 node.tilt_x,
                                 spec.tilt_x_deg,
-                                anim_dur,
+                                dur,
                             ) {
                                 unsafe {
                                     let _ = node.root.SetEffect(&t3d);
@@ -848,6 +853,10 @@ impl StageStripScene {
             let fx = (li as f32) * fan_x;
             let fy = ((layers - 1 - li) as f32) * fan_y;
             let op = if li + 1 == layers { 1.0 } else { 0.90 };
+            if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, rect(fx, fy, w_each, h_each), spec.radius, op) {
+                thumbs.push(t);
+            }
+            // Add crisp per-layer glass rim ON TOP of the thumbnail so dark-on-dark stacked apps stay clearly separated!
             if layers > 1 && tree.has_d2d {
                 let pad = (10.0 * spec.scale).round();
                 if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, w_each, h_each, spec.radius, spec.scale, spec.dark)) {
@@ -858,9 +867,6 @@ impl StageStripScene {
                         let _ = root.AddVisual(&lv, false, None);
                     }
                 }
-            }
-            if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, rect(fx, fy, w_each, h_each), spec.radius, op) {
-                thumbs.push(t);
             }
         }
 
@@ -1262,9 +1268,11 @@ impl StageTransitionScene {
         let mut ready_rim = None;
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
-            if let (Ok(cv), Ok(cs)) =
-                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count.max(1), &spec.icons, false, 1, thumb.is_none()))
-            {
+            let icon_on_right = spec.tilt_y_deg < -0.5;
+            if let (Ok(cv), Ok(cs)) = (
+                unsafe { tree.dev.CreateVisual() },
+                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count.max(1), &spec.icons, icon_on_right, 1, thumb.is_none()),
+            ) {
                 unsafe {
                     let _ = cv.SetContent(&cs);
                     let _ = cv.SetOffsetX2(-overhang);

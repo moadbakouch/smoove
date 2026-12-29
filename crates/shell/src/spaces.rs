@@ -258,8 +258,9 @@ impl App {
                 }
             }
         }
-        // Optionally minimize unrelated windows once the workspace's already-open windows have been claimed.
-        if !b.hid_others && self.st.cfg.bar.space_hide_others && !self.run.hands_off {
+        // Optionally minimize unrelated windows (re-checked during settle passes too so StageFlow-tucked windows
+        // that finish restoring asynchronously after `stage_disengage` are cleanly tucked away as well!).
+        if self.st.cfg.bar.space_hide_others && !self.run.hands_off {
             b.hid_others = true;
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {

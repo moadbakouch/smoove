@@ -268,6 +268,26 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             return LRESULT(0);
         }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            let mut done = None;
+            WIDGETS.with_borrow_mut(|map| {
+                if let Some(st) = map.get_mut(&hid) {
+                    if st.drag_mode != 0 {
+                        st.drag_mode = 0;
+                        let (x, y, w, h_px) = st.rect;
+                        done = Some(WidgetEvent::Moved(st.kind, x as f32, y as f32, w as f32, h_px as f32));
+                    }
+                }
+            });
+            if let Some(ev) = done {
+                POST.with_borrow(|p| {
+                    if let Some(p) = p {
+                        p(ev);
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
         _ => {}
     }
     unsafe { DefWindowProcW(h, msg, w, l) }

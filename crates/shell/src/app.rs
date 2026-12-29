@@ -68,6 +68,8 @@ pub enum Tick {
     Tour,
     /// Open an app's right-click menu after waiting at most 100 ms for its recent files and tasks.
     AppMenu,
+    /// Show a hovered preview window in its real place.
+    Peek,
     /// What is new in a big version, once the introduction is over.
     Notes,
     /// The picture in it goes on.
@@ -365,6 +367,8 @@ pub struct App {
     jump_inflight: Option<(u64, String)>,
     jump_ready: Option<(u64, String, smooth_platform::jump::JumpList)>,
     jump_pending: Option<(u64, String, isize, f32, f32)>,
+    peek: crate::peek::Peek,
+    peek_state: smooth_core::peek::PeekState,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -523,6 +527,8 @@ impl App {
             jump_inflight: None,
             jump_ready: None,
             jump_pending: None,
+            peek: crate::peek::Peek::default(),
+            peek_state: smooth_core::peek::PeekState::Idle,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -924,6 +930,15 @@ impl App {
                     self.st.jump_list = None;
                     self.open_menu(What::Menu(Menu::App(id)), monitor, x, y);
                 }
+            }
+            Tick::Peek => {
+                let target = match self.peek_state {
+                    smooth_core::peek::PeekState::Waiting(h) | smooth_core::peek::PeekState::Showing(h) => Some(h),
+                    smooth_core::peek::PeekState::Idle => None,
+                };
+                let ctx = self.peek_ctx(target);
+                let step = smooth_core::peek::timer_fired(&mut self.peek_state, ctx);
+                self.apply_peek(step);
             }
             Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
@@ -2085,6 +2100,12 @@ impl App {
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        if let Some(h) = self.peek.active() {
+            if list.iter().find(|w| w.hwnd == h).is_none_or(|w| w.minimized) {
+                smooth_core::peek::cancel(&mut self.peek_state);
+                self.peek.hide();
+            }
+        }
         let mut pins = st.pins().to_vec();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
@@ -2865,6 +2886,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.end_peek();
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -2943,7 +2965,45 @@ impl App {
         self.jump_pending = None;
         self.cancel(Tick::AppMenu);
     }
+    fn peek_ctx(&self, hwnd: Option<isize>) -> smooth_core::peek::Context {
+        smooth_core::peek::Context {
+            enabled: self.st.cfg.bar.peek,
+            in_windows_panel: matches!(self.panel(), Some(What::Windows(_))) && self.shown.menu.is_none(),
+            game: self.game,
+            covered: !self.covered.is_empty(),
+            dragging: !matches!(self.grab, crate::input::Grab::None) || self.carry.is_some(),
+            minimized: hwnd.is_some_and(|h| self.st.wins.iter().find(|w| w.hwnd == h).is_none_or(|w| w.minimized)),
+        }
+    }
+    fn apply_peek(&mut self, step: smooth_core::peek::Step) {
+        use smooth_core::peek::Step;
+        match step {
+            Step::Nothing => {}
+            Step::Wait(_, ms) => self.after(Tick::Peek, ms),
+            Step::Show(h) => {
+                self.cancel(Tick::Peek);
+                let below = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).map_or(0, |s| s.show);
+                if !self.peek.show(h, below) {
+                    smooth_core::peek::cancel(&mut self.peek_state);
+                }
+            }
+            Step::Hide => {
+                self.cancel(Tick::Peek);
+                self.peek.hide();
+            }
+        }
+    }
+    pub fn hover_peek(&mut self, hwnd: Option<isize>) {
+        let ctx = self.peek_ctx(hwnd);
+        let step = smooth_core::peek::hover(&mut self.peek_state, hwnd, ctx, self.st.cfg.look.speed);
+        self.apply_peek(step);
+    }
+    pub fn end_peek(&mut self) {
+        let step = smooth_core::peek::cancel(&mut self.peek_state);
+        self.apply_peek(step);
+    }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.end_peek();
         self.clear_tray_menu();
         prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, what, monitor, x, y);
         if !self.run.hands_off {

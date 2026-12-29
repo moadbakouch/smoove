@@ -215,6 +215,7 @@ impl App {
             self.hover = None;
         }
         if matches!(self.grab, Grab::Window) {
+            self.end_peek();
             return self.haul();
         }
         self.at_the_edge(n, false);
@@ -493,6 +494,15 @@ impl App {
                 }
             }
         }
+        let peek_win = if matches!(self.panel(), Some(What::Windows(_))) {
+            match spot.as_ref().map(|(s, _)| &s.act) {
+                Some(Act::Window(w)) => Some(*w),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.hover_peek(peek_win);
         self.previews(hit, spot.map(|(s, _)| (s.act, s.tip)));
     }
 

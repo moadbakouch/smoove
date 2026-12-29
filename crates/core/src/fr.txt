@@ -1182,3 +1182,5 @@ Also follows Windows' setting for recent items = Suit aussi le réglage de Windo
 Keyboard language = Langue du clavier
 Could not switch keyboard language = Impossible de changer la langue du clavier
 This window did not accept the change = Cette fenêtre n’a pas accepté le changement
+Peek at windows = Aperçu en place des fenêtres
+Rest on a preview to see that window in its place = Restez sur une miniature pour voir la fenêtre à sa vraie place

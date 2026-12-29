@@ -207,6 +207,8 @@ pub struct Run {
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
     pub screens: u32,
+    /// Open the introduction immediately after handing over from first-run install.
+    pub open_tour: bool,
 }
 
 pub struct App {
@@ -362,6 +364,8 @@ pub struct App {
     drawn_by: (u32, Instant),
     /// Another copy starts as soon as this one has left.
     again: bool,
+    /// Hand over to `%LOCALAPPDATA%\Programs\Smoove\smoove.exe` on exit; `true` opens the tour there.
+    install_handover: Option<bool>,
     /// Loading recent files and tasks for an app's right-click menu.
     jump_seq: u64,
     jump_inflight: Option<(u64, String)>,
@@ -523,6 +527,7 @@ impl App {
             quit: false,
             drawn_by: (wins::window_manager(), Instant::now()),
             again: false,
+            install_handover: None,
             jump_seq: 0,
             jump_inflight: None,
             jump_ready: None,
@@ -537,6 +542,8 @@ impl App {
         a.st.privacy = (a.memory.privacy, a.memory.privacy_at);
         a.st.new_here = a.waits.is_some();
         a.st.seen.clone_from(&a.memory.seen);
+        a.st.can_install = !run.trial && !run.hands_off && crate::install::should_offer_install();
+        a.st.want_install = a.st.can_install;
         a.tidy();
         a.look();
         a.build()?;
@@ -566,6 +573,8 @@ impl App {
             a.open(What::Privacy(false), None, None);
         } else if !a.st.cfg.general.welcomed && asks {
             a.open(What::Welcome(0), None, None);
+        } else if run.open_tour {
+            a.open(What::Tour(0), None, None);
         } else if asks && !known {
             // The bar works all the while; nobody is kept from it by a text.
             a.privacy_due = true;
@@ -3477,7 +3486,12 @@ impl App {
     /// The first run and the tour are over once something else takes their place, or nothing does.
     fn introduced(&mut self, was: &What, next: Option<&What>) {
         match was {
-            What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => self.set(|c| c.general.welcomed = true),
+            What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => {
+                self.set(|c| c.general.welcomed = true);
+                if self.st.can_install && self.st.want_install && !self.run.trial && !self.run.hands_off {
+                    self.install_and_handover(matches!(next, Some(What::Tour(_))));
+                }
+            }
             What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => {
                 self.mark_toured();
                 if self.memory.has_notes(Version::own()) {
@@ -3937,6 +3951,19 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+    /// Copy this binary to `%LOCALAPPDATA%\Programs\Smoove\smoove.exe`, register shortcuts/uninstall, and hand over.
+    pub fn install_and_handover(&mut self, tour: bool) {
+        if crate::install::is_installed() {
+            return;
+        }
+        match crate::install::install_self() {
+            Ok(()) => {
+                self.install_handover = Some(tour);
+                self.quit();
+            }
+            Err(e) => self.say(tr("That did not work"), &e.message()),
+        }
+    }
     /// When the window manager of Windows crashes, Windows starts another. What this copy has drawn is lost then and never
     /// comes back, although everything else goes on: the bar is there, but nobody sees it. Only a new copy draws again.
     fn look_at_the_drawing(&mut self) {
@@ -3975,7 +4002,9 @@ impl App {
             notify::restore_banners();
             taskbar::give_back(Duration::from_secs(2));
         }
-        if self.again {
+        if let Some(tour) = self.install_handover {
+            let _ = crate::install::launch_installed(tour);
+        } else if self.again {
             if let Ok(exe) = std::env::current_exe() {
                 // It waits until this one is gone.
                 let _ = std::process::Command::new(exe).args(trial.then_some("--try")).spawn();

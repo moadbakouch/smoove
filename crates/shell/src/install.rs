@@ -14,7 +14,7 @@ use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -47,7 +47,8 @@ pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
         disable_startup_delay();
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        let path = if target_exe().is_file() && !is_dev_build(&exe()) && !test_env() { target_exe() } else { exe() };
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", path.display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
@@ -60,8 +61,42 @@ fn folder(var: &str, rest: &str) -> PathBuf {
 fn home() -> PathBuf {
     folder("LOCALAPPDATA", r"Programs\Smoove")
 }
+/// Where Smoove installs itself for the current user (`%LOCALAPPDATA%\Programs\Smoove\smoove.exe`).
+pub fn target_exe() -> PathBuf {
+    home().join("smoove.exe")
+}
 fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smoove.lnk")
+}
+fn test_env() -> bool {
+    ["SMOOVE_TEST", "SMOOTH_TEST", "SMOOVE_HOME", "SMOOTH_HOME"].iter().any(|k| std::env::var_os(k).is_some())
+}
+fn norm_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\");
+    s.strip_prefix(r"\\?\").unwrap_or(&s).trim_end_matches('\\').to_ascii_lowercase()
+}
+fn same_path(a: &Path, b: &Path) -> bool {
+    !a.as_os_str().is_empty() && norm_path(a) == norm_path(b)
+}
+/// True when running straight out of a Cargo build directory (`target\debug`, `target\fast`, `target\release`, etc.).
+fn is_dev_build(path: &Path) -> bool {
+    let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    parts.windows(2).any(|w| (w[0] == "target" || w[0].starts_with("target-")) && matches!(w[1].as_str(), "debug" | "release" | "fast" | "deps"))
+}
+/// Whether the current binary is already running from `%LOCALAPPDATA%\Programs\Smoove\smoove.exe`.
+pub fn is_installed() -> bool {
+    same_path(&exe(), &target_exe())
+}
+fn auto_install_ready(current: &Path, target: &Path, trial: bool, is_test: bool) -> bool {
+    !trial && !is_test && !same_path(current, target) && !is_dev_build(current)
+}
+/// Whether first-run welcome should offer to install Smoove into the user's Programs folder.
+pub fn should_offer_install() -> bool {
+    auto_install_ready(&exe(), &target_exe(), false, test_env())
+}
+/// Whether an already-welcomed launch should automatically move over to the installed copy.
+pub fn should_auto_install(trial: bool) -> bool {
+    auto_install_ready(&exe(), &target_exe(), trial, test_env())
 }
 
 /// Ask the running copy to leave, and wait until its file is free. Its guard needs the file a little longer, but a file
@@ -84,19 +119,18 @@ fn stop(file: &Path) -> Done {
     Err(wrong(tr("Smoove is still running")))
 }
 
-/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
-    // Shortcuts are written by a COM object.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smoove.exe"));
-    let mut place = None;
-    if from != to {
-        // The copy that leaves may be an old one that keeps no place for the next.
-        place = taskbar::hidden().then(|| smooth_platform::tray::between(Duration::from_secs(12))).flatten();
-        stop(&to)?;
-        std::fs::create_dir_all(home()).map_err(wrong)?;
-        std::fs::copy(&from, &to).map_err(wrong)?;
+fn copy_binary(from: &Path, to: &Path) -> Done {
+    std::fs::create_dir_all(home()).map_err(wrong)?;
+    if to.exists() {
+        let aside = to.with_extension("old.exe");
+        let _ = std::fs::remove_file(&aside);
+        let _ = std::fs::rename(to, &aside);
     }
+    std::fs::copy(from, to).map_err(wrong)?;
+    Ok(())
+}
+
+fn register_install(to: &Path) -> Done {
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -113,14 +147,50 @@ pub fn install() -> Done {
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
-    if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            disable_startup_delay();
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
-        Command::new(&to).spawn().map_err(wrong)?;
-        // Until the new one has taken over.
+    // From now on Windows starts the installed copy, not the downloaded one.
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        disable_startup_delay();
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+    }
+    Ok(())
+}
+
+/// Spawn the installed copy detached from any parent console or stdio pipes.
+pub fn launch_installed(tour: bool) -> Done {
+    let mut c = Command::new(target_exe());
+    if tour {
+        c.arg("--tour");
+    }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(wrong)
+}
+
+/// Copy the currently running binary to `%LOCALAPPDATA%\Programs\Smoove\smoove.exe` without stopping ourselves.
+/// Call `launch_installed` right as this process exits.
+pub fn install_self() -> Done {
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let (from, to) = (exe(), target_exe());
+    if !same_path(&from, &to) {
+        copy_binary(&from, &to)?;
+    }
+    register_install(&to)
+}
+
+/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
+pub fn install() -> Done {
+    // Shortcuts are written by a COM object.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let (from, to) = (exe(), target_exe());
+    let mut place = None;
+    if !same_path(&from, &to) {
+        // The copy that leaves may be an old one that keeps no place for the next.
+        place = taskbar::hidden().then(|| smooth_platform::tray::between(Duration::from_secs(4))).flatten();
+        stop(&to)?;
+        copy_binary(&from, &to)?;
+    }
+    register_install(&to)?;
+    if !same_path(&from, &to) {
+        launch_installed(false)?;
+        // Until the new one has taken over (bounded so CLI `--install` never stalls).
         if let Some(t) = place {
             let _ = t.join();
         }
@@ -312,4 +382,32 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_installed_and_dev_paths() {
+        let target = Path::new(r"C:\Users\demo\AppData\Local\Programs\Smoove\smoove.exe");
+        let same_case = Path::new(r"\\?\c:/users/demo/appdata/local/programs/smoove/SMOOVE.EXE");
+        let downloads = Path::new(r"C:\Users\demo\Downloads\smoove.exe");
+        let dev_fast = Path::new(r"C:\work\smoove\target\fast\smoove.exe");
+        let dev_custom = Path::new(r"C:\work\smoove\target-dev\release\smoove.exe");
+
+        assert!(same_path(target, same_case));
+        assert!(!same_path(downloads, target));
+        assert!(is_dev_build(dev_fast));
+        assert!(is_dev_build(dev_custom));
+        assert!(!is_dev_build(downloads));
+        assert!(!is_dev_build(target));
+
+        // Downloaded copy in normal mode should auto-install; trial, test, installed, and dev builds should not.
+        assert!(auto_install_ready(downloads, target, false, false));
+        assert!(!auto_install_ready(downloads, target, true, false));
+        assert!(!auto_install_ready(downloads, target, false, true));
+        assert!(!auto_install_ready(same_case, target, false, false));
+        assert!(!auto_install_ready(dev_fast, target, false, false));
+    }
 }

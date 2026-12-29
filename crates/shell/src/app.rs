@@ -6527,15 +6527,21 @@ impl App {
         let anim_dur = self.stage_hover_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
-            let blocked = self.stage_mgr.is_desktop_revealed(s.m.id)
-                || smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
+            let blocked = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
+            let revealed = self.stage_mgr.is_desktop_revealed(s.m.id);
             let groups = self.stage_mgr.strip_groups(s.m.id);
             let layouts = self.stage_strip_layouts(s);
             let occluded = self.stage_monitor_occluded(s);
             let menu_here = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _, _))) if *m == s.m.id);
+            let edge_peek = !blocked && revealed && !groups.is_empty();
             let visible = !blocked
                 && !groups.is_empty()
-                && (!occluded || self.stage_reveal == Some(s.m.id) || self.stage_hover.is_some_and(|(m, _)| m == s.m.id) || self.stage_dragging.is_some_and(|(m, _)| m == s.m.id) || menu_here);
+                && (revealed
+                    || !occluded
+                    || self.stage_reveal == Some(s.m.id)
+                    || self.stage_hover.is_some_and(|(m, _)| m == s.m.id)
+                    || self.stage_dragging.is_some_and(|(m, _)| m == s.m.id)
+                    || menu_here);
             let cards = groups
                 .into_iter()
                 .zip(layouts)
@@ -6548,13 +6554,14 @@ impl App {
                     crate::stage::StripCard { layout, windows, count: g.windows.len(), dimmed, icons }
                 })
                 .collect();
-            let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
+            let hovered = if edge_peek { None } else { self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid)) };
             let keep_shown_if_empty = !self.stage_flying_out.is_empty();
             specs.push(crate::stage::MonitorStripSpec {
                 monitor: s.m.clone(),
                 bar_hwnd: s.show,
                 side: cfg.side,
                 visible,
+                edge_peek,
                 dark,
                 accent,
                 radius,

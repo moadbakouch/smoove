@@ -49,6 +49,8 @@ pub enum Msg {
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
     /// D: Desktop widget moved/resized or playback button clicked.
     DesktopWidget(os::desktop_widgets::WidgetEvent),
+    /// 0.9.0 Powerboard overlay action.
+    Powerboard(crate::powerboard::BoardAction),
     /// These files are opened by these programs.
     /// And what the one file starts, if it can be pinned.
     Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),

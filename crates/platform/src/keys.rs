@@ -58,6 +58,10 @@ pub enum Key {
     /// C4: Spacebar pressed/released on a selected file in Explorer/Desktop for Smoove Preview.
     PreviewDown,
     PreviewUp,
+    /// 0.9.0 Powerboard: `Win+Tab` (`false` = all windows) or `Win+Shift+Tab` (`true` = current app).
+    Powerboard(bool),
+    /// 0.9.0 Powerboard: global `Esc` escape hatch while Powerboard is open (Rule 2).
+    PowerboardEsc,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -74,6 +78,8 @@ pub static EMOJI: AtomicBool = AtomicBool::new(false);
 pub static SNIP_KEY: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
+pub static POWERBOARD: AtomicBool = AtomicBool::new(false);
+pub static POWERBOARD_OPEN: AtomicBool = AtomicBool::new(false);
 static LAST_TYPING: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_EATEN: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
@@ -141,6 +147,7 @@ struct On {
     lock_keys: bool,
     emoji: bool,
     snip: bool,
+    powerboard: bool,
     switching: bool,
     staying: bool,
     win_lock_key: bool,
@@ -332,6 +339,7 @@ impl Machine {
                     0x52 if on.run && !self.shift => Some(Key::Run),
                     0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
                     0x53 if on.snip && self.shift => Some(Key::Snip),
+                    0x09 if on.powerboard => Some(Key::Powerboard(self.shift)),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -428,6 +436,16 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                if POWERBOARD_OPEN.load(Relaxed) && !injected && VIRTUAL_KEY(k.vkCode as u16) == VK_ESCAPE {
+                    if down {
+                        STATE.with_borrow(|(_, post)| {
+                            if let Some(p) = post {
+                                p(Key::PowerboardEsc);
+                            }
+                        });
+                    }
+                    return LRESULT(1);
+                }
                 if PREVIEW.load(Relaxed) && !injected {
                     let vk = VIRTUAL_KEY(k.vkCode as u16);
                     let mods = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
@@ -478,6 +496,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     lock_keys: LOCK_KEYS.load(Relaxed),
                     emoji: EMOJI.load(Relaxed),
                     snip: SNIP_KEY.load(Relaxed),
+                    powerboard: POWERBOARD.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     staying: STAYING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
@@ -593,6 +612,7 @@ mod tests {
         lock_keys: false,
         emoji: false,
         snip: false,
+        powerboard: false,
         switching: false,
         staying: false,
         win_lock_key: false,
@@ -843,6 +863,7 @@ mod tests {
             lock_keys: false,
             emoji: false,
             snip: false,
+            powerboard: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -889,6 +910,7 @@ mod tests {
             lock_keys: false,
             emoji: false,
             snip: false,
+            powerboard: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -919,6 +941,7 @@ mod tests {
             lock_keys: false,
             emoji: false,
             snip: false,
+            powerboard: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -993,5 +1016,14 @@ mod tests {
         assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)])
             .iter()
             .all(|v| v.key.is_none() && !v.swallow));
+
+        // Win+Tab (all windows) and Win+Shift+Tab (current app) only trigger when Powerboard is enabled.
+        let on3 = On { powerboard: true, ..On::default() };
+        let v = run(&mut Machine::default(), &on3, &[(LWIN, true), (TAB, true), (TAB, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Powerboard(false)) });
+        assert!(v[3].mask && !v[3].swallow);
+        let v = run(&mut Machine::default(), &on3, &[(LWIN, true), (VK_LSHIFT.0, true), (TAB, true), (TAB, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Powerboard(true)) });
+        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (TAB, true), (TAB, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
     }
 }

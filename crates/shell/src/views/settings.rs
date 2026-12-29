@@ -1369,6 +1369,24 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
             });
+            l.group(tr("Powerboard"), |l| {
+                l.tags("powerboard mission control win+tab spread windows overview").toggle(
+                    tr("Powerboard (Win + Tab)"),
+                    tr("Spreads all open windows across every screen without overlap"),
+                    cfg.bar.powerboard.enabled,
+                    |c| c.bar.powerboard.enabled ^= true,
+                );
+                if cfg.bar.powerboard.enabled {
+                    l.tags("powerboard group by app stack")
+                        .toggle(tr("Group windows by app"), tr("Stacks windows of the same application together"), cfg.bar.powerboard.group_by_app, |c| c.bar.powerboard.group_by_app ^= true);
+                    l.tags("powerboard minimized dock bottom")
+                        .toggle(tr("Show minimised windows"), tr("Lists minimised windows in a row at the bottom"), cfg.bar.powerboard.show_minimized, |c| c.bar.powerboard.show_minimized ^= true);
+                    l.tags("powerboard button bar icon")
+                        .toggle(tr("Button on the bar"), tr("Adds a Powerboard button beside your apps"), cfg.bar.powerboard.bar_button, |c| c.bar.powerboard.bar_button ^= true);
+                    l.tags("powerboard hot corner top left pointer")
+                        .toggle(tr("Hot corner"), tr("Move the pointer to the top-left corner to open Powerboard"), cfg.bar.powerboard.hot_corner, |c| c.bar.powerboard.hot_corner ^= true);
+                }
+            });
             if !cfg.bar.hidden_apps.is_empty() {
                 l.group(tr("Hidden apps"), |l| {
                     for id in &cfg.bar.hidden_apps {

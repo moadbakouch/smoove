@@ -612,13 +612,13 @@ impl LocalIdle {
             Self::Always => serde_json::json!(-1),
         }
     }
-    /// LM Studio `ttl` seconds (`None` when `Always` so LM Studio keeps it loaded).
+    /// LM Studio `ttl` seconds (`86400` = 24h when `Always` so LM Studio's default auto-evict never unloads it).
     pub fn lm_studio_ttl(self) -> Option<u64> {
         match self {
             Self::Short => Some(120),
             Self::Medium => Some(600),
             Self::Long => Some(1800),
-            Self::Always => None,
+            Self::Always => Some(86_400),
         }
     }
     /// How long Smoove's own `ollama serve` stays alive after the last answer (`None` = stay running until game/quit).

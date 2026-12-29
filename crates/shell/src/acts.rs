@@ -307,6 +307,7 @@ impl App {
             }
             Act::StageMerge(mon, gid) => self.stage_merge(mon, gid),
             Act::StageSplit(hwnd) => self.stage_split(hwnd),
+            Act::StageMinimizeToBar(mon, gid) => self.stage_minimize_to_bar(mon, gid),
             Act::StageCloseGroup(gid) => {
                 if self.panel() == Some(&What::Switcher) {
                     if let Some(i) = self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Group { group_id, .. } if *group_id == gid)) {
@@ -913,6 +914,7 @@ impl App {
             Act::AskLook => self.ask_look(),
             Act::AskPlace => jobs::ai_show(&self.link),
             Act::AskUnload => {
+                self.ai_manually_unloaded = true;
                 if self.st.chat.as_ref().is_some_and(|c| c.tool.local() && c.stage.busy()) {
                     self.ask_stop();
                 }

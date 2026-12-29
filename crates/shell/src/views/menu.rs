@@ -573,12 +573,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::StageGroup(mon, gid, app_id) => {
-            let mut v = vec![i(g::ADD, tr("Add to current stage"), Act::StageMerge(*mon, *gid))];
+        Menu::StageGroup(mon, gid, app_id, is_group) => {
+            let mut v = vec![i(g::ADD, tr("Add to current stage"), Act::StageMerge(*mon, *gid)), i(g::MINIMIZE, tr("Minimize to bar"), Act::StageMinimizeToBar(*mon, *gid))];
             if !app_id.is_empty() {
                 v.push(i(g::PIN, tr("Keep across all stages"), Act::StageExclude(app_id.clone())));
             }
-            v.extend([None, bad(g::CLOSE, tr("Close group"), Act::StageCloseGroup(*gid))]);
+            let close_lbl = if *is_group { tr("Close group") } else { tr("Close app") };
+            v.extend([None, bad(g::CLOSE, close_lbl, Act::StageCloseGroup(*gid))]);
             v
         }
         Menu::Home | Menu::Power => {

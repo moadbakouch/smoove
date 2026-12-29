@@ -149,8 +149,8 @@ pub enum Menu {
     /// B3: Ctrl + right-click menu on selected files in Explorer (and Send-to-bar submenu).
     ExplorerFiles,
     ExplorerSendTo,
-    /// Stage Manager: right-click context menu on a left-strip stage card `(monitor, group_id, app_id)`.
-    StageGroup(isize, u64, String),
+    /// StageFlow: right-click context menu on a side-strip card `(monitor, group_id, app_id, is_multi_window_group)`.
+    StageGroup(isize, u64, String, bool),
     Power,
     Stash(u64),
     Note(u64),
@@ -493,6 +493,7 @@ pub enum Act {
     StageSwitch(isize, u64),
     StageMerge(isize, u64),
     StageSplit(isize),
+    StageMinimizeToBar(isize, u64),
     StageCloseGroup(u64),
     StageExclude(String),
     /// Switch the active window's keyboard layout to this `HKL`.

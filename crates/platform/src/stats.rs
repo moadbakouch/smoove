@@ -55,8 +55,8 @@ pub struct Sampler {
     per_process: std::collections::HashMap<u32, (u64, u64)>,
     process_total: u64,
     process_at: Option<Instant>,
-    /// Previous `(create_time, read_bytes, write_bytes, other_ops)` per PID for non-admin network attribution.
-    per_proc_io: std::collections::HashMap<u32, (u64, u64, u64, u64)>,
+    /// Previous `(create_time, read_bytes, write_bytes, other_bytes, other_ops)` per PID for non-admin network attribution.
+    per_proc_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)>,
     io_at: Option<Instant>,
     net_tracker: smooth_core::stats::NetTopTracker,
 }
@@ -200,8 +200,8 @@ impl Sampler {
         // First map active-socket PIDs to their executable paths so multi-process apps (e.g. Brave's
         // Network Service child + main browser process) share attribution by executable!
         let mut net_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut all_procs: Vec<(u32, String, u64, u64, u64, u64)> = Vec::new();
-        let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64)> = std::collections::HashMap::new();
+        let mut all_procs: Vec<(u32, String, u64, u64, u64, u64, u64)> = Vec::new();
+        let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)> = std::collections::HashMap::new();
 
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -227,8 +227,8 @@ impl Sampler {
                             if net_pids.contains(&pid) {
                                 net_exes.insert(key);
                             }
-                            seen_io.insert(pid, (create, io.ReadTransferCount, io.WriteTransferCount, io.OtherOperationCount));
-                            all_procs.push((pid, exe, create, io.ReadTransferCount, io.WriteTransferCount, io.OtherOperationCount));
+                            seen_io.insert(pid, (create, io.ReadTransferCount, io.WriteTransferCount, io.OtherTransferCount, io.OtherOperationCount));
+                            all_procs.push((pid, exe, create, io.ReadTransferCount, io.WriteTransferCount, io.OtherTransferCount, io.OtherOperationCount));
                         }
                     }
                 }
@@ -239,48 +239,61 @@ impl Sampler {
 
         let candidate = if let Some(secs) = dt {
             // Aggregate per-executable deltas strictly among apps holding live external sockets.
-            // `(display_exe, write_bps, read_bps, other_ops_ps)`
-            let mut by_exe: std::collections::HashMap<String, (String, f64, f64, f64)> = std::collections::HashMap::new();
-            for (pid, exe, create, r_now, w_now, o_now) in all_procs {
+            // `(display_exe, write_bps, read_bps, other_bps, other_ops_ps)`
+            // Note: Windows AFD/Winsock `WSARecv`/`WSASend` transfers are counted in `OtherTransferCount`
+            // (and disk downloads also write to `WriteTransferCount`).
+            let mut by_exe: std::collections::HashMap<String, (String, f64, f64, f64, f64)> = std::collections::HashMap::new();
+            for (pid, exe, create, r_now, w_now, ob_now, o_now) in all_procs {
                 let low = exe.to_ascii_lowercase();
                 if !net_exes.contains(&low) {
                     continue;
                 }
-                let Some(&(c0, r0, w0, o0)) = self.per_proc_io.get(&pid) else { continue };
+                let Some(&(c0, r0, w0, ob0, o0)) = self.per_proc_io.get(&pid) else { continue };
                 if c0 != create {
                     continue;
                 }
                 let dr = r_now.saturating_sub(r0) as f64 / secs;
                 let dw = w_now.saturating_sub(w0) as f64 / secs;
+                let dob = ob_now.saturating_sub(ob0) as f64 / secs;
                 let do_ops = o_now.saturating_sub(o0) as f64 / secs;
-                let slot = by_exe.entry(low).or_insert_with(|| (exe, 0.0, 0.0, 0.0));
+                let slot = by_exe.entry(low).or_insert_with(|| (exe, 0.0, 0.0, 0.0, 0.0));
                 slot.1 += dw;
                 slot.2 += dr;
-                slot.3 += do_ops;
+                slot.3 += dob;
+                slot.4 += do_ops;
             }
 
             let downloading = nic_down >= nic_up;
-            // Primary signal: disk transfer matching direction on processes that ALSO show live socket/control I/O (`do_ops > 0`),
-            // preventing pure local disk writers that happen to hold an idle socket from stealing attribution.
-            let primary_sum: f64 = by_exe.values().filter(|v| v.3 > 0.0).map(|v| if downloading { v.1 } else { v.2 }).sum();
-            let best = if primary_sum >= smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.45 {
+            // Primary signal: strongest live byte transfer (Winsock `OtherTransferCount` or matching disk direction)
+            // on socket-holding apps with active control/socket I/O (`do_ops > 0 || dob > 0`).
+            let score_of = |v: &(String, f64, f64, f64, f64)| -> f64 {
+                if v.4 <= 0.0 && v.3 <= 0.0 {
+                    return 0.0;
+                }
+                let dir_io = if downloading { v.1 } else { v.2 };
+                dir_io.max(v.3)
+            };
+            let primary_sum: f64 = by_exe.values().map(score_of).sum();
+            let best = if primary_sum >= smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.25 {
                 by_exe
                     .into_values()
-                    .filter(|v| v.3 > 0.0)
-                    .map(|(exe, dw, dr, _)| {
-                        let own = if downloading { dw } else { dr };
+                    .filter_map(|v| {
+                        let own = score_of(&v);
+                        if own < smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.20 {
+                            return None;
+                        }
                         let share = (own / primary_sum.max(1.0)).clamp(0.0, 1.0);
-                        let est = (nic_total * share).min(own).min(nic_total);
-                        (exe, est)
+                        let est = (nic_total * share).min(nic_total);
+                        Some((v.0, est))
                     })
                     .max_by(|a, b| a.1.total_cmp(&b.1))
             } else {
-                // Secondary signal: Winsock socket IRP rate (`OtherOperationCount/s`) for pure RAM streaming (YouTube/Twitch/Discord).
-                let ops_sum: f64 = by_exe.values().map(|v| v.3).sum();
+                // Secondary signal: Winsock socket IRP rate (`OtherOperationCount/s`) for pure RAM streaming.
+                let ops_sum: f64 = by_exe.values().map(|v| v.4).sum();
                 if ops_sum >= 20.0 {
                     by_exe
                         .into_values()
-                        .map(|(exe, _, _, ops)| {
+                        .map(|(exe, _, _, _, ops)| {
                             let share = (ops / ops_sum.max(1.0)).clamp(0.0, 1.0);
                             (exe, nic_total * share)
                         })

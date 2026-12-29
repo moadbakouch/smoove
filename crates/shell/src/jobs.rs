@@ -761,18 +761,39 @@ pub fn unload_local_models(link: &Link) {
 
 /// Apply a newly chosen `LocalIdle` timeout immediately to any currently warm Ollama models and
 /// reschedule self-spawned `ollama serve` shutdown (so downgrading from `Always` to `2 minutes` takes effect!).
-pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle) {
+/// When switching to `Always` with a preferred Ollama model (`warm_model`), pre-warms it cleanly into VRAM.
+pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle, warm_model: Option<String>) {
     schedule_serve_idle(idle, Some(link.clone()));
     let link = link.clone();
     thread("ai idle", move || {
-        if !os::local::answers(port(Tool::Ollama)) {
+        let Some(leash) = os::child::Leash::new() else { return };
+        let mut ollama_up = os::local::answers(port(Tool::Ollama));
+        if !ollama_up && idle == smooth_core::config::LocalIdle::Always {
+            if let (Some(model), Some(exe)) = (warm_model.as_deref().filter(|m| !m.is_empty()), ai_program(Tool::Ollama)) {
+                let _ = model;
+                if serve(&exe).is_ok() {
+                    let since = Instant::now();
+                    while !os::local::answers(port(Tool::Ollama)) && since.elapsed() < Duration::from_secs(15) {
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                    ollama_up = os::local::answers(port(Tool::Ollama));
+                }
+            }
+        }
+        if !ollama_up {
             return;
         }
-        let Some(leash) = os::child::Leash::new() else { return };
         let loaded = ollama_ps(&leash);
-        for m in &loaded {
-            let body = smooth_core::ask::keep_alive_request(&m.name, idle);
-            let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+        if loaded.is_empty() && idle == smooth_core::config::LocalIdle::Always {
+            if let Some(model) = warm_model.as_deref().filter(|m| !m.is_empty()) {
+                let body = smooth_core::ask::keep_alive_request(model, idle);
+                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(45), |_| true);
+            }
+        } else {
+            for m in &loaded {
+                let body = smooth_core::ask::keep_alive_request(&m.name, idle);
+                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(10), |_| true);
+            }
         }
         let live = Some(ollama_ps(&leash));
         let vram = os::stats::gpu_vram_bytes();

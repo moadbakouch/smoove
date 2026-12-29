@@ -160,7 +160,12 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
                     let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                     let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
                     let alt = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-                    if !shift && !ctrl && !alt && is_desktop_hwnd(WindowFromPoint(info.pt)) {
+                    // Never treat a click that dismisses a Windows popup context menu (`#32768`) or active menu loop as a desktop reveal toggle!
+                    let menu_open = FindWindowW(w!("#32768"), None).is_ok_and(|mh| !mh.is_invalid() && IsWindowVisible(mh).as_bool()) || {
+                        let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                        GetGUIThreadInfo(0, &mut gui).is_ok() && gui.flags.contains(GUI_INMENUMODE | GUI_POPUPMENUMODE)
+                    };
+                    if !shift && !ctrl && !alt && !menu_open && is_desktop_hwnd(WindowFromPoint(info.pt)) {
                         LEFT_DOWN.set(Some((info.pt.x, info.pt.y, info.time)));
                     } else {
                         LEFT_DOWN.set(None);

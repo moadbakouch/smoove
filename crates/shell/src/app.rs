@@ -330,6 +330,8 @@ pub struct App {
     /// The number of the last question to an AI, and what holds the tool while it answers.
     pub asked: u64,
     pub asking: Option<std::sync::Arc<os::child::Leash>>,
+    /// True after the user clicks "Unload now" so `LocalIdle::Always` respects manual unload until next question or setting toggle.
+    pub ai_manually_unloaded: bool,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -564,6 +566,7 @@ impl App {
             bringing: None,
             asked: 0,
             asking: None,
+            ai_manually_unloaded: false,
             switch_all: vec![],
             pasting: None,
             flight: None,
@@ -671,6 +674,11 @@ impl App {
         // Warm local/cloud AI tool & model discovery on startup so pressing Win immediately knows what is installed!
         jobs::ai_tools(&a.link, &a.st.cfg.search.places);
         jobs::ai_models(&a.link);
+        if !a.run.trial && !a.run.hands_off && !a.game && a.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always {
+            if let Some(model) = a.preferred_ollama_model() {
+                jobs::update_local_idle(&a.link, smooth_core::config::LocalIdle::Always, Some(model));
+            }
+        }
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -1817,9 +1825,12 @@ impl App {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:") || k.starts_with("winicon:") || keep_open.contains(k.as_str()));
                 }
                 let got = p.is_some();
+                let is_winicon = k.starts_with("winicon:");
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
-                if got && self.st.cfg.bar.stage.enabled && !self.game {
+                // Re-sync StageFlow strips on icon arrival OR primary-key miss so `stage_icon_for` immediately
+                // falls through to `&w.aumid` / `&w.exe` / `winicon:<hwnd>` (e.g. Windows Terminal / cmd).
+                if (got || !is_winicon) && self.st.cfg.bar.stage.enabled && !self.game {
                     self.stage_sync_strips();
                 }
             }
@@ -2755,6 +2766,11 @@ impl App {
                     self.stage_sync_strips();
                 }
             }
+            if self.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always && !self.ai_manually_unloaded {
+                if let Some(model) = self.preferred_ollama_model() {
+                    jobs::update_local_idle(&self.link, smooth_core::config::LocalIdle::Always, Some(model));
+                }
+            }
             if self.tour_due || self.privacy_due {
                 self.later(Tick::Tour, TOUR_AFTER_GAME);
             }
@@ -3653,7 +3669,11 @@ impl App {
         self.clear_tray_menu();
         prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, what, monitor, x, y);
         if !self.run.hands_off {
-            if let Some(h) = self.screens.number_of(monitor).map(|n| self.screens[n].input) {
+            if let Some(s) = self.screens.number_of(monitor).map(|n| &self.screens[n]) {
+                // Ensure `s.show` (which renders the menu) is raised above StageFlow strips before syncing Z-order!
+                win::raise(s.show);
+                win::raise(s.input);
+                let h = s.input;
                 let front = wins::foreground();
                 if front != h {
                     if !wins::is_taskbar(front) {
@@ -3807,7 +3827,7 @@ impl App {
                         smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
                         smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
                     };
-                    (dist <= sw).then(|| (s.m.clone(), s.input, sw, s.scale))
+                    (dist <= sw).then(|| (s.m.clone(), s.show, sw, s.scale))
                 });
             if let Some((m, bar_hwnd, sw, scale)) = hit {
                 let pad_x = (14.0 * scale).round();
@@ -5068,7 +5088,9 @@ impl App {
             }
         }
         if was.search.local_idle != now.search.local_idle {
-            jobs::update_local_idle(&self.link, now.search.local_idle);
+            self.ai_manually_unloaded = false;
+            let warm = (now.search.local_idle == smooth_core::config::LocalIdle::Always).then(|| self.preferred_ollama_model()).flatten();
+            jobs::update_local_idle(&self.link, now.search.local_idle, warm);
         }
         if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update || now.general.soft_patches && !was.general.soft_patches {
             self.look_for_update();
@@ -5570,7 +5592,7 @@ impl App {
             return true;
         }
         let panel_here = self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor);
-        let bar_menu_here = self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor && !matches!(p.what, What::Menu(Menu::StageGroup(m, _, _)) if m == monitor));
+        let bar_menu_here = self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor && !matches!(p.what, What::Menu(Menu::StageGroup(m, _, _, _)) if m == monitor));
         let tray_here = self.tray_menu.as_ref().is_some_and(|tm| self.screens.iter().any(|s| s.m.id == monitor && s.input == tm.input));
         smooth_core::stage::strip_yields_for_ui(panel_here, bar_menu_here, tray_here)
     }
@@ -5766,7 +5788,7 @@ impl App {
         if !dur.is_zero() {
             if let Some(s) = target_mon.and_then(|mid| self.screens.iter().find(|s| s.m.id == mid)) {
                 let m = s.m.clone();
-                let bar_hwnd = s.input;
+                let bar_hwnd = s.show;
                 let work = wins::work_area(m.id).unwrap_or_else(|| rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32));
                 let cfg = &self.st.cfg.bar.stage;
                 let layouts = self.stage_strip_layouts(s);
@@ -6105,6 +6127,27 @@ impl App {
         self.stage_park(hwnd);
     }
 
+    pub fn stage_minimize_to_bar(&mut self, monitor: isize, group_id: u64) {
+        if !self.st.cfg.bar.stage.enabled {
+            return;
+        }
+        let fx = self.stage_mgr.minimize_to_bar(group_id);
+        self.stage_animate_and_execute(fx, Some(monitor), None);
+    }
+
+    fn preferred_ollama_model(&self) -> Option<String> {
+        use smooth_core::ask::Tool;
+        if let Some(w) = self.st.answers_usually() {
+            if w.tool == Tool::Ollama && !w.model.is_empty() {
+                return Some(w.model);
+            }
+        }
+        if let Some(m) = self.st.cfg.search.models.get(&Tool::Ollama).filter(|m| !m.is_empty()) {
+            return Some(m.clone());
+        }
+        self.st.model_live.first().map(|m| m.name.clone()).or_else(|| self.st.models.get(&Tool::Ollama).and_then(|v| v.first()).cloned())
+    }
+
     pub fn stage_close_group(&mut self, group_id: u64) {
         let Some(g) = self.stage_mgr.group(group_id) else { return };
         let wins = g.windows.clone();
@@ -6189,9 +6232,12 @@ impl App {
                     self.stage_dragging = Some((monitor, group_id));
                     self.stage_sync_strips();
                 }
-                let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) else {
+                // Support dragging smoothly across monitors: render the live 3D floating card on whichever
+                // monitor the pointer is currently over, clearing stale previews on the origin monitor!
+                let dest_screen = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h).or_else(|| self.screens.iter().find(|s| s.m.id == monitor));
+                let Some(s) = dest_screen else {
                     self.stage_dragging = None;
-                    self.stage_host.finish_fx(Some(monitor));
+                    self.stage_host.finish_fx(None);
                     return;
                 };
                 let Some(g) = self.stage_mgr.group(group_id) else {
@@ -6199,17 +6245,19 @@ impl App {
                     self.stage_dragging = None;
                     self.stage_hover = None;
                     self.stage_host.cancel_drag_capture();
-                    self.stage_host.finish_fx(Some(monitor));
+                    self.stage_host.finish_fx(None);
                     self.stage_sync_strips();
                     return;
                 };
                 let Some(&src_h) = g.windows.last() else {
                     self.stage_dragging = None;
-                    self.stage_host.finish_fx(Some(monitor));
+                    self.stage_host.finish_fx(None);
                     return;
                 };
+                let dest_mon = s.m.id;
+                let cross_mon = dest_mon != monitor;
                 let m = s.m.clone();
-                let bar_hwnd = s.input;
+                let bar_hwnd = s.show;
                 let aspect = self.stage_mgr.aspect_of(g).clamp(0.75, 2.0);
                 let w = (240.0 * s.scale).round();
                 let h = (w / aspect).clamp(110.0 * s.scale, 180.0 * s.scale).round();
@@ -6220,31 +6268,84 @@ impl App {
                     smooth_core::config::StageSide::Left => 18.0,
                     smooth_core::config::StageSide::Right => -18.0,
                 };
-                let inward = match cfg.side {
-                    smooth_core::config::StageSide::Left => ((px - m.x) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
-                    smooth_core::config::StageSide::Right => ((m.x + m.w - px) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
+                let inward = if cross_mon {
+                    1.0
+                } else {
+                    match cfg.side {
+                        smooth_core::config::StageSide::Left => ((px - m.x) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
+                        smooth_core::config::StageSide::Right => ((m.x + m.w - px) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
+                    }
                 };
                 let tilt_y = if self.motion.panel().is_none() { 0.0 } else { base_tilt * (1.0 - inward) };
                 let acc = self.st.pal.accent;
+                let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
                 let spec = smooth_compose::DragPreviewSpec {
                     source_hwnd: src_h,
                     crop: self.stage_mgr.remembered_geometry(src_h).map(|g| g.insets),
                     rect: rect(lx, ly, w, h),
                     tilt_y_deg: tilt_y,
-                    ready_to_merge,
+                    ready_to_merge: ready_to_merge || cross_mon,
                     count: g.windows.len(),
                     radius: (12.0 * self.st.cfg.look.corners * s.scale).clamp(8.0, 16.0),
                     scale: s.scale,
                     dark: self.st.pal.dark,
-                    accent: ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8),
+                    accent,
                     icons: self.stage_icons_for_group(&g.windows),
                 };
+                self.stage_host.clear_drag_except(dest_mon);
+                if cross_mon {
+                    let sw = smooth_core::stage::strip_width(m.w as f32, m.h as f32, s.scale);
+                    let dist = match cfg.side {
+                        smooth_core::config::StageSide::Left => (px - m.x) as f32,
+                        smooth_core::config::StageSide::Right => (m.x + m.w - px) as f32,
+                    };
+                    if dist <= sw {
+                        let pad_x = (14.0 * s.scale).round();
+                        let pad_y = (64.0 * s.scale).round();
+                        let zx = match cfg.side {
+                            smooth_core::config::StageSide::Left => pad_x,
+                            smooth_core::config::StageSide::Right => (m.w as f32) - sw - pad_x,
+                        };
+                        let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
+                        let rad = (14.0 * self.st.cfg.look.corners * s.scale).clamp(10.0, 18.0);
+                        self.stage_host.show_drop_zone(&self.gfx, &m, cfg.side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
+                    } else {
+                        self.stage_host.clear_drop_zone();
+                    }
+                }
                 self.stage_host.show_drag_preview(&self.gfx, &m, cfg.side, bar_hwnd, &spec);
             }
-            crate::stage::StageUiEvent::DragCancel { monitor } => {
+            crate::stage::StageUiEvent::DragDrop { monitor, group_id, px, py, ready_to_merge, shift } => {
+                self.stage_hover = None;
+                self.stage_reveal = None;
+                self.stage_reveal_left = None;
+                self.stage_dwell = None;
+                self.stage_dragging = None;
+                self.stage_host.finish_fx(None);
+                let dest = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h);
+                if let Some(ds) = dest.filter(|s| s.m.id != monitor) {
+                    let dest_mon = ds.m.id;
+                    let sw = smooth_core::stage::strip_width(ds.m.w as f32, ds.m.h as f32, ds.scale);
+                    let dist = match self.st.cfg.bar.stage.side {
+                        smooth_core::config::StageSide::Left => (px - ds.m.x) as f32,
+                        smooth_core::config::StageSide::Right => (ds.m.x + ds.m.w - px) as f32,
+                    };
+                    let park_only = dist <= sw;
+                    let snap = self.stage_snapshot();
+                    let work = self.stage_work_areas();
+                    let cfg = self.st.cfg.bar.stage.clone();
+                    let fx = self.stage_mgr.move_group_to_monitor(group_id, dest_mon, park_only, shift, &snap, &cfg, &work);
+                    self.stage_animate_and_execute(fx, Some(dest_mon), None);
+                } else if ready_to_merge {
+                    self.stage_merge(monitor, group_id);
+                } else {
+                    self.stage_sync_strips();
+                }
+            }
+            crate::stage::StageUiEvent::DragCancel { .. } => {
                 self.stage_dragging = None;
                 self.stage_hover = None;
-                self.stage_host.finish_fx(Some(monitor));
+                self.stage_host.finish_fx(None);
                 self.stage_sync_strips();
             }
             crate::stage::StageUiEvent::Switch { monitor, group_id } | crate::stage::StageUiEvent::SpringSwitch { monitor, group_id } => {
@@ -6256,14 +6357,21 @@ impl App {
                 self.stage_reveal_left = None;
                 self.stage_dwell = None;
                 self.stage_dragging = None;
-                self.stage_host.finish_fx(Some(monitor));
+                self.stage_host.finish_fx(None);
                 self.stage_merge(monitor, group_id);
             }
             crate::stage::StageUiEvent::Context { monitor, group_id, px, py } => {
-                let app_id = self.stage_mgr.group(group_id).and_then(|g| g.windows.last()).and_then(|h| self.st.owner.get(h)).cloned().unwrap_or_default();
+                let (app_id, is_group) = self
+                    .stage_mgr
+                    .group(group_id)
+                    .map(|g| {
+                        let aid = g.windows.last().and_then(|h| self.st.owner.get(h)).cloned().unwrap_or_default();
+                        (aid, g.windows.len() > 1)
+                    })
+                    .unwrap_or_default();
                 if let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) {
                     let (ux, uy) = s.point(px - s.m.x, py - s.m.y);
-                    self.open_menu(What::Menu(Menu::StageGroup(monitor, group_id, app_id)), monitor, ux, uy);
+                    self.open_menu(What::Menu(Menu::StageGroup(monitor, group_id, app_id, is_group)), monitor, ux, uy);
                 }
             }
         }
@@ -6287,9 +6395,10 @@ impl App {
         if self.stage_reveal.is_some() {
             return true;
         }
-        // Respect BOTH game monitors (`played`) AND fullscreen monitors (`covered`) — never edge-watch over fullscreen!
+        // Respect BOTH game monitors (`played`) AND fullscreen monitors (`covered`) AND revealed desktop!
         self.screens.iter().any(|s| {
-            !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
+            !self.stage_mgr.is_desktop_revealed(s.m.id)
+                && !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
                 && !self.stage_mgr.strip_groups(s.m.id).is_empty()
                 && self.stage_monitor_occluded(s)
         })
@@ -6311,14 +6420,15 @@ impl App {
         // Hysteresis on revealed strip: stay open inside `strip_w + 64 px` or for `140 ms` grace after leaving.
         // Immediately clear `stage_reveal` if the monitor became fullscreen/game-blocked or its strip emptied!
         if let Some(rev_id) = self.stage_reveal {
-            let blocked_or_empty = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&rev_id), self.covered.contains(&rev_id), self.stage_yielded_on(rev_id))
+            let blocked_or_empty = self.stage_mgr.is_desktop_revealed(rev_id)
+                || smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&rev_id), self.covered.contains(&rev_id), self.stage_yielded_on(rev_id))
                 || self.stage_mgr.strip_groups(rev_id).is_empty();
             if blocked_or_empty {
                 self.stage_reveal = None;
                 self.stage_reveal_left = None;
                 changed = true;
             } else {
-                let menu_open = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _))) if *m == rev_id);
+                let menu_open = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _, _))) if *m == rev_id);
                 let keep_zone = menu_open
                     || self.stage_dragging.is_some()
                     || self.stage_hover.is_some_and(|(m, _)| m == rev_id)
@@ -6353,7 +6463,8 @@ impl App {
             let mut instant_mon: Option<isize> = None;
 
             for s in &self.screens {
-                if smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
+                if self.stage_mgr.is_desktop_revealed(s.m.id)
+                    || smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
                     || self.stage_mgr.strip_groups(s.m.id).is_empty()
                     || !self.stage_monitor_occluded(s)
                 {
@@ -6416,11 +6527,12 @@ impl App {
         let anim_dur = self.stage_hover_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
-            let blocked = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
+            let blocked = self.stage_mgr.is_desktop_revealed(s.m.id)
+                || smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
             let groups = self.stage_mgr.strip_groups(s.m.id);
             let layouts = self.stage_strip_layouts(s);
             let occluded = self.stage_monitor_occluded(s);
-            let menu_here = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _))) if *m == s.m.id);
+            let menu_here = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _, _))) if *m == s.m.id);
             let visible = !blocked
                 && !groups.is_empty()
                 && (!occluded || self.stage_reveal == Some(s.m.id) || self.stage_hover.is_some_and(|(m, _)| m == s.m.id) || self.stage_dragging.is_some_and(|(m, _)| m == s.m.id) || menu_here);
@@ -6440,7 +6552,7 @@ impl App {
             let keep_shown_if_empty = !self.stage_flying_out.is_empty();
             specs.push(crate::stage::MonitorStripSpec {
                 monitor: s.m.clone(),
-                bar_hwnd: s.input,
+                bar_hwnd: s.show,
                 side: cfg.side,
                 visible,
                 dark,

@@ -37,6 +37,7 @@ pub enum StageUiEvent {
     Switch { monitor: isize, group_id: u64 },
     Merge { monitor: isize, group_id: u64 },
     DragMove { monitor: isize, group_id: u64, px: i32, py: i32, ready_to_merge: bool },
+    DragDrop { monitor: isize, group_id: u64, px: i32, py: i32, ready_to_merge: bool, shift: bool },
     DragCancel { monitor: isize },
     SpringSwitch { monitor: isize, group_id: u64 },
     Context { monitor: isize, group_id: u64, px: i32, py: i32 },
@@ -303,11 +304,13 @@ impl StageStripHost {
             host.strip_shown = true;
             host.hide_after = None;
 
-            // `strip_hit_hwnd` stays strictly below `fx_hwnd` when `fx_hwnd` is visible so floating drag cards,
-            // drop zones, and 3D transition flights ALWAYS render in front of the strip cards!
+            // Always enforce strict Z-order: `s.show (bar/menus/previews) > fx_hwnd (drag/flight) > strip_hit > strip_bg`!
             let below = z_below(spec.bar_hwnd);
             let strip_below = if host.fx_visible { Some(hwnd(host.fx_hwnd)) } else { below };
             unsafe {
+                if host.fx_visible {
+                    let _ = SetWindowPos(hwnd(host.fx_hwnd), below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
                 let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), strip_below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), Some(hwnd(host.strip_hit_hwnd)), wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
@@ -401,17 +404,14 @@ impl StageStripHost {
         }
     }
 
-    /// Phase 1 of a zero-flash sideways 3D transition: show `fx_hwnd` strictly below the bar and commit Frame 0!
+    /// Phase 1 of a zero-flash sideways 3D transition: show `fx_hwnd` strictly below `s.show` and above the strip!
     pub fn prepare_transition(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, flights: &[TransitionFlight]) -> bool {
         let host = self.ensure_monitor(m, side, bar_hwnd);
         if !host.fx_scene.prepare_frame_zero(gfx, flights) {
             return false;
         }
-        let below = z_below(bar_hwnd);
-        unsafe {
-            let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
         host.fx_visible = true;
+        place_fx_above_strip(host, m, bar_hwnd);
         true
     }
 
@@ -429,16 +429,29 @@ impl StageStripHost {
         }
     }
 
-    /// Show live 3D floating card following the cursor while dragging a card out of the strip toward center stage.
+    /// Clear any active floating drag preview on monitors other than `keep_monitor` (when dragging across screens!).
+    pub fn clear_drag_except(&mut self, keep_monitor: isize) {
+        for (&mid, host) in &mut self.strips {
+            if mid == keep_monitor {
+                continue;
+            }
+            host.fx_scene.clear_drag();
+            host.fx_scene.clear_drop_zone();
+            if host.fx_visible && !host.fx_scene.is_busy() {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
+        }
+    }
+
+    /// Show live 3D floating card following the cursor while dragging a card out of the strip toward center stage or another monitor.
     pub fn show_drag_preview(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, spec: &DragPreviewSpec) {
         let host = self.ensure_monitor(m, side, bar_hwnd);
         host.fx_scene.show_drag_card(gfx, spec);
-        // ALWAYS keep `fx_hwnd` directly below `bar_hwnd` (and ABOVE `strip_bg_hwnd` / `strip_hit_hwnd`)!
-        let below = z_below(bar_hwnd);
-        unsafe {
-            let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
         host.fx_visible = true;
+        place_fx_above_strip(host, m, bar_hwnd);
     }
 
     /// Show live glowing drop zone along the Stage Strip while dragging any active window toward the edge.
@@ -446,11 +459,8 @@ impl StageStripHost {
     pub fn show_drop_zone(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, zone: Rect, radius: f32, accent: (u8, u8, u8), dark: bool) {
         let host = self.ensure_monitor(m, side, bar_hwnd);
         host.fx_scene.show_drop_zone(gfx, zone, radius, m.scale.max(1.0), accent, dark);
-        let below = z_below(bar_hwnd);
-        unsafe {
-            let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
         host.fx_visible = true;
+        place_fx_above_strip(host, m, bar_hwnd);
     }
 
     /// Release any active mouse capture & clear drag/hover state on strip hit windows (e.g. on VD switch or Esc).
@@ -538,6 +548,19 @@ fn z_below(bar_hwnd: isize) -> Option<HWND> {
             Some(hwnd(bar_hwnd))
         } else {
             Some(HWND_TOPMOST)
+        }
+    }
+}
+
+/// Strictly enforce `bar_show > fx_hwnd > strip_hit_hwnd > strip_bg_hwnd` so floating drag cards,
+/// drop zones, and 3D flights NEVER sink behind strip cards, and NO StageFlow window EVER covers Smoove menus/previews!
+fn place_fx_above_strip(host: &MonitorStage, m: &Monitor, bar_hwnd: isize) {
+    let below = z_below(bar_hwnd);
+    unsafe {
+        let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if host.strip_shown {
+            let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), Some(hwnd(host.fx_hwnd)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), Some(hwnd(host.strip_hit_hwnd)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 }
@@ -749,6 +772,7 @@ unsafe extern "system" fn hit_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
         }
         WM_LBUTTONUP => {
             let lx = (l.0 & 0xFFFF) as i16 as i32;
+            let ly = ((l.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut emit = None;
             let mut had_cap = false;
             let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -757,6 +781,7 @@ unsafe extern "system" fn hit_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
                 if let Some(gid) = st.drag_group.take() {
                     had_cap = true;
                     let sx = st.wx + lx;
+                    let sy = st.wy + ly;
                     let dx = match st.side {
                         StageSide::Left => sx - st.drag_start.0,
                         StageSide::Right => st.drag_start.0 - sx,
@@ -765,11 +790,10 @@ unsafe extern "system" fn hit_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
                     let moved = std::mem::take(&mut st.dragging_moved);
                     let ready = std::mem::take(&mut st.dragging_ready);
                     st.last_hover = None;
-                    if (!moved && shift) || ready || (moved && dx > merge_thresh) {
+                    if moved {
+                        emit = Some(StageUiEvent::DragDrop { monitor: st.monitor_id, group_id: gid, px: sx, py: sy, ready_to_merge: ready || dx > merge_thresh, shift });
+                    } else if shift {
                         emit = Some(StageUiEvent::Merge { monitor: st.monitor_id, group_id: gid });
-                    } else if moved {
-                        // User dragged slightly or pulled back onto the strip -> cancel drag cleanly.
-                        emit = Some(StageUiEvent::DragCancel { monitor: st.monitor_id });
                     } else {
                         emit = Some(StageUiEvent::Switch { monitor: st.monitor_id, group_id: gid });
                     }

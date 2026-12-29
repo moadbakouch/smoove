@@ -22,6 +22,14 @@ pub struct Kept {
     pub exe: String,
     pub title: String,
     pub screen: String,
+    /// Stable hardware monitor identifier (`EnumDisplayDevicesW` `DeviceID`) so unplugging/replugging
+    /// or `\\.\DISPLAYn` renumbering still maps back to the exact physical monitor.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub monitor_id: String,
+    /// Sorted monitor slot when saved (`0` = primary, `1` = first secondary, …), used when the
+    /// saved physical monitor was replaced by another external display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_slot: Option<usize>,
     /// How large that screen was.
     pub of: (f32, f32),
     pub x: f32,
@@ -29,14 +37,44 @@ pub struct Kept {
     pub w: f32,
     pub h: f32,
     pub maximized: bool,
+    /// Visible window frame (`DWMWA_EXTENDED_FRAME_BOUNDS`) normalized to the saved screen's work
+    /// area (`[x, y, w, h]` fractions in `0.0..1.0`), so split screens stay flush across DPI, bar height, and monitor changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<[f32; 4]>,
+    /// Whether the saved screen was upright (portrait, `work.h > work.w`), so full-span split screens
+    /// adapt between portrait and landscape displays.
+    #[serde(default)]
+    pub upright: bool,
 }
 
 /// A screen that is there now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     pub name: String,
+    /// Stable hardware monitor identifier, if available.
+    pub device_id: String,
+    /// Full monitor bounds (`rcMonitor`).
     pub at: Rect,
+    /// Usable work area (`rcWork`, excluding taskbar/Smoove strip). Falls back to `at` when empty.
+    pub work: Rect,
     pub primary: bool,
+}
+
+impl Screen {
+    pub fn work_area(&self) -> Rect {
+        if self.work.w > 0.0 && self.work.h > 0.0 {
+            self.work
+        } else {
+            self.at
+        }
+    }
+}
+
+/// Whether normalized work-area rect `f` is a full-span split tile (fills one axis and shares the other).
+fn is_split_span(f: Rect) -> bool {
+    let horiz_split = f.h >= 0.90 && f.w <= 0.85 && f.x >= -0.02 && f.x + f.w <= 1.02;
+    let vert_split = f.w >= 0.90 && f.h <= 0.85 && f.y >= -0.02 && f.y + f.h <= 1.02;
+    horiz_split || vert_split
 }
 
 impl Kept {
@@ -46,16 +84,36 @@ impl Kept {
             exe: String::new(),
             title: title.into(),
             screen: on.name.clone(),
+            monitor_id: on.device_id.clone(),
+            monitor_slot: None,
             of: (on.at.w, on.at.h),
             x: place.x - on.at.x,
             y: place.y - on.at.y,
             w: place.w,
             h: place.h,
             maximized,
+            frame: None,
+            upright: on.work_area().h > on.work_area().w,
         }
     }
     pub fn with_exe(mut self, exe: &str) -> Kept {
         self.exe = exe.trim().into();
+        self
+    }
+    /// Record the window's visible frame normalized to `on`'s work area and its monitor slot so
+    /// split-screen layouts restore cleanly even after monitors are added, removed, or renumbered.
+    pub fn with_visible(mut self, visible: Rect, on: &Screen, slot: usize) -> Kept {
+        self.monitor_id = on.device_id.clone();
+        self.monitor_slot = Some(slot);
+        let work = on.work_area();
+        self.upright = work.h > work.w;
+        if !self.maximized && work.w > 0.0 && work.h > 0.0 && visible.w > 20.0 && visible.h > 20.0 {
+            let rx = ((visible.x - work.x) / work.w).clamp(-0.25, 1.0);
+            let ry = ((visible.y - work.y) / work.h).clamp(-0.25, 1.0);
+            let rw = (visible.w / work.w).clamp(0.05, 1.25);
+            let rh = (visible.h / work.h).clamp(0.05, 1.25);
+            self.frame = Some([rx, ry, rw, rh]);
+        }
         self
     }
     /// The primary launch/match identifier: `app` when non-empty, else `exe`.
@@ -66,24 +124,76 @@ impl Kept {
             self.exe.trim()
         }
     }
-    /// Where it goes now. On a screen of another size it keeps its share of it, and if its screen is
-    /// gone it comes to the main one.
-    pub fn place(&self, screens: &[Screen]) -> Option<Rect> {
-        let same = screens.iter().find(|s| s.name == self.screen);
-        let s = same.or_else(|| screens.iter().find(|s| s.primary)).or(screens.first())?;
+    /// Pick the best current screen for this window:
+    /// 1. Same physical monitor (`device_id`)
+    /// 2. Same Windows device name (`\\.\DISPLAYn`)
+    /// 3. Same sorted monitor slot (e.g. swapped secondary monitor)
+    /// 4. Primary screen (when its original monitor was removed), or first available.
+    fn target_screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+        if !self.monitor_id.is_empty() {
+            if let Some(s) = screens.iter().find(|s| !s.device_id.is_empty() && s.device_id.eq_ignore_ascii_case(&self.monitor_id)) {
+                return Some(s);
+            }
+        }
+        if !self.screen.is_empty() {
+            if let Some(s) = screens.iter().find(|s| s.name == self.screen) {
+                return Some(s);
+            }
+        }
+        if let Some(slot) = self.monitor_slot {
+            if let Some(s) = screens.get(slot) {
+                return Some(s);
+            }
+        }
+        screens.iter().find(|s| s.primary).or(screens.first())
+    }
+    /// Where it goes now, plus whether the returned rectangle is a visible frame (`true`, needs DWM
+    /// invisible-border compensation) or a legacy raw `GetWindowRect` (`false`).
+    pub fn place_visible(&self, screens: &[Screen]) -> Option<(Rect, bool)> {
+        let s = self.target_screen(screens)?;
+        if !self.maximized {
+            if let Some([fx, fy, fw, fh]) = self.frame {
+                let mut f = rect(fx, fy, fw, fh);
+                let work = s.work_area();
+                let target_upright = work.h > work.w;
+                if self.upright != target_upright && is_split_span(f) {
+                    f = rect(f.y, f.x, f.h, f.w);
+                }
+                let x = (work.x + f.x * work.w).round();
+                let y = (work.y + f.y * work.h).round();
+                let right = (work.x + (f.x + f.w) * work.w).round();
+                let bottom = (work.y + (f.y + f.h) * work.h).round();
+                let mut r = rect(x, y, (right - x).max(120.0), (bottom - y).max(90.0));
+                if f.x >= -0.02 && f.y >= -0.02 && f.x + f.w <= 1.02 && f.y + f.h <= 1.02 {
+                    let nx = r.x.clamp(work.x, (work.right() - 120.0).max(work.x));
+                    let ny = r.y.clamp(work.y, (work.bottom() - 90.0).max(work.y));
+                    let nr = r.right().clamp(nx + 120.0, work.right());
+                    let nb = r.bottom().clamp(ny + 90.0, work.bottom());
+                    r = rect(nx, ny, (nr - nx).max(120.0), (nb - ny).max(90.0));
+                    return Some((r, true));
+                }
+                let seen = r.right() > work.x + 80.0 && r.x < work.right() - 80.0 && r.y >= work.y - 20.0 && r.y < work.bottom() - 40.0;
+                return Some((if seen { r } else { land((r.w.min(work.w), r.h.min(work.h)), (work.cx(), work.cy()), work) }, true));
+            }
+        }
         let (kx, ky) = if self.of.0 > 0.0 && self.of.1 > 0.0 { (s.at.w / self.of.0, s.at.h / self.of.1) } else { (1.0, 1.0) };
         let r = rect((s.at.x + self.x * kx).round(), (s.at.y + self.y * ky).round(), (self.w * kx).round(), (self.h * ky).round());
         if self.maximized {
             // A maximized window's normal rect must still have its center on the target monitor so
             // `MonitorFromPoint(place.cx(), place.cy())` always picks the intended screen.
             if s.at.contains(r.cx(), r.cy()) {
-                return Some(r);
+                return Some((r, false));
             }
-            return Some(fallback_normal_rect(s.at));
+            return Some((fallback_normal_rect(s.at), false));
         }
         // It may have hung over an edge on purpose, but some of it has to be there to be grabbed.
         let seen = r.right() > s.at.x + 80.0 && r.x < s.at.right() - 80.0 && r.y >= s.at.y - 20.0 && r.y < s.at.bottom() - 40.0;
-        Some(if seen { r } else { land((r.w, r.h), (s.at.cx(), s.at.cy()), s.at) })
+        Some((if seen { r } else { land((r.w, r.h), (s.at.cx(), s.at.cy()), s.at) }, false))
+    }
+    /// Where it goes now. On a screen of another size it keeps its share of it, and if its screen is
+    /// gone it comes to the main one.
+    pub fn place(&self, screens: &[Screen]) -> Option<Rect> {
+        self.place_visible(screens).map(|(r, _)| r)
     }
 }
 
@@ -186,7 +296,11 @@ pub fn fresh_name(base: &str, list: &[Space]) -> String {
 mod tests {
     use super::*;
     fn screen(name: &str, x: f32, w: f32, h: f32) -> Screen {
-        Screen { name: name.into(), at: rect(x, 0.0, w, h), primary: x == 0.0 }
+        let r = rect(x, 0.0, w, h);
+        Screen { name: name.into(), device_id: String::new(), at: r, work: r, primary: x == 0.0 }
+    }
+    fn screen_with(name: &str, device_id: &str, at: Rect, work: Rect, primary: bool) -> Screen {
+        Screen { name: name.into(), device_id: device_id.into(), at, work, primary }
     }
     fn kept(app: &str, exe: &str, title: &str) -> Kept {
         Kept { app: app.into(), exe: exe.into(), title: title.into(), ..Default::default() }
@@ -250,5 +364,35 @@ mod tests {
     fn names_are_not_given_twice() {
         let s = |n: &str| Space { name: n.into(), ..Default::default() };
         assert_eq!(fresh_name("Workspace", &[s("Workspace 1"), s("Games")]), "Workspace 2");
+    }
+    #[test]
+    fn split_screens_survive_monitor_renumber_removal_swap_and_orientation_change() {
+        let mon1 = screen_with(r"\\.\DISPLAY1", "PNP#MON1", rect(0.0, 0.0, 1920.0, 1080.0), rect(0.0, 0.0, 1920.0, 1024.0), true);
+        let mon2 = screen_with(r"\\.\DISPLAY2", "PNP#MON2", rect(1920.0, 0.0, 1080.0, 1920.0), rect(1920.0, 0.0, 1080.0, 1920.0), false);
+
+        // Save a side-by-side split on mon1 and a stacked split on vertical mon2.
+        let left = Kept::new("Browser", "B", rect(-7.0, 0.0, 974.0, 1031.0), false, &mon1).with_visible(rect(0.0, 0.0, 960.0, 1024.0), &mon1, 0);
+        let right = Kept::new("Code", "C", rect(953.0, 0.0, 974.0, 1031.0), false, &mon1).with_visible(rect(960.0, 0.0, 960.0, 1024.0), &mon1, 0);
+        let top = Kept::new("Discord", "D", rect(1913.0, 0.0, 1094.0, 967.0), false, &mon2).with_visible(rect(1920.0, 0.0, 1080.0, 960.0), &mon2, 1);
+        let bot = Kept::new("Spotify", "S", rect(1913.0, 960.0, 1094.0, 967.0), false, &mon2).with_visible(rect(1920.0, 960.0, 1080.0, 960.0), &mon2, 1);
+
+        // 1. Reconnect mon2 with a new Windows display number (`DISPLAY4`) and moved to the left: matches by `device_id`.
+        let mon2_replugged = screen_with(r"\\.\DISPLAY4", "PNP#MON2", rect(-1080.0, 0.0, 1080.0, 1920.0), rect(-1080.0, 0.0, 1080.0, 1920.0), false);
+        let both = [mon1.clone(), mon2_replugged];
+        assert_eq!(left.place_visible(&both), Some((rect(0.0, 0.0, 960.0, 1024.0), true)));
+        assert_eq!(right.place_visible(&both), Some((rect(960.0, 0.0, 960.0, 1024.0), true)));
+        assert_eq!(top.place_visible(&both), Some((rect(-1080.0, 0.0, 1080.0, 960.0), true)));
+        assert_eq!(bot.place_visible(&both), Some((rect(-1080.0, 960.0, 1080.0, 960.0), true)));
+
+        // 2. Remove mon2 completely: top+bottom portrait split adapts cleanly into left+right split inside mon1's work area.
+        let solo = [mon1.clone()];
+        assert_eq!(top.place_visible(&solo), Some((rect(0.0, 0.0, 960.0, 1024.0), true)));
+        assert_eq!(bot.place_visible(&solo), Some((rect(960.0, 0.0, 960.0, 1024.0), true)));
+
+        // 3. Plug in a DIFFERENT landscape secondary monitor (2560x1440 with top bar offset): uses monitor_slot=1 and adapts split.
+        let mon2_other = screen_with(r"\\.\DISPLAY5", "PNP#OTHER", rect(1920.0, 0.0, 2560.0, 1440.0), rect(1920.0, 56.0, 2560.0, 1384.0), false);
+        let swapped = [mon1, mon2_other];
+        assert_eq!(top.place_visible(&swapped), Some((rect(1920.0, 56.0, 1280.0, 1384.0), true)));
+        assert_eq!(bot.place_visible(&swapped), Some((rect(3200.0, 56.0, 1280.0, 1384.0), true)));
     }
 }

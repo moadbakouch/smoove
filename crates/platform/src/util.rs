@@ -285,6 +285,29 @@ pub fn monitors() -> Vec<Monitor> {
     v.sort_by_key(|m| (!m.primary, m.x, m.y));
     v
 }
+/// Usable work area (`rcWork`, excluding taskbar/Smoove strip) and stable hardware monitor `DeviceID`
+/// (from `EnumDisplayDevicesW`) for workspace persistence across monitor reconnects and renumbering.
+pub fn monitor_details(m: &Monitor) -> (smooth_core::Rect, String) {
+    let fallback_work = smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32);
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let work = if GetMonitorInfoW(HMONITOR(m.id as _), &mut mi).as_bool() {
+            let r = mi.rcWork;
+            smooth_core::rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
+        } else {
+            fallback_work
+        };
+        let mut dev_id = String::new();
+        if !m.name.is_empty() {
+            let wide: Vec<u16> = m.name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut dd = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            if EnumDisplayDevicesW(PCWSTR(wide.as_ptr()), 0, &mut dd, EDD_GET_DEVICE_INTERFACE_NAME).as_bool() {
+                dev_id = text(&dd.DeviceID);
+            }
+        }
+        (work, dev_id)
+    }
+}
 pub fn cursor() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe {

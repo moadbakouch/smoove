@@ -1140,56 +1140,89 @@ pub struct Found {
     pub own: Vec<usize>,
 }
 
-/// Reads the limits from local accounts, CLI quota commands, session files, and custom sources.
+/// Reads the limits from local accounts, CLI quota commands, session files, and custom sources in parallel.
+/// Preserves last-known valid limits across transient rate-limits (HTTP 429) or network blips so providers never vanish,
+/// and drops stale out-of-order background refreshes via `LIMITS_SEQ`.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
+    static LIMITS_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = LIMITS_SEQ.fetch_add(1, SeqCst) + 1;
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let mut all: Vec<Plan> = vec![];
         let mut found = Found::default();
-        if cfg.claude {
-            let f = claude_file();
-            let file_plan = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?));
-            let (oauth_plan, auth) = claude_live(force);
-            found.claude = if oauth_plan.is_some() {
-                AuthState::Ready
-            } else if auth == AuthState::NeedLogin {
-                AuthState::NeedLogin
-            } else if file_plan.is_some() {
-                AuthState::Ready
-            } else {
-                auth
-            };
-            all.extend(file_plan);
-            all.extend(oauth_plan);
-        }
-        if cfg.antigravity {
-            let (plan, auth) = antigravity_live(force);
-            found.antigravity = auth;
-            all.extend(plan);
-        }
-        if cfg.codex {
-            let local_plan = codex();
-            let (api_plan, auth) = codex_live(force);
-            found.codex = if api_plan.is_some() {
-                AuthState::Ready
-            } else if auth == AuthState::NeedLogin && local_plan.is_none() {
-                AuthState::NeedLogin
-            } else if local_plan.is_some() {
-                AuthState::Ready
-            } else {
-                auth
-            };
-            all.extend(local_plan);
-            all.extend(api_plan);
-        }
-        for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s, force), s, os::util::now()),
-                false => read_small(s.as_ref(), 2 << 20).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
-            found.own.push(own.len());
-            all.extend(own);
-        }
+        let (claude_res, agy_res, codex_res, own_res) = std::thread::scope(|s| {
+            let h_claude = s.spawn(|| {
+                if !cfg.claude {
+                    return (vec![], AuthState::Unknown);
+                }
+                let f = claude_file();
+                let file_plan = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?));
+                let (oauth_plan, auth) = claude_live(force);
+                let st = if oauth_plan.is_some() {
+                    AuthState::Ready
+                } else if auth == AuthState::NeedLogin {
+                    AuthState::NeedLogin
+                } else if file_plan.is_some() {
+                    AuthState::Ready
+                } else {
+                    auth
+                };
+                let mut v = vec![];
+                v.extend(file_plan);
+                v.extend(oauth_plan);
+                (v, st)
+            });
+            let h_agy = s.spawn(|| {
+                if !cfg.antigravity {
+                    return (None, AuthState::Unknown);
+                }
+                antigravity_live(force)
+            });
+            let h_codex = s.spawn(|| {
+                if !cfg.codex {
+                    return (vec![], AuthState::Unknown);
+                }
+                let local_plan = codex();
+                let (api_plan, auth) = codex_live(force);
+                let st = if api_plan.is_some() {
+                    AuthState::Ready
+                } else if auth == AuthState::NeedLogin && local_plan.is_none() {
+                    AuthState::NeedLogin
+                } else if local_plan.is_some() {
+                    AuthState::Ready
+                } else {
+                    auth
+                };
+                let mut v = vec![];
+                v.extend(local_plan);
+                v.extend(api_plan);
+                (v, st)
+            });
+            let mut own_counts = Vec::with_capacity(cfg.sources.len());
+            let mut own_plans = Vec::new();
+            for src in &cfg.sources {
+                let own = match src.starts_with("https://") {
+                    true => usage::own(&fetched(src, force), src, os::util::now()),
+                    false => read_small(src.as_ref(), 2 << 20).map(|t| usage::own(&t, src, age(src.as_ref()).unwrap_or(0))).unwrap_or_default(),
+                };
+                own_counts.push(own.len());
+                own_plans.extend(own);
+            }
+            (
+                h_claude.join().unwrap_or((vec![], AuthState::Unknown)),
+                h_agy.join().unwrap_or((None, AuthState::Unknown)),
+                h_codex.join().unwrap_or((vec![], AuthState::Unknown)),
+                (own_plans, own_counts),
+            )
+        });
+        found.claude = claude_res.1;
+        all.extend(claude_res.0);
+        found.antigravity = agy_res.1;
+        all.extend(agy_res.0);
+        found.codex = codex_res.1;
+        all.extend(codex_res.0);
+        all.extend(own_res.0);
+        found.own = own_res.1;
         all = usage::merge(all);
         // Claude, Antigravity and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
@@ -1199,7 +1232,9 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
             "codex" => 2,
             _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
-        link.send(Msg::Limits(all, found));
+        if LIMITS_SEQ.load(SeqCst) == seq {
+            link.send(Msg::Limits(all, found));
+        }
     });
 }
 /// A page, asked for at most every five minutes unless `force` is set (never holds mutex across blocking HTTP I/O,
@@ -1221,10 +1256,12 @@ fn fetched(url: &str, force: bool) -> String {
     text
 }
 
+type LimitCache = Mutex<Option<(Instant, Option<Plan>, AuthState, u64)>>;
+
 /// Live Claude / Claude Code account limits via Anthropic's OAuth usage endpoint using the user's
-/// local `.credentials.json` token (cached 2 minutes unless `force`).
+/// local `.credentials.json` token (cached 5 minutes; keeps last valid plan on transient 429/network errors).
 fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
-    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    static CACHE: LimitCache = Mutex::new(None);
     let now_s = os::util::now();
     let creds_path = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude"))).map(|d| d.join(".credentials.json"));
     let Some(creds_path) = creds_path else {
@@ -1245,32 +1282,35 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     if expires_ms > 0 && expires_ms <= now_ms {
         return (None, AuthState::NeedLogin);
     }
-    if !force {
-        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
-            if at.elapsed().as_secs() < ttl {
-                return (plan, st);
+    let prev_good = {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if !force {
+            if let Some((at, plan, st, ttl)) = guard.as_ref() {
+                if at.elapsed().as_secs() < *ttl {
+                    return (plan.clone(), *st);
+                }
             }
         }
-    }
-    let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
-    let res = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
-        Ok((200, body)) => {
-            let plan = usage::claude_oauth(&String::from_utf8_lossy(&body), now_s);
-            let st = if plan.is_some() { AuthState::Ready } else { AuthState::Unknown };
-            (plan, st)
-        }
-        Ok((401 | 403, _)) => (None, AuthState::NeedLogin),
-        _ => (None, AuthState::Unknown),
+        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), res.0.clone(), res.1));
-    res
+    let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
+    let (plan, st, ttl) = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
+        Ok((200, body)) => match usage::claude_oauth(&String::from_utf8_lossy(&body), now_s) {
+            Some(p) => (Some(p), AuthState::Ready, 300),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
+        },
+        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
+    (plan, st)
 }
 
 /// Live Codex / ChatGPT limits via `https://chatgpt.com/backend-api/wham/usage` using the user's
-/// local `auth.json` token (cached 2 minutes unless `force`).
+/// local `auth.json` token (cached 5 minutes; keeps last valid plan on transient 429/network errors).
 fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
-    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    static CACHE: LimitCache = Mutex::new(None);
     let now_s = os::util::now();
     let base = var("CODEX_HOME").or_else(|| Some(var("USERPROFILE")?.join(".codex")));
     let Some(base) = base else {
@@ -1287,47 +1327,53 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
     let account_id = v.pointer("/tokens/account_id").and_then(|x| x.as_str()).unwrap_or("");
-    if !force {
-        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
-            if at.elapsed().as_secs() < ttl {
-                return (plan, st);
+    let prev_good = {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if !force {
+            if let Some((at, plan, st, ttl)) = guard.as_ref() {
+                if at.elapsed().as_secs() < *ttl {
+                    return (plan.clone(), *st);
+                }
             }
         }
-    }
+        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
+    };
     let mut headers = format!("Authorization: Bearer {token}\r\n");
     if !account_id.is_empty() {
         headers.push_str(&format!("ChatGPT-Account-Id: {account_id}\r\n"));
     }
-    let res = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
-        Ok((200, body)) => {
-            let plan = usage::codex_api(&String::from_utf8_lossy(&body), now_s);
-            let st = if plan.is_some() { AuthState::Ready } else { AuthState::Unknown };
-            (plan, st)
-        }
-        Ok((401 | 403, _)) => (None, AuthState::NeedLogin),
-        _ => (None, AuthState::Unknown),
+    let (plan, st, ttl) = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
+        Ok((200, body)) => match usage::codex_api(&String::from_utf8_lossy(&body), now_s) {
+            Some(p) => (Some(p), AuthState::Ready, 300),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
+        },
+        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), res.0.clone(), res.1));
-    res
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
+    (plan, st)
 }
 
-/// Live Antigravity quota via `agy usage --json` (cached 2 minutes unless `force`).
+/// Live Antigravity quota via `agy usage --json` (cached 5 minutes; keeps last valid plan on transient CLI timeouts).
 fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
-    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    static CACHE: LimitCache = Mutex::new(None);
     let Some(exe) = ai_program(Tool::Gemini) else {
         return (None, AuthState::Missing);
     };
-    if !force {
-        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
-            if at.elapsed().as_secs() < ttl {
-                return (plan, st);
+    let prev_good = {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if !force {
+            if let Some((at, plan, st, ttl)) = guard.as_ref() {
+                if at.elapsed().as_secs() < *ttl {
+                    return (plan.clone(), *st);
+                }
             }
         }
-    }
+        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
+    };
     let Some(leash) = os::child::Leash::new() else {
-        return (None, AuthState::Unknown);
+        return (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown });
     };
     let mut out = String::new();
     let args = ["usage".to_string(), "--json".to_string()];
@@ -1341,21 +1387,21 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
         }
     });
     let now_s = os::util::now();
-    let plan = out.lines().rev().find_map(|l| usage::antigravity(l, now_s)).or_else(|| usage::antigravity(&out, now_s));
-    let st = if plan.is_some() {
-        AuthState::Ready
+    let fresh = out.lines().rev().find_map(|l| usage::antigravity(l, now_s)).or_else(|| usage::antigravity(&out, now_s));
+    let (plan, st, ttl) = if let Some(p) = fresh {
+        (Some(p), AuthState::Ready, 300)
     } else {
         let complaint = match end {
             Ok(os::child::End::Done(s)) => format!("{out}\n{s}"),
             _ => out,
         };
         if matches!(Why::of(&complaint), Why::SignedOut) {
-            AuthState::NeedLogin
+            (None, AuthState::NeedLogin, 60)
         } else {
-            AuthState::Unknown
+            (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20)
         }
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
     (plan, st)
 }
 

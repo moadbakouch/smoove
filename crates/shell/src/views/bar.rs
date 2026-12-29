@@ -515,15 +515,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let mut any = false;
             let cfg = &st.cfg.ai;
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
-                // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x = (f.h - 24.0) / 2.0;
-                f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
-                        let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                // Crisp side-by-side rings for every enabled provider on the bar (Claude, Antigravity/Gemini, Codex, custom) —
+                // never capped at 2–3 unreadable concentric dots!
+                f.gap(2.0);
+                for (_, w) in on_bar(st) {
+                    let v = w.used / 100.0;
+                    if any {
+                        f.gap(6.0);
                     }
-                });
-                f.x += (f.h - 24.0) / 2.0;
+                    any = true;
+                    f.add(18.0, |ui, r| {
+                        ui.p.ring(r.cx(), r.cy(), 7.5, 2.6, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.accent.mix(c.dim, 0.35) }, load_track(&c, v));
+                    });
+                }
+                f.gap(12.0);
                 return;
             }
             for (p, w) in on_bar(st) {

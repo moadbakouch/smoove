@@ -1585,6 +1585,7 @@ impl App {
                     self.finish_snip(p);
                 }
             }
+            Msg::MouseMenu(hit) => self.handle_mouse_menu(hit),
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -2043,6 +2044,8 @@ impl App {
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
+                os::shell_menu::stop_hook();
+                self.end_zones();
                 winkey::want(false, self.link.post(Msg::Key));
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -2087,6 +2090,8 @@ impl App {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
+                os::shell_menu::stop_hook();
+                self.end_zones();
             }
         } else {
             keys::START.store(false, Relaxed);
@@ -2105,12 +2110,23 @@ impl App {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
+                os::shell_menu::stop_hook();
+                self.end_zones();
             }
         }
         let zones_on = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.bar.zones;
         wins::ZONES.store(zones_on, Relaxed);
         if !zones_on {
             self.end_zones();
+        }
+        let d_menu = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.general.desktop_menu;
+        let f_menu = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.general.file_menu;
+        os::shell_menu::DESKTOP_MENU.store(d_menu, Relaxed);
+        os::shell_menu::FILE_MENU.store(f_menu, Relaxed);
+        if d_menu || f_menu {
+            os::shell_menu::start_hook(self.link.post(Msg::MouseMenu));
+        } else {
+            os::shell_menu::stop_hook();
         }
     }
 
@@ -2299,6 +2315,8 @@ impl App {
             // Windows drops a hook without a word when it was kept waiting, so begin with a new one, on the way in as well:
             // it has to last for the whole game.
             keys::stop();
+            os::shell_menu::stop_hook();
+            self.end_zones();
             self.play(game);
         }
         self.still_wanted();
@@ -3359,6 +3377,43 @@ impl App {
         self.zone_target = None;
         self.zone_overlay.hide();
         self.cancel(Tick::Zones);
+    }
+    /// B2/B3: Handle an intercepted desktop right-click or Explorer Ctrl+right-click.
+    fn handle_mouse_menu(&mut self, hit: os::shell_menu::MouseHit) {
+        if self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        let find_mon = |px: i32, py: i32| -> Option<(isize, f32, f32)> {
+            let s = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h)?;
+            Some((s.m.id, (px - s.m.x) as f32 / s.scale, (py - s.m.y) as f32 / s.scale))
+        };
+        match hit {
+            os::shell_menu::MouseHit::Desktop(px, py) => {
+                // On a desktop icon -> pass straight to Windows' own icon menu (Rule 5).
+                if os::shell_menu::desktop_point_has_icon(px, py) {
+                    util::thread("desktop-icon-menu", move || os::shell_menu::send_windows_right_click(px, py));
+                    return;
+                }
+                self.st.desktop_state = os::shell_menu::desktop_state();
+                self.st.desktop_click = (px, py);
+                if let Some((mon, x, y)) = find_mon(px, py) {
+                    self.open_menu(What::Menu(Menu::Desktop), mon, x, y);
+                }
+            }
+            os::shell_menu::MouseHit::Explorer(hwnd, px, py) => {
+                let files = os::shell_menu::selected_files(hwnd);
+                if files.is_empty() {
+                    // Nothing selected -> forward to Windows.
+                    util::thread("explorer-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
+                    return;
+                }
+                self.st.explorer_files = files;
+                self.st.explorer_hwnd = hwnd;
+                if let Some((mon, x, y)) = find_mon(px, py) {
+                    self.open_menu(What::Menu(Menu::ExplorerFiles), mon, x, y);
+                }
+            }
+        }
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
@@ -4481,6 +4536,8 @@ impl App {
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
+        os::shell_menu::stop_hook();
+        self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
         if !trial {
             crate::guard::leaving();

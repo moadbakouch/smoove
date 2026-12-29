@@ -156,6 +156,93 @@ impl App {
                 self.after(Tick::Save, 500);
                 self.dirty |= topic::VIEW;
             }
+            Act::DesktopView(sz) => {
+                util::thread("desktop-view", move || smooth_platform::shell_menu::desktop_set_icon_size(sz));
+            }
+            Act::DesktopAutoArrange => {
+                util::thread("desktop-arrange", smooth_platform::shell_menu::desktop_toggle_auto_arrange);
+            }
+            Act::DesktopToggleIcons => {
+                util::thread("desktop-icons", smooth_platform::shell_menu::desktop_toggle_icons);
+            }
+            Act::DesktopSort(by) => {
+                util::thread("desktop-sort", move || smooth_platform::shell_menu::desktop_sort(by));
+            }
+            Act::DesktopRefresh => {
+                util::thread("desktop-refresh", smooth_platform::shell_menu::desktop_refresh);
+            }
+            Act::DesktopPaste => {
+                let owner = self.link_host();
+                util::thread("desktop-paste", move || {
+                    let _ = smooth_platform::shell_menu::desktop_paste(owner);
+                });
+            }
+            Act::DesktopNew(kind) => {
+                util::thread("desktop-new", move || {
+                    let _ = smooth_platform::shell_menu::desktop_create_new(kind);
+                });
+            }
+            Act::DesktopNextWallpaper => {
+                if let Some(next) = self.st.wallpapers.get(1).or_else(|| self.st.wallpapers.first()).cloned() {
+                    self.act(Act::Wallpaper(next), at);
+                } else {
+                    self.act(Act::Url("ms-settings:personalization-background".into()), at);
+                }
+            }
+            Act::DesktopWindowsMenu => {
+                let (x, y) = self.st.desktop_click;
+                self.close_menu();
+                util::thread("desktop-win-menu", move || {
+                    std::thread::sleep(Duration::from_millis(35));
+                    smooth_platform::shell_menu::send_windows_right_click(x, y);
+                });
+            }
+            Act::FilesOpen => {
+                for p in self.st.explorer_files.clone() {
+                    self.act(Act::Url(p), at);
+                }
+            }
+            Act::FilesOpenWith => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    util::thread("file-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
+                }
+            }
+            Act::FilesCopy(cut) => {
+                let files = self.st.explorer_files.clone();
+                let owner = self.link_host();
+                let _ = smooth_platform::shell_menu::clipboard_files(owner, &files, cut);
+            }
+            Act::FilesCopyPath => {
+                let text = self.st.explorer_files.join("\r\n");
+                if !text.is_empty() {
+                    self.copy(&text);
+                }
+            }
+            Act::FilesRename => {
+                smooth_platform::shell_menu::rename_in_explorer(self.st.explorer_hwnd);
+            }
+            Act::FilesZip => {
+                let files = self.st.explorer_files.clone();
+                util::thread("file-zip", move || {
+                    let _ = smooth_platform::shell_menu::zip_files(&files);
+                });
+            }
+            Act::FilesSendTo(app_id) => {
+                for p in self.st.explorer_files.clone() {
+                    self.act(Act::OpenWith(app_id.clone(), p), at);
+                }
+            }
+            Act::FilesProperties => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    util::thread("file-props", move || smooth_platform::shell_menu::show_properties(&p));
+                }
+            }
+            Act::FilesRecycle => {
+                let files = self.st.explorer_files.clone();
+                util::thread("file-recycle", move || {
+                    let _ = smooth_platform::shell_menu::recycle_files(&files);
+                });
+            }
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);

@@ -306,6 +306,11 @@ pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    tests::ONE_BY_ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -319,7 +324,7 @@ mod tests {
         Some(STAND_IN.load(Relaxed)).filter(|h| *h != 0).map(|h| HWND(h as _))
     }
     /// They share what is known about the message.
-    static ONE_BY_ONE: Mutex<()> = Mutex::new(());
+    pub(super) static ONE_BY_ONE: Mutex<()> = Mutex::new(());
 
     /// A window like that of the Game Bar: visible and cloaked, and far from any screen.
     fn make() -> HWND {

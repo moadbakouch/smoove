@@ -3368,8 +3368,13 @@ impl App {
             self.end_zones();
             return;
         };
-        if self.game || !self.st.cfg.bar.zones || !wins::exists(h) || !win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) {
+        if self.game || !self.st.cfg.bar.zones || !wins::exists(h) {
             self.end_zones();
+            return;
+        }
+        if !win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) {
+            // Mouse was released before EVENT_SYSTEM_MOVESIZEEND arrived: commit the hovered snap cleanly!
+            self.zone_drag_end(h);
             return;
         }
         let shift = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT);

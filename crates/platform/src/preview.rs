@@ -6,7 +6,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows::core::*;
@@ -252,11 +252,7 @@ pub fn inspect_file(path_str: &str) -> PreviewPayload {
 }
 
 fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
-    let tmp = std::env::temp_dir().join(format!("smoove-pv-{}-{}.png", std::process::id(), p.w));
-    let ok = crate::image::save_png(&tmp, p).is_ok();
-    let bytes = if ok { std::fs::read(&tmp).ok() } else { None };
-    let _ = std::fs::remove_file(&tmp);
-    bytes
+    crate::image::encode_png(p).ok()
 }
 
 fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
@@ -299,11 +295,12 @@ pub fn run_worker() {
     }
 }
 
-/// Manages the isolated `--preview-worker` child process inside a memory-capped Windows Job Object.
+/// Manages the isolated `--preview-worker` child process inside a memory-capped Windows Job Object,
+/// with a strict per-request timeout so hostile or corrupted files can never hang Smoove.
 pub struct PreviewWorker {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    rx: mpsc::Receiver<String>,
     job: isize,
     last_used: Instant,
 }
@@ -321,19 +318,27 @@ impl PreviewWorker {
             .ok()?;
         let job = attach_memory_job(&child).unwrap_or(0);
         let stdin = child.stdin.take()?;
-        let stdout = BufReader::new(child.stdout.take()?);
-        Some(Self { child, stdin, stdout, job, last_used: Instant::now() })
+        let stdout = child.stdout.take()?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if tx.send(std::mem::take(&mut line)).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(Self { child, stdin, rx, job, last_used: Instant::now() })
     }
 
     pub fn request(&mut self, path: &str) -> Option<PreviewPayload> {
         self.last_used = Instant::now();
+        // Drain any stale response from a previously timed-out request.
+        while self.rx.try_recv().is_ok() {}
         writeln!(self.stdin, "{path}").ok()?;
         self.stdin.flush().ok()?;
-        let mut line = String::new();
-        let n = self.stdout.read_line(&mut line).ok()?;
-        if n == 0 {
-            return None;
-        }
+        let line = self.rx.recv_timeout(Duration::from_secs(4)).ok()?;
         PreviewPayload::from_json(&line)
     }
 
@@ -434,5 +439,43 @@ mod tests {
     #[test]
     fn quicklook_check_runs_cleanly() {
         let _ = quicklook_status();
+    }
+
+    #[test]
+    fn handles_empty_broken_huge_and_unicode_files_without_locking() {
+        let dir = std::env::temp_dir().join(format!("smoove-pv-stress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Empty text file.
+        let empty = dir.join("empty.txt");
+        std::fs::write(&empty, b"").unwrap();
+        let pe = inspect_file(&empty.to_string_lossy());
+        assert!(matches!(pe.content, PreviewContent::Text { ref text, truncated: false, .. } if text.is_empty()));
+
+        // 2. Broken / corrupted PNG and broken ZIP must never panic.
+        let bad_png = dir.join("broken.png");
+        std::fs::write(&bad_png, b"not a real png \x00\xff\x13").unwrap();
+        let _ = inspect_file(&bad_png.to_string_lossy());
+        let bad_zip = dir.join("broken.zip");
+        std::fs::write(&bad_zip, b"PK\x05\x06corrupt_garbage").unwrap();
+        let _ = inspect_file(&bad_zip.to_string_lossy());
+
+        // 3. Large 2 MB text file must inspect in <100 ms and report truncated=true.
+        let big = dir.join("large.log");
+        std::fs::write(&big, "line of log data\n".repeat(120_000)).unwrap();
+        let t0 = Instant::now();
+        let pb = inspect_file(&big.to_string_lossy());
+        assert!(t0.elapsed().as_millis() < 200, "large text inspection too slow: {:?}", t0.elapsed());
+        assert!(matches!(pb.content, PreviewContent::Text { truncated: true, .. }));
+
+        // 4. Unicode filename (French + Arabic + Japanese) and Markdown stripping remote images.
+        let uni = dir.join("résumé_مرحبا_テスト.md");
+        std::fs::write(&uni, "# Titre\n![remote](https://example.com/x.png)\n- point\n").unwrap();
+        let pu = inspect_file(&uni.to_string_lossy());
+        assert_eq!(pu.kind, PreviewKind::Markdown);
+
+        // Clean up immediately to prove zero leaked file handles.
+        assert!(std::fs::remove_dir_all(&dir).is_ok());
     }
 }

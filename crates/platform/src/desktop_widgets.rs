@@ -79,6 +79,9 @@ impl DesktopWidgetHost {
             }
         }
         for spec in specs {
+            let mut clamped = spec.clone();
+            clamp_to_virtual_desktop(&mut clamped);
+            let spec = &clamped;
             let h = if let Some(&existing) = self.handles.get(&spec.kind) {
                 existing
             } else if let Some(created) = create_widget(spec) {
@@ -407,6 +410,21 @@ pub(crate) fn draw_glass_card(buf: &mut [u8], w: u32, h: u32, spec: &WidgetSpec)
     }
 }
 
+fn clamp_to_virtual_desktop(spec: &mut WidgetSpec) {
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw > 0 && vh > 0 {
+            let max_x = (vx + vw - spec.w.min(vw)).max(vx);
+            let max_y = (vy + vh - spec.h.min(vh)).max(vy);
+            spec.x = spec.x.clamp(vx, max_x);
+            spec.y = spec.y.clamp(vy, max_y);
+        }
+    }
+}
+
 fn fix_card_alpha(buf: &mut [u8], w: u32, h: u32, spec: &WidgetSpec) {
     let rad = card_radius(spec, w, h);
     let base_a = if spec.dark { 208u8 } else { 218u8 };
@@ -419,11 +437,16 @@ fn fix_card_alpha(buf: &mut [u8], w: u32, h: u32, spec: &WidgetSpec) {
             }
             let off = (row + px as usize) * 4;
             if buf[off + 3] == 0 {
-                // Pixel was painted by GDI DrawTextW: promote to crisp opaque text.
-                buf[off + 3] = 248;
+                // Pixel was painted by GDI DrawTextW: full opaque alpha preserves valid premultiplied RGB <= A.
+                buf[off + 3] = 255;
             } else if buf[off + 3] < base_a && buf[off + 3] > 60 {
                 buf[off + 3] = base_a;
             }
+            // Enforce strict premultiplied alpha invariant (B, G, R <= A) for crisp DWM compositing.
+            let a = buf[off + 3];
+            buf[off] = buf[off].min(a);
+            buf[off + 1] = buf[off + 1].min(a);
+            buf[off + 2] = buf[off + 2].min(a);
         }
     }
 }
@@ -454,5 +477,18 @@ mod tests {
         assert_eq!(buf[3], 0);
         // Center pixel is translucent glass.
         assert!(buf[(55 * 240 + 120) * 4 + 3] > 180);
+        // Simulate GDI text overwriting a pixel with alpha=0, RGB=255, then run fix_card_alpha.
+        let mid = (55 * 240 + 120) * 4;
+        buf[mid..mid + 4].copy_from_slice(&[255, 255, 255, 0]);
+        fix_card_alpha(&mut buf, 240, 110, &spec);
+        for px in buf.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3], "premultiplied alpha violated: {px:?}");
+        }
+        // Offscreen coordinates clamp cleanly into virtual desktop.
+        let mut off = spec.clone();
+        off.x = -99_999;
+        off.y = 99_999;
+        clamp_to_virtual_desktop(&mut off);
+        assert!(off.x > -50_000 && off.y < 50_000);
     }
 }

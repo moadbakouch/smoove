@@ -100,7 +100,10 @@ impl Pixels {
 }
 
 pub(crate) fn wic() -> Result<IWICImagingFactory> {
-    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+    }
 }
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {
@@ -173,6 +176,40 @@ pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
         fr.WriteSource(&c, std::ptr::null())?;
         fr.Commit()?;
         e.Commit()
+    }
+}
+
+/// Encode `Pixels` as PNG bytes completely in memory via COM `CreateStreamOnHGlobal` (zero temp files).
+pub fn encode_png(p: &Pixels) -> Result<Vec<u8>> {
+    use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        let f = wic()?;
+        let bmp = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&bmp, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        e.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut fr = None;
+        e.CreateNewFrame(&mut fr, std::ptr::null_mut())?;
+        let fr = fr.ok_or_else(|| Error::from(E_FAIL))?;
+        fr.Initialize(None)?;
+        fr.SetSize(p.w, p.h)?;
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        fr.SetPixelFormat(&mut fmt)?;
+        fr.WriteSource(&c, std::ptr::null())?;
+        fr.Commit()?;
+        e.Commit()?;
+        let hmem = GetHGlobalFromStream(&stream)?;
+        let size = GlobalSize(hmem);
+        let ptr = GlobalLock(hmem) as *const u8;
+        if ptr.is_null() || size == 0 {
+            return Err(E_FAIL.into());
+        }
+        let out = std::slice::from_raw_parts(ptr, size).to_vec();
+        let _ = GlobalUnlock(hmem);
+        Ok(out)
     }
 }
 
@@ -302,5 +339,13 @@ mod tests {
         p.blur(6);
         assert!(p.bgra.iter().all(|v| *v == 100));
         assert_eq!(p.shrink(4, 4).bgra, vec![100; 64]);
+    }
+    #[test]
+    fn encode_png_round_trips_in_memory() {
+        let p = Pixels { w: 16, h: 12, bgra: [40u8, 120, 220, 255].repeat(16 * 12) };
+        let png = encode_png(&p).expect("in-memory PNG encoding should succeed");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let back = decode(&png, 0).expect("decoded PNG should match");
+        assert_eq!((back.w, back.h), (16, 12));
     }
 }

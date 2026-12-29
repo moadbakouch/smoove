@@ -436,8 +436,11 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     } else if vk == VK_SPACE && !mods && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 {
                         if down {
                             let open = PREVIEW_OPEN.load(Relaxed);
+                            let in_explorer = crate::preview::is_explorer_file_list_focused();
                             let typed_recently = GetTickCount64().saturating_sub(LAST_TYPING.load(Relaxed)) < smooth_core::preview::TYPING_GRACE_MS;
-                            if open || (!typed_recently && crate::preview::is_explorer_file_list_focused()) {
+                            // When Preview is open (including pinned), only intercept Space if Smoove or Explorer's file list is focused!
+                            // Never steal Space from Notepad/Discord/browsers while a preview is pinned on the side.
+                            if (open && (crate::wins::is_own_foreground() || in_explorer)) || (!open && !typed_recently && in_explorer) {
                                 let repeat = PREVIEW_EATEN.swap(true, Relaxed);
                                 if !repeat {
                                     STATE.with_borrow(|(_, post)| {

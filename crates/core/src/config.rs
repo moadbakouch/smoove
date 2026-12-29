@@ -884,7 +884,7 @@ impl Default for WeatherCfg {
 impl Default for SearchCfg {
     fn default() -> Self {
         Self {
-            style: StartStyle::Panel,
+            style: StartStyle::Pill,
             from: StartFrom::Apps,
             engine: Engine::Google,
             files: true,
@@ -980,6 +980,9 @@ impl Config {
     /// New defaults are for new users. Whoever has used it before, so has a file `t`, keeps what they are used to where it says nothing.
     fn as_it_was(&mut self, t: &toml::Table) {
         let said = |section: &str, key: &str| t.get(section).and_then(|s| s.get(key));
+        if said("search", "style").is_none() {
+            self.search.style = StartStyle::Panel;
+        }
         if said("search", "big").is_none() {
             self.search.big = false;
         }
@@ -1103,11 +1106,17 @@ mod tests {
     #[test]
     fn only_new_users_begin_with_the_big_search() {
         assert!(Config::default().search.big && Config::parse("").search.big);
+        assert_eq!(Config::default().search.style, StartStyle::Pill);
+        assert_eq!(Config::parse("").search.style, StartStyle::Pill);
         assert!(!Config::parse("[search]\nstyle = \"pill\"\n").search.big);
+        assert_eq!(Config::parse("[search]\nstyle = \"pill\"\n").search.style, StartStyle::Pill);
         assert!(!Config::parse("[look]\ntint = 0.5\n").search.big);
+        assert_eq!(Config::parse("[look]\ntint = 0.5\n").search.style, StartStyle::Panel);
         let mut c = Config::parse("[look]\ntint = 0.5\n");
         c.search.big = true;
-        assert!(Config::parse(&toml::to_string_pretty(&c).unwrap()).search.big);
+        c.search.style = StartStyle::Pill;
+        let round = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert!(round.search.big && round.search.style == StartStyle::Pill);
     }
     #[test]
     fn windows_is_only_changed_for_new_users() {
@@ -1202,7 +1211,7 @@ mod tests {
     #[test]
     fn custom_shell_options_default_and_round_trip() {
         let def = Config::default();
-        assert_eq!((def.alerts.center, def.alerts.swipe, def.search.style, def.bar.icon_hover, def.bar.show_desktop), (NotesPlace::Home, true, StartStyle::Panel, false, true));
+        assert_eq!((def.alerts.center, def.alerts.swipe, def.search.style, def.bar.icon_hover, def.bar.show_desktop), (NotesPlace::Home, true, StartStyle::Pill, false, true));
         let c = Config::parse(
             "[look]\ntint = 0.08\nglass_colour = \"#0f172a\"\n[bar]\nicon_highlight = true\nshow_desktop = false\n[alerts]\ncenter = \"pill\"\nswipe = false\n[search]\nstyle = \"pill\"\n",
         );

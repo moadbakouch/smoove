@@ -263,13 +263,13 @@ pub fn all(st: &State) -> Vec<Feature> {
             .page(Page::Keys)
             .keys(&["Win + T"]),
         f("window", 3, g::MORE, tr("Right click an app"), tr("Its recent files, its tasks like a private window, and what else it offers."), Scene::Menu(On::App))
-            .since(smooth_core::release::Version(0, 8, 0))
+            .since(smooth_core::release::Version(0, 7, 1))
             .page(Page::Apps),
         f("window-peek", 3, g::SCREEN, tr("Rest on a preview"), tr("The window appears in its real place and size while the rest gets darker. Move away to end it."), Scene::Peek)
-            .since(smooth_core::release::Version(0, 8, 0))
+            .since(smooth_core::release::Version(0, 7, 1))
             .page(Page::Apps),
         f("pairs", 3, g::WINDOW, tr("Put two windows side by side"), tr("They show up as one tile at the end of previews and Alt + Tab. One click brings both back."), Scene::Windows)
-            .since(smooth_core::release::Version(0, 8, 0))
+            .since(smooth_core::release::Version(0, 7, 1))
             .page(Page::Apps),
         f("marks", 3, g::DOWNLOAD, tr("Look at the icons"), tr("A line shows how far a download or a copy has come, and a small picture what is new."), Scene::Progress).fresh().page(Page::Apps),
         f("spaces", 4, g::SPACES, tr("Save a workspace"), tr("It remembers which windows are open and where, and brings them back with one click."), Scene::Windows)

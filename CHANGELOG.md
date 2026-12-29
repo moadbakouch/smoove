@@ -3,10 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
-## 0.8.0
+## 0.7.1
 
 ### New
 
+- Notification banners can now appear at *Top right*, *Top middle*, *Bottom right*, or *Bottom middle* (*Settings → Notifications*), clearing the bar whether it is at the top or at the bottom.
 - Right click an app on the bar to see up to six of its tasks (such as *New private window*) and up to eight of its recent files. A click opens the file with that app. Switch it off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
 - With two or more keyboard layouts installed in Windows, two letters (*EN*, *FR*, *AR*) appear beside the quick settings icons. Click them to see the full names and switch the layout for the window in front.
 - Rest on a window preview for a moment to peek at that window in its real place and size while the rest of the screen dims. Move away to end it, or click to bring the window forward. Switch it off under *Settings → Apps → Peek at windows*.

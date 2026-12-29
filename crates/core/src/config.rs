@@ -91,6 +91,7 @@ pub enum Control {
     Cast,
     Accessibility,
     Clipboard,
+    StageManager,
     ShowDesktop,
     Settings,
     Tray,
@@ -114,6 +115,7 @@ impl Control {
         Control::Cast,
         Control::Accessibility,
         Control::Clipboard,
+        Control::StageManager,
         Control::ShowDesktop,
         Control::Settings,
         Control::Tray,
@@ -143,6 +145,7 @@ impl Control {
             Control::Cast => "cast",
             Control::Accessibility => "accessibility",
             Control::Clipboard => "clipboard",
+            Control::StageManager => "stage-manager",
             Control::ShowDesktop => "show-desktop",
             Control::Settings => "settings",
             Control::Tray => "tray",
@@ -167,6 +170,27 @@ choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 choice!(AppsOn { Everywhere, Own, MainAndOwn });
 choice!(ZoneLayout { Halves, Thirds, Quarters, Priority, Focus });
+choice!(StageHide { Auto, Always, EdgeOnly });
+choice!(StageSide { Left, Right });
+
+/// Stage Manager (macOS-style focus stages + 3D tilted recent strip along the screen edge).
+/// Toggled from Quick Settings (Control Center) or `Ctrl + Alt + S`. Never hooks `Win + Tab`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StageConfig {
+    pub enabled: bool,
+    /// Dedicated `Ctrl + Alt + S` shortcut to toggle Stage Manager on/off.
+    pub shortcut: bool,
+    pub hide: StageHide,
+    pub side: StageSide,
+    /// App IDs that float across all stages without being tucked.
+    pub excluded: Vec<String>,
+}
+impl Default for StageConfig {
+    fn default() -> Self {
+        Self { enabled: false, shortcut: true, hide: StageHide::Auto, side: StageSide::Left, excluded: Vec::new() }
+    }
+}
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -464,6 +488,8 @@ pub struct Bar {
     pub zones: bool,
     /// C6: Layout used for Shift+drag window zones (adapts automatically on upright screens).
     pub zones_layout: ZoneLayout,
+    /// Stage Manager focus stages and edge strip settings.
+    pub stage: StageConfig,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -724,6 +750,7 @@ impl Default for Bar {
             window_pairs: true,
             zones: false,
             zones_layout: ZoneLayout::Halves,
+            stage: StageConfig::default(),
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,
@@ -765,7 +792,10 @@ impl Default for Home {
 impl Default for QuickCfg {
     fn default() -> Self {
         use Control::*;
-        Self { controls: vec![Network, Bluetooth, Sound, Power, Brightness, Volume, Quiet, Focus, Theme, Screenshot, ColorPicker, NightLight, Cast, Accessibility, Tray], sizes: BTreeMap::new() }
+        Self {
+            controls: vec![Network, Bluetooth, Sound, Power, Brightness, Volume, Quiet, Focus, StageManager, Theme, Screenshot, ColorPicker, NightLight, Cast, Accessibility, Tray],
+            sizes: BTreeMap::new(),
+        }
     }
 }
 impl Default for WeatherCfg {

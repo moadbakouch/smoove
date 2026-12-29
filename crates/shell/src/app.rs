@@ -397,6 +397,12 @@ pub struct App {
     preview_probe_seq: u64,
     /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
     desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
+    /// Stage Manager: per-monitor focus stages + floating 3D-tilted edge strip.
+    stage_mgr: smooth_core::stage::StageManager,
+    stage_host: crate::stage::StageStripHost,
+    stage_hover: Option<(isize, u64)>,
+    stage_reveal: Option<isize>,
+    stage_debounce: Option<Instant>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -571,6 +577,11 @@ impl App {
             preview_seq: 0,
             preview_probe_seq: 0,
             desktop_widgets: Default::default(),
+            stage_mgr: smooth_core::stage::StageManager::new(),
+            stage_host: crate::stage::StageStripHost::default(),
+            stage_hover: None,
+            stage_reveal: None,
+            stage_debounce: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -582,6 +593,7 @@ impl App {
         a.st.can_install = !run.trial && !run.hands_off && crate::install::should_offer_install();
         a.st.want_install = a.st.can_install;
         a.desktop_widgets.set_post(a.link.post(Msg::DesktopWidget));
+        a.stage_host.set_post(a.link.post(Msg::Stage));
         a.tidy();
         a.look();
         a.build()?;
@@ -589,6 +601,9 @@ impl App {
         let _ = a.settle();
         a.take_over();
         a.windows();
+        if a.st.cfg.bar.stage.enabled && !a.run.trial && !a.run.hands_off {
+            a.stage_engage();
+        }
         a.init_kbd();
         a.sync_match_windows(true);
         // Everything else arrives while the bar is already on screen.
@@ -828,13 +843,12 @@ impl App {
                 }
             }
         }
-        // Only run the edge-watcher on desktop auto-hide screens — never on fullscreen monitors
-        // (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
+        // Only run the edge-watcher on desktop auto-hide screens (or occluded Stage Manager edges) —
+        // never on fullscreen monitors (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
         let hidden_edge = self.visible
-            && !self.st.floating()
             && !self.game
             && !self.run.hands_off
-            && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
+            && ((!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch());
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.watch_edge();
         } else if !hidden_edge {
@@ -955,9 +969,10 @@ impl App {
             }
             Tick::Edge => {
                 if self.visible && !self.game && !self.run.hands_off {
+                    self.stage_check_edge();
                     let button_down = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) || win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON);
                     let (cx, cy) = self.pointer();
-                    let hit_id = if button_down {
+                    let hit_id = if button_down || self.st.floating() {
                         None
                     } else {
                         self.screens.iter().find_map(|s| {
@@ -973,7 +988,10 @@ impl App {
                     };
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
-                    } else if self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)) {
+                    }
+                    let want_more = (!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)))
+                        || self.stage_needs_edge_watch();
+                    if want_more && hit_id.is_none() {
                         self.watch_edge();
                     }
                 }
@@ -1448,7 +1466,7 @@ impl App {
     /// Another window came to the front.
     fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
-        if self.screens.iter().any(|s| s.input == h) || h == 0 {
+        if self.screens.iter().any(|s| s.input == h) || self.stage_host.is_own_window(h) || h == 0 {
             return;
         }
         if self.st.active != h {
@@ -1457,6 +1475,7 @@ impl App {
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
             self.sync_match_dwm();
+            self.stage_on_focus(h);
         }
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
     }
@@ -1633,6 +1652,7 @@ impl App {
                 }
             }
             Msg::DesktopWidget(ev) => self.handle_desktop_widget(ev),
+            Msg::Stage(ev) => self.handle_stage_ui(ev),
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -2133,6 +2153,7 @@ impl App {
             keys::LOCK_KEYS.store(false, Relaxed);
             keys::EMOJI.store(false, Relaxed);
             keys::PREVIEW.store(false, Relaxed);
+            keys::STAGE_KEY.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2151,7 +2172,9 @@ impl App {
             keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
             keys::EMOJI.store(on && g.emoji_key, Relaxed);
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
-            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.preview_key || games.win_lock_key || locked) {
+            let stage_key = self.st.cfg.bar.stage.shortcut;
+            keys::STAGE_KEY.store(on && stage_key, Relaxed);
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.preview_key || stage_key || games.win_lock_key || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2318,6 +2341,11 @@ impl App {
         self.activated();
         self.update_pairs();
         self.sync_match_dwm();
+        if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
+            let snap = self.stage_snapshot();
+            self.stage_mgr.sync_windows(&snap, &self.st.cfg.bar.stage.excluded);
+            self.stage_sync_strips();
+        }
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
@@ -2400,6 +2428,8 @@ impl App {
         self.game_win_override = None;
         if game {
             (self.revealed, self.revealed_left) = (None, None);
+            (self.stage_reveal, self.stage_hover) = (None, None);
+            self.stage_host.hide_all();
             self.tour_due |= matches!(self.panel(), Some(What::Tour(_)));
             self.privacy_due |= matches!(self.panel(), Some(What::Privacy(_))) && !self.st.privacy_known();
             // A model on this computer would take the graphics card away from the game. The question stays.
@@ -2419,6 +2449,9 @@ impl App {
             }
         } else {
             self.take_over();
+            if self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
+                self.stage_sync_strips();
+            }
             if self.tour_due || self.privacy_due {
                 self.later(Tick::Tour, TOUR_AFTER_GAME);
             }
@@ -4445,6 +4478,9 @@ impl App {
             if was.look.widgets != now.look.widgets {
                 self.sync_desktop_widgets();
             }
+            if now.bar.stage.enabled {
+                self.stage_sync_strips();
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             self.start_over();
@@ -4511,6 +4547,19 @@ impl App {
         if was.games != now.games || keys_sync_signature(&was) != keys_sync_signature(&now) {
             self.sync_keys();
             self.look_around();
+        }
+        if was.bar.stage != now.bar.stage {
+            if was.bar.stage.enabled != now.bar.stage.enabled {
+                if now.bar.stage.enabled {
+                    self.stage_engage();
+                } else {
+                    self.stage_disengage();
+                }
+            } else if now.bar.stage.enabled {
+                let snap = self.stage_snapshot();
+                self.stage_mgr.sync_windows(&snap, &now.bar.stage.excluded);
+                self.stage_sync_strips();
+            }
         }
         self.dirty = topic::ALL;
     }
@@ -4812,6 +4861,7 @@ impl App {
         os::shell_menu::stop_hook();
         self.preview_media_stop();
         self.desktop_widgets.hide_all();
+        self.stage_host.hide_all();
         self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
         if !trial {
@@ -4835,6 +4885,250 @@ impl App {
                 let _ = std::process::Command::new(exe).args(trial.then_some("--try")).spawn();
             }
         }
+    }
+
+    // Stage Manager: macOS-style focus stages + floating 3D-tilted recent stages strip.
+
+    pub fn stage_toggle(&mut self) {
+        let on = !self.st.cfg.bar.stage.enabled;
+        self.set(|c| c.bar.stage.enabled = on);
+    }
+
+    fn stage_snapshot(&self) -> Vec<smooth_core::stage::StageWindow> {
+        self.st
+            .wins
+            .iter()
+            .filter(|w| w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd))
+            .map(|w| {
+                let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
+                let rect = if w.minimized { Rect::default() } else { wins::frame_info(w.hwnd).map(|(r, _)| r).unwrap_or_default() };
+                smooth_core::stage::StageWindow { hwnd: w.hwnd, app_id, monitor: w.monitor, minimized: w.minimized, rect }
+            })
+            .collect()
+    }
+
+    fn stage_engage(&mut self) {
+        if self.run.trial || self.run.hands_off || self.game {
+            self.stage_host.hide_all();
+            return;
+        }
+        let snap = self.stage_snapshot();
+        let fx = self.stage_mgr.engage(&snap, self.st.active, &self.st.cfg.bar.stage.excluded);
+        self.stage_execute(&fx);
+        self.stage_sync_strips();
+    }
+
+    fn stage_disengage(&mut self) {
+        self.stage_reveal = None;
+        self.stage_hover = None;
+        self.stage_host.hide_all();
+        let tucked = self.stage_mgr.disengage();
+        if !tucked.is_empty() {
+            self.stage_debounce = Some(Instant::now() + Duration::from_millis(260));
+            for h in tucked {
+                wins::restore_no_focus(h);
+            }
+            if self.st.active != 0 && wins::exists(self.st.active) {
+                wins::activate(self.st.active);
+            }
+        }
+    }
+
+    fn stage_on_focus(&mut self, h: isize) {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        if self.stage_debounce.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        if h == self.st.desk || self.stage_host.is_own_window(h) {
+            return;
+        }
+        let snap = self.stage_snapshot();
+        let fx = self.stage_mgr.on_focus(h, &snap, &self.st.cfg.bar.stage.excluded);
+        self.stage_execute(&fx);
+        self.stage_sync_strips();
+    }
+
+    fn stage_execute(&mut self, fx: &smooth_core::stage::StageActions) {
+        if fx.is_empty() {
+            return;
+        }
+        self.stage_debounce = Some(Instant::now() + Duration::from_millis(280));
+        for &h in &fx.restore {
+            if Some(h) != fx.focus {
+                wins::restore_no_focus(h);
+            }
+        }
+        if let Some(f) = fx.focus {
+            wins::activate(f);
+        }
+        for &h in &fx.tuck {
+            wins::tuck(h);
+        }
+    }
+
+    pub fn stage_merge(&mut self, monitor: isize, group_id: u64) {
+        if !self.st.cfg.bar.stage.enabled {
+            return;
+        }
+        let fx = self.stage_mgr.merge_into_active(monitor, group_id);
+        self.stage_execute(&fx);
+        self.stage_sync_strips();
+    }
+
+    pub fn stage_close_group(&mut self, group_id: u64) {
+        let Some(g) = self.stage_mgr.group(group_id) else { return };
+        let wins = g.windows.clone();
+        for h in wins {
+            wins::close(h);
+        }
+    }
+
+    fn handle_stage_ui(&mut self, ev: crate::stage::StageUiEvent) {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        match ev {
+            crate::stage::StageUiEvent::Hover { monitor, group_id } => {
+                let next = group_id.map(|g| (monitor, g));
+                if self.stage_hover != next {
+                    self.stage_hover = next;
+                    self.stage_sync_strips();
+                }
+            }
+            crate::stage::StageUiEvent::PointerLeft { monitor } => {
+                if self.stage_hover.is_some_and(|(m, _)| m == monitor) {
+                    self.stage_hover = None;
+                    self.stage_sync_strips();
+                }
+            }
+            crate::stage::StageUiEvent::Switch { monitor, group_id } => {
+                self.stage_hover = None;
+                self.stage_reveal = None;
+                let fx = self.stage_mgr.switch_to(monitor, group_id);
+                self.stage_execute(&fx);
+                self.stage_sync_strips();
+            }
+            crate::stage::StageUiEvent::Merge { monitor, group_id } => {
+                self.stage_hover = None;
+                self.stage_reveal = None;
+                self.stage_merge(monitor, group_id);
+            }
+            crate::stage::StageUiEvent::Context { monitor, group_id, px, py } => {
+                let app_id = self.stage_mgr.group(group_id).and_then(|g| g.windows.first()).and_then(|h| self.st.owner.get(h)).cloned().unwrap_or_default();
+                if let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) {
+                    let (ux, uy) = s.point(px - s.m.x, py - s.m.y);
+                    self.open_menu(What::Menu(Menu::StageGroup(monitor, group_id, app_id)), monitor, ux, uy);
+                }
+            }
+        }
+    }
+
+    fn stage_monitor_occluded(&self, s: &Overlay) -> bool {
+        let cfg = &self.st.cfg.bar.stage;
+        let active_rects: Vec<Rect> = self.stage_mgr.active_group(s.m.id).map(|g| g.windows.iter().filter_map(|&h| wins::frame_info(h).map(|(r, _)| r)).collect()).unwrap_or_default();
+        let mon_r = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
+        smooth_core::stage::strip_occluded(cfg.hide, cfg.side, mon_r, crate::stage::STRIP_W * s.scale, &active_rects)
+    }
+
+    fn stage_needs_edge_watch(&self) -> bool {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return false;
+        }
+        if self.stage_reveal.is_some() {
+            return true;
+        }
+        self.screens.iter().any(|s| !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id) && !self.stage_mgr.strip_groups(s.m.id).is_empty() && self.stage_monitor_occluded(s))
+    }
+
+    fn stage_check_edge(&mut self) {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        let (cx, cy) = self.pointer();
+        let cfg = &self.st.cfg.bar.stage;
+        let mut changed = false;
+
+        // Check if an already edge-revealed strip should hide again once the pointer moves away.
+        if let Some(rev_id) = self.stage_reveal {
+            let menu_open = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(..))));
+            let keep = menu_open
+                || self.stage_hover.is_some_and(|(m, _)| m == rev_id)
+                || self.screens.iter().find(|s| s.m.id == rev_id).is_some_and(|s| {
+                    let on_mon = cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h;
+                    if !on_mon {
+                        return false;
+                    }
+                    let dist = match cfg.side {
+                        smooth_core::config::StageSide::Left => cx - s.m.x,
+                        smooth_core::config::StageSide::Right => s.m.x + s.m.w - cx,
+                    };
+                    (dist as f32) <= (crate::stage::STRIP_W + 44.0) * s.scale
+                });
+            if !keep {
+                self.stage_reveal = None;
+                changed = true;
+            }
+        }
+
+        // Check if pointer touched the 4px edge bezel on any monitor with an occluded Stage Strip.
+        if self.stage_reveal.is_none() {
+            let hit = self.screens.iter().find_map(|s| {
+                if self.covered.contains(&s.m.id) || self.played.contains(&s.m.id) || self.stage_mgr.strip_groups(s.m.id).is_empty() {
+                    return None;
+                }
+                let on_mon = cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h;
+                if !on_mon || !self.stage_monitor_occluded(s) {
+                    return None;
+                }
+                let dist = match cfg.side {
+                    smooth_core::config::StageSide::Left => cx - s.m.x,
+                    smooth_core::config::StageSide::Right => s.m.x + s.m.w - cx,
+                };
+                ((dist as f32) <= (6.0 * s.scale).max(4.0)).then_some(s.m.id)
+            });
+            if let Some(mid) = hit {
+                self.stage_reveal = Some(mid);
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.stage_sync_strips();
+        }
+    }
+
+    fn stage_sync_strips(&mut self) {
+        let cfg = &self.st.cfg.bar.stage;
+        if !cfg.enabled || self.game || self.run.trial || self.run.hands_off {
+            self.stage_host.hide_all();
+            return;
+        }
+        let acc = self.st.pal.accent;
+        let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+        let dark = self.st.pal.dark;
+        let radius = 10.0 * self.st.cfg.look.corners;
+        let reduce_motion = self.motion.panel().is_none();
+        let mut specs = Vec::with_capacity(self.screens.len());
+        for s in &self.screens {
+            let full = self.covered.contains(&s.m.id) || self.played.contains(&s.m.id);
+            let groups = self.stage_mgr.strip_groups(s.m.id);
+            let occluded = self.stage_monitor_occluded(s);
+            let menu_here = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _))) if *m == s.m.id);
+            let visible = !full && !groups.is_empty() && (!occluded || self.stage_reveal == Some(s.m.id) || self.stage_hover.is_some_and(|(m, _)| m == s.m.id) || menu_here);
+            let cards = groups
+                .into_iter()
+                .map(|g| {
+                    let first_app = g.windows.first().and_then(|h| self.st.owner.get(h)).cloned().unwrap_or_default();
+                    let name = if first_app.is_empty() { self.st.wins.iter().find(|w| g.windows.contains(&w.hwnd)).map(|w| w.title.clone()).unwrap_or_default() } else { self.st.app_name(&first_app) };
+                    crate::stage::StripCard { group_id: g.id, windows: g.windows.clone(), label: name, count: g.windows.len() }
+                })
+                .collect();
+            let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
+            specs.push(crate::stage::MonitorStripSpec { monitor: s.m.clone(), bar_hwnd: s.input, side: cfg.side, visible, dark, accent, radius, reduce_motion, hovered, cards });
+        }
+        self.stage_host.sync(&specs);
     }
 
     // For the parts of the program that live in other files.
@@ -4932,9 +5226,24 @@ pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: b
 
 /// Every setting that controls keyboard/mouse hooks or Shift+drag window zones.
 /// Any change here must immediately re-run `sync_keys()` without requiring a restart.
-pub fn keys_sync_signature(c: &Config) -> [bool; 13] {
+pub fn keys_sync_signature(c: &Config) -> [bool; 14] {
     let g = &c.general;
-    [g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.fold_key, g.win_x_key, g.run_key, g.lock_keys, g.emoji_key, g.desktop_menu, g.file_menu, g.preview_key, c.bar.zones]
+    [
+        g.win_key,
+        g.alt_tab,
+        g.media_keys,
+        g.clips_key && c.feeds.clipboard,
+        g.fold_key,
+        g.win_x_key,
+        g.run_key,
+        g.lock_keys,
+        g.emoji_key,
+        g.desktop_menu,
+        g.file_menu,
+        g.preview_key,
+        c.bar.zones,
+        c.bar.stage.shortcut,
+    ]
 }
 
 #[cfg(test)]
@@ -5008,7 +5317,7 @@ mod tests {
         let base = Config::default();
         let sig0 = keys_sync_signature(&base);
         type Toggle = (&'static str, fn(&mut Config));
-        let toggles: [Toggle; 12] = [
+        let toggles: [Toggle; 13] = [
             ("win_key", |c| c.general.win_key ^= true),
             ("alt_tab", |c| c.general.alt_tab ^= true),
             ("media_keys", |c| c.general.media_keys ^= true),
@@ -5021,6 +5330,7 @@ mod tests {
             ("file_menu", |c| c.general.file_menu ^= true),
             ("preview_key", |c| c.general.preview_key ^= true),
             ("zones", |c| c.bar.zones ^= true),
+            ("stage.shortcut", |c| c.bar.stage.shortcut ^= true),
         ];
         for (name, f) in toggles {
             let mut c = base.clone();

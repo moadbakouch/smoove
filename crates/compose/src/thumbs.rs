@@ -7,7 +7,18 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
-use windows_numerics::Matrix3x2;
+use windows_numerics::{Matrix3x2, Matrix4x4};
+
+/// A live thumbnail positioned inside a host window with optional GPU 3D Y-axis perspective tilt
+/// (used by Stage Manager's edge strip).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TiltedThumb {
+    pub source: isize,
+    pub at: Rect,
+    /// Degrees to tilt around the Y axis (`+12.0` on left edge, `-12.0` on right edge, `0.0` flat on hover).
+    pub tilt_deg: f32,
+    pub opacity: f32,
+}
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
@@ -98,6 +109,8 @@ struct Pic {
     id: isize,
     /// Only with rounded corners, which have to be as round at every size.
     page: Option<(IDCompositionVisual2, IDCompositionRectangleClip)>,
+    tilt_deg: f32,
+    opacity: f32,
 }
 /// How much smaller it gets, and where it goes, to fit into `at`.
 fn fit(at: Rect, (w, h): (f32, f32)) -> (f32, Rect) {
@@ -184,6 +197,63 @@ impl Thumbs {
             }
         }
     }
+    /// Stage Manager: display live thumbnails with optional GPU 3D Y-axis perspective tilt.
+    /// Reuses existing DWM thumbnails in place so hover straighten & reordering never flicker.
+    pub fn show_tilted(&mut self, list: &[TiltedThumb], radius: f32) {
+        if self.out.is_some() {
+            self.clear();
+        }
+        let mut old = std::mem::take(&mut self.shown);
+        for item in list {
+            let op = item.opacity.clamp(0.0, 1.0);
+            let existing = old.iter().position(|p| p.source == item.source).map(|i| old.remove(i));
+            let pic = match existing {
+                Some(mut p) => {
+                    let moved = p.at != item.at;
+                    let tilted = (p.tilt_deg - item.tilt_deg).abs() > 0.05;
+                    let op_changed = (p.opacity - op).abs() > 0.01;
+                    if moved {
+                        p = p.moved(item.at, radius);
+                    }
+                    if moved || tilted {
+                        p.tilt_deg = item.tilt_deg;
+                        if let (Some((vis, _)), Some(t)) = (&p.page, &self.tree) {
+                            let _ = apply_tilt(t, vis, p.size, item.tilt_deg);
+                        }
+                    }
+                    if op_changed {
+                        p.opacity = op;
+                        if let Some((vis, _)) = &p.page {
+                            unsafe {
+                                let _ = vis.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity2(op));
+                            }
+                        }
+                    }
+                    Some(p)
+                }
+                None => self.add(item.source, item.at, radius).map(|mut p| {
+                    p.tilt_deg = item.tilt_deg;
+                    p.opacity = op;
+                    if let (Some((vis, _)), Some(t)) = (&p.page, &self.tree) {
+                        let _ = apply_tilt(t, vis, p.size, item.tilt_deg);
+                        unsafe {
+                            let _ = vis.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity2(op));
+                        }
+                    }
+                    p
+                }),
+            };
+            self.shown.extend(pic);
+        }
+        for p in old {
+            self.drop_pic(p);
+        }
+        if let Some(t) = &self.tree {
+            unsafe {
+                let _ = t.dev.Commit();
+            }
+        }
+    }
     /// At once.
     pub fn clear(&mut self) {
         if self.out.take().is_some() {
@@ -239,12 +309,12 @@ impl Thumbs {
                     let v = IUnknown::from_raw(v);
                     if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
                         let _ = DwmUnregisterThumbnail(plain);
-                        return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page) });
+                        return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page), tilt_deg: 0.0, opacity: 1.0 });
                     }
                     let _ = DwmUnregisterThumbnail(id);
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None };
+            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None, tilt_deg: 0.0, opacity: 1.0 };
             p.put();
             Some(p)
         }
@@ -275,6 +345,61 @@ impl Pic {
                 }
             };
         }
+    }
+}
+
+/// Compute a row-vector 4×4 perspective Y-rotation matrix around `(w/2, h/2)` for DirectComposition.
+fn tilt_matrix_4x4((w, h): (f32, f32), deg: f32) -> [[f32; 4]; 4] {
+    if deg.abs() < 0.05 {
+        return [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    }
+    let mul = |a: [[f32; 4]; 4], b: [[f32; 4]; 4]| -> [[f32; 4]; 4] {
+        let mut out = [[0.0f32; 4]; 4];
+        for i in 0..4 {
+            for j in 0..4 {
+                out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + a[i][3] * b[3][j];
+            }
+        }
+        out
+    };
+    let (cx, cy) = (w * 0.5, h * 0.5);
+    let rad = deg.to_radians();
+    let (s, c) = (rad.sin(), rad.cos());
+    let d = w.max(h).max(200.0) * 3.0;
+    let t0 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-cx, -cy, 0.0, 1.0]];
+    let ry = [[c, 0.0, -s, 0.0], [0.0, 1.0, 0.0, 0.0], [s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let persp = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, -1.0 / d], [0.0, 0.0, 0.0, 1.0]];
+    let t1 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [cx, cy, 0.0, 1.0]];
+    mul(mul(mul(t0, ry), persp), t1)
+}
+
+fn apply_tilt(t: &Tree, vis: &IDCompositionVisual2, size: (f32, f32), deg: f32) -> Result<()> {
+    unsafe {
+        if deg.abs() < 0.05 {
+            return vis.SetEffect(None);
+        }
+        let m = tilt_matrix_4x4(size, deg);
+        let mat = Matrix4x4 {
+            M11: m[0][0],
+            M12: m[0][1],
+            M13: m[0][2],
+            M14: m[0][3],
+            M21: m[1][0],
+            M22: m[1][1],
+            M23: m[1][2],
+            M24: m[1][3],
+            M31: m[2][0],
+            M32: m[2][1],
+            M33: m[2][2],
+            M34: m[2][3],
+            M41: m[3][0],
+            M42: m[3][1],
+            M43: m[3][2],
+            M44: m[3][3],
+        };
+        let eff = t.dev.CreateMatrixTransform3D()?;
+        eff.SetMatrix(&mat)?;
+        vis.SetEffect(&eff)
     }
 }
 
@@ -332,5 +457,29 @@ mod tests {
         assert!((r.w / r.h - 16.0 / 9.0).abs() < 0.01 && (r.cx() - 170.0).abs() <= 1.0 && (r.w - 1920.0 * k).abs() < 1.0);
         // A small one is not made larger.
         assert_eq!(fit(rect(0.0, 0.0, 300.0, 200.0), (100.0, 50.0)).0, 1.0);
+    }
+    #[test]
+    fn tilt_matrix_preserves_center_and_is_identity_at_zero() {
+        let id = tilt_matrix_4x4((400.0, 300.0), 0.0);
+        for (i, row) in id.iter().enumerate() {
+            for (j, &v) in row.iter().enumerate() {
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-4, "id[{i}][{j}] = {v}");
+            }
+        }
+        let tilted = tilt_matrix_4x4((400.0, 300.0), 12.0);
+        // Center point (200, 150, 0, 1) must stay fixed under center-origin Y rotation.
+        let project = |px: f32, py: f32| {
+            let x = px * tilted[0][0] + py * tilted[1][0] + tilted[3][0];
+            let y = px * tilted[0][1] + py * tilted[1][1] + tilted[3][1];
+            let w = px * tilted[0][3] + py * tilted[1][3] + tilted[3][3];
+            (x / w, y / w)
+        };
+        let (cx, cy) = project(200.0, 150.0);
+        assert!((cx - 200.0).abs() < 0.5 && (cy - 150.0).abs() < 0.5);
+        // Positive tilt (+12° for left strip): left edge appears taller than receding right edge.
+        let left_h = project(0.0, 300.0).1 - project(0.0, 0.0).1;
+        let right_h = project(400.0, 300.0).1 - project(400.0, 0.0).1;
+        assert!(left_h > right_h, "left_h={left_h} should be taller than right_h={right_h}");
     }
 }

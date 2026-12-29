@@ -34,6 +34,7 @@ pub mod search;
 pub mod shutdown;
 pub mod snap_zones;
 pub mod spaces;
+pub mod stage;
 pub mod stash;
 pub mod stats;
 pub mod store;

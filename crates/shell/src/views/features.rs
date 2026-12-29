@@ -292,6 +292,16 @@ pub fn all(st: &State) -> Vec<Feature> {
         .since(smooth_core::release::Version(0, 7, 1))
         .page(Page::Apps),
         f(
+            "stage-manager",
+            3,
+            g::SPACES,
+            tr("Turn on Stage Manager"),
+            tr("Press Ctrl + Alt + S or use Quick settings to focus on one app or group. Drag a card from the edge strip to combine windows."),
+            Scene::Keys(&["Ctrl", "Alt", "S"]),
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Apps),
+        f(
             "emoji-run",
             3,
             g::KEYBOARD,

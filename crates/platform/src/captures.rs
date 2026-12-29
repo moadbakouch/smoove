@@ -258,6 +258,9 @@ impl Films {
     }
 }
 
+#[cfg(test)]
+static WATCH_READY: AtomicBool = AtomicBool::new(false);
+
 /// Reports every film that is finished in this folder from now on; sleeps in between.
 pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
     crate::util::thread("captures", move || {
@@ -266,6 +269,8 @@ pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
             // Before the first clip the folder is not there, and the one around it tells when it comes.
             let there = dir.is_dir();
             let Some(changes) = Changes::of(if there { &dir } else { dir.parent().unwrap_or(&dir) }) else { return };
+            #[cfg(test)]
+            WATCH_READY.store(true, Relaxed);
             while there == dir.is_dir() {
                 if films.look(&dir) {
                     expect_message();
@@ -341,8 +346,13 @@ mod tests {
         ours(true);
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
+        WATCH_READY.store(false, Relaxed);
         watch(dir.clone(), Arc::new(move |p| drop(tx.lock().unwrap().send(p))));
-        pump(h, 200);
+        let start_wait = Instant::now();
+        while !WATCH_READY.load(Relaxed) && start_wait.elapsed() < Duration::from_secs(3) {
+            pump(h, 10);
+        }
+        pump(h, 50);
         let comes = || {
             cloak(h, false);
             appeared(h);

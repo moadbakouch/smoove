@@ -739,6 +739,11 @@ impl Overlay {
         let now = Instant::now();
         let wanted_banners = if shown.banner_monitor == Some(self.m.id) { st.banner_ids(now) } else { vec![] };
         let b_places = layout::banners(st, &sh, cx.ctx, &wanted_banners);
+        let banner_away = |r: Rect| match st.cfg.alerts.place {
+            smooth_core::config::AlertPlace::TopCenter => Away { x: 0.0, y: -(r.h + 32.0) * self.scale, scale: 0.96 },
+            smooth_core::config::AlertPlace::BottomCenter => Away { x: 0.0, y: (r.h + 32.0) * self.scale, scale: 0.96 },
+            _ => Away { x: (r.w + 32.0) * self.scale, y: 0.0, scale: 0.96 },
+        };
         let mut old_banners = std::mem::take(&mut self.banners);
         for (id, r) in b_places {
             let what = What::Banner(id);
@@ -753,7 +758,7 @@ impl Overlay {
                     let carrier = Carrier::new(&self.gfx, &surface.glass)?;
                     self.banners_layer.Children()?.InsertAtTop(&carrier.visual)?;
                     surface.glass.show()?;
-                    let away = Away { x: (r.w + 32.0) * self.scale, y: 0.0, scale: 0.96 };
+                    let away = banner_away(r);
                     if motion.reduced {
                         let _ = carrier.enter(away, None, Duration::ZERO, motion.content_in());
                     } else {
@@ -765,7 +770,7 @@ impl Overlay {
             }
         }
         for b in old_banners {
-            let away = Away { x: (b.surface.rect.w + 32.0) * self.scale, y: 0.0, scale: 0.96 };
+            let away = banner_away(b.surface.rect);
             let time = motion.popover();
             let _ = b.carrier.leave(away, motion.sink(), Duration::ZERO, time);
             self.leaving_banners.push((b, now + time));

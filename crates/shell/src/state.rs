@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::ask::{self, Who};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{AlertPlace, Config, Island};
+use smooth_core::config::{Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -1500,7 +1500,7 @@ impl State {
         }
     }
     pub fn pill_toast(&self) -> Option<&Toast> {
-        if self.cfg.alerts.place == AlertPlace::TopRight {
+        if self.cfg.alerts.place.is_banner() {
             return None;
         }
         let now = Instant::now();
@@ -1509,7 +1509,7 @@ impl State {
     /// Newest first.
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
         // The card of what is being tried is never in the pill, which may be what is tried.
-        let here = |t: &Toast| self.cfg.alerts.place == AlertPlace::TopRight || t.to == To::Try;
+        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || t.to == To::Try;
         // Only what the player asked for is worth showing beside a game.
         self.toasts.iter().filter(|t| t.until > now && here(t) && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
     }
@@ -1911,6 +1911,7 @@ warn = false
     }
     #[test]
     fn top_right_banners_stay_out_of_the_pill_and_stack() {
+        use smooth_core::config::AlertPlace;
         let look = os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Config::default(), look);
         let soon = Instant::now() + Duration::from_secs(10);

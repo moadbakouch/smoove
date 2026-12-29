@@ -1347,12 +1347,24 @@ fn rows(l: &mut List, p: Page) {
                     cfg.alerts.do_not_disturb,
                     |c| c.alerts.do_not_disturb ^= true,
                 );
-                l.tags("banner toast popup position top right macos pill corner off").pick(
+                l.tags("banner toast popup position top right bottom middle center above macos pill corner off").pick(
                     tr("Show banners"),
                     "",
-                    picks!(cfg.alerts.place, alerts.place; tr("Top right") => AlertPlace::TopRight, tr("In the pill") => AlertPlace::Pill, tr("Off") => AlertPlace::Off),
+                    &[
+                        (
+                            tr("Banner"),
+                            cfg.alerts.place.is_banner(),
+                            Rc::new(|c: &mut Config| {
+                                if !c.alerts.place.is_banner() {
+                                    c.alerts.place = AlertPlace::TopRight;
+                                }
+                            }),
+                        ),
+                        (tr("In the pill"), cfg.alerts.place == AlertPlace::Pill, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::Pill)),
+                        (tr("Off"), cfg.alerts.place == AlertPlace::Off, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::Off)),
+                    ],
                 );
-                if cfg.alerts.place == AlertPlace::TopRight {
+                if cfg.alerts.place.is_banner() {
                     l.tags("swipe drag gesture dismiss close banner right")
                         .toggle(tr("Swipe right to dismiss"), tr("Hold and drag a banner right to clear it"), cfg.alerts.swipe, |c| c.alerts.swipe ^= true);
                 }
@@ -1368,6 +1380,18 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             });
+            if cfg.alerts.place.is_banner() {
+                l.group(tr("Banner position"), |l| {
+                    for (label, place) in [
+                        (tr("Top right"), AlertPlace::TopRight),
+                        (tr("Top middle"), AlertPlace::TopCenter),
+                        (tr("Bottom right"), AlertPlace::BottomRight),
+                        (tr("Bottom middle"), AlertPlace::BottomCenter),
+                    ] {
+                        l.tags("banner position corner top bottom right middle center above").choice(label, "", cfg.alerts.place == place, Act::Set(Rc::new(move |c| c.alerts.place = place)));
+                    }
+                });
+            }
             l.group(tr("Smart helpers"), |l| {
                 l.tags("otp 2fa verification login code sms copy clipboard")
                     .toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);

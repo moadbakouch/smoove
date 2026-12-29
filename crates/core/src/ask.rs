@@ -200,7 +200,7 @@ impl Tool {
     /// Which tool a program is, by the name of its file. The apps with a window of Ollama and LM Studio count too.
     pub fn of_file(name: &str) -> Option<Tool> {
         let n = name.to_lowercase();
-        let n = n.strip_suffix(".exe").or(n.strip_suffix(".cmd"))?;
+        let n = n.strip_suffix(".exe").or(n.strip_suffix(".cmd")).or(n.strip_suffix(".bat"))?;
         match n {
             "ollama app" => Some(Tool::Ollama),
             "lm studio" => Some(Tool::LmStudio),

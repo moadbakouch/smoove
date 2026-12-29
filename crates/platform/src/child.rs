@@ -76,7 +76,23 @@ pub enum End {
 
 /// Start `exe`, hand it `input` and pass on what it writes line by line, until `line` returns `false`.
 pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: &str, time: Duration, mut line: impl FnMut(&str) -> bool) -> std::io::Result<End> {
-    let mut p = Command::new(exe).args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+    // Merge the fresh user/system PATH (plus `exe`'s own folder) so `.cmd`/`.bat` wrappers like `claude.cmd`
+    // or `codex.cmd` always find `node.exe` even if Node/nvm/fnm/volta was installed after Smoove started.
+    let mut dirs = Vec::new();
+    if let Some(parent) = exe.parent().filter(|p| p.is_absolute()) {
+        dirs.push(parent.to_path_buf());
+    }
+    for d in path() {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    if let Ok(joined_path) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined_path);
+    }
+    let mut p = cmd.spawn()?;
     // Before it has read the question it has no reason to start anything.
     if let Err(e) = unsafe { AssignProcessToJobObject(leash.job(), HANDLE(p.as_raw_handle())) } {
         let _ = p.kill();
@@ -137,29 +153,50 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
 }
 
 /// Where Windows looks for programs, as it is now and as it was when this one started: whoever installs something later
-/// does not have to start us again.
+/// does not have to start us again. Expands `%VAR%` even on `REG_SZ` registry entries so user tools are never dropped.
 pub fn path() -> Vec<PathBuf> {
-    use crate::util::reg_text;
+    use crate::util::{expand_env, reg_text};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    let own = std::env::var("PATH").unwrap_or_default();
-    // With the variables in it already filled in.
-    let user = reg_text(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default();
-    let all = reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path").unwrap_or_default();
+    let own = expand_env(&std::env::var("PATH").unwrap_or_default());
+    // Expand `%VAR%` explicitly because many Windows installers write `Environment\Path` as `REG_SZ` instead of `REG_EXPAND_SZ`.
+    let user = expand_env(&reg_text(HKEY_CURRENT_USER, "Environment", "Path").unwrap_or_default());
+    let all = expand_env(&reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "Path").unwrap_or_default());
     joined(&[&own, &user, &all])
 }
 fn joined(lists: &[&str]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![];
     for d in lists.iter().flat_map(std::env::split_paths) {
-        if d.is_absolute() && !out.contains(&d) {
-            out.push(d);
+        let s = d.to_string_lossy();
+        let trimmed = s.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean = PathBuf::from(trimmed);
+        if clean.is_absolute() && !out.iter().any(|x| x.as_os_str().eq_ignore_ascii_case(clean.as_os_str())) {
+            out.push(clean);
         }
     }
     out
 }
+/// True when `p` is a regular file OR a Windows MSIX App Execution Alias reparse point
+/// (where `std::fs::metadata` / `Path::is_file` fails with `ERROR_CANT_ACCESS_FILE`).
+pub fn is_executable_file(p: &Path) -> bool {
+    if p.is_file() {
+        return true;
+    }
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES};
+    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(p.as_os_str())) };
+    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY.0) == 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+}
 /// Where a command line tool is, in the first of these folders that has it.
 pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    // The program itself before a script that starts it.
-    ["exe", "cmd"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| f.is_file()))
+    find_where(name, dirs, |_| true)
+}
+/// Like `find`, skipping candidate paths rejected by `accept` (e.g. skipping Claude Desktop's GUI `claude.exe`).
+pub fn find_where(name: &str, dirs: &[PathBuf], accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    // The native executable before `.cmd` / `.bat` wrapper scripts.
+    ["exe", "cmd", "bat"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| is_executable_file(f) && accept(f)))
 }
 
 /// Where a program that runs right now is, by the name of its file.
@@ -240,12 +277,16 @@ mod tests {
         }
         let dirs = [a.clone(), b.clone()];
         assert_eq!(find("tool", &dirs), None);
+        std::fs::write(a.join("tool.bat"), "").unwrap();
+        assert_eq!(find("tool", &dirs), Some(a.join("tool.bat")));
         std::fs::write(a.join("tool.cmd"), "").unwrap();
         assert_eq!(find("tool", &dirs), Some(a.join("tool.cmd")));
         std::fs::write(b.join("tool.exe"), "").unwrap();
         assert_eq!(find("tool", &dirs), Some(b.join("tool.exe")), "the program before a script");
+        assert_eq!(find_where("tool", &dirs, |p| p.extension().and_then(|e| e.to_str()) != Some("exe")), Some(a.join("tool.cmd")));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(joined(&[r"C:\a;b;C:\b", r"C:\b;;C:\c"]), [r"C:\a", r"C:\b", r"C:\c"].map(PathBuf::from));
+        assert!(!crate::util::expand_env("%SystemRoot%\\System32").contains('%'));
         let now = path();
         assert!(now.iter().any(|d| d.join("cmd.exe").is_file()) && !now.iter().any(|d| d.to_string_lossy().contains('%')));
     }

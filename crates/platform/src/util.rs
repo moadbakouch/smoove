@@ -5,6 +5,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Time::*;
@@ -154,6 +155,37 @@ pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
 pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
     Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
+}
+/// Expand `%VAR%` placeholders using Windows' environment block (also handles `REG_SZ` paths that `RegGetValueW` leaves unexpanded).
+pub fn expand_env(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let src = HSTRING::from(s);
+    unsafe {
+        let need = ExpandEnvironmentStringsW(&src, None) as usize;
+        if need == 0 || need > 32_768 {
+            return s.to_string();
+        }
+        let mut buf = vec![0u16; need];
+        let got = ExpandEnvironmentStringsW(&src, Some(&mut buf)) as usize;
+        if got == 0 {
+            return s.to_string();
+        }
+        text(&buf[..got.min(buf.len())])
+    }
+}
+/// Read an environment variable from this process first, then HKCU/HKLM registry so variables added
+/// after Smoove started (e.g. `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `NVM_HOME`, `PNPM_HOME`) work without restarting.
+pub fn env_var(name: &str) -> Option<String> {
+    if let Ok(v) = std::env::var(name) {
+        if !v.trim().is_empty() {
+            return Some(v);
+        }
+    }
+    let reg = reg_text(HKEY_CURRENT_USER, "Environment", name).or_else(|| reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", name))?;
+    let expanded = expand_env(reg.trim());
+    (!expanded.is_empty()).then_some(expanded)
 }
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 /// The build of Windows, such as `26100`.

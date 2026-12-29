@@ -462,8 +462,25 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         Tool::Ollama => at("LOCALAPPDATA", r"Programs\Ollama"),
         Tool::LmStudio => at("USERPROFILE", r".lmstudio\bin"),
     };
-    let more = match t {
-        Tool::Codex => vec![at("CODEX_INSTALL_DIR", "")],
+    let mut more: Vec<Option<PathBuf>> = match t {
+        Tool::Codex => vec![
+            at("CODEX_INSTALL_DIR", ""),
+            at("CODEX_INSTALL_DIR", "bin"),
+            at("LOCALAPPDATA", r"Programs\OpenAI\Codex"),
+            at("LOCALAPPDATA", r"Programs\Codex\bin"),
+            at("LOCALAPPDATA", r"Programs\Codex\resources"),
+            at("USERPROFILE", r".codex\bin"),
+        ],
+        Tool::Claude => {
+            vec![at("USERPROFILE", r".claude\local"), at("USERPROFILE", r".claude\local\node_modules\.bin"), at("LOCALAPPDATA", r"Programs\claude-code"), at("LOCALAPPDATA", r"claude-code")]
+        }
+        Tool::Gemini => vec![
+            at("USERPROFILE", r".antigravity\bin"),
+            at("LOCALAPPDATA", r"Programs\Antigravity\bin"),
+            at("LOCALAPPDATA", r"Programs\Antigravity\resources\app\bin"),
+            at("LOCALAPPDATA", r"Programs\Google\Antigravity\bin"),
+            at("ProgramFiles", r"Antigravity\bin"),
+        ],
         Tool::Ollama => vec![at("ProgramFiles", "Ollama")],
         // It writes down where it has been moved to.
         Tool::LmStudio => vec![
@@ -472,21 +489,37 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         ],
         _ => vec![],
     };
-    let npm = var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".npmrc")).ok()).and_then(|t| npm_prefix(&t));
+    if t == Tool::Claude {
+        // Claude Desktop bundles a native Claude Code binary under `%APPDATA%\Claude\claude-code\<version>\claude.exe`.
+        for d in newest_in(at("APPDATA", r"Claude\claude-code"), "") {
+            more.push(Some(d));
+        }
+    }
+    let npm_rc = |p: Option<PathBuf>| p.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|txt| npm_prefix(&txt, var));
+    let npm = npm_rc(at("USERPROFILE", ".npmrc")).or_else(|| npm_rc(at("APPDATA", r"npm\etc\npmrc")));
+    let npm_bin = npm.as_ref().map(|p| p.join("bin"));
+    let nvm4w = var("SystemDrive").map(|d| PathBuf::from(format!("{}\\nvm4w\\nodejs", d.to_string_lossy().trim_end_matches('\\'))));
     let shared = [
         at("APPDATA", "npm"),
         npm,
+        npm_bin,
+        at("USERPROFILE", ".npm-global"),
+        at("USERPROFILE", r".npm-global\bin"),
         at("LOCALAPPDATA", r"Microsoft\WinGet\Links"),
         at("ProgramFiles", r"WinGet\Links"),
         at("SCOOP", "shims"),
         at("USERPROFILE", r"scoop\shims"),
         at("PNPM_HOME", ""),
         at("LOCALAPPDATA", "pnpm"),
+        at("APPDATA", "pnpm"),
         at("USERPROFILE", r".bun\bin"),
         at("LOCALAPPDATA", r"Volta\bin"),
+        at("USERPROFILE", r".volta\bin"),
         at("ProgramFiles", "nodejs"),
+        at("ProgramFiles(x86)", "nodejs"),
         at("NPM_CONFIG_PREFIX", ""),
         at("NVM_SYMLINK", ""),
+        nvm4w,
         at("BUN_INSTALL", "bin"),
         at("VOLTA_HOME", "bin"),
         at("SCOOP_GLOBAL", "shims"),
@@ -494,25 +527,56 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         at("ChocolateyInstall", "bin"),
         at("ProgramData", r"chocolatey\bin"),
         at("LOCALAPPDATA", r"Yarn\bin"),
+        at("APPDATA", r"Yarn\bin"),
+        at("USERPROFILE", r".yarn\bin"),
         at("LOCALAPPDATA", r"mise\shims"),
+        at("USERPROFILE", r".proto\shims"),
+        at("USERPROFILE", r".proto\bin"),
+        at("USERPROFILE", r".asdf\shims"),
+        at("USERPROFILE", r".nodenv\shims"),
         at("USERPROFILE", r".local\bin"),
         at("USERPROFILE", r".cargo\bin"),
     ];
     let mut out: Vec<PathBuf> = [own].into_iter().chain(more).chain(shared).flatten().filter(|d| d.is_absolute()).collect();
+    // WinGet package directories for when a link in `WinGet\Links` wasn't created.
+    let winget_prefix = match t {
+        Tool::Claude => Some("Anthropic.ClaudeCode_"),
+        Tool::Codex => Some("OpenAI.Codex_"),
+        Tool::GeminiCli => Some("Google.GeminiCLI_"),
+        _ => None,
+    };
+    if let Some(prefix) = winget_prefix {
+        for d in newest_in(at("LOCALAPPDATA", r"Microsoft\WinGet\Packages"), prefix) {
+            out.push(d.join("bin"));
+            out.push(d);
+        }
+    }
     // Those that keep several versions of Node side by side, the newest first.
-    let versions = [(at("NVM_HOME", ""), ""), (at("APPDATA", "nvm"), ""), (at("FNM_DIR", "node-versions"), "installation"), (at("APPDATA", r"fnm\node-versions"), "installation")];
+    let versions = [
+        (at("NVM_HOME", ""), ""),
+        (at("APPDATA", "nvm"), ""),
+        (at("LOCALAPPDATA", "nvm"), ""),
+        (at("FNM_DIR", "node-versions"), "installation"),
+        (at("APPDATA", r"fnm\node-versions"), "installation"),
+        (at("LOCALAPPDATA", r"fnm\node-versions"), "installation"),
+    ];
     for (dir, rest) in versions {
         out.extend(newest_in(dir, "v").into_iter().map(|d| d.join(rest)));
     }
-    let ext = match t {
-        Tool::Claude => Some(("anthropic.claude-code-", r"resources\native-binary")),
-        Tool::Codex => Some(("openai.chatgpt-", r"bin\windows-x86_64")),
+    out.extend(newest_in(at("LOCALAPPDATA", "fnm_multishells"), "").into_iter().take(4));
+    let ext: Option<(&str, &[&str])> = match t {
+        Tool::Claude => Some(("anthropic.claude-code-", &[r"resources\native-binary"])),
+        Tool::Codex => Some(("openai.chatgpt-", &[r"bin\windows-x86_64", r"bin\windows-aarch64", r"resources\bin\windows-x86_64"])),
         _ => None,
     };
-    if let Some((begins, rest)) = ext {
-        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss"] {
+    if let Some((begins, rests)) = ext {
+        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".antigravity", ".vscode-oss"] {
             // An update leaves the old one there for a while.
-            out.extend(newest_in(at("USERPROFILE", editor).map(|d| d.join("extensions")), begins).into_iter().map(|d| d.join(rest)));
+            for d in newest_in(at("USERPROFILE", editor).map(|d| d.join("extensions")), begins) {
+                for rest in rests {
+                    out.push(d.join(rest));
+                }
+            }
         }
     }
     out
@@ -524,13 +588,35 @@ fn newest_in(dir: Option<PathBuf>, begins: &str) -> Vec<PathBuf> {
     all.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
     all.into_iter().map(|e| e.path()).collect()
 }
-/// Where npm puts its programs, if the user has told it so.
-fn npm_prefix(rc: &str) -> Option<PathBuf> {
-    let p = rc.lines().find_map(|l| l.trim().strip_prefix("prefix")?.trim_start().strip_prefix('='))?.trim().trim_matches('"');
-    Some(PathBuf::from(p)).filter(|p| p.is_absolute())
+/// Where npm puts its programs, if the user has told it so (handles `~`, `${VAR}`, and `%VAR%`).
+fn npm_prefix(rc: &str, var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let raw = rc.lines().find_map(|l| l.trim().strip_prefix("prefix")?.trim_start().strip_prefix('='))?.trim().trim_matches('"').trim_matches('\'');
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        var("USERPROFILE")?.join(rest)
+    } else if raw == "~" {
+        var("USERPROFILE")?
+    } else {
+        // Support `${APPDATA}/npm` or `%APPDATA%\npm` style prefixes.
+        let mut s = raw.to_string();
+        while let Some(start) = s.find("${") {
+            let Some(end_rel) = s[start + 2..].find('}') else { break };
+            let name = &s[start + 2..start + 2 + end_rel];
+            let Some(val) = var(name) else { break };
+            s.replace_range(start..start + 2 + end_rel + 1, &val.to_string_lossy());
+        }
+        PathBuf::from(os::util::expand_env(&s))
+    };
+    Some(expanded).filter(|p| p.is_absolute())
 }
 fn var(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+    os::util::env_var(name).map(PathBuf::from)
+}
+/// True if `p` points at Claude Desktop's GUI executable (which opens a window instead of acting as a CLI).
+fn is_gui_claude(p: &Path) -> bool {
+    p.components().any(|c| ["anthropicclaude", "windowsapps"].contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str()))
 }
 /// Where the user has shown them to be.
 static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
@@ -539,13 +625,14 @@ static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
 static FOUND: Mutex<BTreeMap<Tool, (Option<PathBuf>, Instant)>> = Mutex::new(BTreeMap::new());
 pub fn ai_program(t: Tool) -> Option<PathBuf> {
     // What the user says counts, for as long as it is true.
-    let shown = SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| p.is_file());
+    let shown = SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| os::child::is_executable_file(p));
     if shown.is_some() {
         return shown;
     }
     let mut dirs = os::child::path();
     dirs.extend(ai_places(t, &var));
-    os::child::find(t.program(), &dirs).or_else(|| ai_elsewhere(t))
+    let accept = |p: &Path| t != Tool::Claude || !is_gui_claude(p);
+    os::child::find_where(t.program(), &dirs, accept).or_else(|| ai_elsewhere(t))
 }
 /// Wherever it was put: Windows knows where programs were installed and which ones run.
 fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
@@ -553,21 +640,21 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
         let found = FOUND.lock().unwrap();
         if let Some((cached, at)) = found.get(&t) {
             match cached {
-                Some(p) if p.is_file() => return Some(p.clone()),
+                Some(p) if os::child::is_executable_file(p) => return Some(p.clone()),
                 None if at.elapsed() < Duration::from_secs(300) => return None,
                 _ => {}
             }
         }
     }
-    let name = match t {
-        Tool::Codex => "codex",
-        Tool::Claude => "claude code",
-        Tool::Gemini => "antigravity cli",
-        Tool::GeminiCli => "gemini cli",
-        Tool::Ollama => "ollama",
-        Tool::LmStudio => "lm studio",
+    let names: &[&str] = match t {
+        Tool::Codex => &["codex", "openai codex"],
+        Tool::Claude => &["claude code"],
+        Tool::Gemini => &["antigravity cli", "antigravity"],
+        Tool::GeminiCli => &["gemini cli"],
+        Tool::Ollama => &["ollama"],
+        Tool::LmStudio => &["lm studio"],
     };
-    let dirs: Vec<PathBuf> = os::apps::folders_of(name).into_iter().flat_map(|d| [d.join("bin"), d]).collect();
+    let dirs: Vec<PathBuf> = names.iter().flat_map(|n| os::apps::folders_of(n)).flat_map(|d| [d.join("bin"), d.join("resources"), d]).collect();
     // Only of these two is nobody else's program called the same: the app of Claude has a claude.exe too.
     let runs = || {
         if !t.local() {
@@ -575,7 +662,8 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
         }
         os::child::running(&format!("{}.exe", t.program())).or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
     };
-    let p = os::child::find(t.program(), &dirs).or_else(runs);
+    let accept = |p: &Path| t != Tool::Claude || !is_gui_claude(p);
+    let p = os::child::find_where(t.program(), &dirs, accept).or_else(runs);
     FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
     p
 }
@@ -596,7 +684,7 @@ pub fn ai_show(link: &Link) {
 fn shown(p: &Path) -> Option<(Tool, String)> {
     let t = Tool::of_file(&p.file_name()?.to_string_lossy())?;
     // The app of Claude is not the tool, and would open a window for every question.
-    if t == Tool::Claude && p.components().any(|c| ["anthropicclaude", "windowsapps"].contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str())) {
+    if t == Tool::Claude && is_gui_claude(p) {
         return None;
     }
     let is = p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(t.program()));
@@ -1363,12 +1451,13 @@ type LimitCache = Mutex<Option<(Instant, Option<Plan>, AuthState, u64)>>;
 fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     static CACHE: LimitCache = Mutex::new(None);
     let now_s = os::util::now();
-    let creds_path = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude"))).map(|d| d.join(".credentials.json"));
-    let Some(creds_path) = creds_path else {
+    let cfg_dir = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude")));
+    let Some(cfg_dir) = cfg_dir else {
         return (None, AuthState::Missing);
     };
     let installed = ai_program(Tool::Claude).is_some();
-    let Ok(raw) = std::fs::read_to_string(&creds_path) else {
+    let raw = std::fs::read_to_string(cfg_dir.join(".credentials.json")).or_else(|_| std::fs::read_to_string(cfg_dir.join("credentials.json")));
+    let Ok(raw) = raw else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -1377,7 +1466,8 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     let Some(token) = v.pointer("/claudeAiOauth/accessToken").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let expires_ms = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    let raw_exp = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    let expires_ms = if raw_exp > 0 && raw_exp < 10_000_000_000 { raw_exp.saturating_mul(1000) } else { raw_exp };
     let now_ms = now_s.saturating_mul(1000);
     if expires_ms > 0 && expires_ms <= now_ms {
         return (None, AuthState::NeedLogin);
@@ -1400,7 +1490,7 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
             None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
         },
         Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 60 }),
         _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
     };
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
@@ -1423,10 +1513,10 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let Some(token) = v.pointer("/tokens/access_token").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(token) = v.pointer("/tokens/access_token").or_else(|| v.pointer("/access_token")).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let account_id = v.pointer("/tokens/account_id").and_then(|x| x.as_str()).unwrap_or("");
+    let account_id = v.pointer("/tokens/account_id").or_else(|| v.pointer("/account_id")).and_then(|x| x.as_str()).unwrap_or("");
     let prev_good = {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if !force {
@@ -1448,7 +1538,7 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
             None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
         },
         Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 60 }),
         _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
     };
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
@@ -1719,26 +1809,51 @@ mod tests {
         std::fs::create_dir_all(home.join("USERPROFILE")).unwrap();
         std::fs::write(home.join(r"USERPROFILE\.npmrc"), format!("x=1\nprefix = {}\n", npm.display())).unwrap();
         for p in [
+            r"USERPROFILE\.antigravity\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
             r"USERPROFILE\.cursor\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
             r"USERPROFILE\.vscode\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
+            r"LOCALAPPDATA\fnm\node-versions\v24.1.0\installation\claude.exe",
             r"FNM_DIR\node-versions\v24.1.0\installation\claude.exe",
             r"NVM_HOME\v24.1.0\claude.exe",
+            r"LOCALAPPDATA\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_8wekyb3d8bbwe\claude.exe",
             r"ProgramData\chocolatey\bin\claude.exe",
             r"ProgramFiles\nodejs\claude.exe",
+            r"USERPROFILE\.volta\bin\claude.exe",
             r"LOCALAPPDATA\Volta\bin\claude.exe",
             r"USERPROFILE\.bun\bin\claude.exe",
+            r"APPDATA\pnpm\claude.exe",
             r"LOCALAPPDATA\pnpm\claude.exe",
             r"USERPROFILE\scoop\shims\claude.exe",
             r"ProgramFiles\WinGet\Links\claude.exe",
             r"LOCALAPPDATA\Microsoft\WinGet\Links\claude.exe",
+            r"USERPROFILE\.npm-global\claude.exe",
             r"own-npm\claude.exe",
             r"APPDATA\npm\claude.exe",
+            r"APPDATA\Claude\claude-code\2.1.0\claude.exe",
+            r"USERPROFILE\.claude\local\claude.exe",
             r"USERPROFILE\.local\bin\claude.exe",
         ] {
             let p = put(p);
             assert_eq!(look(Tool::Claude), Some(p));
         }
         assert_eq!(look(Tool::Codex), None);
+        // Codex in Antigravity IDE extension, Codex Desktop resources, and `.bat` wrapper.
+        let codex_ext = put(r"USERPROFILE\.antigravity\extensions\openai.chatgpt-1.0.0\bin\windows-x86_64\codex.exe");
+        assert_eq!(look(Tool::Codex), Some(codex_ext));
+        let codex_desk = put(r"LOCALAPPDATA\Programs\Codex\resources\codex.exe");
+        assert_eq!(look(Tool::Codex), Some(codex_desk));
+        // Antigravity CLI under Programs\Antigravity\bin or .antigravity\bin.
+        let agy_bin = put(r"LOCALAPPDATA\Programs\Antigravity\bin\agy.cmd");
+        assert_eq!(look(Tool::Gemini), Some(agy_bin));
+        let agy_user = put(r"USERPROFILE\.antigravity\bin\agy.cmd");
+        assert_eq!(look(Tool::Gemini), Some(agy_user));
+        // Claude GUI app in WindowsApps/AnthropicClaude is skipped by `find_where(..., !is_gui_claude)`.
+        let fake_gui = put(r"LOCALAPPDATA\Microsoft\WindowsApps\claude.exe");
+        let real_cli = put(r"USERPROFILE\custom-cli\claude.bat");
+        assert_eq!(os::child::find_where("claude", &[fake_gui.parent().unwrap().to_path_buf(), real_cli.parent().unwrap().to_path_buf()], |p| !is_gui_claude(p)), Some(real_cli));
+        // `.npmrc` supports `~` and `${VAR}` expansion.
+        assert_eq!(npm_prefix("prefix=~/.npm-custom\n", &var), Some(home.join(r"USERPROFILE\.npm-custom")));
+        assert_eq!(npm_prefix("prefix=${APPDATA}/npm-alt\n", &var), Some(home.join(r"APPDATA\npm-alt")));
         put(r"LOCALAPPDATA\Packages\OpenAI.ChatGPT-Desktop_x\y");
         assert_eq!(apps(), [(Tool::Codex, "ChatGPT"), (Tool::Claude, "Claude")]);
         // Moved, and it says where to.

@@ -278,14 +278,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::PreviewMediaToggle => {
-                if self.st.preview_playing {
-                    smooth_platform::preview::audio_stop();
-                    self.st.preview_playing = false;
-                } else if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
-                    smooth_platform::preview::audio_play(&p);
-                    self.st.preview_playing = true;
-                }
-                self.dirty |= topic::VIEW;
+                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::TogglePause);
+            }
+            Act::PreviewMediaMute => {
+                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::ToggleMute);
             }
             Act::DisableQuickLook => {
                 smooth_platform::preview::disable_quicklook();

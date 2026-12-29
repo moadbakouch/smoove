@@ -47,6 +47,10 @@ pub enum Msg {
     MouseMenu(os::shell_menu::MouseHit),
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
+    /// C4: Async selection probe for Explorer & third-party file managers (e.g. RustyFiles).
+    PreviewProbe(u64, Vec<String>),
+    /// C4: Live inline video frame & audio playback progress update.
+    PreviewMedia(os::preview_media::MediaUpdate),
     /// D: Desktop widget moved/resized or playback button clicked.
     DesktopWidget(os::desktop_widgets::WidgetEvent),
     /// 0.9.0 Powerboard overlay action.

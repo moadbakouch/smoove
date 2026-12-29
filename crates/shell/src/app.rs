@@ -206,6 +206,7 @@ pub struct Services {
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub preview: Sender<(u64, String, u32)>,
+    pub preview_media: Sender<os::preview_media::MediaCmd>,
     pub loader: Loader,
 }
 
@@ -395,6 +396,7 @@ pub struct App {
     /// C4: Hold-vs-tap state machine and request sequence for Smoove Preview.
     pub preview_hold: smooth_core::preview::HoldState,
     preview_seq: u64,
+    preview_probe_seq: u64,
     /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
     desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
     /// 0.9.0 Powerboard state machine, multi-monitor overlay host, hovered window, and hot-corner latch.
@@ -462,6 +464,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             preview: jobs::preview_service(&link),
+            preview_media: os::preview_media::start_service(link.post(Msg::PreviewMedia)),
             loader: Loader::new(&link),
         };
         if !st.cfg.home.media_disabled.is_empty() {
@@ -574,6 +577,7 @@ impl App {
             zone_overlay: Default::default(),
             preview_hold: Default::default(),
             preview_seq: 0,
+            preview_probe_seq: 0,
             desktop_widgets: Default::default(),
             powerboard: Default::default(),
             powerboard_host: Default::default(),
@@ -1633,9 +1637,36 @@ impl App {
             Msg::MouseMenu(hit) => self.handle_mouse_menu(hit),
             Msg::PreviewReady(seq, payload, pixels) => {
                 if seq == self.preview_seq && self.panel() == Some(&What::Preview) {
+                    let media_start = match &payload.content {
+                        smooth_core::preview::PreviewContent::Media { is_video, .. } => Some((payload.path.clone(), *is_video)),
+                        _ => None,
+                    };
                     self.st.preview_image = pixels.map(|p| Bitmap::new(p.w, p.h, p.bgra));
                     self.st.preview = Some(payload);
+                    self.st.preview_media_pos = 0;
+                    self.st.preview_media_dur = 0;
+                    if let Some((path, is_video)) = media_start {
+                        self.st.preview_playing = true;
+                        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Play { seq, path, is_video });
+                    } else {
+                        self.st.preview_playing = false;
+                        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
+                    }
                     self.dirty |= topic::VIEW | topic::ICONS;
+                }
+            }
+            Msg::PreviewProbe(seq, selected) => self.preview_probe_done(seq, selected),
+            Msg::PreviewMedia(u) => {
+                if u.seq == self.preview_seq && self.panel() == Some(&What::Preview) {
+                    if let Some(px) = u.frame {
+                        self.st.preview_image = Some(Bitmap::new(px.w, px.h, px.bgra));
+                    }
+                    self.st.preview_playing = u.playing;
+                    self.st.preview_media_pos = u.position_ms;
+                    self.st.preview_media_dur = u.duration_ms;
+                    self.st.preview_media_muted = u.muted;
+                    self.st.preview_media_vol = u.volume;
+                    self.dirty |= topic::VIEW;
                 }
             }
             Msg::DesktopWidget(ev) => self.handle_desktop_widget(ev),
@@ -3167,8 +3198,10 @@ impl App {
         if p.what == What::Preview {
             self.preview_hold.close();
             keys::PREVIEW_OPEN.store(false, Relaxed);
-            os::preview::audio_stop();
+            let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
             self.st.preview_playing = false;
+            self.st.preview_media_pos = 0;
+            self.st.preview_media_dur = 0;
             self.st.preview_pinned = false;
             self.st.preview = None;
             self.st.preview_image = None;
@@ -3480,31 +3513,48 @@ impl App {
         match self.preview_hold.on_space_down(now_ms) {
             smooth_core::preview::PreviewAction::Open => {
                 let fg = wins::foreground();
-                let selected = os::shell_menu::selected_files(fg);
-                if selected.is_empty() {
-                    self.preview_hold.close();
-                    keys::PREVIEW_OPEN.store(false, Relaxed);
-                    keys::send_space();
-                    return;
-                }
-                let first = selected[0].clone();
-                let list = if selected.len() > 1 { selected } else { os::preview::sibling_files(&first) };
-                let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&first)).unwrap_or(0);
-                self.st.preview_list = list;
-                self.st.preview_idx = start_idx;
-                self.st.preview_zoom = 1.0;
-                self.st.preview_pinned = false;
-                self.st.preview_playing = false;
-                self.st.preview = None;
-                self.st.preview_image = None;
-                keys::PREVIEW_OPEN.store(true, Relaxed);
-                let mon = self.here();
-                self.open(What::Preview, Some(mon), None);
-                self.load_preview_at(start_idx);
+                let host = self.link_host();
+                self.preview_probe_seq += 1;
+                let seq = self.preview_probe_seq;
+                let link = self.link.clone();
+                util::thread("preview-probe", move || {
+                    let selected = os::preview::selected_files_any(fg, host);
+                    link.send(Msg::PreviewProbe(seq, selected));
+                });
             }
             smooth_core::preview::PreviewAction::Close => self.close_preview(),
             smooth_core::preview::PreviewAction::None => {}
         }
+    }
+    fn preview_probe_done(&mut self, seq: u64, selected: Vec<String>) {
+        if seq != self.preview_probe_seq {
+            return;
+        }
+        if !self.preview_hold.is_open() {
+            return;
+        }
+        if selected.is_empty() {
+            self.preview_hold.close();
+            keys::PREVIEW_OPEN.store(false, Relaxed);
+            keys::send_space();
+            return;
+        }
+        let first = selected[0].clone();
+        let list = if selected.len() > 1 { selected } else { os::preview::sibling_files(&first) };
+        let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&first)).unwrap_or(0);
+        self.st.preview_list = list;
+        self.st.preview_idx = start_idx;
+        self.st.preview_zoom = 1.0;
+        self.st.preview_pinned = false;
+        self.st.preview_playing = false;
+        self.st.preview_media_pos = 0;
+        self.st.preview_media_dur = 0;
+        self.st.preview = None;
+        self.st.preview_image = None;
+        keys::PREVIEW_OPEN.store(true, Relaxed);
+        let mon = self.here();
+        self.open(What::Preview, Some(mon), None);
+        self.load_preview_at(start_idx);
     }
     pub fn preview_space_up(&mut self) {
         let now_ms = self.drawn_by.1.elapsed().as_millis() as u64;
@@ -3517,8 +3567,10 @@ impl App {
         if n <= 1 {
             return;
         }
-        os::preview::audio_stop();
+        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
         self.st.preview_playing = false;
+        self.st.preview_media_pos = 0;
+        self.st.preview_media_dur = 0;
         let next = (self.st.preview_idx as isize + delta as isize).rem_euclid(n as isize) as usize;
         self.st.preview_idx = next;
         self.st.preview_zoom = 1.0;
@@ -5127,7 +5179,7 @@ impl App {
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
         os::shell_menu::stop_hook();
-        os::preview::audio_stop();
+        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
         self.desktop_widgets.hide_all();
         self.powerboard_force_close();
         self.end_zones();

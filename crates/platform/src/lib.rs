@@ -24,6 +24,7 @@ pub mod notify;
 pub mod openers;
 pub mod power;
 pub mod preview;
+pub mod preview_media;
 pub mod privacy;
 pub mod quiet;
 pub mod secret;

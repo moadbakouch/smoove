@@ -1582,6 +1582,20 @@ fn rows(l: &mut List, p: Page) {
                     cfg.general.file_menu,
                     |c| c.general.file_menu ^= true,
                 );
+                l.tags("smoove preview space spacebar quicklook file viewer image pdf markdown zip").toggle(
+                    tr("Smoove Preview (Space)"),
+                    tr("Hold Space to peek at a file in Explorer or Desktop, tap to keep open"),
+                    cfg.general.preview_key,
+                    |c| c.general.preview_key ^= true,
+                );
+                if st.quicklook.present() {
+                    l.tags("quicklook conflict preview spacebar disable startup").button(
+                        tr("QuickLook is installed"),
+                        tr("Close QuickLook and disable its startup so both do not open at once"),
+                        tr("Disable QuickLook"),
+                        Act::DisableQuickLook,
+                    );
+                }
             });
             l.group(tr("Bar"), |l| {
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(

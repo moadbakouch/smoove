@@ -55,6 +55,9 @@ pub enum Key {
     Emoji,
     /// C5: Win+Shift+S screenshot selection overlay.
     Snip,
+    /// C4: Spacebar pressed/released on a selected file in Explorer/Desktop for Smoove Preview.
+    PreviewDown,
+    PreviewUp,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -69,6 +72,10 @@ pub static RUN: AtomicBool = AtomicBool::new(false);
 pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 pub static EMOJI: AtomicBool = AtomicBool::new(false);
 pub static SNIP_KEY: AtomicBool = AtomicBool::new(false);
+pub static PREVIEW: AtomicBool = AtomicBool::new(false);
+pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
+static LAST_TYPING: AtomicU64 = AtomicU64::new(0);
+static PREVIEW_EATEN: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
 pub static WIN_LOCK_KEY: AtomicBool = AtomicBool::new(false);
 /// When true, plain Windows key presses are swallowed (zero SendInput).
@@ -383,6 +390,12 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Forward a Space press marked `OURS` back to Windows if Explorer had no selected file.
+pub fn send_space() {
+    unsafe {
+        SendInput(&[press(VK_SPACE, false), press(VK_SPACE, true)], size_of::<INPUT>() as i32);
+    }
+}
 /// Type Unicode text directly into the foreground window without touching the clipboard.
 /// Handles full UTF-16 surrogate pairs (emoji, ZWJ sequences, skin tones, symbols).
 pub fn type_unicode(text: &str) {
@@ -415,6 +428,36 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                if PREVIEW.load(Relaxed) && !injected {
+                    let vk = VIRTUAL_KEY(k.vkCode as u16);
+                    let mods = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
+                    if down && !mods && (matches!(k.vkCode, 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xDF) || vk == VK_BACK) {
+                        LAST_TYPING.store(GetTickCount64(), Relaxed);
+                    } else if vk == VK_SPACE && !mods && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 {
+                        if down {
+                            let open = PREVIEW_OPEN.load(Relaxed);
+                            let typed_recently = GetTickCount64().saturating_sub(LAST_TYPING.load(Relaxed)) < smooth_core::preview::TYPING_GRACE_MS;
+                            if open || (!typed_recently && crate::preview::is_explorer_file_list_focused()) {
+                                let repeat = PREVIEW_EATEN.swap(true, Relaxed);
+                                if !repeat {
+                                    STATE.with_borrow(|(_, post)| {
+                                        if let Some(p) = post {
+                                            p(Key::PreviewDown);
+                                        }
+                                    });
+                                }
+                                return LRESULT(1);
+                            }
+                        } else if PREVIEW_EATEN.swap(false, Relaxed) {
+                            STATE.with_borrow(|(_, post)| {
+                                if let Some(p) = post {
+                                    p(Key::PreviewUp);
+                                }
+                            });
+                            return LRESULT(1);
+                        }
+                    }
+                }
                 let is_win = matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN);
                 let adopted = winkey::ADOPT.swap(0, Relaxed) as u16;
                 if is_win && down && adopted == 0 {

@@ -45,6 +45,8 @@ pub enum Msg {
     SnipDone(Option<Pixels>),
     /// B2/B3 mouse hook intercepted right-click on empty desktop or Ctrl+right-click in Explorer.
     MouseMenu(os::shell_menu::MouseHit),
+    /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
+    PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
     /// These files are opened by these programs.
     /// And what the one file starts, if it can be pinned.
     Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),
@@ -259,6 +261,49 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);
+
+/// C4: Dedicated thread owning the isolated `--preview-worker` child process.
+/// Decodes any PNG thumbnail off the UI thread and lets the worker exit 60 s after the last preview.
+pub fn preview_service(link: &Link) -> Sender<(u64, String)> {
+    let (tx, rx) = channel::<(u64, String)>();
+    let link = link.clone();
+    thread("preview-ctl", move || {
+        let mut worker: Option<os::preview::PreviewWorker> = None;
+        loop {
+            let msg = if worker.is_some() {
+                match rx.recv_timeout(Duration::from_secs(60)) {
+                    Ok(m) => m,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        worker = None;
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                }
+            };
+            // Coalesce rapid arrow-key navigation: always jump straight to the latest requested path.
+            let mut latest = msg;
+            while let Ok(newer) = rx.try_recv() {
+                latest = newer;
+            }
+            let (seq, path) = latest;
+            let payload = os::preview::inspect_isolated(&mut worker, &path);
+            let pixels = match &payload.content {
+                smooth_core::preview::PreviewContent::Image { png_b64, .. } => smooth_core::preview::b64_decode(png_b64).and_then(|b| os::image::decode(&b, 1400).ok()),
+                smooth_core::preview::PreviewContent::Media { thumb_b64: Some(b64), .. } | smooth_core::preview::PreviewContent::Thumb { thumb_b64: Some(b64) } => {
+                    smooth_core::preview::b64_decode(b64).and_then(|b| os::image::decode(&b, 800).ok())
+                }
+                _ => None,
+            };
+            link.send(Msg::PreviewReady(seq, payload, pixels));
+        }
+    });
+    tx
+}
 pub fn apps(link: &Link) {
     let link = link.clone();
     let turn = APPS.fetch_add(1, SeqCst) + 1;

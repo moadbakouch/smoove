@@ -203,6 +203,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
+    pub preview: Sender<(u64, String)>,
     pub loader: Loader,
 }
 
@@ -389,6 +390,9 @@ pub struct App {
     zone_drag: Option<isize>,
     zone_target: Option<Rect>,
     zone_overlay: os::snap_zones::ZoneOverlay,
+    /// C4: Hold-vs-tap state machine and request sequence for Smoove Preview.
+    pub preview_hold: smooth_core::preview::HoldState,
+    preview_seq: u64,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -447,6 +451,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            preview: jobs::preview_service(&link),
             loader: Loader::new(&link),
         };
         if !st.cfg.home.media_disabled.is_empty() {
@@ -557,6 +562,8 @@ impl App {
             zone_drag: None,
             zone_target: None,
             zone_overlay: Default::default(),
+            preview_hold: Default::default(),
+            preview_seq: 0,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -1586,6 +1593,13 @@ impl App {
                 }
             }
             Msg::MouseMenu(hit) => self.handle_mouse_menu(hit),
+            Msg::PreviewReady(seq, payload, pixels) => {
+                if seq == self.preview_seq && self.panel() == Some(&What::Preview) {
+                    self.st.preview_image = pixels.map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                    self.st.preview = Some(payload);
+                    self.dirty |= topic::VIEW | topic::ICONS;
+                }
+            }
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -2086,12 +2100,11 @@ impl App {
             keys::LOCK_KEYS.store(false, Relaxed);
             keys::EMOJI.store(false, Relaxed);
             keys::SNIP_KEY.store(false, Relaxed);
+            keys::PREVIEW.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
-                os::shell_menu::stop_hook();
-                self.end_zones();
             }
         } else {
             keys::START.store(false, Relaxed);
@@ -2106,12 +2119,12 @@ impl App {
             keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
             keys::EMOJI.store(on && g.emoji_key, Relaxed);
             keys::SNIP_KEY.store(on && g.snip_key, Relaxed);
-            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.snip_key || games.win_lock_key || locked) {
+            keys::PREVIEW.store(on && g.preview_key, Relaxed);
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.snip_key || g.preview_key || games.win_lock_key || locked)
+            {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
-                os::shell_menu::stop_hook();
-                self.end_zones();
             }
         }
         let zones_on = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.bar.zones;
@@ -2995,6 +3008,9 @@ impl App {
                 self.st.emoji_selected = 0;
                 self.set_field(Some(Field::Emoji));
             }
+            What::Settings(Page::Keys) => {
+                self.st.quicklook = os::preview::quicklook_status();
+            }
             What::Widget(Island::Spaces) => {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);
                 self.st.drafts.insert(Field::SpaceName, TextBox::default());
@@ -3084,6 +3100,15 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Start {
             self.search_leaves();
+        }
+        if p.what == What::Preview {
+            self.preview_hold.close();
+            keys::PREVIEW_OPEN.store(false, Relaxed);
+            os::preview::audio_stop();
+            self.st.preview_playing = false;
+            self.st.preview_pinned = false;
+            self.st.preview = None;
+            self.st.preview_image = None;
         }
         if p.what.start() {
             self.st.here = false;
@@ -3377,6 +3402,77 @@ impl App {
         self.zone_target = None;
         self.zone_overlay.hide();
         self.cancel(Tick::Zones);
+    }
+    /// C4: Spacebar pressed while Explorer/Desktop file list is focused (or Preview is open).
+    pub fn preview_space_down(&mut self) {
+        if self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        let now_ms = self.drawn_by.1.elapsed().as_millis() as u64;
+        match self.preview_hold.on_space_down(now_ms) {
+            smooth_core::preview::PreviewAction::Open => {
+                let fg = wins::foreground();
+                let selected = os::shell_menu::selected_files(fg);
+                if selected.is_empty() {
+                    self.preview_hold.close();
+                    keys::PREVIEW_OPEN.store(false, Relaxed);
+                    keys::send_space();
+                    return;
+                }
+                let first = selected[0].clone();
+                let list = if selected.len() > 1 { selected } else { os::preview::sibling_files(&first) };
+                let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&first)).unwrap_or(0);
+                self.st.preview_list = list;
+                self.st.preview_idx = start_idx;
+                self.st.preview_zoom = 1.0;
+                self.st.preview_pinned = false;
+                self.st.preview_playing = false;
+                self.st.preview = None;
+                self.st.preview_image = None;
+                keys::PREVIEW_OPEN.store(true, Relaxed);
+                let mon = self.here();
+                self.open(What::Preview, Some(mon), None);
+                self.load_preview_at(start_idx);
+            }
+            smooth_core::preview::PreviewAction::Close => self.close_preview(),
+            smooth_core::preview::PreviewAction::None => {}
+        }
+    }
+    pub fn preview_space_up(&mut self) {
+        let now_ms = self.drawn_by.1.elapsed().as_millis() as u64;
+        if self.preview_hold.on_space_up(now_ms) == smooth_core::preview::PreviewAction::Close {
+            self.close_preview();
+        }
+    }
+    pub fn step_preview(&mut self, delta: i32) {
+        let n = self.st.preview_list.len();
+        if n <= 1 {
+            return;
+        }
+        os::preview::audio_stop();
+        self.st.preview_playing = false;
+        let next = (self.st.preview_idx as isize + delta as isize).rem_euclid(n as isize) as usize;
+        self.st.preview_idx = next;
+        self.st.preview_zoom = 1.0;
+        self.load_preview_at(next);
+    }
+    fn load_preview_at(&mut self, idx: usize) {
+        if let Some(path) = self.st.preview_list.get(idx).cloned() {
+            self.preview_seq += 1;
+            let _ = self.to.preview.send((self.preview_seq, path));
+        }
+    }
+    pub fn close_preview(&mut self) {
+        self.preview_hold.close();
+        keys::PREVIEW_OPEN.store(false, Relaxed);
+        os::preview::audio_stop();
+        self.st.preview_playing = false;
+        self.st.preview_pinned = false;
+        self.st.preview = None;
+        self.st.preview_image = None;
+        if self.panel() == Some(&What::Preview) {
+            self.close(true);
+        }
     }
     /// B2/B3: Handle an intercepted desktop right-click or Explorer Ctrl+right-click.
     fn handle_mouse_menu(&mut self, hit: os::shell_menu::MouseHit) {
@@ -4537,6 +4633,7 @@ impl App {
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
         os::shell_menu::stop_hook();
+        os::preview::audio_stop();
         self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
         if !trial {

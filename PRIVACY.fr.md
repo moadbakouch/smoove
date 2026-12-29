@@ -27,6 +27,8 @@ Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si v
 
 Les fichiers récents et les tâches affichés dans le menu d'une application sont lus sur le moment depuis Windows, ne sont jamais enregistrés ni envoyés, et ne vont jamais dans un rapport de bug.
 
+*Smoove Preview* lit les fichiers localement dans un processus isolé uniquement pendant l'aperçu, n'envoie rien et ne télécharge jamais les fichiers uniquement dans le cloud sans demander.
+
 ## Ce qui peut quitter votre PC, et quand
 
 - **Recherche de mises à jour :** Smoove demande à GitHub plusieurs fois par jour s'il y a une nouvelle version, et la télécharge là. GitHub voit votre adresse IP, comme à chaque visite d'un site, et la version de Smoove. Vous pouvez le désactiver sous *Paramètres → À propos*.

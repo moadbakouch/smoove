@@ -1,0 +1,232 @@
+//! C4: *Smoove Preview* — glass QuickLook-style file viewer (images with zoom, text/code with
+//! accent highlighting & line numbers, Markdown, archives/folders, fonts, audio/video, cloud-only guard).
+use crate::state::*;
+use crate::ui::*;
+use smooth_compose::{Align, TextStyle};
+use smooth_core::i18n::{plural, tr};
+use smooth_core::preview::{self, LineStyle, PreviewContent, PreviewPayload};
+use smooth_core::{rect, Rect};
+
+const PAD: f32 = 16.0;
+const HEAD_H: f32 = 42.0;
+const FOOT_H: f32 = 24.0;
+
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let max_w = (ctx.w * 0.80).clamp(480.0, 960.0);
+    let max_h = (ctx.h * 0.80).clamp(360.0, 740.0);
+    if let Some(pv) = &st.preview {
+        match &pv.content {
+            PreviewContent::Image { w, h, .. } if *w > 0 && *h > 0 => {
+                let aspect = *w as f32 / (*h as f32).max(1.0);
+                let body_h = (max_h - PAD * 2.0 - HEAD_H - FOOT_H - 18.0).min((*h as f32).max(240.0));
+                let body_w = (body_h * aspect).clamp(420.0, max_w - PAD * 2.0);
+                return ((body_w + PAD * 2.0).min(max_w), (body_h + PAD * 2.0 + HEAD_H + FOOT_H + 18.0).min(max_h));
+            }
+            PreviewContent::CloudOnly => return (480.0f32.min(max_w), 260.0),
+            PreviewContent::Font { .. } => return (600.0f32.min(max_w), 360.0),
+            _ => {}
+        }
+    }
+    (720.0f32.min(max_w), 540.0f32.min(max_h))
+}
+
+pub fn draw(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(PAD, PAD);
+
+    let Some(pv) = &st.preview else {
+        ui.empty(a, g::FILE, tr("Loading preview…"), "");
+        return;
+    };
+
+    // Header: file name, kind, size, and action buttons (Open, Open with, Share, Pin, Close).
+    let mut head = a.cut_top(HEAD_H);
+    ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), g::CLOSE, tr("Close"), Act::PreviewClose);
+    let pin_gl = if st.preview_pinned { g::UNPIN } else { g::PIN };
+    let pin_lbl = if st.preview_pinned { tr("Unpin") } else { tr("Pin") };
+    let pb = ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), pin_gl, pin_lbl, Act::PreviewPin);
+    pb.tip = Some(pin_lbl.into());
+    let sb = ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), g::SEND, tr("Share into an app on the bar"), Act::PreviewShare);
+    sb.tip = Some(tr("Share into an app on the bar").into());
+    let ow = ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), g::APPS, tr("Open with…"), Act::PreviewOpenWith);
+    ow.tip = Some(tr("Open with…").into());
+    head.cut_right(6.0);
+    ui.button(head.cut_right(72.0).center(72.0, 30.0), None, tr("Open"), Kind::Primary, Act::PreviewOpen);
+    head.cut_right(10.0);
+
+    ui.text(&pv.name, rect(head.x, head.y, head.w, 22.0), 14.5, 600, c.text);
+    let meta = format!("{} · {}", pv.kind_label, bytes(pv.size));
+    ui.text(&meta, rect(head.x, head.y + 21.0, head.w, 17.0), 11.5, 400, c.dim);
+
+    a.cut_top(10.0);
+    let mut foot = a.cut_bottom(FOOT_H);
+    a.cut_bottom(8.0);
+
+    // Footer: file counter / nav arrows + keyboard hints.
+    if st.preview_list.len() > 1 {
+        let idx = st.preview_idx + 1;
+        let total = st.preview_list.len();
+        ui.icon_button(foot.cut_right(26.0).center(24.0, 24.0), g::RIGHT, tr("Next"), Act::PreviewStep(1));
+        ui.icon_button(foot.cut_right(26.0).center(24.0, 24.0), g::LEFT, tr("Previous"), Act::PreviewStep(-1));
+        let counter = format!("{idx} / {total}");
+        let cw = ui.p.measure(&counter, 11.5, 600) + 12.0;
+        ui.right(&counter, foot.cut_right(cw), 11.5, 600, c.dim);
+    }
+    for (key, what) in [("Enter", tr("Open")), ("Ctrl + C", tr("Copy")), ("Esc", tr("Close"))] {
+        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+        ui.p.fill(k, 6.0, c.track);
+        ui.center(key, k, 11.0, 600, c.dim);
+        foot.cut_left(6.0);
+        let w = ui.p.measure(what, 11.5, 400) + 14.0;
+        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+    }
+
+    // Content surface.
+    ui.p.fill(a, 14.0, c.well);
+    let inner = a.inset(12.0, 12.0);
+    match &pv.content {
+        PreviewContent::CloudOnly => {
+            ui.empty(inner, g::DOWNLOAD, tr("This file is only in the cloud"), tr("Open it to download from your cloud drive"));
+        }
+        PreviewContent::Image { .. } => {
+            if let Some(bmp) = &st.preview_image {
+                draw_zoomed_image(ui, bmp, inner, st.preview_zoom);
+                // Zoom controls bottom-right inside image frame.
+                let z = format!("{}%", (st.preview_zoom * 100.0).round() as u32);
+                let pill = rect(inner.right() - 122.0, inner.bottom() - 30.0, 116.0, 26.0);
+                ui.p.fill(pill, 10.0, c.card);
+                ui.icon_button(rect(pill.x + 2.0, pill.y + 1.0, 24.0, 24.0), g::LEFT, tr("Zoom out"), Act::PreviewZoom(-1));
+                ui.center(&z, rect(pill.x + 26.0, pill.y, 64.0, 26.0), 11.5, 600, c.text);
+                ui.icon_button(rect(pill.right() - 26.0, pill.y + 1.0, 24.0, 24.0), g::RIGHT, tr("Zoom in"), Act::PreviewZoom(1));
+            } else {
+                ui.p.icon(g::PICTURE, inner, 36.0, c.faint);
+            }
+        }
+        PreviewContent::Text { text, .. } => {
+            let lines = text.lines().count().max(1);
+            ui.out.body = Some((inner, lines as f32 * 20.0 + 16.0));
+        }
+        PreviewContent::Markdown { text, .. } => {
+            let lines = text.lines().count().max(1);
+            ui.out.body = Some((inner, lines as f32 * 24.0 + 16.0));
+        }
+        PreviewContent::Entries { items, total_count, total_bytes } => {
+            let mut body_a = inner;
+            let summary = format!("{} · {}", plural(*total_count as u64, "item", "items", ["élément", "éléments"]), bytes(*total_bytes));
+            ui.text(&summary, body_a.cut_top(24.0), 12.0, 600, c.dim);
+            body_a.cut_top(4.0);
+            ui.out.body = Some((body_a, items.len().max(1) as f32 * 28.0 + 8.0));
+        }
+        PreviewContent::Font { sample_name } => {
+            let mut r = inner;
+            ui.text(sample_name, r.cut_top(26.0), 16.0, 600, c.accent);
+            r.cut_top(12.0);
+            let pangram = "The quick brown fox jumps over the lazy dog 0123456789";
+            for sz in [14.0f32, 19.0, 26.0, 34.0] {
+                ui.text(pangram, r.cut_top(sz + 14.0), sz, 400, c.text);
+                r.cut_top(6.0);
+            }
+        }
+        PreviewContent::Media { is_video, .. } => {
+            let mut r = inner;
+            let ctrl = r.cut_bottom(44.0);
+            r.cut_bottom(8.0);
+            if let Some(bmp) = &st.preview_image {
+                draw_zoomed_image(ui, bmp, r, 1.0);
+            } else {
+                ui.p.icon(if *is_video { g::PLAY } else { g::MUSIC }, r, 48.0, c.accent);
+            }
+            if !*is_video {
+                let (gl, lbl) = if st.preview_playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                ui.button(ctrl.center(120.0, 34.0), Some(gl), lbl, Kind::Primary, Act::PreviewMediaToggle);
+            } else {
+                ui.button(ctrl.center(140.0, 34.0), Some(g::PLAY), tr("Play in app"), Kind::Primary, Act::PreviewOpen);
+            }
+        }
+        PreviewContent::Thumb { .. } => {
+            if let Some(bmp) = &st.preview_image {
+                draw_zoomed_image(ui, bmp, inner, 1.0);
+            } else {
+                ui.empty(inner, g::FILE, &pv.name, &meta);
+            }
+        }
+    }
+}
+
+pub fn body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(pv) = &st.preview else { return };
+    let mut a = ui.p.area();
+    match &pv.content {
+        PreviewContent::Text { text, truncated, .. } => {
+            for (idx, line) in text.lines().take(1500).enumerate() {
+                let mut row = a.cut_top(20.0);
+                let num = format!("{:>4}", idx + 1);
+                ui.text(&num, row.cut_left(40.0), 12.0, 400, c.faint);
+                row.cut_left(8.0);
+                let col = match preview::classify_code_line(line) {
+                    LineStyle::Comment => c.dim,
+                    LineStyle::Keyword => c.accent,
+                    _ => c.text,
+                };
+                let clean = line.replace('\t', "    ");
+                ui.p.text(&clean, row, TextStyle { size: 12.5, weight: 400, align: Align::Left, color: col, wrap: false });
+            }
+            if *truncated {
+                ui.text(tr("Showing the first 64 KB"), a.cut_top(22.0), 11.5, 400, c.dim);
+            }
+        }
+        PreviewContent::Markdown { text, .. } => {
+            for line in text.lines().take(1200) {
+                let (style, clean) = preview::parse_markdown_line(line);
+                let row = a.cut_top(24.0);
+                let (sz, wt, col) = match style {
+                    LineStyle::Heading => (16.0, 600, c.accent),
+                    LineStyle::Bullet => (13.0, 400, c.text),
+                    _ => (13.0, 400, c.text),
+                };
+                ui.text(&clean, row, sz, wt, col);
+            }
+        }
+        PreviewContent::Entries { items, .. } => {
+            for item in items {
+                let mut row = a.cut_top(28.0);
+                ui.p.icon(if item.is_dir { g::FOLDER } else { g::FILE }, row.cut_left(20.0), 13.0, if item.is_dir { c.accent } else { c.dim });
+                row.cut_left(8.0);
+                if !item.is_dir {
+                    let sz = bytes(item.size);
+                    let w = ui.p.measure(&sz, 11.5, 400) + 8.0;
+                    ui.right(&sz, row.cut_right(w), 11.5, 400, c.dim);
+                }
+                ui.text(&item.name, row, 12.5, 400, c.text);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn draw_zoomed_image(ui: &mut Ui, bmp: &smooth_compose::Bitmap, a: Rect, zoom: f32) {
+    let (w, h) = (bmp.w as f32, bmp.h as f32);
+    let fit = (a.w / w.max(1.0)).min(a.h / h.max(1.0)).min(1.5) * zoom.clamp(0.5, 4.0);
+    let r = a.center((w * fit).round(), (h * fit).round());
+    ui.p.clip(a);
+    ui.p.image(bmp, r, 8.0, 1.0);
+    ui.p.unclip();
+}
+
+/// Build a sample `PreviewPayload` for `--render preview`.
+pub fn sample_payload() -> PreviewPayload {
+    PreviewPayload {
+        path: r"C:\Projects\smoove\main.rs".into(),
+        name: "main.rs".into(),
+        kind: preview::PreviewKind::Code,
+        kind_label: "Text".into(),
+        size: 1482,
+        modified: 0,
+        content: PreviewContent::Text {
+            text: "// Smoove Preview — instant Spacebar viewer\npub fn greet(name: &str) -> String {\n    let msg = format!(\"Hello, {name}!\");\n    msg\n}\n\nfn main() {\n    println!(\"{}\", greet(\"Smoove 1.0\"));\n}\n".into(),
+            ext: "rs".into(),
+            truncated: false,
+        },
+    }
+}

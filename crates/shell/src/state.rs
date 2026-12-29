@@ -44,6 +44,8 @@ pub enum What {
     Run,
     /// Emoji and symbol picker (Win + .).
     Emoji,
+    /// C4: Smoove Preview — Spacebar QuickLook replacement.
+    Preview,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -234,6 +236,7 @@ impl Page {
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 (to.general.emoji_key, to.general.snip_key) = (c.general.emoji_key, c.general.snip_key);
                 (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
+                to.general.preview_key = c.general.preview_key;
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -465,6 +468,16 @@ pub enum Act {
     FilesSendTo(String),
     FilesProperties,
     FilesRecycle,
+    /// C4: Smoove Preview actions.
+    PreviewOpen,
+    PreviewOpenWith,
+    PreviewShare,
+    PreviewPin,
+    PreviewClose,
+    PreviewStep(i32),
+    PreviewZoom(i32),
+    PreviewMediaToggle,
+    DisableQuickLook,
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -1035,6 +1048,15 @@ pub struct State {
     /// B3: Selected files and Explorer window handle for the Explorer file menu.
     pub explorer_files: Vec<String>,
     pub explorer_hwnd: isize,
+    /// C4: Smoove Preview active file payload, decoded bitmap, file list, zoom, pin, audio playback, QuickLook conflict status.
+    pub preview: Option<smooth_core::preview::PreviewPayload>,
+    pub preview_image: Option<Rc<Bitmap>>,
+    pub preview_list: Vec<String>,
+    pub preview_idx: usize,
+    pub preview_zoom: f32,
+    pub preview_pinned: bool,
+    pub preview_playing: bool,
+    pub quicklook: os::preview::QuickLookStatus,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     /// Tasks and recent files loaded for the open right-click menu of an app.
@@ -1265,6 +1287,14 @@ impl State {
             desktop_click: (0, 0),
             explorer_files: Vec::new(),
             explorer_hwnd: 0,
+            preview: None,
+            preview_image: None,
+            preview_list: Vec::new(),
+            preview_idx: 0,
+            preview_zoom: 1.0,
+            preview_pinned: false,
+            preview_playing: false,
+            quicklook: Default::default(),
             app_mixer: None,
             app_mixer_pending: None,
             jump_list: None,
@@ -1811,6 +1841,7 @@ emoji_key = true
 snip_key = true
 desktop_menu = true
 file_menu = true
+preview_key = true
 clock = "h12"
 seconds = true
 clock_calendar = false

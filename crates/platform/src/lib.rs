@@ -21,6 +21,7 @@ pub mod net;
 pub mod notify;
 pub mod openers;
 pub mod power;
+pub mod preview;
 pub mod privacy;
 pub mod quiet;
 pub mod secret;

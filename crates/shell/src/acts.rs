@@ -243,6 +243,50 @@ impl App {
                     let _ = smooth_platform::shell_menu::recycle_files(&files);
                 });
             }
+            Act::PreviewOpen => {
+                if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
+                    self.close_preview();
+                    self.act(Act::Url(p), at);
+                }
+            }
+            Act::PreviewOpenWith => {
+                if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
+                    util::thread("preview-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
+                }
+            }
+            Act::PreviewShare => {
+                if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
+                    self.st.explorer_files = vec![p];
+                    self.act(Act::Open(What::Menu(Menu::ExplorerSendTo)), at);
+                }
+            }
+            Act::PreviewPin => {
+                self.preview_hold.toggle_pin();
+                self.st.preview_pinned = self.preview_hold.is_pinned();
+                self.dirty |= topic::VIEW;
+            }
+            Act::PreviewClose => self.close_preview(),
+            Act::PreviewStep(delta) => self.step_preview(delta),
+            Act::PreviewZoom(delta) => {
+                let next = if delta > 0 { self.st.preview_zoom * 1.25 } else { self.st.preview_zoom / 1.25 };
+                self.st.preview_zoom = next.clamp(0.5, 4.0);
+                self.dirty |= topic::VIEW;
+            }
+            Act::PreviewMediaToggle => {
+                if self.st.preview_playing {
+                    smooth_platform::preview::audio_stop();
+                    self.st.preview_playing = false;
+                } else if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
+                    smooth_platform::preview::audio_play(&p);
+                    self.st.preview_playing = true;
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::DisableQuickLook => {
+                smooth_platform::preview::disable_quicklook();
+                self.st.quicklook = smooth_platform::preview::quicklook_status();
+                self.dirty |= topic::VIEW;
+            }
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);

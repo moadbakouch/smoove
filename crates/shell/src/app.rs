@@ -1164,8 +1164,17 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                if !on && !self.soft && here(&self.shown.panel) && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_))) {
-                    self.close(false);
+                if !on && !self.soft && here(&self.shown.panel) {
+                    if self.panel().is_some_and(closes_on_blur) {
+                        self.close(false);
+                    } else {
+                        if here(&self.shown.menu) {
+                            self.close_menu();
+                        }
+                        if self.panel() == Some(&What::Folders) {
+                            self.set_field(None);
+                        }
+                    }
                 } else if !on && here(&self.shown.menu) {
                     self.close_menu();
                 }
@@ -4046,6 +4055,11 @@ fn next_look(rests: Duration) -> u64 {
     }
 }
 
+/// Whether clicking another window dismisses this panel automatically.
+pub fn closes_on_blur(what: &What) -> bool {
+    !matches!(what, What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Folders)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4086,5 +4100,16 @@ mod tests {
         assert!(timers.len() == 1 && timers[0].0 == Tick::Minute);
         assert_eq!(shown.menu.as_ref().map(|p| &p.what), Some(&What::Menu(Menu::Folder(1))));
         assert_ne!(dirty & topic::VIEW, 0);
+    }
+
+    #[test]
+    fn folders_manager_stays_open_when_focus_leaves() {
+        assert!(!closes_on_blur(&What::Folders));
+        assert!(!closes_on_blur(&What::Switcher));
+        assert!(!closes_on_blur(&What::Welcome(0)));
+        assert!(!closes_on_blur(&What::Tour(0)));
+        assert!(closes_on_blur(&What::Home));
+        assert!(closes_on_blur(&What::Start));
+        assert!(closes_on_blur(&What::FolderMenu(1)));
     }
 }

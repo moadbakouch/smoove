@@ -351,10 +351,10 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
-pub fn jump_list(link: &Link, seq: u64, app_id: String, app_target: String, include_recent: bool) {
+pub fn jump_list(link: &Link, seq: u64, app_id: String, app_target: String, extra_ids: Vec<String>, include_recent: bool) {
     let link = link.clone();
     thread("jump-list", move || {
-        let list = os::jump::load(&app_id, &app_target, include_recent);
+        let list = os::jump::load(&app_id, &app_target, &extra_ids, include_recent);
         link.send(Msg::JumpList(seq, app_id, list));
     });
 }

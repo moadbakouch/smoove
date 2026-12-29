@@ -1,7 +1,7 @@
 //! Reading an app's tasks (`CustomDestinations`) and recent files (`IApplicationDocumentLists` + recent shortcuts).
 //! Never writes to Windows' folders.
 use crate::util::{reg_u32, take, text};
-use smooth_core::jump::{custom_destinations_name, normalize_path_id, parse_custom_destinations, MAX_FILES, MAX_TASKS};
+use smooth_core::jump::{custom_destinations_names, normalize_path_id, parse_custom_destinations_full, MAX_CATEGORY_ITEMS, MAX_CUSTOM_TOTAL, MAX_FILES, MAX_TASKS};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use windows::core::*;
@@ -31,16 +31,24 @@ pub struct RecentFile {
     pub path: String,
 }
 
-/// Tasks and recent files shown above an app's right-click menu.
+/// One custom category from an app's Jump List (e.g. *Most visited* or *Recently closed*).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpCategory {
+    pub name: String,
+    pub items: Vec<TaskEntry>,
+}
+
+/// Tasks, custom categories, and recent files shown above an app's right-click menu.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JumpList {
     pub tasks: Vec<TaskEntry>,
+    pub categories: Vec<JumpCategory>,
     pub files: Vec<RecentFile>,
 }
 
 impl JumpList {
     pub fn is_empty(&self) -> bool {
-        self.tasks.is_empty() && self.files.is_empty()
+        self.tasks.is_empty() && self.categories.is_empty() && self.files.is_empty()
     }
 }
 
@@ -53,21 +61,23 @@ pub fn track_docs_enabled() -> bool {
     reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") != Some(0)
 }
 
-/// Load up to `MAX_TASKS` tasks and `MAX_FILES` recent files for `app_id`.
+/// Load tasks, custom categories (e.g. *Most visited*, *Recently closed*), and recent files for `app_id`.
+/// `extra_ids` may hold running-window AUMIDs or exe paths for the same app.
 /// Call on a background thread (never on the UI thread).
-pub fn load(app_id: &str, app_target: &str, include_recent: bool) -> JumpList {
+pub fn load(app_id: &str, app_target: &str, extra_ids: &[String], include_recent: bool) -> JumpList {
     if app_id.is_empty() || app_id.starts_with("steam:") {
         return JumpList::default();
     }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let tasks = load_tasks(app_id, app_target);
-    let files = if include_recent && track_docs_enabled() { load_recent(app_id, app_target) } else { Vec::new() };
+    let allow_recent = include_recent && track_docs_enabled();
+    let (tasks, categories) = load_destinations(app_id, app_target, extra_ids, allow_recent);
+    let files = if allow_recent { load_recent(app_id, app_target, extra_ids) } else { Vec::new() };
     unsafe {
         CoUninitialize();
     }
-    JumpList { tasks, files }
+    JumpList { tasks, categories, files }
 }
 
 fn known_folder_prefixes() -> Vec<(String, &'static str)> {
@@ -93,50 +103,87 @@ fn known_folder_prefixes() -> Vec<(String, &'static str)> {
     pairs
 }
 
-fn load_tasks(app_id: &str, app_target: &str) -> Vec<TaskEntry> {
-    let Some(appdata) = std::env::var_os("APPDATA") else { return Vec::new() };
+fn load_destinations(app_id: &str, app_target: &str, extra_ids: &[String], include_categories: bool) -> (Vec<TaskEntry>, Vec<JumpCategory>) {
+    let Some(appdata) = std::env::var_os("APPDATA") else { return (Vec::new(), Vec::new()) };
     let dir = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\CustomDestinations");
 
     let mut candidates = vec![app_id.to_string()];
-    if !app_target.is_empty() {
-        let prefixes = known_folder_prefixes();
-        let refs: Vec<(&str, &str)> = prefixes.iter().map(|(p, g)| (p.as_str(), *g)).collect();
-        if let Some(norm) = normalize_path_id(app_target, &refs) {
-            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&norm)) {
-                candidates.push(norm);
-            }
+    let mut push = |s: String| {
+        if !s.is_empty() && !candidates.iter().any(|c| c.eq_ignore_ascii_case(&s)) {
+            candidates.push(s);
         }
-        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(app_target)) {
-            candidates.push(app_target.to_string());
+    };
+    let prefixes = known_folder_prefixes();
+    let refs: Vec<(&str, &str)> = prefixes.iter().map(|(p, g)| (p.as_str(), *g)).collect();
+    for raw in std::iter::once(app_target).chain(extra_ids.iter().map(String::as_str)) {
+        if raw.is_empty() {
+            continue;
         }
+        if let Some(norm) = normalize_path_id(raw, &refs) {
+            push(norm);
+        }
+        push(raw.to_string());
     }
 
     let Some(bytes) = candidates.iter().find_map(|id| {
-        let path = dir.join(custom_destinations_name(id));
-        let meta = std::fs::metadata(&path).ok()?;
-        if meta.len() == 0 || meta.len() > 512 * 1024 {
-            return None;
-        }
-        std::fs::read(path).ok()
+        custom_destinations_names(id).into_iter().find_map(|file| {
+            let path = dir.join(file);
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.len() == 0 || meta.len() > 512 * 1024 {
+                return None;
+            }
+            std::fs::read(path).ok()
+        })
     }) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
 
-    let slices = parse_custom_destinations(&bytes);
-    let mut out = Vec::new();
+    let parsed = parse_custom_destinations_full(&bytes);
+    let mut tasks = Vec::new();
     let mut seen = HashSet::new();
-    for slice in slices {
-        if out.len() >= MAX_TASKS {
+    for slice in parsed.tasks {
+        if tasks.len() >= MAX_TASKS {
             break;
         }
         if let Some(entry) = decode_task_link(slice) {
             let key = format!("{}|{}|{}", entry.name.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
             if seen.insert(key) {
-                out.push(entry);
+                tasks.push(entry);
             }
         }
     }
-    out
+
+    let mut categories = Vec::new();
+    if include_categories {
+        let mut total = 0usize;
+        for cat in parsed.categories {
+            if total >= MAX_CUSTOM_TOTAL {
+                break;
+            }
+            let name = resolve_indirect(&cat.title).trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let mut items = Vec::new();
+            let mut cat_seen = HashSet::new();
+            for slice in cat.links {
+                if items.len() >= MAX_CATEGORY_ITEMS || total >= MAX_CUSTOM_TOTAL {
+                    break;
+                }
+                if let Some(entry) = decode_task_link(slice) {
+                    let key = format!("{}|{}|{}", entry.name.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
+                    if cat_seen.insert(key) {
+                        items.push(entry);
+                        total += 1;
+                    }
+                }
+            }
+            if !items.is_empty() {
+                categories.push(JumpCategory { name, items });
+            }
+        }
+    }
+    (tasks, categories)
 }
 
 fn decode_task_link(slice: &[u8]) -> Option<TaskEntry> {
@@ -210,11 +257,16 @@ fn resolve_indirect(s: &str) -> String {
     s.to_string()
 }
 
-fn load_recent(app_id: &str, app_target: &str) -> Vec<RecentFile> {
+fn load_recent(app_id: &str, app_target: &str, extra_ids: &[String]) -> Vec<RecentFile> {
     let allow_dirs = app_id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER);
-    let from_shell = load_recent_from_shell(app_id, allow_dirs);
-    if !from_shell.is_empty() {
-        return from_shell;
+    for id in std::iter::once(app_id).chain(extra_ids.iter().map(String::as_str)) {
+        if id.is_empty() {
+            continue;
+        }
+        let from_shell = load_recent_from_shell(id, allow_dirs);
+        if !from_shell.is_empty() {
+            return from_shell;
+        }
     }
     if app_target.is_empty() || allow_dirs {
         return Vec::new();
@@ -387,11 +439,19 @@ mod tests {
 
     #[test]
     fn loads_without_panicking_for_known_and_unknown_apps() {
-        let _ = load("NoSuchApp.DoesNotExist", "", true);
-        let _ = load("steam://rungameid/123", "", true);
-        let _ = load("Microsoft.Windows.Explorer", "", true);
-        let _ = load("Chrome", "", true);
-        let _ = load("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "", true);
+        let _ = load("NoSuchApp.DoesNotExist", "", &[], true);
+        let _ = load("steam://rungameid/123", "", &[], true);
+        let _ = load("Microsoft.Windows.Explorer", "", &[], true);
+        let _ = load("Chrome", "", &[], true);
+        let brave = load("Brave", "", &[], true);
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let p = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\CustomDestinations\407962ce3d4220f.customDestinations-ms");
+            if p.is_file() {
+                assert!(!brave.tasks.is_empty(), "expected Brave tasks (e.g. New private window), got {brave:?}");
+                assert!(!brave.categories.is_empty(), "expected Brave custom categories (e.g. Most visited / Recently closed), got {brave:?}");
+            }
+        }
+        let _ = load("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "", &[], true);
     }
 
     #[test]
@@ -403,8 +463,10 @@ mod tests {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "customDestinations-ms") {
                 if let Ok(bytes) = std::fs::read(&path) {
-                    let slices = parse_custom_destinations(&bytes);
-                    assert!(slices.len() <= MAX_TASKS);
+                    let parsed = parse_custom_destinations_full(&bytes);
+                    assert!(parsed.tasks.len() <= MAX_TASKS);
+                    let total_cat: usize = parsed.categories.iter().map(|c| c.links.len()).sum();
+                    assert!(total_cat <= MAX_CUSTOM_TOTAL);
                 }
             }
         }

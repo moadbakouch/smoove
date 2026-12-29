@@ -17,10 +17,12 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-/// One task from an app's Jump List (e.g. *New private window*).
+/// One task from an app's Jump List (e.g. *New private window*, a WhatsApp chat, or a Spotify playlist).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskEntry {
     pub name: String,
+    /// Packaged AppUserModelId for Modern Jump List items (e.g. WhatsApp, ChatGPT), empty for classic Win32 links.
+    pub aumid: String,
     pub target: String,
     pub args: String,
     pub dir: String,
@@ -54,8 +56,14 @@ impl JumpList {
     }
 }
 
+/// `PKEY_AppUserModel_ID`: `{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5`.
+const PKEY_AUMID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
 /// `PKEY_AppUserModel_IsDestListSeparator`: `{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 6`.
 const PKEY_SEPARATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 6 };
+/// `PKEY_AppUserModel_ActivationContext`: `{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 20` (used by Modern Jump Lists & Spotify).
+const PKEY_ACTIVATION_ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 20 };
+/// `PKEY_Link_Arguments`: `{436F2667-14E2-4FEB-B30A-146C53B5B674}, 100`.
+const PKEY_LINK_ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436F2667_14E2_4FEB_B30A_146C53B5B674), pid: 100 };
 
 /// Windows setting: *Show recently opened items in Start, Jump Lists, and File Explorer*.
 /// Absent means enabled (Windows default).
@@ -152,14 +160,15 @@ fn load_destinations(app_id: &str, app_target: &str, extra_ids: &[String], inclu
     };
 
     let parsed = parse_custom_destinations_full(&bytes);
+    let fallback_aumid = candidates.iter().find(|c| c.contains('!')).map(String::as_str).unwrap_or("");
     let mut tasks = Vec::new();
     let mut seen = HashSet::new();
     for slice in parsed.tasks {
         if tasks.len() >= MAX_TASKS {
             break;
         }
-        if let Some(entry) = decode_task_link(slice) {
-            let key = format!("{}|{}|{}", entry.name.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
+        if let Some(entry) = decode_task_link(slice, fallback_aumid) {
+            let key = format!("{}|{}|{}|{}", entry.name.to_lowercase(), entry.aumid.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
             if seen.insert(key) {
                 tasks.push(entry);
             }
@@ -183,8 +192,8 @@ fn load_destinations(app_id: &str, app_target: &str, extra_ids: &[String], inclu
                 if items.len() >= MAX_CATEGORY_ITEMS || total >= MAX_CUSTOM_TOTAL {
                     break;
                 }
-                if let Some(entry) = decode_task_link(slice) {
-                    let key = format!("{}|{}|{}", entry.name.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
+                if let Some(entry) = decode_task_link(slice, fallback_aumid) {
+                    let key = format!("{}|{}|{}|{}", entry.name.to_lowercase(), entry.aumid.to_lowercase(), entry.target.to_lowercase(), entry.args.to_lowercase());
                     if cat_seen.insert(key) {
                         items.push(entry);
                         total += 1;
@@ -199,14 +208,16 @@ fn load_destinations(app_id: &str, app_target: &str, extra_ids: &[String], inclu
     (tasks, categories)
 }
 
-fn decode_task_link(slice: &[u8]) -> Option<TaskEntry> {
+fn decode_task_link(slice: &[u8], fallback_aumid: &str) -> Option<TaskEntry> {
     unsafe {
         let stream = SHCreateMemStream(Some(slice))?;
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         link.cast::<IPersistStream>().ok()?.Load(&stream).ok()?;
 
-        // Skip Jump List separators.
+        // Skip Jump List separators and read modern Jump List properties (AUMID + activation args).
         let mut title = String::new();
+        let mut aumid = String::new();
+        let mut prop_args = String::new();
         if let Ok(store) = link.cast::<IPropertyStore>() {
             if let Ok(sep) = store.GetValue(&PKEY_SEPARATOR) {
                 if PropVariantToBoolean(&sep).ok().is_some_and(|b| b.as_bool()) {
@@ -219,22 +230,52 @@ fn decode_task_link(slice: &[u8]) -> Option<TaskEntry> {
                     title = resolve_indirect(&s);
                 }
             }
+            if let Ok(v) = store.GetValue(&PKEY_AUMID) {
+                let s = v.to_string();
+                if !s.trim().is_empty() {
+                    aumid = s.trim().to_string();
+                }
+            }
+            for key in [&PKEY_ACTIVATION_ARGS, &PKEY_LINK_ARGS] {
+                if !prop_args.is_empty() {
+                    break;
+                }
+                if let Ok(v) = store.GetValue(key) {
+                    let s = v.to_string();
+                    if !s.trim().is_empty() {
+                        prop_args = s.trim().to_string();
+                    }
+                }
+            }
         }
 
         let mut target_buf = [0u16; 1024];
         let _ = link.GetPath(&mut target_buf, std::ptr::null_mut(), 0);
-        let target = text(&target_buf);
-        if target.is_empty() || target.starts_with("\\\\") {
-            return None;
-        }
+        let mut target = text(&target_buf);
 
         let mut args_buf = [0u16; 2048];
         let _ = link.GetArguments(&mut args_buf);
-        let args = text(&args_buf);
+        let mut args = text(&args_buf);
+        if args.is_empty() && !prop_args.is_empty() {
+            args = prop_args;
+        }
 
         let mut dir_buf = [0u16; 1024];
         let _ = link.GetWorkingDirectory(&mut dir_buf);
         let dir = text(&dir_buf);
+
+        // Packaged MSIX apps inside WindowsApps cannot be executed directly via ShellExecuteW on their .exe;
+        // remember their AUMID so run_task can use protocol launch or IApplicationActivationManager.
+        if aumid.is_empty() && !fallback_aumid.is_empty() && target.to_ascii_lowercase().contains("\\windowsapps\\") {
+            aumid = fallback_aumid.to_string();
+        }
+        // Modern Jump List entries (WhatsApp, ChatGPT) synthesize a non-existent Desktop\<AUMID> path in GetPath().
+        if !aumid.is_empty() && (!Path::new(&target).exists() || target.starts_with("\\\\")) {
+            target.clear();
+        }
+        if aumid.is_empty() && (target.is_empty() || target.starts_with("\\\\")) {
+            return None;
+        }
 
         if title.is_empty() {
             let mut desc_buf = [0u16; 512];
@@ -244,14 +285,14 @@ fn decode_task_link(slice: &[u8]) -> Option<TaskEntry> {
                 title = resolve_indirect(&d);
             }
         }
-        if title.is_empty() {
+        if title.is_empty() && !target.is_empty() {
             title = Path::new(&target).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         }
         let name = title.trim().to_string();
         if name.is_empty() {
             return None;
         }
-        Some(TaskEntry { name, target, args, dir })
+        Some(TaskEntry { name, aumid, target, args, dir })
     }
 }
 
@@ -490,16 +531,60 @@ pub fn open_file_with(app_id: &str, app_target: &str, file: &str) -> bool {
     crate::util::open(file)
 }
 
-/// Execute a Jump List task shortcut.
-pub fn run_task(target: &str, args: &str, dir: &str) -> bool {
-    if target.is_empty() || target.starts_with("\\\\") {
-        return false;
+fn is_protocol_uri(s: &str) -> bool {
+    let s = s.trim();
+    let Some((scheme, rest)) = s.split_once("://") else { return false };
+    !scheme.is_empty() && !rest.is_empty() && !s.contains(char::is_whitespace) && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// Execute a Jump List task shortcut (classic Win32 `.exe` + args, MSIX protocol task, or Modern Jump List AUMID + args).
+pub fn run_task(aumid: &str, target: &str, args: &str, dir: &str) -> bool {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    crate::util::earn_foreground();
+    crate::wins::let_forward();
+
+    let ok = (|| {
+        // 1. MSIX apps whose Jump List passes a registered protocol URL (e.g. Claude `claude://...`)
+        //    cannot be ShellExecuted directly from `C:\Program Files\WindowsApps\...`; open the protocol URI directly.
+        if target.to_ascii_lowercase().contains("\\windowsapps\\")
+            && is_protocol_uri(args)
+            && unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(args.trim()), None, None, SW_SHOWNORMAL).0 as usize > 32 }
+        {
+            return true;
+        }
+
+        // 2. Modern Jump List items (WhatsApp conversations, ChatGPT chats) carry a packaged AUMID + activation args.
+        if !aumid.is_empty() {
+            let activated = unsafe {
+                let res = (|| -> Result<u32> {
+                    let mgr: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
+                    mgr.ActivateApplication(&HSTRING::from(aumid), &HSTRING::from(args), AO_NONE)
+                })();
+                res.is_ok()
+            };
+            if activated {
+                return true;
+            }
+        }
+
+        // 3. Classic Win32 Jump List items (Brave, Chrome, Edge, Spotify playlists, Terminal, editors).
+        if target.is_empty() || target.starts_with("\\\\") {
+            return false;
+        }
+        let effective_dir = if !dir.is_empty() { dir.to_string() } else { Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() };
+        let dir_h = (!effective_dir.is_empty()).then(|| HSTRING::from(effective_dir));
+        let dir_p = dir_h.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+        let args_h = (!args.is_empty()).then(|| HSTRING::from(args));
+        let args_p = args_h.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), args_p, dir_p, SW_SHOWNORMAL).0 as usize > 32 }
+    })();
+
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
     }
-    let dir_h = (!dir.is_empty()).then(|| HSTRING::from(dir));
-    let dir_p = dir_h.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
-    let args_h = (!args.is_empty()).then(|| HSTRING::from(args));
-    let args_p = args_h.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
-    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), args_p, dir_p, SW_SHOWNORMAL).0 as usize > 32 }
+    ok
 }
 
 #[cfg(test)]
@@ -518,9 +603,27 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(elapsed < Duration::from_millis(95), "Brave jump list took {elapsed:?}, exceeding menu wait budget");
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            let p = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\CustomDestinations\407962ce3d4220f.customDestinations-ms");
-            if p.is_file() {
+            let cd = PathBuf::from(&appdata).join(r"Microsoft\Windows\Recent\CustomDestinations");
+            if cd.join("407962ce3d4220f.customDestinations-ms").is_file() {
                 assert!(!brave.tasks.is_empty(), "expected Brave tasks (e.g. New private window), got {brave:?}");
+            }
+            // Modern Jump List apps (WhatsApp, ChatGPT) must decode their AUMID + activation args from IPropertyStore.
+            if cd.join("c830762833f50d19.customDestinations-ms").is_file() {
+                let wa = load("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "", &[], true);
+                assert!(wa.tasks.iter().any(|t| t.aumid == "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App" && !t.args.is_empty()), "WhatsApp jump list should decode AUMID + args: {wa:?}");
+            }
+            if cd.join("3c6e5c18e9f546e6.customDestinations-ms").is_file() {
+                let gpt = load("OpenAI.Codex_2p2nqsd0c76g0!App", "", &[], true);
+                assert!(
+                    gpt.tasks.iter().chain(gpt.categories.iter().flat_map(|c| &c.items)).any(|t| t.aumid == "OpenAI.Codex_2p2nqsd0c76g0!App" && !t.args.is_empty()),
+                    "ChatGPT jump list should decode AUMID + args: {gpt:?}"
+                );
+            }
+            // Spotify stores --uri=spotify:playlist:... in IPropertyStore rather than IShellLink::GetArguments.
+            if cd.join("25adeb876e923b30.customDestinations-ms").is_file() {
+                let spot_exe = PathBuf::from(&appdata).join(r"Spotify\Spotify.exe");
+                let sp = load(&spot_exe.to_string_lossy(), &spot_exe.to_string_lossy(), &[], true);
+                assert!(sp.categories.iter().flat_map(|c| &c.items).any(|t| t.args.contains("spotify:")), "Spotify jump list should decode playlist URI args: {sp:?}");
             }
         }
         let _ = load("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "", &[], true);

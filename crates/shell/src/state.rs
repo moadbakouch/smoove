@@ -394,8 +394,8 @@ pub enum Act {
     NewWindow(String),
     /// Open a recent file with a specific app.
     OpenWith(String, String),
-    /// Run a Jump List task shortcut (target, args, dir).
-    JumpTask(String, String, String),
+    /// Run a Jump List task shortcut (aumid, target, args, dir).
+    JumpTask(String, String, String, String),
     /// Pin or unpin a file in Start's recent list.
     RecentPin(String),
     /// Remove a file from Start's recent list.

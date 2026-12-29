@@ -9,14 +9,18 @@ those who use Smoove: what they will notice, in plain words.
 
 - Notification banners can now appear at *Top right*, *Top middle*, *Bottom right*, or *Bottom middle* (*Settings → Notifications*), clearing the bar whether it is at the top or at the bottom.
 - Clicking the time and date on the bar can now open a dedicated Calendar and Weather panel instead of the main pill (*Settings → General → Time*).
-- Right click an app on the bar to see up to six of its tasks (such as *New private window*) and up to eight of its recent files. A click opens the file with that app. Switch it off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
+- Right click an app on the bar to see up to six of its tasks (such as *New private window*) and up to eight of its recent files. A click opens the file with that app, and each recent file can be pinned or removed individually. Switch it off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
+- Recent items in the pill's clipboard (files, screenshots, text) and in Start's *Recent* section can now be pinned or removed individually, with pinned items staying at the top.
 - With two or more keyboard layouts installed in Windows, two letters (*EN*, *FR*, *AR*) appear beside the quick settings icons. Click them to see the full names and switch the layout for the window in front.
 - Rest on a window preview for a moment to peek at that window in its real place and size while the rest of the screen dims. Move away to end it, or click to bring the window forward. Switch it off under *Settings → Apps → Peek at windows*.
 - With several screens and the bar on all of them, choose under *Settings → Apps → With several screens* whether apps appear everywhere, only where their windows are, or everything on the main screen and elsewhere only its own. Pinned apps stay everywhere.
 - Two windows placed side by side (or one above the other on a vertical screen) show up as one tile at the end of previews and at the end of Alt + Tab. One click brings both back to where they were, and a quick Alt + Tab still goes straight to the last window. Switch it off under *Settings → Apps → Window pairs*.
+- Alt + Tab from inside a fullscreen game now opens Smoove's window switcher instead of Windows' Alt + Tab overlay (*Settings → Games → Alt+Tab opens the window switcher in games*).
+- Downloaded copies of Smoove now install into your user apps folder (`AppData\Local\Programs\Smoove`) with a Start Menu shortcut and *Installed apps* entry so cleaning up your Downloads folder will not remove Smoove.
 
 ### Better
 
+- Creating or editing app folders no longer closes midway if you click another window; close it with its **×** button or Esc when done.
 - After an update, the introduction opens with only the pages that are new in this version, followed by the changes. Everything else stays available under *Settings → Hints*.
 
 ## 0.7.0

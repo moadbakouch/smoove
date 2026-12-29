@@ -620,6 +620,75 @@ pub fn strip_occluded(hide: StageHide, side: StageSide, mon_rect: Rect, strip_w:
     }
 }
 
+/// True when `side` of `mon` borders another monitor (a shared multi-monitor seam with no physical screen stop).
+pub fn edge_is_shared_seam(mon: Rect, all_mons: &[Rect], side: StageSide) -> bool {
+    const TOL: f32 = 8.0;
+    all_mons.iter().any(|other| {
+        if (*other == mon) || other.w <= 0.0 || other.h <= 0.0 {
+            return false;
+        }
+        let y_overlap = other.y < mon.bottom() - 4.0 && other.bottom() > mon.y + 4.0;
+        if !y_overlap {
+            return false;
+        }
+        match side {
+            StageSide::Left => (other.right() - mon.x).abs() <= TOL,
+            StageSide::Right => (other.x - mon.right()).abs() <= TOL,
+        }
+    })
+}
+
+/// Outcome of testing whether the cursor `(cx, cy)` is asking to reveal an occluded Stage Strip on `mon`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeTrigger {
+    /// Cursor is not in the edge/corner trigger zone.
+    None,
+    /// Reveal immediately (outer screen bezel, or sticky top/bottom corner pocket on any monitor).
+    Instant,
+    /// Cursor is resting inside a wider shared multi-monitor seam band: reveal after a short dwell (`~85 ms`)
+    /// so casual fast monitor-crossing never pops the strip accidentally, while pausing at the seam reveals cleanly!
+    Dwell,
+}
+
+/// Pure multi-monitor edge & corner detector for revealing an occluded Stage Strip:
+/// - **Outer bezel (hard wall):** `10 px` edge band + `28 × 28 px` top/bottom corner pockets -> `Instant`.
+/// - **Shared monitor seam (between two screens):** `36 × 36 px` sticky corner pockets -> `Instant`,
+///   and a wider `18 px` edge band along the seam -> `Dwell` (so moving across screens fast doesn't misfire,
+///   while pausing along the seam or hitting either corner reveals effortlessly!).
+pub fn edge_trigger_hit(mon: Rect, all_mons: &[Rect], side: StageSide, scale: f32, (cx, cy): (f32, f32)) -> EdgeTrigger {
+    if cx < mon.x || cx >= mon.right() || cy < mon.y || cy >= mon.bottom() {
+        return EdgeTrigger::None;
+    }
+    let s = scale.max(1.0);
+    let dist_x = match side {
+        StageSide::Left => cx - mon.x,
+        StageSide::Right => mon.right() - cx,
+    };
+    let dist_top = cy - mon.y;
+    let dist_bot = mon.bottom() - cy;
+    let shared = edge_is_shared_seam(mon, all_mons, side);
+
+    if shared {
+        let corner = 36.0 * s;
+        if dist_x <= corner && (dist_top <= corner || dist_bot <= corner) {
+            return EdgeTrigger::Instant;
+        }
+        if dist_x <= 18.0 * s {
+            return EdgeTrigger::Dwell;
+        }
+        EdgeTrigger::None
+    } else {
+        let corner = 28.0 * s;
+        if dist_x <= corner && (dist_top <= corner || dist_bot <= corner) {
+            return EdgeTrigger::Instant;
+        }
+        if dist_x <= (10.0 * s).max(8.0) {
+            return EdgeTrigger::Instant;
+        }
+        EdgeTrigger::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,6 +850,33 @@ mod tests {
         assert!(strip_occluded(StageHide::Auto, StageSide::Left, mon, 260.0, &covering_left));
         assert!(!strip_occluded(StageHide::Always, StageSide::Left, mon, 260.0, &covering_left));
         assert!(strip_occluded(StageHide::EdgeOnly, StageSide::Left, mon, 260.0, &centered));
+    }
+
+    #[test]
+    fn multi_monitor_seam_and_corner_detection_handles_dual_screens() {
+        // Left upright monitor (-1080..0) + Right main landscape monitor (0..2560).
+        let left_mon = rect(-1080.0, -300.0, 1080.0, 1920.0);
+        let main_mon = rect(0.0, 0.0, 2560.0, 1440.0);
+        let all = [left_mon, main_mon];
+
+        // Main monitor's LEFT edge is a shared seam; left monitor's LEFT edge is an outer bezel.
+        assert!(edge_is_shared_seam(main_mon, &all, StageSide::Left));
+        assert!(!edge_is_shared_seam(main_mon, &all, StageSide::Right));
+        assert!(!edge_is_shared_seam(left_mon, &all, StageSide::Left));
+        assert!(edge_is_shared_seam(left_mon, &all, StageSide::Right));
+
+        // On main monitor's shared left seam:
+        // - Top-left & bottom-left corners trigger Instant (even 30px in!).
+        assert_eq!(edge_trigger_hit(main_mon, &all, StageSide::Left, 1.0, (24.0, 16.0)), EdgeTrigger::Instant);
+        assert_eq!(edge_trigger_hit(main_mon, &all, StageSide::Left, 1.0, (24.0, 1420.0)), EdgeTrigger::Instant);
+        // - Mid-seam within 18px triggers Dwell (so fast cross-monitor movement won't misfire).
+        assert_eq!(edge_trigger_hit(main_mon, &all, StageSide::Left, 1.0, (12.0, 720.0)), EdgeTrigger::Dwell);
+        // - Farther inside triggers None.
+        assert_eq!(edge_trigger_hit(main_mon, &all, StageSide::Left, 1.0, (40.0, 720.0)), EdgeTrigger::None);
+
+        // On left monitor's outer left bezel: mid-edge & corner both trigger Instant.
+        assert_eq!(edge_trigger_hit(left_mon, &all, StageSide::Left, 1.0, (-1075.0, 600.0)), EdgeTrigger::Instant);
+        assert_eq!(edge_trigger_hit(left_mon, &all, StageSide::Left, 1.0, (-1058.0, -285.0)), EdgeTrigger::Instant);
     }
 
     #[test]

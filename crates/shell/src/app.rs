@@ -145,6 +145,8 @@ pub enum Tick {
     StageFinish,
     /// Stage Manager: 1 DWM frame after restore (or hard watchdog) -> hide `fx_hwnd` to restore DirectFlip/MPO.
     StageCleanup,
+    /// Stage Manager: smooth strip slide-out animation finished -> hide `strip_bg_hwnd`.
+    StageStripHide,
 }
 
 struct PendingStageTransition {
@@ -413,6 +415,10 @@ pub struct App {
     stage_host: crate::stage::StageStripHost,
     stage_hover: Option<(isize, u64)>,
     stage_reveal: Option<isize>,
+    stage_reveal_left: Option<Instant>,
+    stage_dwell: Option<(isize, Instant)>,
+    stage_dragging: Option<(isize, u64)>,
+    stage_flying_out: Vec<isize>,
     stage_anim: Option<PendingStageTransition>,
     stage_in_flight: Vec<isize>,
 }
@@ -593,6 +599,10 @@ impl App {
             stage_host: crate::stage::StageStripHost::default(),
             stage_hover: None,
             stage_reveal: None,
+            stage_reveal_left: None,
+            stage_dwell: None,
+            stage_dragging: None,
+            stage_flying_out: Vec::new(),
             stage_anim: None,
             stage_in_flight: Vec::new(),
             tour_due: false,
@@ -1212,6 +1222,7 @@ impl App {
             Tick::Snooze => self.fire_snoozed(),
             Tick::StageFinish => self.stage_finish_pending(),
             Tick::StageCleanup => self.stage_cleanup_fx(),
+            Tick::StageStripHide => self.stage_host.complete_hides(),
             Tick::Leave => {
                 self.still_wanted();
                 if self.revealed.is_none() {
@@ -2449,7 +2460,8 @@ impl App {
         self.game_win_override = None;
         if game {
             (self.revealed, self.revealed_left) = (None, None);
-            (self.stage_reveal, self.stage_hover) = (None, None);
+            (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
+            self.stage_flying_out.clear();
             self.stage_finish_pending();
             self.stage_cleanup_fx();
             self.stage_host.hide_all();
@@ -2653,7 +2665,13 @@ impl App {
         if self.moved.0 != at {
             self.moved = (at, now);
         }
-        self.after(Tick::Edge, next_look(now - self.moved.1));
+        let mut ms = next_look(now - self.moved.1);
+        if self.stage_dwell.is_some() || self.stage_reveal_left.is_some() {
+            ms = ms.min(20);
+        } else if self.stage_needs_edge_watch() {
+            ms = ms.min(70);
+        }
+        self.after(Tick::Edge, ms);
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         // Over a fullscreen video/app, require hitting the literal bezel (3px) so video controls never trigger it accidentally.
@@ -5026,8 +5044,8 @@ impl App {
     }
 
     fn stage_disengage(&mut self) {
-        self.stage_reveal = None;
-        self.stage_hover = None;
+        (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
+        self.stage_flying_out.clear();
         self.stage_finish_pending();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
@@ -5195,13 +5213,15 @@ impl App {
 
         if anim_started {
             if let Some((m, _)) = animated_mon {
+                // Suppress outgoing group on the strip while it is physically flying toward its slot (zero double-card pop!).
+                self.stage_flying_out = fx.tuck.clone();
                 // Phase 2: Launch 60–240Hz GPU 3D sideways flight!
                 self.stage_host.launch_transition(m.id, dur);
                 self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx.place });
                 let ms = dur.as_millis() as u64;
                 self.later(Tick::StageFinish, ms);
                 // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if anything delays.
-                self.later(Tick::StageCleanup, ms + 180);
+                self.later(Tick::StageCleanup, ms + 220);
                 self.stage_sync_strips();
                 return;
             }
@@ -5230,6 +5250,7 @@ impl App {
     fn stage_finish_pending(&mut self) {
         self.cancel(Tick::StageFinish);
         let Some(p) = self.stage_anim.take() else { return };
+        self.stage_flying_out.clear();
         for &(h, r) in &p.place {
             if !p.restore.contains(&h) {
                 let _ = wins::place_visible_rect(h, r, false);
@@ -5245,9 +5266,12 @@ impl App {
             }
         }
         self.stage_sync_strips();
-        // Wait ~1–2 DWM frames for the real window to paint, then hide `fx_hwnd`.
-        self.later(Tick::StageCleanup, 28);
-        let _ = p.monitor;
+        // Smoothly crossfade the landed transition visuals into the real window underneath (zero hard cut!).
+        let fade_ms = if self.motion.panel().is_none() { 16 } else { 70 };
+        if fade_ms > 20 {
+            self.stage_host.fade_out_fx(Some(p.monitor), Duration::from_millis(fade_ms));
+        }
+        self.later(Tick::StageCleanup, fade_ms + 16);
     }
 
     /// Clear `fx_scene` and `SW_HIDE` `fx_hwnd` so DirectFlip/MPO/VRR are 100% restored at rest.
@@ -5256,6 +5280,7 @@ impl App {
         if self.stage_anim.is_some() {
             self.stage_finish_pending();
         }
+        self.stage_flying_out.clear();
         self.stage_host.finish_fx(None);
         self.stage_in_flight.clear();
     }
@@ -5314,6 +5339,10 @@ impl App {
                 }
             }
             crate::stage::StageUiEvent::DragMove { monitor, group_id, px, py, ready_to_merge } => {
+                if self.stage_dragging != Some((monitor, group_id)) {
+                    self.stage_dragging = Some((monitor, group_id));
+                    self.stage_sync_strips();
+                }
                 let Some(s) = self.screens.iter().find(|s| s.m.id == monitor) else { return };
                 let Some(g) = self.stage_mgr.group(group_id) else { return };
                 let Some(&src_h) = g.windows.last() else { return };
@@ -5324,7 +5353,6 @@ impl App {
                 let h = (w / aspect).clamp(110.0 * s.scale, 180.0 * s.scale).round();
                 let lx = (px - m.x) as f32 - w * 0.5;
                 let ly = (py - m.y) as f32 - h * 0.5;
-                // Linearly un-tilt toward 0° as the card glides inward toward center stage!
                 let cfg = &self.st.cfg.bar.stage;
                 let base_tilt = match cfg.side {
                     smooth_core::config::StageSide::Left => 24.0,
@@ -5351,11 +5379,16 @@ impl App {
                 self.stage_host.show_drag_preview(&self.gfx, &m, cfg.side, bar_hwnd, &spec);
             }
             crate::stage::StageUiEvent::DragCancel { monitor } => {
+                self.stage_dragging = None;
                 self.stage_host.finish_fx(Some(monitor));
+                self.stage_sync_strips();
             }
             crate::stage::StageUiEvent::Switch { monitor, group_id } | crate::stage::StageUiEvent::SpringSwitch { monitor, group_id } => {
                 self.stage_hover = None;
                 self.stage_reveal = None;
+                self.stage_reveal_left = None;
+                self.stage_dwell = None;
+                self.stage_dragging = None;
                 let from_card = self.stage_card_pose(monitor, group_id);
                 let snap = self.stage_snapshot();
                 let work = self.stage_work_areas();
@@ -5366,6 +5399,9 @@ impl App {
             crate::stage::StageUiEvent::Merge { monitor, group_id } => {
                 self.stage_hover = None;
                 self.stage_reveal = None;
+                self.stage_reveal_left = None;
+                self.stage_dwell = None;
+                self.stage_dragging = None;
                 self.stage_host.finish_fx(Some(monitor));
                 self.stage_merge(monitor, group_id);
             }
@@ -5407,11 +5443,14 @@ impl App {
         }
         let (cx, cy) = self.pointer();
         let cfg = &self.st.cfg.bar.stage;
+        let now = Instant::now();
         let mut changed = false;
 
+        // Hysteresis on revealed strip: stay open inside `strip_w + 64 px` or for `140 ms` grace after leaving.
         if let Some(rev_id) = self.stage_reveal {
             let menu_open = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(..))));
-            let keep = menu_open
+            let keep_zone = menu_open
+                || self.stage_dragging.is_some()
                 || self.stage_hover.is_some_and(|(m, _)| m == rev_id)
                 || self.screens.iter().find(|s| s.m.id == rev_id).is_some_and(|s| {
                     let on_mon = cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h;
@@ -5423,32 +5462,64 @@ impl App {
                         smooth_core::config::StageSide::Left => cx - s.m.x,
                         smooth_core::config::StageSide::Right => s.m.x + s.m.w - cx,
                     };
-                    (dist as f32) <= sw + 52.0 * s.scale
+                    (dist as f32) <= sw + 64.0 * s.scale
                 });
-            if !keep {
+            if keep_zone {
+                self.stage_reveal_left = None;
+            } else if self.stage_reveal_left.get_or_insert(now).elapsed() >= Duration::from_millis(140) {
                 self.stage_reveal = None;
+                self.stage_reveal_left = None;
                 changed = true;
             }
         }
 
+        // Smart multi-monitor edge & corner detection:
+        // - Outer bezel & top/bottom corners on any screen trigger immediately.
+        // - Shared seam between two monitors uses a wider 18px band with an 85ms dwell (plus instant 36px corner pockets!).
         if self.stage_reveal.is_none() {
-            let hit = self.screens.iter().find_map(|s| {
-                if self.played.contains(&s.m.id) || self.stage_mgr.strip_groups(s.m.id).is_empty() {
-                    return None;
+            let all_mons: Vec<Rect> = self.screens.iter().map(|s| rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32)).collect();
+            let mut matched_dwell: Option<isize> = None;
+            let mut instant_mon: Option<isize> = None;
+
+            for s in &self.screens {
+                if self.played.contains(&s.m.id) || self.stage_mgr.strip_groups(s.m.id).is_empty() || !self.stage_monitor_occluded(s) {
+                    continue;
                 }
-                let on_mon = cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h;
-                if !on_mon || !self.stage_monitor_occluded(s) {
-                    return None;
+                let mon_r = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
+                match smooth_core::stage::edge_trigger_hit(mon_r, &all_mons, cfg.side, s.scale, (cx as f32, cy as f32)) {
+                    smooth_core::stage::EdgeTrigger::Instant => {
+                        instant_mon = Some(s.m.id);
+                        break;
+                    }
+                    smooth_core::stage::EdgeTrigger::Dwell => {
+                        matched_dwell = Some(s.m.id);
+                        break;
+                    }
+                    smooth_core::stage::EdgeTrigger::None => {}
                 }
-                let dist = match cfg.side {
-                    smooth_core::config::StageSide::Left => cx - s.m.x,
-                    smooth_core::config::StageSide::Right => s.m.x + s.m.w - cx,
-                };
-                ((dist as f32) <= (6.0 * s.scale).max(4.0)).then_some(s.m.id)
-            });
-            if let Some(mid) = hit {
+            }
+
+            if let Some(mid) = instant_mon {
                 self.stage_reveal = Some(mid);
+                self.stage_reveal_left = None;
+                self.stage_dwell = None;
                 changed = true;
+            } else if let Some(mid) = matched_dwell {
+                match self.stage_dwell {
+                    Some((dm, since)) if dm == mid => {
+                        if since.elapsed() >= Duration::from_millis(85) {
+                            self.stage_reveal = Some(mid);
+                            self.stage_reveal_left = None;
+                            self.stage_dwell = None;
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        self.stage_dwell = Some((mid, now));
+                    }
+                }
+            } else {
+                self.stage_dwell = None;
             }
         }
 
@@ -5471,26 +5542,32 @@ impl App {
         let anim_dur = self.stage_hover_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
-            // Only pause for genuine games (`played`), NOT normal desktop fullscreen apps!
             let blocked = self.played.contains(&s.m.id);
             let groups = self.stage_mgr.strip_groups(s.m.id);
             let layouts = self.stage_strip_layouts(s);
             let occluded = self.stage_monitor_occluded(s);
             let menu_here = matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::StageGroup(m, _, _))) if *m == s.m.id);
-            let visible = !blocked && !groups.is_empty() && (!occluded || self.stage_reveal == Some(s.m.id) || self.stage_hover.is_some_and(|(m, _)| m == s.m.id) || menu_here);
+            let visible = !blocked
+                && !groups.is_empty()
+                && (!occluded || self.stage_reveal == Some(s.m.id) || self.stage_hover.is_some_and(|(m, _)| m == s.m.id) || self.stage_dragging.is_some_and(|(m, _)| m == s.m.id) || menu_here);
             let cards = groups
                 .into_iter()
                 .zip(layouts)
+                // Suppress a group whose windows are mid-flight toward the strip (zero double-card pop!).
+                .filter(|(g, _)| self.stage_flying_out.is_empty() || !g.windows.iter().all(|h| self.stage_flying_out.contains(h)))
                 .map(|(g, layout)| {
                     let icon = g.windows.last().and_then(|&h| self.stage_icon_for(h));
                     let windows = g.windows.iter().map(|&h| (h, None)).collect();
-                    crate::stage::StripCard { layout, windows, count: g.windows.len(), icon }
+                    let dimmed = self.stage_dragging == Some((s.m.id, g.id));
+                    crate::stage::StripCard { layout, windows, count: g.windows.len(), dimmed, icon }
                 })
                 .collect();
             let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
             specs.push(crate::stage::MonitorStripSpec { monitor: s.m.clone(), bar_hwnd: s.input, side: cfg.side, visible, dark, accent, radius, reduce_motion, hovered, anim_dur, cards });
         }
-        self.stage_host.sync(&self.gfx, &specs);
+        if self.stage_host.sync(&self.gfx, &specs) {
+            self.later(Tick::StageStripHide, 195);
+        }
     }
 
     // For the parts of the program that live in other files.

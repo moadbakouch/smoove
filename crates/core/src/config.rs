@@ -166,6 +166,7 @@ choice!(Lang { Auto, En, Fr });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 choice!(AppsOn { Everywhere, Own, MainAndOwn });
+choice!(ZoneLayout { Halves, Thirds, Quarters, Priority, Focus });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -418,6 +419,10 @@ pub struct Bar {
     pub apps_on: AppsOn,
     /// Two windows side by side show up as one tile in previews and Alt + Tab.
     pub window_pairs: bool,
+    /// C6: Show glass window zones while dragging a window with Shift held.
+    pub zones: bool,
+    /// C6: Layout used for Shift+drag window zones (adapts automatically on upright screens).
+    pub zones_layout: ZoneLayout,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -673,6 +678,8 @@ impl Default for Bar {
             peek: true,
             apps_on: AppsOn::Everywhere,
             window_pairs: true,
+            zones: false,
+            zones_layout: ZoneLayout::Halves,
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,

@@ -90,6 +90,7 @@ pub enum Msg {
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
+    MatchFolder(Option<String>),
     ChosenMediaBlock(Option<String>),
     /// Where a tool is that answers questions, shown by the user; `None`: that was none.
     AiShown(Option<(Tool, String)>),
@@ -973,6 +974,12 @@ pub fn choose_icon(link: &Link, id: String) {
         if let Some(p) = crate::pick::file() {
             link.send(Msg::ChosenIcon(id, p));
         }
+    });
+}
+pub fn pick_match_folder(link: &Link) {
+    let link = link.clone();
+    thread("pick match folder", move || {
+        link.send(Msg::MatchFolder(crate::pick::folder()));
     });
 }
 pub fn choose_media_block(link: &Link) {

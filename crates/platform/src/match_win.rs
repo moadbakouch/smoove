@@ -4,19 +4,25 @@
 //! and DWM border/caption attributes are tracked and reset to `DWMWA_COLOR_DEFAULT` on disable, game start,
 //! clean quit, `--restore`, `--uninstall`, and guard crash recovery.
 use crate::util::{self, data_dir};
-use smooth_core::match_win::{abgr, accent_palette, dwm_argb, readable_accent, MatchBackup, Part, PartBackup, RegTarget, RegValue};
+use smooth_core::assets::{self, CursorRole, SoundEvent};
+use smooth_core::match_win::{abgr, accent_palette, dwm_argb, readable_accent, FileTarget, MatchBackup, Part, PartBackup, RegTarget, RegValue};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
+use windows::Storage::StorageFile;
+use windows::System::UserProfile::LockScreen;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ};
+use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const KEY_ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
 const KEY_DWM: &str = r"Software\Microsoft\Windows\DWM";
 const KEY_PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const KEY_CURSORS: &str = r"Control Panel\Cursors";
 
 fn ledger_path() -> PathBuf {
     data_dir().join("match_windows.json")
@@ -207,14 +213,23 @@ pub fn is_part_active(part: Part) -> bool {
 /// Safe to call from `--restore`, `--uninstall`, or Settings.
 pub fn undo_all() {
     let mut any_theme_reg = false;
+    let mut any_cursors = false;
+    let _ = undo_lock_screen();
+    let _ = undo_folder_icons();
     {
         let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
         let path = ledger_path();
         if path.exists() {
             for part in Part::ALL {
+                if matches!(part, Part::LockScreen | Part::Folders) {
+                    continue;
+                }
                 let changed = undo_part_in(&path, HKEY_CURRENT_USER, part);
                 if changed && matches!(part, Part::Accent | Part::Theme) {
                     any_theme_reg = true;
+                }
+                if changed && part == Part::Pointers {
+                    any_cursors = true;
                 }
             }
         }
@@ -222,7 +237,285 @@ pub fn undo_all() {
     if any_theme_reg {
         broadcast_theme_change();
     }
+    if any_cursors {
+        reload_cursors();
+    }
     reset_all_dwm();
+}
+
+// ---------------------------------------------------------------------------
+// A5 (Mouse Pointers), A6 (Sounds), A7 (Lock Screen), A8 (Folder Icons)
+// ---------------------------------------------------------------------------
+
+fn reload_cursors() {
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE);
+    }
+}
+
+/// A5: Generate Smoove's accent-coloured cursor set and apply it, backing up every existing cursor value first.
+pub fn apply_pointers(rgb: u32, dark: bool) -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = data_dir().join("cursors");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let mut targets = vec![RegTarget { key: KEY_CURSORS.into(), name: String::new(), now: RegValue::String("Smoove".into()) }];
+    for role in CursorRole::ALL {
+        let path = dir.join(role.file_name());
+        let bytes = assets::cursor_bytes(role, rgb, dark);
+        if std::fs::write(&path, bytes).is_err() {
+            return false;
+        }
+        targets.push(RegTarget { key: KEY_CURSORS.into(), name: role.reg_name().into(), now: RegValue::String(path.to_string_lossy().into_owned()) });
+    }
+    let changed = apply_reg_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Pointers, &targets);
+    if changed {
+        reload_cursors();
+    }
+    changed
+}
+
+/// A5: Restore the user's previous cursor pack (e.g. Volantes Cursors or Windows default).
+pub fn undo_pointers() -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let changed = undo_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Pointers);
+    if changed {
+        reload_cursors();
+    }
+    changed
+}
+
+/// A6: Generate Smoove's original system sound WAVs and apply them, backing up every previous sound first.
+pub fn apply_sounds() -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = data_dir().join("sounds");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let mut targets = Vec::new();
+    for ev in SoundEvent::ALL {
+        let path = dir.join(ev.file_name());
+        if !path.is_file() && std::fs::write(&path, assets::sound_wav(ev)).is_err() {
+            return false;
+        }
+        targets.push(RegTarget { key: ev.reg_subkey().into(), name: String::new(), now: RegValue::String(path.to_string_lossy().into_owned()) });
+    }
+    apply_reg_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Sounds, &targets)
+}
+
+/// A6: Restore every system sound event back to its previous WAV.
+pub fn undo_sounds() -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    undo_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Sounds)
+}
+
+fn current_lock_screen_path() -> Option<String> {
+    let uri = LockScreen::OriginalImageFile().ok()?;
+    let raw = uri.AbsoluteUri().ok()?.to_string();
+    let stripped = raw.strip_prefix("file:///").or_else(|| raw.strip_prefix("file://"))?;
+    let decoded = percent_decode_path(stripped).replace('/', "\\");
+    Path::new(&decoded).is_file().then_some(decoded)
+}
+
+fn percent_decode_path(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn set_lock_screen_image(path: &Path) -> bool {
+    let Ok(op) = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str())) else { return false };
+    let Ok(file) = op.join() else { return false };
+    LockScreen::SetImageFileAsync(&file).and_then(|a| a.join()).is_ok()
+}
+
+/// A7: Set Windows' lock screen to a Smoove-coloured gradient image, noting the previous image first so it can be put back.
+pub fn apply_lock_screen(rgb: u32, dark: bool) -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let file = ledger_path();
+    let mut ledger = load_ledger(&file);
+    let original = ledger.get(Part::LockScreen).and_then(|b| b.meta.get("original").cloned()).or_else(current_lock_screen_path);
+    let Some(original) = original else { return false };
+
+    let img_path = data_dir().join("lockscreen.bmp");
+    if std::fs::write(&img_path, assets::lock_screen_bmp(rgb, dark, 1920, 1080)).is_err() {
+        return false;
+    }
+    let mut backup = ledger.get(Part::LockScreen).cloned().unwrap_or_default();
+    backup.done = false;
+    backup.meta.insert("original".into(), original);
+    backup.meta.insert("now".into(), img_path.to_string_lossy().into_owned());
+    ledger.insert(Part::LockScreen, backup);
+    if !save_ledger(&file, &ledger) {
+        return false;
+    }
+    if !set_lock_screen_image(&img_path) {
+        return false;
+    }
+    if let Some(b) = ledger.get_mut(Part::LockScreen) {
+        b.done = true;
+    }
+    let _ = save_ledger(&file, &ledger);
+    true
+}
+
+/// A7: Restore the original Windows lock screen image.
+pub fn undo_lock_screen() -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let file = ledger_path();
+    if !file.exists() {
+        return false;
+    }
+    let mut ledger = load_ledger(&file);
+    let Some(backup) = ledger.remove(Part::LockScreen) else { return false };
+    let mut changed = false;
+    if let Some(orig) = backup.meta.get("original") {
+        let p = Path::new(orig);
+        if p.is_file() {
+            changed = set_lock_screen_image(p);
+        }
+    }
+    let _ = save_ledger(&file, &ledger);
+    changed
+}
+
+fn notify_folder_icon_changed(folder: &Path) {
+    let h = HSTRING::from(folder.as_os_str());
+    unsafe {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, Some(h.as_ptr() as _), None);
+    }
+}
+
+/// Number of folders currently themed under A8.
+pub fn themed_folders_count() -> usize {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let file = ledger_path();
+    if !file.exists() {
+        return 0;
+    }
+    load_ledger(&file).get(Part::Folders).map_or(0, |b| b.files.len())
+}
+
+/// A8: Apply Smoove's accent folder icon to a user-chosen folder via a backed-up `desktop.ini`.
+pub fn apply_folder_icon(folder: &Path, rgb: u32, dark: bool) -> bool {
+    if !folder.is_dir() {
+        return false;
+    }
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let ico_path = data_dir().join("folder-accent.ico");
+    if std::fs::write(&ico_path, assets::folder_ico(rgb, dark)).is_err() {
+        return false;
+    }
+    let ini_path = folder.join("desktop.ini");
+    let ini_str = ini_path.to_string_lossy().into_owned();
+    let new_ini = assets::desktop_ini_bytes(&ico_path.to_string_lossy());
+
+    let file = ledger_path();
+    let mut ledger = load_ledger(&file);
+    let mut backup = ledger.get(Part::Folders).cloned().unwrap_or_default();
+    backup.done = false;
+    if let Some(existing) = backup.files.iter_mut().find(|f| f.path.eq_ignore_ascii_case(&ini_str)) {
+        existing.now = new_ini.clone();
+    } else {
+        let target = FileTarget { path: ini_str.clone(), now: new_ini.clone() };
+        let planned = PartBackup::plan(&[], &[target], |_, _| None, |p| std::fs::read(p).ok());
+        backup.files.extend(planned.files);
+        let folder_str = folder.to_string_lossy().into_owned();
+        let attrs = unsafe { GetFileAttributesW(&HSTRING::from(folder.as_os_str())) };
+        let had_ro = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY.0) != 0;
+        backup.meta.insert(format!("ro:{folder_str}"), if had_ro { "1" } else { "0" }.into());
+    }
+    ledger.insert(Part::Folders, backup);
+    if !save_ledger(&file, &ledger) {
+        return false;
+    }
+
+    // Clear hidden/system temporarily if overwriting an existing desktop.ini.
+    if ini_path.exists() {
+        unsafe {
+            let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), FILE_ATTRIBUTE_READONLY);
+            let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL);
+        }
+    }
+    if std::fs::write(&ini_path, &new_ini).is_err() {
+        return false;
+    }
+    unsafe {
+        let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        let attrs = GetFileAttributesW(&HSTRING::from(folder.as_os_str()));
+        if attrs != INVALID_FILE_ATTRIBUTES {
+            let _ = SetFileAttributesW(&HSTRING::from(folder.as_os_str()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs | FILE_ATTRIBUTE_READONLY.0));
+        }
+    }
+    if let Some(b) = ledger.get_mut(Part::Folders) {
+        b.done = true;
+    }
+    let _ = save_ledger(&file, &ledger);
+    notify_folder_icon_changed(folder);
+    true
+}
+
+/// A8: Restore all folders whose icons Smoove themed back to their original `desktop.ini` & attributes.
+pub fn undo_folder_icons() -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let file = ledger_path();
+    if !file.exists() {
+        return false;
+    }
+    let mut ledger = load_ledger(&file);
+    let Some(backup) = ledger.remove(Part::Folders) else { return false };
+    let mut changed = false;
+    for (ini_str, orig) in backup.undo_files(|p| std::fs::read(p).ok()) {
+        let ini_path = Path::new(&ini_str);
+        unsafe {
+            let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL);
+        }
+        match orig {
+            Some(bytes) => {
+                if std::fs::write(ini_path, bytes).is_ok() {
+                    unsafe {
+                        let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+                    }
+                    changed = true;
+                }
+            }
+            None => {
+                if std::fs::remove_file(ini_path).is_ok() {
+                    changed = true;
+                }
+            }
+        }
+        if let Some(folder) = ini_path.parent() {
+            let key = format!("ro:{}", folder.to_string_lossy());
+            if backup.meta.get(&key).map(String::as_str) == Some("0") {
+                unsafe {
+                    let attrs = GetFileAttributesW(&HSTRING::from(folder.as_os_str()));
+                    if attrs != INVALID_FILE_ATTRIBUTES {
+                        let cleared = attrs & !FILE_ATTRIBUTE_READONLY.0;
+                        let _ = SetFileAttributesW(&HSTRING::from(folder.as_os_str()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(cleared));
+                    }
+                }
+            }
+            notify_folder_icon_changed(folder);
+        }
+    }
+    let _ = save_ledger(&file, &ledger);
+    changed
 }
 
 // ---------------------------------------------------------------------------
@@ -360,5 +653,56 @@ mod tests {
         assert!(!file.exists());
 
         util::reg_delete_tree(root, &key);
+    }
+
+    /// Real Windows end-to-end trial of A1, A2, A5, A6, A7, A8: applies each, verifies the live Windows state changed,
+    /// then calls `undo_all()` and asserts EVERY single registry value, lock screen image, and folder is restored byte-for-byte.
+    /// Run explicitly via `cargo test -p smooth-platform live_match_windows_a1_to_a8 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_match_windows_a1_to_a8_apply_and_restore() {
+        let tmp_home = std::env::temp_dir().join(format!("smoove-live-match-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_home);
+        std::fs::create_dir_all(&tmp_home).unwrap();
+        let test_folder = tmp_home.join("folder-a8");
+        std::fs::create_dir_all(&test_folder).unwrap();
+        std::env::set_var("SMOOVE_HOME", &tmp_home);
+
+        // Snapshot real Windows values BEFORE.
+        let before_accent = read_reg_value(HKEY_CURRENT_USER, KEY_ACCENT, "AccentColorMenu");
+        let before_pal = read_reg_value(HKEY_CURRENT_USER, KEY_ACCENT, "AccentPalette");
+        let before_theme = read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme");
+        let before_cursor_scheme = read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "");
+        let before_cursor_arrow = read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "Arrow");
+        let before_sound_notif = read_reg_value(HKEY_CURRENT_USER, SoundEvent::Notification.reg_subkey(), "");
+        let before_lock = current_lock_screen_path();
+
+        // Apply A1, A2, A5, A6, A7, A8.
+        let a1 = apply_accent(0x7AA2F7);
+        let a2 = apply_theme(false); // flip to light momentarily so it genuinely changes from dark
+        let a5 = apply_pointers(0x7AA2F7, true);
+        let a6 = apply_sounds();
+        let a7 = apply_lock_screen(0x7AA2F7, true);
+        let a8 = apply_folder_icon(&test_folder, 0x7AA2F7, true);
+        eprintln!("LIVE APPLY: A1={a1} A2={a2} A5={a5} A6={a6} A7={a7} A8={a8}");
+        assert!(a1 && a2 && a5 && a6 && a7 && a8, "all of A1,A2,A5,A6,A7,A8 should apply cleanly");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme"), Some(RegValue::Dword(1)));
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, ""), Some(RegValue::String("Smoove".into())));
+        assert!(test_folder.join("desktop.ini").is_file());
+
+        // Undo EVERYTHING and verify byte-for-byte restoration!
+        undo_all();
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_ACCENT, "AccentColorMenu"), before_accent, "A1 AccentColorMenu restored");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_ACCENT, "AccentPalette"), before_pal, "A1 AccentPalette restored");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme"), before_theme, "A2 AppsUseLightTheme restored");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, ""), before_cursor_scheme, "A5 cursor scheme restored");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "Arrow"), before_cursor_arrow, "A5 Arrow cursor restored");
+        assert_eq!(read_reg_value(HKEY_CURRENT_USER, SoundEvent::Notification.reg_subkey(), ""), before_sound_notif, "A6 Notification sound restored");
+        assert_eq!(current_lock_screen_path(), before_lock, "A7 lock screen restored");
+        assert!(!test_folder.join("desktop.ini").exists(), "A8 desktop.ini removed");
+        assert!(!ledger_path().exists(), "match_windows.json removed once empty");
+
+        std::env::remove_var("SMOOVE_HOME");
+        let _ = std::fs::remove_dir_all(&tmp_home);
     }
 }

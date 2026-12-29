@@ -135,6 +135,8 @@ impl App {
             Act::MatchTry => self.start_match_try(),
             Act::MatchKeep => self.keep_match_try(),
             Act::MatchRevert => self.revert_match_try(),
+            Act::MatchFolderPick => jobs::pick_match_folder(&self.link),
+            Act::MatchFoldersUndo => self.undo_match_folders(),
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);

@@ -293,7 +293,7 @@ impl App {
                         self.screens[n].magnify(None, self.motion);
                         // The box it comes out of stays for as long as it is carried, also one that opened by pointing.
                         self.cancel(Tick::Unhover);
-                        let row = self.st.dock().iter().map(|t| t.id.clone()).collect();
+                        let row = self.st.dock_on(self.screens[n].m.id).iter().map(|t| t.id.clone()).collect();
                         self.grab = Grab::App(Carried { id: key, row }, h);
                         self.drag_app(n, x, y);
                     }
@@ -1025,7 +1025,7 @@ impl App {
             });
         }
         // The others make room.
-        let now: Vec<String> = self.st.dock().iter().map(|t| t.id.clone()).collect();
+        let now: Vec<String> = self.st.dock_on(self.screens[n].m.id).iter().map(|t| t.id.clone()).collect();
         if now.len() != row.len() || now.iter().any(|a| !row.contains(a)) {
             // One was opened or closed in the meantime.
             row.clone_from(&now);

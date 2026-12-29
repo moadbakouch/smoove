@@ -1141,7 +1141,7 @@ impl App {
     fn show_player(&mut self) {
         let Some(t) = self.st.track.clone() else { return };
         let st = &self.st;
-        let mine = |id: &str| crate::views::widgets::media_source_matches(st, id, &crate::views::widgets::windows(st, id), &t.app);
+        let mine = |id: &str| crate::views::widgets::media_source_matches(st, id, &crate::views::widgets::windows(st, 0, id), &t.app);
         let Some(id) = st.tasks.iter().filter(|x| !x.windows.is_empty()).map(|x| &x.id).chain(st.apps.iter().map(|a| &a.id)).find(|id| mine(id)).cloned() else {
             // Not on any list: a player without a window, or one that is hidden.
             return self.launch(t.app, false);

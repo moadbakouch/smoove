@@ -188,8 +188,21 @@ impl Lister {
                 if t.is_empty() {
                     return None;
                 }
-                let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                let minimized = unsafe { IsIconic(h).as_bool() };
+                // A minimised window lies far outside the desktop; ask for the screen it restores to.
+                let monitor = unsafe {
+                    if minimized {
+                        let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                        if GetWindowPlacement(h, &mut wp).is_ok() {
+                            MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST).0 as isize
+                        } else {
+                            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize
+                        }
+                    } else {
+                        MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize
+                    }
+                };
+                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized, monitor })
             })
             .collect();
         let live: HashSet<isize> = out.iter().map(|w| w.hwnd).collect();

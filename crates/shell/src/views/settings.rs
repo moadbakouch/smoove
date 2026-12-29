@@ -1200,6 +1200,17 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.launcher,
                     |c| c.bar.launcher ^= true,
                 );
+                if st.monitor_count > 1 && cfg.bar.all_screens {
+                    l.tags("monitors screens multi per screen everywhere own main").pick(
+                        tr("With several screens"),
+                        tr("Pinned apps stay everywhere"),
+                        picks!(cfg.bar.apps_on, bar.apps_on;
+                            tr("Everywhere") => AppsOn::Everywhere,
+                            tr("Where the window is") => AppsOn::Own,
+                            tr("Everything on the main screen, elsewhere only its own") => AppsOn::MainAndOwn
+                        ),
+                    );
+                }
                 l.tags("choose pin apps bar dock launcher favourites").button(tr("Apps on the bar"), tr("Drag them there to arrange them"), tr("Choose apps"), Act::Open(What::BarApps));
             });
             l.group(tr("Custom folders"), |l| {

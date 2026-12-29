@@ -193,7 +193,8 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on) =
+                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -938,6 +939,9 @@ pub struct State {
     pub jump_list: Option<(String, os::jump::JumpList)>,
     pub kbd_layouts: Vec<smooth_core::kbd::Layout>,
     pub kbd_current: Option<isize>,
+    /// Primary monitor handle and total active monitor count, for per-screen app filtering.
+    pub primary_monitor: isize,
+    pub monitor_count: usize,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1142,6 +1146,8 @@ impl State {
             jump_list: None,
             kbd_layouts: Vec::new(),
             kbd_current: None,
+            primary_monitor: 0,
+            monitor_count: 1,
             quick_edit: false,
             quick_drag: None,
             desk: 0,
@@ -1532,9 +1538,33 @@ impl State {
         }
     }
     /// Does a program want the user?
-    /// The apps the bar shows.
+    /// Windows of `id` shown on `monitor` according to `bar.apps_on`.
+    pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
+        self.wins
+            .iter()
+            .filter(|w| {
+                self.owner.get(&w.hwnd).is_some_and(|o| o == id)
+                    && smooth_core::tasks::show_window_on(self.cfg.bar.apps_on, monitor, self.primary_monitor, w.monitor, self.monitor_count, self.cfg.bar.all_screens)
+            })
+            .collect()
+    }
+    /// The apps the bar shows on `monitor`.
+    pub fn dock_on(&self, monitor: isize) -> Vec<&Task> {
+        self.tasks
+            .iter()
+            .filter(|t| {
+                let here = if self.monitor_count <= 1 || !self.cfg.bar.all_screens || monitor == 0 || self.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere {
+                    !t.windows.is_empty()
+                } else {
+                    !self.windows_on(&t.id, monitor).is_empty()
+                };
+                smooth_core::tasks::show_task_on(t.pinned, self.cfg.bar.launcher, here)
+            })
+            .collect()
+    }
+    /// The apps the bar shows on the main screen (used by keyboard shortcuts like Win+1..9 and Win+T).
     pub fn dock(&self) -> Vec<&Task> {
-        self.tasks.iter().filter(|t| t.pinned || !self.cfg.bar.launcher).collect()
+        self.dock_on(self.primary_monitor)
     }
     /// Progress, badge and what both are called, of an app.
     pub fn mark(&self, t: &Task) -> (os::buttons::Progress, Option<Rc<Bitmap>>, String) {
@@ -1637,6 +1667,7 @@ space_hide_others = false
 app_scroll_volume = false
 app_recent = false
 peek = false
+apps_on = "own"
 pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0

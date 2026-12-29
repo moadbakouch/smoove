@@ -106,7 +106,7 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     let mid = order.iter().position(|i| *i == Island::Pill).or_else(|| order.iter().position(|i| *i == Island::Apps)).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // The apps take what the others leave.
-    let n = st.dock().len();
+    let n = st.dock_on(ctx.monitor).len();
     let inline = bar::inline_pill_width(st, sh);
     let dock = order.contains(&Island::Apps);
     let want = Some(st.cfg.bar.apps_width).filter(|w| *w > 0.0).unwrap_or(f32::MAX);
@@ -118,7 +118,7 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
         left = room;
         ctx.apps = fit_apps(n, bar::SLOT, least, room.min(want));
         // Made narrow on purpose, they need no more than that.
-        if room >= 0.0 && !dock || ctx.apps >= n.min(4).min(fit_apps(n, bar::SLOT, least, want)) && room >= least.max(bar::apps_width(st, sh, ctx.apps, 0.0)) {
+        if room >= 0.0 && !dock || ctx.apps >= n.min(4).min(fit_apps(n, bar::SLOT, least, want)) && room >= least.max(bar::apps_width(st, sh, ctx.monitor, ctx.apps, 0.0)) {
             break;
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
@@ -129,7 +129,7 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
         if want < f32::MAX {
-            i.w = bar::apps_width(st, sh, ctx.apps, want.min(left)).floor();
+            i.w = bar::apps_width(st, sh, ctx.monitor, ctx.apps, want.min(left)).floor();
         }
     }
     // Nobody is left to give up a place, so a pill of a chosen width has to be content with less.

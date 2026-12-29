@@ -89,10 +89,11 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
-pub fn draw(ui: &mut Ui, p: Page) {
+/// Draws the shared Settings navigation sidebar (including the *App folders* entry) and divider,
+/// returning the remaining right-hand content area.
+pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect {
     let c = ui.c;
-    let query = ui.st.draft(Field::SettingsSearch).trim().to_string();
-    let searching = !query.is_empty();
+    let searching = !ui.st.draft(Field::SettingsSearch).trim().is_empty();
 
     let mut a = ui.p.area();
     // On a very narrow screen the pages need the room more.
@@ -130,7 +131,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, 1.0);
-            let on = !searching && (x == p || x == Page::About && p == Page::Report);
+            let on = !searching && active.is_some_and(|p| x == p || x == Page::About && p == Page::Report);
             let (gl, name, _) = page_info(x);
             if on {
                 ui.out.ring = Some((r, 10.0));
@@ -146,18 +147,29 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
         if gi == 0 {
             let r = nav.cut_top(row).inset(0.0, 1.0);
+            let on = !searching && folders_active;
             let name = tr("App folders");
-            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Button;
+            if on {
+                ui.out.ring = Some((r, 10.0));
+            }
+            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Radio(on);
             let mut q = r.inset(10.0, 0.0);
-            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, c.dim);
+            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, if on { c.accent } else { c.dim });
             q.cut_left(10.0);
-            ui.text(name, q, 13.0, 400, c.dim.mix(c.text, 0.55));
+            ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.55) });
         }
     }
 
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    a
+}
 
-    let mut a = a.inset(26.0, 16.0);
+pub fn draw(ui: &mut Ui, p: Page) {
+    let c = ui.c;
+    let query = ui.st.draft(Field::SettingsSearch).trim().to_string();
+    let searching = !query.is_empty();
+
+    let mut a = draw_nav(ui, Some(p), false).inset(26.0, 16.0);
     let mut head = a.cut_top(48.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
     if ui.st.desk != 0 {

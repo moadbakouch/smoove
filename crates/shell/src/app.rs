@@ -2687,9 +2687,7 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
-        if matches!(desk, Desk::Settings(_)) {
-            self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
-        }
+        self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
         let switched_kind = self.shown.desk.is_some_and(|was| std::mem::discriminant(&was) != std::mem::discriminant(&desk));

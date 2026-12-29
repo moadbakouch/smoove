@@ -1821,7 +1821,7 @@ impl App {
                 }
                 return;
             }
-            VK_F if ctrl && desk && !self.folders_open() => {
+            VK_F if ctrl && desk => {
                 self.show_focus(None);
                 self.set_field(Some(Field::SettingsSearch));
                 if let Some(t) = self.st.drafts.get_mut(&Field::SettingsSearch) {

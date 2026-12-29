@@ -417,7 +417,9 @@ impl App {
             }
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                if !self.stage_activate_hwnd(h) {
+                    wins::activate(h);
+                }
             }
             Act::Pair(a, b) => {
                 let found = self.st.pairs.iter().find(|p| p.same_windows(a, b)).cloned();
@@ -1368,20 +1370,28 @@ impl App {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
+                    self.stage_park(w[i]);
+                } else {
+                    wins::minimize(w[i]);
+                }
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
                 if let Some(&back) = w.last() {
-                    wins::activate(back);
+                    if !self.stage_activate_hwnd(back) {
+                        wins::activate(back);
+                    }
                 }
             }
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                if !self.stage_activate_hwnd(first) {
+                    wins::activate(first);
+                }
             }
         }
     }
@@ -1392,7 +1402,9 @@ impl App {
         };
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+        if !self.stage_activate_hwnd(w) {
+            wins::activate(w);
+        }
     }
     fn switch_pill(&mut self, a: Island, b: Island, monitor: isize) {
         // The menu may have been open for a while: whoever has gone from the bar since stays away.

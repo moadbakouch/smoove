@@ -1471,3 +1471,7 @@ Icons only = Icônes seules
 Snap and previews = Aimantation et aperçus
 Files and desktop = Fichiers et bureau
 Usage limits = Limites d'utilisation
+Custom sound = Son personnalisé
+Notification sound = Son de notification
+Choose your own sound for incoming notifications = Choisissez votre propre son pour les notifications reçues
+Coming soon = Bientôt disponible

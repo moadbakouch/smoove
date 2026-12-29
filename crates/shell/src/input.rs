@@ -2225,6 +2225,8 @@ impl App {
             Key::Snip => self.start_snip(),
             Key::PreviewDown => self.preview_space_down(),
             Key::PreviewUp => self.preview_space_up(),
+            Key::Powerboard(app_only) => self.powerboard_toggle(app_only),
+            Key::PowerboardEsc => self.powerboard_dismiss(),
             Key::WinX => {
                 let here = self.here();
                 if matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::WinX))) {

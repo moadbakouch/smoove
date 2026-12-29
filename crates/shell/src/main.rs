@@ -20,6 +20,7 @@ mod mail;
 mod overlay;
 mod peek;
 mod pick;
+mod powerboard;
 mod render;
 mod search;
 mod spaces;

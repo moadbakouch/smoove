@@ -292,6 +292,16 @@ pub fn all(st: &State) -> Vec<Feature> {
         .since(smooth_core::release::Version(0, 7, 1))
         .page(Page::Apps),
         f(
+            "powerboard",
+            3,
+            g::SPACES,
+            tr("Press Win + Tab for Powerboard"),
+            tr("Every open window glides into a clean spread on each screen. Type to filter, press Space to zoom, or drag onto another screen."),
+            Scene::Keys(&["Win", "Tab"]),
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Apps),
+        f(
             "snip",
             3,
             g::CAMERA,

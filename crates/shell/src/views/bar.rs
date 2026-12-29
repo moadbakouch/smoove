@@ -654,6 +654,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.glow = None;
         }
     });
+    if st.cfg.bar.powerboard.enabled && st.cfg.bar.powerboard.bar_button {
+        f.add(slot, |ui, r| {
+            let s = ui.icon_button(r.center(36.0, 32.0), g::SPACES, tr("Powerboard"), Act::Powerboard(false));
+            s.tip = Some(tr("Powerboard").into());
+        });
+    }
     let (dock, plain) = (st.dock_on(ctx.monitor), st.cfg.bar.launcher);
     if dock.is_empty() && plain {
         f.add(slot, |ui, r| {

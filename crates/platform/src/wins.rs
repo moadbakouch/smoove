@@ -228,6 +228,62 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+
+/// Work area (`rcWork`) of a monitor handle in physical screen pixels.
+pub fn work_area(monitor: isize) -> Option<Rect> {
+    if monitor == 0 {
+        return None;
+    }
+    unsafe {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(HMONITOR(monitor as _), &mut info).as_bool().then(|| from(info.rcWork))
+    }
+}
+
+/// Visible frame (without invisible DWM borders) and maximised flag for a top-level window.
+pub fn frame_info(h: isize) -> Option<(Rect, bool)> {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let max = IsZoomed(w).as_bool();
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(w, &mut r).is_err() {
+            return None;
+        }
+        Some((from(r), max))
+    }
+}
+
+/// Restore two paired windows to their remembered visible frames and focus `focus`.
+pub fn restore_pair(a: isize, rect_a: Rect, b: isize, rect_b: Rect, focus: isize) {
+    let place = |h: isize, vis: Rect| unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return;
+        }
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        let (mut wr, mut vf) = (RECT::default(), RECT::default());
+        let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+            ((vf.left - wr.left).max(0), (vf.top - wr.top).max(0), (wr.right - vf.right).max(0), (wr.bottom - vf.bottom).max(0))
+        } else {
+            (0, 0, 0, 0)
+        };
+        let x = vis.x.round() as i32 - dl;
+        let y = vis.y.round() as i32 - dt;
+        let width = (vis.w.round() as i32 + dl + dr).max(100);
+        let height = (vis.h.round() as i32 + dt + db).max(80);
+        let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    };
+    let (back, back_r, front, front_r) = if focus == b { (a, rect_a, b, rect_b) } else { (b, rect_b, a, rect_a) };
+    place(back, back_r);
+    activate(back);
+    place(front, front_r);
+    activate(front);
+}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);

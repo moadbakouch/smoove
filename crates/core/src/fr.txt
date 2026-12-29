@@ -1189,3 +1189,5 @@ Pinned apps stay everywhere = Les applis épinglées restent partout
 Everywhere = Partout
 Where the window is = Là où est la fenêtre
 Everything on the main screen, elsewhere only its own = Tout sur l’écran principal, ailleurs seulement les siennes
+Window pairs = Paires de fenêtres
+Two windows side by side show up as one tile = Deux fenêtres côte à côte apparaissent comme une seule tuile

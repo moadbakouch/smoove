@@ -186,6 +186,13 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::Pair(a, b) => {
+                let found = self.st.pairs.iter().find(|p| p.same_windows(a, b)).cloned();
+                self.close(false);
+                if let Some(p) = found {
+                    wins::restore_pair(p.a, p.rect_a, p.b, p.rect_b, p.last_used);
+                }
+            }
             Act::Player => self.show_player(),
             Act::AppButton(h, id) => {
                 let leaves = self.st.app_buttons.get(&h).is_some_and(|v| v.iter().any(|b| b.id == id && b.dismisses()));

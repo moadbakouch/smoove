@@ -24,7 +24,7 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let n = st.switch.len();
+    let n = st.switch.len() + st.switcher_pairs().len();
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
     if n == 0 {
         return (380.0, 130.0 + filter);
@@ -42,10 +42,12 @@ pub fn draw(ui: &mut Ui) {
         ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
         ui.edit(f, Field::Filter, "", 14.0);
     }
-    if st.switch.is_empty() {
+    let pairs = st.switcher_pairs();
+    let total = st.switch.len() + pairs.len();
+    if total == 0 {
         return ui.empty(a, g::WINDOW, tr("No windows"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
     }
-    let (cols, w, h) = grid(st.switch.len(), ui.ctx);
+    let (cols, w, h) = grid(total, ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
     let mut closers = vec![];
     for (i, hwnd) in st.switch.iter().enumerate() {
@@ -78,6 +80,43 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         }
         ui.out.thumbs.push((*hwnd, shot));
+    }
+    // Paired window tiles come after all single windows so quick Alt + Tab still goes to the last window.
+    for (k, p) in pairs.iter().enumerate() {
+        let i = st.switch.len() + k;
+        let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
+        let on = i == st.selected;
+        if on {
+            ui.p.stroke(r, 16.0, 2.0, c.accent);
+        }
+        let title = st.pair_title(p);
+        let s = ui.spot(r, &title, 16.0, Act::Pair(p.a, p.b));
+        s.role = Role::Radio(on);
+        s.glow = None;
+        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 20.0, 22.0);
+        if let Some(id_a) = st.owner.get(&p.a) {
+            ui.picture(&IconRef::App(id_a.clone()), t.cut_left(16.0).center(15.0, 15.0));
+            t.cut_left(3.0);
+        }
+        if let Some(id_b) = st.owner.get(&p.b) {
+            ui.picture(&IconRef::App(id_b.clone()), t.cut_left(16.0).center(15.0, 15.0));
+            t.cut_left(6.0);
+        }
+        ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
+        ui.p.fill(shot, 11.0, c.card);
+        let (ra, rb) = match p.split {
+            smooth_core::pairs::Split::SideBySide => {
+                let half = (shot.w - 3.0) / 2.0;
+                (rect(shot.x, shot.y, half, shot.h), rect(shot.x + half + 3.0, shot.y, half, shot.h))
+            }
+            smooth_core::pairs::Split::Stacked => {
+                let half = (shot.h - 3.0) / 2.0;
+                (rect(shot.x, shot.y, shot.w, half), rect(shot.x, shot.y + half + 3.0, shot.w, half))
+            }
+        };
+        ui.out.thumbs.push((p.a, ra));
+        ui.out.thumbs.push((p.b, rb));
     }
     // After all the tiles, because what comes later lies on top.
     for (r, hwnd, title) in closers {

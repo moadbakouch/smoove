@@ -363,6 +363,8 @@ pub struct Bar {
     pub peek: bool,
     /// Which apps appear on each screen when there are several screens.
     pub apps_on: AppsOn,
+    /// Two windows side by side show up as one tile in previews and Alt + Tab.
+    pub window_pairs: bool,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -600,6 +602,7 @@ impl Default for Bar {
             app_recent: true,
             peek: true,
             apps_on: AppsOn::Everywhere,
+            window_pairs: true,
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,

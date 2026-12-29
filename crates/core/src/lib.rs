@@ -17,6 +17,7 @@ pub mod kbd;
 pub mod kept;
 pub mod layout;
 pub mod notes;
+pub mod pairs;
 pub mod peek;
 pub mod privacy;
 pub mod quickadd;

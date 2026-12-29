@@ -1597,12 +1597,6 @@ fn rows(l: &mut List, p: Page) {
                     cfg.general.emoji_key,
                     |c| c.general.emoji_key ^= true,
                 );
-                l.tags("win+shift+s screenshot snip capture area window magnifier pen arrow blur crop").toggle(
-                    "Win+Shift+S",
-                    tr("Screenshot selection with magnifier, pen, arrow, blur and crop"),
-                    cfg.general.snip_key,
-                    |c| c.general.snip_key ^= true,
-                );
                 l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
                     tr("Desktop right-click menu"),
                     tr("Smoove menu on the empty desktop, with View, Sort, New and Windows menu"),

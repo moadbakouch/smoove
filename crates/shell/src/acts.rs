@@ -112,6 +112,12 @@ impl App {
                     smooth_core::jump::hide_recent(&mut c.search.recent_pins, &mut c.search.recent_hidden, &path);
                 });
             }
+            Act::RecentClear => {
+                let recent = self.st.recent.clone();
+                self.set(|c| {
+                    smooth_core::jump::hide_all_recent(&mut c.search.recent_pins, &mut c.search.recent_hidden, &recent);
+                });
+            }
             Act::AppRecentPin(app_id, path) => {
                 self.set(|c| {
                     let pins = c.bar.app_recent_pins.entry(app_id.clone()).or_default();

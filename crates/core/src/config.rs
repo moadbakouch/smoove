@@ -315,8 +315,6 @@ pub struct General {
     pub lock_keys: bool,
     /// Win+. opens Smoove's emoji and symbol picker.
     pub emoji_key: bool,
-    /// Win+Shift+S opens Smoove's screenshot selection overlay.
-    pub snip_key: bool,
     /// B2: Right-clicking the empty desktop opens Smoove's desktop menu.
     pub desktop_menu: bool,
     /// B3: Ctrl + right-clicking files in Explorer opens Smoove's file menu.
@@ -662,7 +660,6 @@ impl Default for General {
             run_key: false,
             lock_keys: false,
             emoji_key: false,
-            snip_key: false,
             desktop_menu: false,
             file_menu: false,
             preview_key: false,

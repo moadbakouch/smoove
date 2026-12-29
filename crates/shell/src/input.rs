@@ -2245,7 +2245,6 @@ impl App {
             Key::Clips => toggle(self, What::Clips, false),
             Key::Run => toggle(self, What::Run, false),
             Key::Emoji => toggle(self, What::Emoji, false),
-            Key::Snip => self.start_snip(),
             Key::PreviewDown => self.preview_space_down(),
             Key::PreviewUp => self.preview_space_up(),
             Key::Powerboard(app_only) => self.powerboard_toggle(app_only),

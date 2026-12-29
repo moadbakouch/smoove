@@ -302,16 +302,6 @@ pub fn all(st: &State) -> Vec<Feature> {
         .since(smooth_core::release::Version(0, 7, 1))
         .page(Page::Apps),
         f(
-            "snip",
-            3,
-            g::CAMERA,
-            tr("Press Win + Shift + S"),
-            tr("Freeze the screen to pick an area, window or screen with a magnifier. Annotate with pen, arrow, blur or crop, then copy."),
-            Scene::Shot,
-        )
-        .since(smooth_core::release::Version(0, 7, 1))
-        .page(Page::Keys),
-        f(
             "emoji-run",
             3,
             g::KEYBOARD,

@@ -235,7 +235,7 @@ impl Page {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
                 (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
-                (to.general.emoji_key, to.general.snip_key) = (c.general.emoji_key, c.general.snip_key);
+                to.general.emoji_key = c.general.emoji_key;
                 (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
                 to.general.preview_key = c.general.preview_key;
             }
@@ -427,6 +427,8 @@ pub enum Act {
     RecentPin(String),
     /// Remove a file from Start's recent list.
     RecentRemove(String),
+    /// Remove all files from Start's recent list.
+    RecentClear,
     /// Pin or unpin a recent file in an app's right-click menu.
     AppRecentPin(String, String),
     /// Remove a recent file from an app's right-click menu.
@@ -1854,7 +1856,6 @@ win_x_key = true
 run_key = true
 lock_keys = true
 emoji_key = true
-snip_key = true
 desktop_menu = true
 file_menu = true
 preview_key = true

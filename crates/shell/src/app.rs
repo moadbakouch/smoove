@@ -1629,11 +1629,6 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
-            Msg::SnipDone(pixels) => {
-                if let Some(p) = pixels {
-                    self.finish_snip(p);
-                }
-            }
             Msg::MouseMenu(hit) => self.handle_mouse_menu(hit),
             Msg::PreviewReady(seq, payload, pixels) => {
                 if seq == self.preview_seq && self.panel() == Some(&What::Preview) {
@@ -2171,7 +2166,6 @@ impl App {
             keys::RUN.store(false, Relaxed);
             keys::LOCK_KEYS.store(false, Relaxed);
             keys::EMOJI.store(false, Relaxed);
-            keys::SNIP_KEY.store(false, Relaxed);
             keys::PREVIEW.store(false, Relaxed);
             keys::POWERBOARD.store(false, Relaxed);
             keys::POWERBOARD_OPEN.store(false, Relaxed);
@@ -2192,26 +2186,10 @@ impl App {
             keys::RUN.store(on && g.run_key, Relaxed);
             keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
             keys::EMOJI.store(on && g.emoji_key, Relaxed);
-            keys::SNIP_KEY.store(on && g.snip_key, Relaxed);
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
             let pb = on && self.st.cfg.bar.powerboard.enabled;
             keys::POWERBOARD.store(pb, Relaxed);
-            if on
-                && (fold
-                    || g.win_key
-                    || g.alt_tab
-                    || g.media_keys
-                    || clips
-                    || g.win_x_key
-                    || g.run_key
-                    || g.lock_keys
-                    || g.emoji_key
-                    || g.snip_key
-                    || g.preview_key
-                    || pb
-                    || games.win_lock_key
-                    || locked)
-            {
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.preview_key || pb || games.win_lock_key || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -3413,35 +3391,6 @@ impl App {
         }
         self.unicode_paste = Some((text, to, since, there));
         self.after(Tick::Paste, 12);
-    }
-    /// C5: Launch the frozen-screen screenshot selection overlay (never during games).
-    pub fn start_snip(&mut self) {
-        if self.game || self.run.hands_off || smooth_platform::snip::is_active() {
-            return;
-        }
-        self.close(false);
-        let acc = self.st.pal.accent;
-        let rgb = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-        let post = self.link.post(Msg::SnipDone);
-        smooth_platform::snip::run_overlay(rgb, move |res| post(res));
-    }
-    fn finish_snip(&mut self, pixels: smooth_platform::image::Pixels) {
-        let dir = file("stash");
-        let _ = std::fs::create_dir_all(&dir);
-        let name = format!("snip-{}.png", util::now());
-        let path = dir.join(name);
-        if smooth_platform::image::save_png(&path, &pixels).is_err() {
-            return;
-        }
-        let png = std::fs::read(&path).unwrap_or_default();
-        let bytes = png.len() as u64;
-        if !png.is_empty() && !self.run.hands_off {
-            let _ = os::clipboard::write(self.link_host(), &os::clipboard::Clip::Png(png));
-        }
-        let path_str = path.to_string_lossy().into_owned();
-        let small = smooth_platform::image::fit(pixels.clone(), 520);
-        let pic = smooth_core::stash::Picture { w: pixels.w, h: pixels.h, bytes, shot: true };
-        self.copied(crate::jobs::Copied { kind: smooth_core::stash::StashKind::Image(path_str), picture: Some(pic), small: Some(small) });
     }
     /// C6: Begin tracking an external window drag (only shows glass zones while Shift is held).
     fn zone_drag_start(&mut self, h: isize) {
@@ -5332,7 +5281,7 @@ pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: b
 
 /// Every setting that controls keyboard/mouse hooks or Shift+drag window zones.
 /// Any change here must immediately re-run `sync_keys()` without requiring a restart.
-pub fn keys_sync_signature(c: &Config) -> [bool; 15] {
+pub fn keys_sync_signature(c: &Config) -> [bool; 14] {
     let g = &c.general;
     [
         g.win_key,
@@ -5344,7 +5293,6 @@ pub fn keys_sync_signature(c: &Config) -> [bool; 15] {
         g.run_key,
         g.lock_keys,
         g.emoji_key,
-        g.snip_key,
         g.desktop_menu,
         g.file_menu,
         g.preview_key,
@@ -5424,7 +5372,7 @@ mod tests {
         let base = Config::default();
         let sig0 = keys_sync_signature(&base);
         type Toggle = (&'static str, fn(&mut Config));
-        let toggles: [Toggle; 14] = [
+        let toggles: [Toggle; 13] = [
             ("win_key", |c| c.general.win_key ^= true),
             ("alt_tab", |c| c.general.alt_tab ^= true),
             ("media_keys", |c| c.general.media_keys ^= true),
@@ -5433,7 +5381,6 @@ mod tests {
             ("run_key", |c| c.general.run_key ^= true),
             ("lock_keys", |c| c.general.lock_keys ^= true),
             ("emoji_key", |c| c.general.emoji_key ^= true),
-            ("snip_key", |c| c.general.snip_key ^= true),
             ("desktop_menu", |c| c.general.desktop_menu ^= true),
             ("file_menu", |c| c.general.file_menu ^= true),
             ("preview_key", |c| c.general.preview_key ^= true),

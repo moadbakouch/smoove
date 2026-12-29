@@ -254,7 +254,13 @@ pub fn body(ui: &mut Ui) {
     }
     let recents = recent_list(st);
     if !recents.is_empty() {
-        ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+        let mut head = a.cut_top(34.0);
+        let clear = tr("Clear everything");
+        let w = ui.p.measure(clear, 12.5, 600) + 20.0;
+        let q = head.cut_right(w).center(w, 26.0);
+        ui.center(clear, q, 12.5, 600, c.dim);
+        ui.spot(q, clear, 9.0, Act::RecentClear).detail = tr("Recent").into();
+        ui.text(tr("Recent"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
         for row in recents.chunks(2) {
             for ((name, path, pinned), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);

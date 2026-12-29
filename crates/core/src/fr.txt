@@ -1273,7 +1273,6 @@ Activities = Activités
 Objects = Objets
 Symbols = Symboles
 Emoji and symbol picker in English and French, inserts without using the clipboard = Sélecteur d’émojis et symboles en anglais et français, insère sans toucher au presse-papiers
-Screenshot selection with magnifier, pen, arrow, blur and crop = Sélection de capture avec loupe, stylo, flèche, flou et recadrage
 
 Window zones = Zones de fenêtres
 Hold Shift while dragging a window to snap it into glass zones = Maintenez Maj en déplaçant une fenêtre pour l’aimanter dans une zone
@@ -1345,8 +1344,6 @@ Press Space on a file = Appuyez sur Espace sur un fichier
 Smoove Preview shows pictures, code, PDFs and archives at once. Hold Space to peek, or tap to keep it open. = Smoove Preview affiche images, code, PDF et archives aussitôt. Maintenez Espace pour jeter un œil, ou appuyez pour garder ouvert.
 Hold Shift while dragging a window = Maintenez Maj en déplaçant une fenêtre
 Glass zones appear on that screen and snap the window into place. Let go without Shift to keep Windows' own behaviour. = Des zones en verre apparaissent sur cet écran et placent la fenêtre. Relâchez sans Maj pour garder le comportement de Windows.
-Press Win + Shift + S = Appuyez sur Win + Maj + S
-Freeze the screen to pick an area, window or screen with a magnifier. Annotate with pen, arrow, blur or crop, then copy. = Figez l’écran pour choisir une zone, une fenêtre ou un écran avec la loupe. Annotez au stylo, flèche, flou ou recadrage, puis copiez.
 Press Win + . or Win + R = Appuyez sur Win + . ou Win + R
 Pick emoji and symbols in English or French without touching the clipboard, or launch commands with history. = Choisissez des émojis et symboles en anglais ou français sans toucher au presse-papiers, ou lancez des commandes avec historique.
 One switch brings Smoove's accent, theme, borders, pointers and lock screen to Windows. Try it for 15 seconds, and revert anytime. = Un interrupteur applique l’accent, le thème, les bordures, les curseurs et l’écran de verrouillage à Windows. Essayez 15 secondes et rétablissez à tout moment.

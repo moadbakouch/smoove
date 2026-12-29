@@ -41,8 +41,6 @@ pub enum Msg {
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
-    /// C5 screenshot selection overlay finished with cropped pixels (or `None` if cancelled).
-    SnipDone(Option<Pixels>),
     /// B2/B3 mouse hook intercepted right-click on empty desktop or Ctrl+right-click in Explorer.
     MouseMenu(os::shell_menu::MouseHit),
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.

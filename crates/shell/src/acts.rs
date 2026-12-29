@@ -35,8 +35,8 @@ impl App {
                 _ => {}
             }
         }
-        // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
+        // A menu is gone once something was chosen from it (except inline pin/remove toggles inside a menu).
+        if at.slot == Slot::Menu && !matches!(a, Act::AppRecentPin(..) | Act::AppRecentRemove(..)) {
             self.close_menu();
         }
         match a {
@@ -96,6 +96,39 @@ impl App {
                 self.close(false);
                 util::thread("jump-task", move || {
                     let _ = smooth_platform::jump::run_task(&target, &args, &dir);
+                });
+            }
+            Act::RecentPin(path) => {
+                self.set(|c| {
+                    smooth_core::jump::toggle_pin(&mut c.search.recent_pins, &mut c.search.recent_hidden, &path);
+                });
+            }
+            Act::RecentRemove(path) => {
+                self.set(|c| {
+                    smooth_core::jump::hide_recent(&mut c.search.recent_pins, &mut c.search.recent_hidden, &path);
+                });
+            }
+            Act::AppRecentPin(app_id, path) => {
+                self.set(|c| {
+                    let pins = c.bar.app_recent_pins.entry(app_id.clone()).or_default();
+                    let hidden = c.bar.app_recent_hidden.entry(app_id.clone()).or_default();
+                    smooth_core::jump::toggle_pin(pins, hidden, &path);
+                    if pins.is_empty() {
+                        c.bar.app_recent_pins.remove(&app_id);
+                    }
+                    if hidden.is_empty() {
+                        c.bar.app_recent_hidden.remove(&app_id);
+                    }
+                });
+            }
+            Act::AppRecentRemove(app_id, path) => {
+                self.set(|c| {
+                    let pins = c.bar.app_recent_pins.entry(app_id.clone()).or_default();
+                    let hidden = c.bar.app_recent_hidden.entry(app_id.clone()).or_default();
+                    smooth_core::jump::hide_recent(pins, hidden, &path);
+                    if pins.is_empty() {
+                        c.bar.app_recent_pins.remove(&app_id);
+                    }
                 });
             }
             Act::Keyboard(hkl) => {

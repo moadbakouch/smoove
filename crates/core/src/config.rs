@@ -367,6 +367,10 @@ pub struct Bar {
     pub app_scroll_volume: bool,
     /// Show recent files in the right-click menu of an app.
     pub app_recent: bool,
+    /// Recent files pinned to the top of an app's right-click menu.
+    pub app_recent_pins: BTreeMap<String, Vec<String>>,
+    /// Recent files hidden from an app's right-click menu.
+    pub app_recent_hidden: BTreeMap<String, Vec<String>>,
     /// Resting on a preview shows that window in its real place.
     pub peek: bool,
     /// Which apps appear on each screen when there are several screens.
@@ -449,6 +453,10 @@ pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
     pub recent: bool,
+    /// Recent files pinned to the top of Start's recent section.
+    pub recent_pins: Vec<String>,
+    /// Recent files removed from Start's recent section.
+    pub recent_hidden: Vec<String>,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
     /// Who answers when nobody is named. Without one the user is asked first.
@@ -609,6 +617,8 @@ impl Default for Bar {
             space_hide_others: true,
             app_scroll_volume: true,
             app_recent: true,
+            app_recent_pins: BTreeMap::new(),
+            app_recent_hidden: BTreeMap::new(),
             peek: true,
             apps_on: AppsOn::Everywhere,
             window_pairs: true,
@@ -669,6 +679,8 @@ impl Default for SearchCfg {
             engine: Engine::Google,
             files: true,
             recent: true,
+            recent_pins: vec![],
+            recent_hidden: vec![],
             all_apps: true,
             ai: None,
             big: true,

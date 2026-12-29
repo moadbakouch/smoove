@@ -384,7 +384,7 @@ fn clipboard(ui: &mut Ui, r: Rect, rows: usize) {
     if st.stash.items.is_empty() {
         return ui.text(tr("What you copy waits here for you"), a.cut_top(42.0).inset(8.0, 0.0), 13.0, 400, c.faint);
     }
-    for i in st.stash.items.iter().take(rows) {
+    for i in st.stash.ordered().into_iter().take(rows) {
         copied(ui, a.cut_top(42.0), i);
     }
 }
@@ -401,12 +401,13 @@ fn copied(ui: &mut Ui, mut r: Rect, i: &StashItem) {
     r.cut_left(6.0);
     super::clips::tile(ui, i, r.cut_left(34.0).center(34.0, 34.0), 9.0);
     r.cut_left(10.0);
-    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id));
-    if i.pinned {
-        ui.p.icon(g::PIN, r.cut_right(20.0), 12.0, c.accent);
-    }
-    ui.right(&ago(st, i.at), r.cut_right(58.0), 11.5, 400, c.faint);
-    r.cut_right(8.0);
+    ui.icon_button(r.cut_right(28.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::StashDelete(i.id)).tip = Some(tr("Delete").into());
+    let pin_r = r.cut_right(28.0).center(26.0, 26.0);
+    let (pin_gl, pin_lbl, pin_col) = if i.pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Keep"), c.dim) };
+    ui.p.icon(pin_gl, pin_r, 13.0, pin_col);
+    ui.spot(pin_r, pin_lbl, pin_r.h / 2.0, Act::StashPin(i.id)).tip = Some(pin_lbl.into());
+    ui.right(&ago(st, i.at), r.cut_right(54.0), 11.5, 400, c.faint);
+    r.cut_right(6.0);
     if sub.is_empty() {
         ui.text(&title, r, 13.0, 400, c.text);
     } else {
@@ -536,7 +537,7 @@ pub fn body(ui: &mut Ui) {
     let h = row_height(t);
     match t {
         Tab::Stash => {
-            for i in &st.stash.items {
+            for i in st.stash.ordered() {
                 copied(ui, a.cut_top(h), i);
             }
             let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };

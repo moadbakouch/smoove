@@ -298,7 +298,24 @@ fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     m.get("statusLine")?.get("command")?.as_str()
 }
 pub fn claude_ready() -> bool {
-    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|c| c.contains(FLAG)))
+    read_settings().is_ok_and(|m| {
+        line_of(&m).is_some_and(|c| {
+            let Some(before) = c.split(FLAG).next() else { return false };
+            let raw = before.trim().trim_matches('"');
+            if raw.is_empty() {
+                return false;
+            }
+            let target = PathBuf::from(raw);
+            if !target.is_file() {
+                return false;
+            }
+            let cur = exe();
+            match (std::fs::canonicalize(&target), std::fs::canonicalize(&cur)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => target.to_string_lossy().eq_ignore_ascii_case(&cur.to_string_lossy()),
+            }
+        })
+    })
 }
 /// Called only when the user asks for it.
 pub fn claude_setup() -> Result<(), String> {

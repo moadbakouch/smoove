@@ -1635,13 +1635,37 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ask => assistants(l),
         Page::Ai => {
+            use crate::jobs::AuthState;
+            use smooth_core::ask::Tool;
             l.group(tr("Sources"), |l| {
-                if st.claude_ready {
-                    l.tags("claude code anthropic ai limits").row("Claude Code", tr("Connected: limits update while you use it"), 0.0);
-                } else {
-                    l.tags("claude code anthropic ai limits connect").button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
+                let claude_sub = match st.found.claude {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from your local account and status line"),
+                };
+                l.tags("claude code anthropic ai limits usage oauth").toggle("Claude", claude_sub, cfg.ai.claude, |c| c.ai.claude ^= true);
+                if cfg.ai.claude && st.found.claude == AuthState::NeedLogin {
+                    l.tags("claude login sign in oauth").button("Claude", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Claude));
                 }
-                l.tags("codex openai ai limits usage").toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+                if cfg.ai.claude && !st.claude_ready {
+                    l.tags("claude code status line connect").button(tr("Status line"), tr("Reads your limits from its status line, never your account"), tr("Connect status line"), Act::ClaudeSetup);
+                }
+                let agy_sub = match st.found.antigravity {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from Antigravity CLI"),
+                };
+                l.tags("antigravity gemini agy google ai limits quota").toggle("Antigravity", agy_sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+                if cfg.ai.antigravity && st.found.antigravity == AuthState::NeedLogin {
+                    l.tags("antigravity login sign in").button("Antigravity", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Gemini));
+                }
+                let codex_sub = match st.found.codex {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from your local account and sessions"),
+                };
+                l.tags("codex openai chatgpt ai limits usage").toggle("Codex", codex_sub, cfg.ai.codex, |c| c.ai.codex ^= true);
+                if cfg.ai.codex && st.found.codex == AuthState::NeedLogin {
+                    l.tags("codex login sign in").button("Codex", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Codex));
+                }
+                l.tags("refresh reload ai limits update").button(tr("Refresh limits"), "", tr("Refresh"), Act::LimitsRefresh);
                 for (i, s) in cfg.ai.sources.iter().enumerate() {
                     let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                     let sub = match st.found.own.get(i) {

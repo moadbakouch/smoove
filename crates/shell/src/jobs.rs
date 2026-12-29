@@ -940,57 +940,237 @@ fn read_small(p: &std::path::Path, max: u64) -> Option<String> {
     f.take(max).read_to_string(&mut text).ok()?;
     Some(text)
 }
+/// Sign-in / detection state for a built-in AI limits source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuthState {
+    #[default]
+    Unknown,
+    Ready,
+    NeedLogin,
+    Missing,
+}
+
 /// What the search for limits came upon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
+    pub claude: AuthState,
+    pub antigravity: AuthState,
+    pub codex: AuthState,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
 
-/// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+/// Reads the limits from local accounts, CLI quota commands, session files, and custom sources.
+pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
-        if cfg.codex {
-            all.extend(codex());
-        }
+        let mut all: Vec<Plan> = vec![];
         let mut found = Found::default();
+        if cfg.claude {
+            let f = claude_file();
+            let file_plan = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?));
+            let (oauth_plan, auth) = claude_live(force);
+            found.claude = if oauth_plan.is_some() {
+                AuthState::Ready
+            } else if auth == AuthState::NeedLogin {
+                AuthState::NeedLogin
+            } else if file_plan.is_some() {
+                AuthState::Ready
+            } else {
+                auth
+            };
+            all.extend(file_plan);
+            all.extend(oauth_plan);
+        }
+        if cfg.antigravity {
+            let (plan, auth) = antigravity_live(force);
+            found.antigravity = auth;
+            all.extend(plan);
+        }
+        if cfg.codex {
+            let local_plan = codex();
+            let (api_plan, auth) = codex_live(force);
+            found.codex = if api_plan.is_some() {
+                AuthState::Ready
+            } else if auth == AuthState::NeedLogin && local_plan.is_none() {
+                AuthState::NeedLogin
+            } else if local_plan.is_some() {
+                AuthState::Ready
+            } else {
+                auth
+            };
+            all.extend(local_plan);
+            all.extend(api_plan);
+        }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
+                true => usage::own(&fetched(s, force), s, os::util::now()),
                 false => read_small(s.as_ref(), 2 << 20).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
             };
             found.own.push(own.len());
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // Claude, Antigravity and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
             "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            "antigravity" => 1,
+            "codex" => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         link.send(Msg::Limits(all, found));
     });
 }
-/// A page, asked for at most every five minutes.
-fn fetched(url: &str) -> String {
+/// A page, asked for at most every five minutes unless `force` is set.
+fn fetched(url: &str, force: bool) -> String {
     static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
-        return k.2.clone();
+    if !force {
+        if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
+            return k.2.clone();
+        }
     }
     let text = os::web::get(url).unwrap_or_default();
     kept.retain(|k| k.0 != url);
     kept.push((url.into(), Instant::now(), text.clone()));
     text
 }
+
+/// Live Claude / Claude Code account limits via Anthropic's OAuth usage endpoint using the user's
+/// local `.credentials.json` token (cached 2 minutes unless `force`).
+fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
+    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    let now_s = os::util::now();
+    let creds_path = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude"))).map(|d| d.join(".credentials.json"));
+    let Some(creds_path) = creds_path else {
+        return (None, AuthState::Missing);
+    };
+    let installed = ai_program(Tool::Claude).is_some();
+    let Ok(raw) = std::fs::read_to_string(&creds_path) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let Some(token) = v.pointer("/claudeAiOauth/accessToken").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let expires_ms = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    let now_ms = now_s.saturating_mul(1000);
+    if expires_ms > 0 && expires_ms <= now_ms {
+        return (None, AuthState::NeedLogin);
+    }
+    if !force {
+        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if at.elapsed().as_secs() < 120 {
+                return (plan, st);
+            }
+        }
+    }
+    let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
+    let res = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
+        Ok((200, body)) => {
+            let plan = usage::claude_oauth(&String::from_utf8_lossy(&body), now_s);
+            let st = if plan.is_some() { AuthState::Ready } else { AuthState::Unknown };
+            (plan, st)
+        }
+        Ok((401 | 403, _)) => (None, AuthState::NeedLogin),
+        _ => (None, AuthState::Unknown),
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), res.0.clone(), res.1));
+    res
+}
+
+/// Live Codex / ChatGPT limits via `https://chatgpt.com/backend-api/wham/usage` using the user's
+/// local `auth.json` token (cached 2 minutes unless `force`).
+fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
+    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    let now_s = os::util::now();
+    let base = var("CODEX_HOME").or_else(|| Some(var("USERPROFILE")?.join(".codex")));
+    let Some(base) = base else {
+        return (None, AuthState::Missing);
+    };
+    let installed = ai_program(Tool::Codex).is_some();
+    let Ok(raw) = std::fs::read_to_string(base.join("auth.json")) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let Some(token) = v.pointer("/tokens/access_token").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
+        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+    };
+    let account_id = v.pointer("/tokens/account_id").and_then(|x| x.as_str()).unwrap_or("");
+    if !force {
+        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if at.elapsed().as_secs() < 120 {
+                return (plan, st);
+            }
+        }
+    }
+    let mut headers = format!("Authorization: Bearer {token}\r\n");
+    if !account_id.is_empty() {
+        headers.push_str(&format!("ChatGPT-Account-Id: {account_id}\r\n"));
+    }
+    let res = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
+        Ok((200, body)) => {
+            let plan = usage::codex_api(&String::from_utf8_lossy(&body), now_s);
+            let st = if plan.is_some() { AuthState::Ready } else { AuthState::Unknown };
+            (plan, st)
+        }
+        Ok((401 | 403, _)) => (None, AuthState::NeedLogin),
+        _ => (None, AuthState::Unknown),
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), res.0.clone(), res.1));
+    res
+}
+
+/// Live Antigravity quota via `agy usage --json` (cached 2 minutes unless `force`).
+fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
+    static CACHE: Mutex<Option<(Instant, Option<Plan>, AuthState)>> = Mutex::new(None);
+    let Some(exe) = ai_program(Tool::Gemini) else {
+        return (None, AuthState::Missing);
+    };
+    if !force {
+        if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            if at.elapsed().as_secs() < 120 {
+                return (plan, st);
+            }
+        }
+    }
+    let Some(leash) = os::child::Leash::new() else {
+        return (None, AuthState::Unknown);
+    };
+    let mut out = String::new();
+    let args = ["usage".to_string(), "--json".to_string()];
+    let end = os::child::talk(&leash, &exe, &args, &ask_dir(), "", Duration::from_secs(12), |l| {
+        out.push_str(l);
+        out.push('\n');
+        true
+    });
+    let now_s = os::util::now();
+    let plan = out.lines().rev().find_map(|l| usage::antigravity(l, now_s)).or_else(|| usage::antigravity(&out, now_s));
+    let st = if plan.is_some() {
+        AuthState::Ready
+    } else {
+        let complaint = match end {
+            Ok(os::child::End::Done(s)) => format!("{out}\n{s}"),
+            _ => out,
+        };
+        if matches!(Why::of(&complaint), Why::SignedOut) {
+            AuthState::NeedLogin
+        } else {
+            AuthState::Unknown
+        }
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st));
+    (plan, st)
+}
+
 fn codex() -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};
-    let root = PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".codex\sessions");
+    let root = var("CODEX_HOME").or_else(|| Some(var("USERPROFILE")?.join(".codex")))?.join("sessions");
     // Year, month, day: the newest folders are the last ones by name.
     let newest = |p: &PathBuf| {
         let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();

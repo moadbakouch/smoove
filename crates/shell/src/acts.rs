@@ -869,6 +869,10 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
+            Act::LimitsRefresh => {
+                self.st.claude_ready = crate::install::claude_ready();
+                jobs::limits(&self.link, &self.st.cfg.ai, true);
+            }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => self.fetch_update(false),
             Act::ReportBug => {

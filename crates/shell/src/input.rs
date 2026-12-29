@@ -1519,6 +1519,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Run => Some(Field::Run),
             What::StartApps => Some(Field::PillApps),
             What::Shutdown => Some(Field::Shutdown),
             _ => None,
@@ -1701,6 +1702,11 @@ impl App {
             }
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Run => {
+                self.st.run_selected = 0;
+                self.st.run_error.clear();
+                self.dirty |= topic::VIEW;
+            }
             Field::SettingsSearch => self.dirty |= topic::VIEW,
             Field::FolderAppSearch => {
                 self.st.folder_search_selected = 0;
@@ -1740,7 +1746,10 @@ impl App {
             VK_ESCAPE if chatting && self.st.ask_view == AskView::Who => return self.ask_leave(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) => {
+                    Some(f)
+                        if !self.st.draft(f).is_empty()
+                            && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Run | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) =>
+                    {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
@@ -1810,6 +1819,19 @@ impl App {
             }
             VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_UP | VK_DOWN if self.focus.is_none() && self.panel() == Some(&What::Run) && !menu => {
+                let list = crate::views::run::suggestions(&self.st);
+                let n = list.len();
+                if n > 0 {
+                    self.st.run_selected = (self.st.run_selected.min(n - 1) + if k == VK_UP { n - 1 } else { 1 }) % n;
+                    if let Some(cmd) = list.get(self.st.run_selected) {
+                        self.st.drafts.insert(Field::Run, TextBox::new(cmd));
+                        self.st.run_error.clear();
+                    }
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+                return;
+            }
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len().min(crate::views::start::ROWS);
                 if n > 0 {
@@ -1837,6 +1859,10 @@ impl App {
                         self.act(crate::views::tour::next(&self.st, n), self.keyboard());
                     }
                 }
+                return;
+            }
+            VK_RETURN if self.focus.is_none() && self.panel() == Some(&What::Run) && !menu => {
+                self.act(Act::RunExec(ctrl && shift), self.keyboard());
                 return;
             }
             // Enter does what the results say, and with Shift an AI answers, or the web where Enter asks already.
@@ -2113,6 +2139,24 @@ impl App {
             }
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
+            Key::Run => toggle(self, What::Run, false),
+            Key::WinX => {
+                let here = self.here();
+                if matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::WinX))) {
+                    self.close_menu();
+                } else {
+                    self.st.winx = smooth_platform::winx::load();
+                    self.open_menu_at_start(Menu::WinX, here);
+                }
+            }
+            Key::CapsLock(on) | Key::NumLock(on) => {
+                if !self.game && !smooth_platform::wins::is_password_focus() {
+                    let is_caps = matches!(k, Key::CapsLock(_));
+                    self.st.lock_pill = Some((is_caps, on, Instant::now() + Duration::from_millis(1600)));
+                    self.dirty |= topic::PILL;
+                    self.demand();
+                }
+            }
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Tray => {
                 self.open(What::Quick(Quick::Main), Some(self.here()), None);

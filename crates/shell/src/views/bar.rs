@@ -793,6 +793,19 @@ fn inline_pill(f: &mut Flow, st: &State) {
                 f.gap(8.0);
             }
         }
+        Pill::Lock => {
+            if let Some((caps, on, _)) = st.lock_pill {
+                let name = if caps { tr("Caps Lock") } else { tr("Num Lock") };
+                let state = if on { tr("On") } else { tr("Off") };
+                f.gap(8.0);
+                f.icon(g::LOCK, 13.5, if on { c.accent } else { c.dim });
+                f.gap(7.0);
+                f.text(name, 12.5, 600, c.text);
+                f.gap(6.0);
+                f.text(state, 12.0, 600, if on { c.accent } else { c.dim });
+                f.gap(8.0);
+            }
+        }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
             f.gap(8.0);
@@ -940,7 +953,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 fn pill(f: &mut Flow, st: &State) {
     face(f, st);
     // What only looks in for a moment has no use for it.
-    if !matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume) {
+    if !matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume | Pill::Lock) {
         fold_away(f, st, 8.0);
     }
 }
@@ -1139,6 +1152,18 @@ fn face(f: &mut Flow, st: &State) {
             f.gap((10.0 * s).round());
             f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0 * s, if k.copied { c.good } else { c.dim });
             f.gap((18.0 * s).round());
+        }
+        Pill::Lock => {
+            let Some((caps, on, _)) = st.lock_pill else { return };
+            let name = if caps { tr("Caps Lock") } else { tr("Num Lock") };
+            let state = if on { tr("On") } else { tr("Off") };
+            f.gap((16.0 * s).round());
+            f.icon(g::LOCK, 15.0 * s, if on { c.accent } else { c.dim });
+            f.gap((10.0 * s).round());
+            f.text(name, 13.0 * s, 600, c.text);
+            f.gap((8.0 * s).round());
+            f.text(state, 12.5 * s, 600, if on { c.accent } else { c.dim });
+            f.gap((16.0 * s).round());
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };

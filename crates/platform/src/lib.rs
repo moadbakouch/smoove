@@ -33,6 +33,7 @@ pub mod wallpaper;
 pub mod web;
 pub mod winkey;
 pub mod wins;
+pub mod winx;
 pub mod zones;
 
 use std::sync::Arc;

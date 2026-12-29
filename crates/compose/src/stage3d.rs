@@ -639,11 +639,13 @@ pub struct StageStripScene {
     tree: Option<DCompTree>,
     nodes: Vec<StripCardNode>,
     shown: bool,
+    vis_x: f32,
+    vis_op: f32,
 }
 
 impl StageStripScene {
     pub fn new(win_id: isize) -> Self {
-        Self { win: HWND(win_id as _), tree: None, nodes: Vec::new(), shown: false }
+        Self { win: HWND(win_id as _), tree: None, nodes: Vec::new(), shown: false, vis_x: 0.0, vis_op: 0.0 }
     }
 
     fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
@@ -653,29 +655,37 @@ impl StageStripScene {
         self.clear();
         self.tree = DCompTree::new(self.win, gfx);
         self.shown = false;
+        self.vis_x = 0.0;
+        self.vis_op = 0.0;
         self.tree.is_some()
     }
 
-    /// Smoothly slide & fade the entire Stage Strip in or out (zero instant popping on auto-hide / edge reveal!).
-    pub fn animate_visibility(&mut self, visible: bool, slide_px: f32, dur: Duration) {
-        if self.shown == visible {
+    /// Smoothly slide & fade the entire Stage Strip between hidden, full view (`0.0, 1.0`),
+    /// and subtle desktop-reveal bezel peek (`peek_x, 0.62`) with zero instant popping!
+    pub fn animate_pose(&mut self, visible: bool, enter_from_x: f32, target_x: f32, target_op: f32, dur: Duration) {
+        let same_state = self.shown == visible && (self.vis_x - target_x).abs() < 0.5 && (self.vis_op - target_op).abs() < 0.01;
+        if same_state {
             return;
         }
+        let was_shown = self.shown;
+        let from_x = if !was_shown && visible { enter_from_x } else { self.vis_x };
+        let from_op = if !was_shown && visible { 0.0 } else { self.vis_op };
         self.shown = visible;
+        self.vis_x = target_x;
+        self.vis_op = target_op;
         let Some(tree) = &self.tree else { return };
-        let (from_x, to_x, from_op, to_op) = if visible { (slide_px, 0.0, 0.0, 1.0) } else { (0.0, slide_px, 1.0, 0.0) };
         unsafe {
             if let Ok(tx) = tree.dev.CreateTranslateTransform() {
-                if !dur.is_zero() {
-                    if let Ok(ax) = tree.curve(from_x, to_x, dur) {
+                if !dur.is_zero() && (from_x - target_x).abs() > 0.5 {
+                    if let Ok(ax) = tree.curve(from_x, target_x, dur) {
                         let _ = tx.SetOffsetX(&ax);
                     }
                 } else {
-                    let _ = tx.SetOffsetX2(to_x);
+                    let _ = tx.SetOffsetX2(target_x);
                 }
                 let _ = tree.root.SetTransform(&tx);
             }
-            tree.set_visual_opacity(&tree.root, from_op, to_op, dur);
+            tree.set_visual_opacity(&tree.root, from_op, target_op, dur);
             let _ = tree.dev.Commit();
         }
     }
@@ -978,6 +988,8 @@ impl StageStripScene {
             self.drop_node(n);
         }
         self.shown = false;
+        self.vis_x = 0.0;
+        self.vis_op = 0.0;
         if let Some(tree) = &self.tree {
             unsafe {
                 let _ = tree.dev.Commit();

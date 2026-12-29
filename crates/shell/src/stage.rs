@@ -61,6 +61,8 @@ pub struct MonitorStripSpec {
     pub bar_hwnd: isize,
     pub side: StageSide,
     pub visible: bool,
+    /// When desktop is revealed, slide cards almost off the outer bezel leaving a subtle click-through edge sliver.
+    pub edge_peek: bool,
     pub dark: bool,
     pub accent: (u8, u8, u8),
     pub radius: f32,
@@ -266,7 +268,7 @@ impl StageStripHost {
                             }
                         } else {
                             // Smooth GPU slide & fade out before hiding the HWND!
-                            st.strip_scene.animate_visibility(false, slide_px, hide_dur);
+                            st.strip_scene.animate_pose(false, slide_px, slide_px, 0.0, hide_dur);
                             st.hide_after = Some(Instant::now() + hide_dur + Duration::from_millis(16));
                             pending_hide = true;
                         }
@@ -305,14 +307,20 @@ impl StageStripHost {
             host.hide_after = None;
 
             // Always enforce strict Z-order: `s.show (bar/menus/previews) > fx_hwnd (drag/flight) > strip_hit > strip_bg`!
+            // While `edge_peek` (desktop reveal), hide `strip_hit_hwnd` so the subtle bezel sliver is 100% click-through!
             let below = z_below(spec.bar_hwnd);
             let strip_below = if host.fx_visible { Some(hwnd(host.fx_hwnd)) } else { below };
             unsafe {
                 if host.fx_visible {
                     let _ = SetWindowPos(hwnd(host.fx_hwnd), below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
-                let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), strip_below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), Some(hwnd(host.strip_hit_hwnd)), wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if spec.edge_peek {
+                    let _ = ShowWindow(hwnd(host.strip_hit_hwnd), SW_HIDE);
+                    let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), strip_below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                } else {
+                    let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), strip_below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), Some(hwnd(host.strip_hit_hwnd)), wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
             }
 
             // Convert monitor-local card rects into strip-window-local coordinates.
@@ -348,22 +356,40 @@ impl StageStripHost {
 
             let dur = if spec.reduce_motion { Duration::ZERO } else { spec.anim_dur };
             host.strip_scene.sync(gfx, &card_specs, window_shift, dur);
-            // Re-check `is_shown()` in case `ensure_tree()` rebuilt the DComp tree on GPU recovery!
-            if !was_shown || !host.strip_scene.is_shown() {
-                let show_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
-                host.strip_scene.animate_visibility(true, slide_px, show_dur);
-            }
-            paint_hit_mask(hwnd(host.strip_hit_hwnd), (wx, wy, ww, wh), &hits);
+            let pose_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
+            let (target_x, target_op) = if spec.edge_peek {
+                // Leave a crisp ~18px sliver of the tucked cards right along the outer screen bezel so
+                // the user knows StageFlow is still active while keeping all desktop icons unobstructed!
+                let sliver = (18.0 * scale).round();
+                let peek_x = match spec.side {
+                    StageSide::Left => -(max_x as f32 - sliver).max(0.0),
+                    StageSide::Right => ((m.w - min_x) as f32 - sliver).max(0.0),
+                };
+                (peek_x, 0.62)
+            } else {
+                (0.0, 1.0)
+            };
+            host.strip_scene.animate_pose(true, slide_px, target_x, target_op, pose_dur);
 
-            STRIPS.with_borrow_mut(|map| {
-                if let Some(st) = map.get_mut(&host.strip_hit_hwnd) {
-                    st.side = spec.side;
-                    st.scale = scale;
-                    st.wx = wx;
-                    st.wy = wy;
-                    st.hits = hits;
-                }
-            });
+            if spec.edge_peek {
+                STRIPS.with_borrow_mut(|map| {
+                    if let Some(st) = map.get_mut(&host.strip_hit_hwnd) {
+                        st.hits.clear();
+                        st.last_hover = None;
+                    }
+                });
+            } else {
+                paint_hit_mask(hwnd(host.strip_hit_hwnd), (wx, wy, ww, wh), &hits);
+                STRIPS.with_borrow_mut(|map| {
+                    if let Some(st) = map.get_mut(&host.strip_hit_hwnd) {
+                        st.side = spec.side;
+                        st.scale = scale;
+                        st.wx = wx;
+                        st.wy = wy;
+                        st.hits = hits;
+                    }
+                });
+            }
         }
         pending_hide
     }

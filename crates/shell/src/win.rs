@@ -230,6 +230,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE && s.DataLength >= 1 {
                         push(Ev::Visible(s.Data[0] != 0));
+                    } else {
+                        push(Ev::Power);
                     }
                 }
                 _ => push(Ev::Power),
@@ -386,6 +388,8 @@ pub fn host() -> Result<isize> {
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         let _ = RegisterShellHookWindow(h);
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_POWERSCHEME_PERSONALITY, DEVICE_NOTIFY_WINDOW_HANDLE);
+        let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_ACDC_POWER_SOURCE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
         let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
@@ -492,6 +496,11 @@ pub fn held(k: VIRTUAL_KEY) -> bool {
 /// Global physical key/button state across all processes (unlike `GetKeyState`, works when another app owns input).
 pub fn down(k: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
+}
+/// Logical primary mouse button state (respects Windows' swapped left/right mouse buttons setting).
+pub fn primary_mouse_down() -> bool {
+    let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 } { VK_RBUTTON } else { VK_LBUTTON };
+    down(vk)
 }
 /// Tell the input method where the caret is, so its window opens next to it.
 pub fn caret(h: isize, x: i32, y: i32, height: i32) {

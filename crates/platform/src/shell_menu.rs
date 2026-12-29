@@ -269,6 +269,10 @@ unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Opt
 pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
     unsafe {
         with_desktop_view(|view, fv2| {
+            // If "Show desktop icons" is off, icons are hidden and must not intercept clicks.
+            if (fv2.GetCurrentFolderFlags().unwrap_or(0) & FWF_NOICONS.0 as u32) != 0 {
+                return Some(false);
+            }
             // Resolve the actual desktop SysListView32 / SHELLDLL_DefView handle so ScreenToClient
             // stays exact across multi-monitor negative coordinates and overlapping popups.
             let target = view
@@ -416,18 +420,55 @@ pub fn desktop_create_new(kind: NewItemKind) -> Option<PathBuf> {
     None
 }
 
-/// Paste files from the clipboard onto the user's Desktop (copies via `SHFileOperationW`).
+/// Check whether the Windows clipboard has `Preferred DropEffect` set to `DROPEFFECT_MOVE` (Cut).
+fn clipboard_is_cut(owner: isize) -> bool {
+    unsafe {
+        let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        if fmt == 0 || OpenClipboard(Some(hwnd(owner))).is_err() {
+            return false;
+        }
+        let mut is_move = false;
+        if let Ok(h) = GetClipboardData(fmt) {
+            let g = HGLOBAL(h.0);
+            if GlobalSize(g) >= 4 {
+                let ptr = GlobalLock(g) as *const u32;
+                if !ptr.is_null() {
+                    let effect = std::ptr::read_unaligned(ptr);
+                    is_move = (effect & 2) != 0; // DROPEFFECT_MOVE = 2
+                    let _ = GlobalUnlock(g);
+                }
+            }
+        }
+        let _ = CloseClipboard();
+        is_move
+    }
+}
+
+/// Paste files from the clipboard onto the user's Desktop (respects Cut `DROPEFFECT_MOVE` vs Copy via `SHFileOperationW`).
 pub fn desktop_paste(owner: isize) -> bool {
     let Some(dir) = desktop_dir() else { return false };
+    let is_cut = clipboard_is_cut(owner);
     let Some(crate::clipboard::Clip::Files(files)) = crate::clipboard::read(owner) else { return false };
     if files.is_empty() {
         return false;
     }
     let from = double_null(&files);
     let to = double_null(&[dir.to_string_lossy().into_owned()]);
-    let mut op = SHFILEOPSTRUCTW { wFunc: FO_COPY, pFrom: PCWSTR(from.as_ptr()), pTo: PCWSTR(to.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION).0 as u16, ..Default::default() };
-    let ok = unsafe { SHFileOperationW(&mut op) == 0 };
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: if is_cut { FO_MOVE } else { FO_COPY },
+        pFrom: PCWSTR(from.as_ptr()),
+        pTo: PCWSTR(to.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION).0 as u16,
+        ..Default::default()
+    };
+    let ok = unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() };
     if ok {
+        if is_cut && unsafe { OpenClipboard(Some(hwnd(owner))).is_ok() } {
+            unsafe {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
+            }
+        }
         desktop_refresh();
     }
     ok
@@ -461,19 +502,24 @@ pub fn selected_files(target_hwnd: isize) -> Vec<String> {
             return Vec::new();
         }
 
-        // Otherwise match the Explorer `CabinetWClass` window (supports Windows 11 tabs via `QueryActiveShellView`).
+        // On Windows 11 tabbed Explorer, `CabinetWClass` hosts one `ShellTabWindowClass` child for the
+        // currently active tab (topmost in child Z-order). Match ONLY that active tab so hidden background
+        // tabs never leak their selection into Preview or B3 file actions (Recycle / Cut / Zip)!
+        let active_tab = FindWindowExW(Some(hwnd(target_hwnd)), None, w!("ShellTabWindowClass"), None).ok().filter(|h| !h.is_invalid()).map(id);
         let count = sw.Count().unwrap_or(0);
         for i in 0..count {
             let Ok(disp) = sw.Item(&VARIANT::from(i)) else { continue };
             let Ok(sp): Result<IServiceProvider> = disp.cast() else { continue };
             let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { continue };
             let Ok(bh) = browser.GetWindow() else { continue };
-            let root = GetAncestor(bh, GA_ROOT);
-            if id(bh) == target_hwnd || id(root) == target_hwnd {
-                let paths = paths_from_browser(&browser);
-                if !paths.is_empty() {
-                    return paths;
-                }
+            let matched = if let Some(tab) = active_tab {
+                id(bh) == tab
+            } else {
+                let root = GetAncestor(bh, GA_ROOT);
+                id(bh) == target_hwnd || id(root) == target_hwnd
+            };
+            if matched {
+                return paths_from_browser(&browser);
             }
         }
         Vec::new()
@@ -607,7 +653,7 @@ pub fn zip_files(paths: &[String]) -> Option<PathBuf> {
     }
     let dest = out?;
     let mut cmd = std::process::Command::new("tar.exe");
-    cmd.current_dir(parent).arg("-a").arg("-c").arg("-f").arg(&dest);
+    cmd.current_dir(parent).arg("-a").arg("-c").arg("-f").arg(&dest).arg("--");
     let mut added = 0usize;
     for p in paths {
         let path = Path::new(p);
@@ -687,7 +733,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let f1 = dir.join("hello world.txt");
-        let f2 = dir.join("second file.txt");
+        let f2 = dir.join("-leading-dash.txt");
         std::fs::write(&f1, b"Smoove zip test 1").unwrap();
         std::fs::write(&f2, b"Smoove zip test 2").unwrap();
         let dest = zip_files(&[f1.to_string_lossy().into_owned(), f2.to_string_lossy().into_owned()]).expect("zip_files should produce a .zip");
@@ -696,6 +742,7 @@ mod tests {
         let (items, count, _) = smooth_core::preview::parse_zip_central_dir(&raw, 20).expect("zip should parse cleanly");
         assert_eq!(count, 2);
         assert!(items.iter().any(|i| i.name.contains("hello world.txt")));
+        assert!(items.iter().any(|i| i.name.contains("-leading-dash.txt")));
         assert!(std::fs::remove_dir_all(&dir).is_ok());
     }
 }

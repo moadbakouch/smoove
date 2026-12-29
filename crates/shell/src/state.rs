@@ -163,15 +163,14 @@ pub enum Page {
     General,
     Look,
     Bar,
-    Home,
     Apps,
+    /// StageFlow, Alt + Tab switcher, Snap Zones, Window Pairs, Peek & Workspaces.
+    Windows,
     Search,
     Alerts,
     Keys,
     Games,
-    /// Who answers questions in the search.
-    Ask,
-    /// How much of the plans is left.
+    /// Unified AI assistants, local models & usage limits.
     Ai,
     Feeds,
     Privacy,
@@ -184,8 +183,8 @@ pub enum Page {
     Users,
 }
 impl Page {
-    pub const ALL: [Page; 15] =
-        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ask, Page::Ai, Page::Feeds, Page::Privacy, Page::Hints, Page::About];
+    pub const ALL: [Page; 14] =
+        [Page::General, Page::Look, Page::Bar, Page::Apps, Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::Hints, Page::About];
 
     /// Take over from `from` whatever can be changed on this page.
     pub fn copy(self, from: &Config, to: &mut Config) {
@@ -199,29 +198,32 @@ impl Page {
             }
             Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
             Page::Bar => {
-                // Where the apps are is asked on their own page.
-                let apps = to.bar.order.contains(&Island::Apps);
+                // Where the apps live (bar vs inside pill) belongs to `Page::Apps`.
+                let apps_on_bar = to.bar.order.contains(&Island::Apps);
+                let apps_in_pill = to.home.apps;
                 (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap);
-                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop, to.bar.space_hide_others) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop, c.bar.space_hide_others);
+                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 (to.bar.folded, to.bar.folds) = (c.bar.folded, c.bar.folds);
-                if !apps {
+                (to.home, to.bar.pill_size, to.bar.pill_width) = (c.home, c.bar.pill_size, c.bar.pill_width);
+                to.home.apps = apps_in_pill;
+                if !apps_on_bar {
                     to.bar.order.retain(|i| *i != Island::Apps);
                 }
-            }
-            Page::Home => {
-                (to.home, to.bar.pill_size, to.bar.pill_width) = (c.home, c.bar.pill_size, c.bar.pill_width);
-                same_place(Island::Apps, from, to);
             }
             Page::Apps => {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout) =
-                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout);
-                to.bar.stage = c.bar.stage;
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.apps_on) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.apps_on);
                 (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
                 same_place(Island::Apps, from, to);
+            }
+            Page::Windows => {
+                to.bar.stage = c.bar.stage;
+                (to.general.alt_tab, to.general.switcher_style) = (c.general.alt_tab, c.general.switcher_style);
+                (to.bar.peek, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout, to.bar.space_hide_others) =
+                    (c.bar.peek, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout, c.bar.space_hide_others);
             }
             Page::Search => {
                 let own = to.search.clone();
@@ -229,13 +231,9 @@ impl Page {
                 (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.local_idle, to.search.places) =
                     (own.ai, own.talks, own.models, own.enter, own.fast, own.local_idle, own.places);
             }
-            Page::Ask => {
-                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.local_idle, to.search.places) =
-                    (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.local_idle, c.search.places);
-            }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
-                (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
+                to.general.win_key = c.general.win_key;
                 (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 to.general.emoji_key = c.general.emoji_key;
@@ -244,6 +242,8 @@ impl Page {
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.local_idle, to.search.places) =
+                    (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.local_idle, c.search.places);
                 to.ai = c.ai;
                 same_place(Island::Ai, from, to);
             }
@@ -375,7 +375,6 @@ pub enum Slide {
     PreviewSeek,
     PreviewVolume,
     PillSize,
-    PillWidth,
     Corners,
     Gap,
     Shutdown,
@@ -2244,6 +2243,7 @@ warn = false
         c.look.widgets.enabled = true;
         c.look.widgets.clock.x = 120.0;
         c.search.local_idle = LocalIdle::Long;
+        c.general.switcher_style = SwitcherStyle::Icons;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

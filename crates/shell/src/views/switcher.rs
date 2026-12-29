@@ -6,8 +6,9 @@ use smooth_core::rect;
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
+const ICON_TITLE_H: f32 = 34.0;
 
-/// Columns and tile size for `n` windows on this screen.
+/// Columns and tile size for `n` windows on this screen (Live Previews mode).
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     let n = n.max(1);
     let room = (ctx.w * 0.86 - 2.0 * PAD, ctx.h * 0.74 - 2.0 * PAD);
@@ -23,6 +24,18 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     (cols, most, most / 1.6 + HEAD)
 }
 
+/// Columns and square tile size for macOS-style icon-only Alt + Tab switcher.
+fn icon_grid(n: usize, ctx: Ctx) -> (usize, f32) {
+    let n = n.max(1);
+    let max_w = (ctx.w * 0.84 - 2.0 * PAD).max(160.0);
+    let max_h = (ctx.h * 0.64 - 2.0 * PAD - ICON_TITLE_H).max(96.0);
+    let max_cols = (max_w / 92.0).floor().clamp(1.0, 10.0) as usize;
+    let cols = n.min(max_cols).max(1);
+    let rows = n.div_ceil(cols);
+    let tile = (max_w / cols as f32).min(max_h / rows as f32).clamp(64.0, 96.0).floor();
+    (cols, tile)
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let stage_mode = st.stage_switcher_active();
     let n = if stage_mode { st.switch_stages.len() } else { st.switch.len() + st.switcher_pairs().len() };
@@ -30,6 +43,11 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
     if n == 0 {
         return (380.0, 130.0 + header + filter);
+    }
+    if st.cfg.general.switcher_style == smooth_core::config::SwitcherStyle::Icons {
+        let (cols, tile) = icon_grid(n, ctx);
+        let rows = n.div_ceil(cols);
+        return ((cols as f32 * tile + 2.0 * PAD).max(280.0), rows as f32 * tile + ICON_TITLE_H + 2.0 * PAD + header + filter);
     }
     let (cols, w, h) = grid(n, ctx);
     ((cols as f32 * w + 2.0 * PAD).max(320.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + header + filter)
@@ -55,6 +73,10 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(6.0);
         ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
         ui.edit(f, Field::Filter, "", 14.0);
+    }
+    if st.cfg.general.switcher_style == smooth_core::config::SwitcherStyle::Icons {
+        draw_icons(ui, a, stage_mode);
+        return;
     }
     if stage_mode {
         draw_stages(ui, a);
@@ -242,6 +264,120 @@ fn draw_stages(ui: &mut Ui, a: smooth_core::Rect) {
     }
 }
 
+/// Paint 1, 2, or 3 crisp app icons inside a macOS-style square switcher tile.
+fn draw_icon_cluster(ui: &mut Ui, r: smooth_core::Rect, apps: &[String]) {
+    let icon_sz = (r.w - 24.0).clamp(38.0, 56.0);
+    match apps {
+        [] => {}
+        [only] => {
+            ui.picture(&IconRef::App(only.clone()), r.center(icon_sz, icon_sz));
+        }
+        [first, second] => {
+            let sub = (icon_sz * 0.72).round();
+            let shift = (icon_sz * 0.19).round();
+            let back = rect(r.cx() - sub * 0.5 - shift, r.cy() - sub * 0.5 - shift * 0.7, sub, sub);
+            let front = rect(r.cx() - sub * 0.5 + shift, r.cy() - sub * 0.5 + shift * 0.7, sub, sub);
+            ui.picture(&IconRef::App(second.clone()), back);
+            ui.picture(&IconRef::App(first.clone()), front);
+        }
+        many => {
+            let sub = (icon_sz * 0.62).round();
+            let dx = (icon_sz * 0.24).round();
+            let dy = (icon_sz * 0.14).round();
+            let positions = [(r.cx() - sub * 0.5 - dx, r.cy() - sub * 0.5 - dy), (r.cx() - sub * 0.5 + dx, r.cy() - sub * 0.5 - dy), (r.cx() - sub * 0.5, r.cy() - sub * 0.5 + dy)];
+            for (aid, (x, y)) in many.iter().take(3).rev().zip(positions) {
+                ui.picture(&IconRef::App(aid.clone()), rect(x, y, sub, sub));
+            }
+        }
+    }
+}
+
+/// macOS-style icon-only Alt + Tab switcher (zero DWM thumbnail overhead; works with StageFlow & Window Pairs).
+fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
+    let (st, c) = (ui.st, ui.c);
+    struct IconEntry {
+        apps: Vec<String>,
+        title: String,
+        act: Act,
+        close: Option<Act>,
+    }
+    let mut entries: Vec<IconEntry> = Vec::new();
+    if stage_mode {
+        for item in &st.switch_stages {
+            match item {
+                SwitchStage::Group { monitor, group_id, windows } => {
+                    entries.push(IconEntry {
+                        apps: st.stage_app_ids(windows),
+                        title: st.stage_title(windows),
+                        act: Act::StageSwitch(*monitor, *group_id),
+                        close: Some(Act::StageCloseGroup(*group_id)),
+                    });
+                }
+                SwitchStage::Floating(hwnd) => {
+                    let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
+                    let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+                    entries.push(IconEntry { apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
+                }
+            }
+        }
+    } else {
+        for hwnd in &st.switch {
+            let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
+            let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+            entries.push(IconEntry { apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
+        }
+        for p in st.switcher_pairs() {
+            let mut apps = Vec::new();
+            if let Some(a_id) = st.owner.get(&p.a) {
+                apps.push(a_id.clone());
+            }
+            if let Some(b_id) = st.owner.get(&p.b) {
+                if !apps.iter().any(|x| x.eq_ignore_ascii_case(b_id)) {
+                    apps.push(b_id.clone());
+                }
+            }
+            entries.push(IconEntry { apps, title: st.pair_title(p), act: Act::Pair(p.a, p.b), close: None });
+        }
+    }
+    if entries.is_empty() {
+        let icon = if stage_mode { g::SPACES } else { g::WINDOW };
+        let label = if stage_mode { tr("No stages") } else { tr("No windows") };
+        return ui.empty(a, icon, label, if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
+    }
+    let (cols, tile) = icon_grid(entries.len(), ui.ctx);
+    let rows = entries.len().div_ceil(cols);
+    let left = a.cx() - cols as f32 * tile / 2.0;
+    let mut selected_title = String::new();
+    let mut selected_close: Option<(smooth_core::Rect, Act, String)> = None;
+
+    for (i, entry) in entries.into_iter().enumerate() {
+        let r = rect(left + (i % cols) as f32 * tile, a.y + (i / cols) as f32 * tile, tile, tile).inset(4.0, 4.0);
+        let on = i == st.selected;
+        if on {
+            ui.p.fill(r, 18.0, c.accent.alpha(0.20));
+            ui.p.stroke(r, 18.0, 2.0, c.accent);
+            selected_title = entry.title.clone();
+            if let Some(close_act) = entry.close {
+                selected_close = Some((rect(r.right() - 24.0, r.y + 4.0, 20.0, 20.0), close_act, entry.title.clone()));
+            }
+        }
+        let s = ui.spot(r, &entry.title, 18.0, entry.act);
+        s.role = Role::Radio(on);
+        s.glow = None;
+        draw_icon_cluster(ui, r, &entry.apps);
+        if i < 9 {
+            ui.center(&(i + 1).to_string(), rect(r.x + 5.0, r.y + 4.0, 14.0, 14.0), 10.0, 600, if on { c.accent } else { c.faint });
+        }
+    }
+    if let Some((cr, act, title)) = selected_close {
+        ui.icon_button(cr, g::CLOSE, &format!("{} {title}", tr("Close")), act);
+    }
+    let title_r = rect(a.x + 8.0, a.y + rows as f32 * tile + 6.0, a.w - 16.0, ICON_TITLE_H - 8.0);
+    if !selected_title.is_empty() {
+        ui.center(&selected_title, title_r, 13.5, 600, c.text);
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -409,5 +545,44 @@ pub mod tests {
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageSwitch(0, 2))));
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::Window(13))));
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageCloseGroup(1))));
+    }
+
+    #[test]
+    fn icons_only_switcher_renders_zero_thumbs_for_windows_and_stageflow() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let gfx = test_gfx();
+        for stage_on in [false, true] {
+            let mut st = State::new(Default::default(), look);
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Icons;
+            st.cfg.bar.stage.enabled = stage_on;
+            for (hwnd, title, app) in [(10, "Notes", "Notes"), (11, "Browser", "Browser"), (12, "Code", "Code")] {
+                st.wins.push(smooth_platform::wins::Win { hwnd, title: title.into(), aumid: String::new(), exe: String::new(), pid: hwnd as u32, minimized: false, monitor: 0 });
+                st.owner.insert(hwnd, app.into());
+                st.switch.push(hwnd);
+            }
+            if stage_on {
+                st.switch_stages = vec![SwitchStage::Group { monitor: 0, group_id: 1, windows: vec![10, 11] }, SwitchStage::Group { monitor: 0, group_id: 2, windows: vec![12] }];
+            }
+            st.selected = 0;
+            let (w, h) = size(&st, ctx);
+            let mut out = Out::default();
+            gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+                p.inner(rect(0.0, 0.0, w, h), |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    draw(&mut ui);
+                    out = ui.out;
+                })
+            })
+            .unwrap();
+            assert!(out.thumbs.is_empty(), "Icons-only switcher must register zero DWM thumbnails (stage_on={stage_on})");
+            if stage_on {
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageSwitch(0, 1))));
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageCloseGroup(1))));
+            } else {
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::Window(10))));
+                assert!(out.spots.iter().any(|s| matches!(s.act, Act::CloseWindow(10))));
+            }
+        }
     }
 }

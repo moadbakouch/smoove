@@ -18,23 +18,20 @@ pub const H: f32 = 640.0;
 const NAV: f32 = 228.0;
 pub const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
-/// Where the width of the pill starts when it stops to follow what it shows.
-const USUAL_PILL: f32 = 260.0;
 const MAX_SEARCH_HITS: usize = 30;
 
 fn page_info(p: Page) -> (char, &'static str, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General"), tr("Name, language, clock and Windows")),
         Page::Look => (g::BRUSH, tr("Appearance"), tr("Theme, size, corners, colours, text and motion")),
-        Page::Bar => (g::DOCK, tr("Bar"), tr("Where it is, when it hides and what is on it")),
-        Page::Home => (g::HOME, tr("Pill"), tr("Its size on the bar, and what is inside when you open it")),
-        Page::Apps => (g::APPS, tr("Apps"), tr("Where your apps are and how their icons behave")),
+        Page::Bar => (g::DOCK, tr("Bar and pill"), tr("Bar position, hiding, islands, pill sections and media")),
+        Page::Apps => (g::APPS, tr("Apps and folders"), tr("Dock apps, folders, badges and icon behaviour")),
+        Page::Windows => (g::SPACES, tr("Windows and StageFlow"), tr("StageFlow, Alt + Tab switcher, snap zones, pairs and workspaces")),
         Page::Games => (g::GAME, tr("Games"), tr("Staying out of the way while you play")),
         Page::Search => (g::SEARCH, tr("Start and search"), tr("Start layout, web engine and file indexing")),
         Page::Alerts => (g::BELL, tr("Notifications"), tr("Banners, notification centre, codes and muted apps")),
-        Page::Keys => (g::KEYBOARD, tr("Shortcuts"), tr("System keybindings and quick keyboard reference")),
-        Page::Ask => (g::AI, tr("AI assistants"), tr("Who answers in the search, and what you asked before")),
-        Page::Ai => (g::BOLT, tr("AI limits"), tr("Usage sources, bar display and limit alerts")),
+        Page::Keys => (g::KEYBOARD, tr("Shortcuts and menus"), tr("System shortcuts, Smoove Preview, desktop and Explorer menus")),
+        Page::Ai => (g::AI, tr("AI"), tr("Assistants, local models, usage limits and alerts")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
         Page::Hints => (g::LAMP, tr("Hints"), tr("What is easy to miss, all in one place")),
@@ -46,10 +43,10 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
 
 fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
     [
-        (tr("Interface"), &[Page::General, Page::Look, Page::Bar, Page::Home, Page::Apps]),
-        (tr("Everyday"), &[Page::Search, Page::Alerts, Page::Keys, Page::Games]),
-        (tr("Connections"), &[Page::Ask, Page::Ai, Page::Feeds]),
-        (tr("System"), if mine { &[Page::Hints, Page::Privacy, Page::About, Page::Users] } else { &[Page::Hints, Page::Privacy, Page::About] }),
+        (tr("Look and bar"), &[Page::General, Page::Look, Page::Bar, Page::Apps]),
+        (tr("Workflow"), &[Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games]),
+        (tr("Integrations"), &[Page::Ai, Page::Feeds]),
+        (tr("System"), if mine { &[Page::Privacy, Page::Hints, Page::About, Page::Users] } else { &[Page::Privacy, Page::Hints, Page::About] }),
     ]
 }
 
@@ -99,7 +96,7 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
     // On a very narrow screen the pages need the room more.
     let mut nav = a.cut_left((a.w * 0.32).clamp(148.0, NAV)).inset(12.0, 14.0);
 
-    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32 + 1.0;
+    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
     // On a very low screen the pages need the height too.
     if nav.h >= 86.0 + count * 15.0 {
         let mut top = nav.cut_top(34.0);
@@ -131,7 +128,7 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
         }
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, 1.0);
-            let on = !searching && active.is_some_and(|p| x == p || x == Page::About && p == Page::Report);
+            let on = !searching && (active.is_some_and(|p| x == p || x == Page::About && p == Page::Report) || (folders_active && x == Page::Apps));
             let (gl, name, _) = page_info(x);
             if on {
                 ui.out.ring = Some((r, 10.0));
@@ -144,19 +141,6 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
             if x == Page::About && ui.st.update.newer().is_some() || x == Page::Users && ui.st.inbox.unseen > 0 {
                 ui.p.circle(r.right() - 12.0, r.cy(), 3.5, c.accent);
             }
-        }
-        if gi == 0 {
-            let r = nav.cut_top(row).inset(0.0, 1.0);
-            let on = !searching && folders_active;
-            let name = tr("App folders");
-            if on {
-                ui.out.ring = Some((r, 10.0));
-            }
-            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Radio(on);
-            let mut q = r.inset(10.0, 0.0);
-            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, if on { c.accent } else { c.dim });
-            q.cut_left(10.0);
-            ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.55) });
         }
     }
 
@@ -1143,12 +1127,6 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.show_desktop,
                     |c| c.bar.show_desktop ^= true,
                 );
-                l.tags("workspaces minimize hide other windows switch clean").toggle(
-                    tr("Minimize other windows when switching"),
-                    tr("Keep your screen clean when opening a saved workspace"),
-                    cfg.bar.space_hide_others,
-                    |c| c.bar.space_hide_others ^= true,
-                );
             });
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
@@ -1220,10 +1198,8 @@ fn rows(l: &mut List, p: Page) {
             if !cfg.bar.free {
                 l.note(tr("Drag islands along the bar to arrange them."));
             }
-        }
-        Page::Home => {
             if cfg.bar.order.contains(&Island::Pill) {
-                l.group(tr("On the bar"), |l| {
+                l.group(tr("Pill"), |l| {
                     l.tags("pill size height scale dynamic island resize").slider_pct(
                         tr("Pill size"),
                         tr("Adjust the height and scale of the centre pill"),
@@ -1231,21 +1207,18 @@ fn rows(l: &mut List, p: Page) {
                         (cfg.bar.pill_size * 100.0).round() as i32,
                         Slide::PillSize,
                     );
-                    let fits = cfg.bar.pill_width <= 0.0;
-                    let width = if fits { USUAL_PILL } else { cfg.bar.pill_width };
-                    l.tags("pill width auto automatic fit content").toggle(tr("As wide as what it shows"), "", fits, |c| {
-                        c.bar.pill_width = if c.bar.pill_width > 0.0 { 0.0 } else { USUAL_PILL };
-                    });
-                    l.tags("pill width wide narrow resize dynamic island").slider(
-                        tr("Pill width"),
-                        tr("Drag to give it a width that stays"),
-                        (width - PILL_WIDTH.0) / (PILL_WIDTH.1 - PILL_WIDTH.0),
-                        &if fits { tr("Auto").to_string() } else { format!("{width:.0} px") },
-                        Slide::PillWidth,
-                    );
+                    if cfg.bar.pill_width > 0.0 {
+                        l.tags("pill width reset auto resize drag edge").button(
+                            tr("Pill width"),
+                            &format!("{:.0} px", cfg.bar.pill_width),
+                            tr("Reset width"),
+                            Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
+                        );
+                    }
+                    l.note(tr("Drag either edge of a pill on the bar to resize it anytime."));
                 });
             } else {
-                l.group(tr("On the bar"), |l| {
+                l.group(tr("Pill"), |l| {
                     l.note(tr("When the pill is off, its controls and panels open from the apps bar."));
                     l.tags("pill show dynamic island").button(tr("The pill is switched off"), "", tr("Show it"), Act::Set(Rc::new(|c| c.bar.order.push(Island::Pill))));
                 });
@@ -1344,18 +1317,15 @@ fn rows(l: &mut List, p: Page) {
                     tr("Inside the pill they show when you open it"),
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
+                if dock && cfg.bar.apps_width > 0.0 {
+                    l.tags("apps pill width reset resize edge").button(
+                        tr("Width of the app pill"),
+                        &format!("{:.0} px", cfg.bar.apps_width),
+                        tr("Fit to the apps"),
+                        Act::Set(Rc::new(|c| c.bar.apps_width = 0.0)),
+                    );
+                }
             });
-            if cfg.bar.order.contains(&Island::Apps) {
-                l.group(tr("Width"), |l| {
-                    let how = tr("Drag either edge of the pill on the bar to make it wider or narrower");
-                    let keys = "apps pill width wide narrow resize edge spacing";
-                    if cfg.bar.apps_width > 0.0 {
-                        l.tags(keys).button(tr("Width of the app pill"), how, tr("Fit to the apps"), Act::Set(Rc::new(|c| c.bar.apps_width = 0.0)));
-                    } else {
-                        l.tags(keys).note(how);
-                    }
-                });
-            }
             l.group(tr("What they show"), |l| {
                 l.tags("launcher only pinned hide open running opened apps windows dots").toggle(
                     tr("Only a launcher"),
@@ -1410,29 +1380,17 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.app_recent,
                     |c| c.bar.app_recent ^= true,
                 );
-                l.tags("peek preview hover window show place").toggle(tr("Peek at windows"), tr("Rest on a preview to see that window in its place"), cfg.bar.peek, |c| c.bar.peek ^= true);
-                l.tags("window pairs snap group side by side tile switcher")
-                    .toggle(tr("Window pairs"), tr("Two windows side by side show up as one tile"), cfg.bar.window_pairs, |c| c.bar.window_pairs ^= true);
-                l.tags("window zones fancyzones shift drag snap layout halves thirds quarters").toggle(
-                    tr("Window zones"),
-                    tr("Hold Shift while dragging a window to snap it into glass zones"),
-                    cfg.bar.zones,
-                    |c| c.bar.zones ^= true,
-                );
-                if cfg.bar.zones {
-                    l.tags("window zones layout halves thirds quarters priority focus upright").pick(
-                        tr("Zone layout"),
-                        tr("Adapts automatically on upright screens"),
-                        picks!(cfg.bar.zones_layout, bar.zones_layout;
-                            tr("Halves") => ZoneLayout::Halves,
-                            tr("Thirds") => ZoneLayout::Thirds,
-                            tr("Quarters") => ZoneLayout::Quarters,
-                            tr("Priority") => ZoneLayout::Priority,
-                            tr("Focus") => ZoneLayout::Focus
-                        ),
-                    );
-                }
             });
+            if !cfg.bar.hidden_apps.is_empty() {
+                l.group(tr("Hidden apps"), |l| {
+                    for id in &cfg.bar.hidden_apps {
+                        let k = id.clone();
+                        l.tags("hidden app unhide show bar").button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
+                    }
+                });
+            }
+        }
+        Page::Windows => {
             l.group(tr("StageFlow"), |l| {
                 l.tags("stageflow stage manager focus group left strip macos control center").toggle(
                     tr("StageFlow"),
@@ -1452,67 +1410,108 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.stage.shortcut,
                     |c| c.bar.stage.shortcut ^= true,
                 );
-                l.tags("stageflow stage manager strip auto hide edge always").pick(
-                    tr("Recent strip"),
-                    tr("Hides automatically when a window reaches the edge"),
-                    picks!(cfg.bar.stage.hide, bar.stage.hide;
-                        tr("Auto-hide") => StageHide::Auto,
-                        tr("Always") => StageHide::Always,
-                        tr("Edge only") => StageHide::EdgeOnly
-                    ),
-                );
-                l.tags("stageflow stage manager side left right").pick(
-                    tr("Strip side"),
-                    "",
-                    picks!(cfg.bar.stage.side, bar.stage.side;
-                        tr("Left") => StageSide::Left,
-                        tr("Right") => StageSide::Right
-                    ),
-                );
-                l.tags("stageflow stage manager windows grouping all at once one at a time").pick(
-                    tr("Windows of an app"),
-                    "",
-                    picks!(cfg.bar.stage.grouping, bar.stage.grouping;
-                        tr("All at once") => StageGrouping::ByApp,
-                        tr("One at a time") => StageGrouping::SingleWindow
-                    ),
-                );
-                l.tags("stageflow stage manager fit maximized fullscreen center").toggle(
-                    tr("Fit maximized windows to center stage"),
-                    tr("Resizes an active maximized window beside the 3D strip and restores it when turned off"),
-                    cfg.bar.stage.fit_maximized,
-                    |c| c.bar.stage.fit_maximized ^= true,
-                );
-                l.tags("stageflow stage manager nudge space clear strip").toggle(
-                    tr("Keep space for the side strip"),
-                    tr("Gently nudges floating windows clear of the 3D strip when they fit beside it"),
-                    cfg.bar.stage.nudge_clear,
-                    |c| c.bar.stage.nudge_clear ^= true,
-                );
-                l.tags("stageflow stage manager desktop click wallpaper reveal").toggle(
-                    tr("Click desktop to hide stage"),
-                    tr("Clicking empty wallpaper tucks the current stage sideways until you click again"),
-                    cfg.bar.stage.desktop_click,
-                    |c| c.bar.stage.desktop_click ^= true,
-                );
-                for app_id in &cfg.bar.stage.excluded {
-                    let k = app_id.clone();
-                    l.tags("stageflow stage manager excluded floating app").button(
-                        &st.app_name(app_id),
-                        tr("Always stays visible across stages"),
-                        tr("Remove"),
-                        Act::Set(Rc::new(move |c| c.bar.stage.excluded.retain(|x| !x.eq_ignore_ascii_case(&k)))),
+                if cfg.bar.stage.enabled {
+                    l.tags("stageflow stage manager strip auto hide edge always").pick(
+                        tr("Recent strip"),
+                        tr("Hides automatically when a window reaches the edge"),
+                        picks!(cfg.bar.stage.hide, bar.stage.hide;
+                            tr("Auto-hide") => StageHide::Auto,
+                            tr("Always") => StageHide::Always,
+                            tr("Edge only") => StageHide::EdgeOnly
+                        ),
+                    );
+                    l.tags("stageflow stage manager side left right").pick(
+                        tr("Strip side"),
+                        "",
+                        picks!(cfg.bar.stage.side, bar.stage.side;
+                            tr("Left") => StageSide::Left,
+                            tr("Right") => StageSide::Right
+                        ),
+                    );
+                    l.tags("stageflow stage manager windows grouping all at once one at a time").pick(
+                        tr("Windows of an app"),
+                        "",
+                        picks!(cfg.bar.stage.grouping, bar.stage.grouping;
+                            tr("All at once") => StageGrouping::ByApp,
+                            tr("One at a time") => StageGrouping::SingleWindow
+                        ),
+                    );
+                    l.tags("stageflow stage manager fit maximized fullscreen center").toggle(
+                        tr("Fit maximized windows to center stage"),
+                        tr("Resizes an active maximized window beside the 3D strip and restores it when turned off"),
+                        cfg.bar.stage.fit_maximized,
+                        |c| c.bar.stage.fit_maximized ^= true,
+                    );
+                    l.tags("stageflow stage manager nudge space clear strip").toggle(
+                        tr("Keep space for the side strip"),
+                        tr("Gently nudges floating windows clear of the 3D strip when they fit beside it"),
+                        cfg.bar.stage.nudge_clear,
+                        |c| c.bar.stage.nudge_clear ^= true,
+                    );
+                    l.tags("stageflow stage manager desktop click wallpaper reveal").toggle(
+                        tr("Click desktop to hide stage"),
+                        tr("Clicking empty wallpaper tucks the current stage sideways until you click again"),
+                        cfg.bar.stage.desktop_click,
+                        |c| c.bar.stage.desktop_click ^= true,
+                    );
+                    for app_id in &cfg.bar.stage.excluded {
+                        let k = app_id.clone();
+                        l.tags("stageflow stage manager excluded floating app").button(
+                            &st.app_name(app_id),
+                            tr("Always stays visible across stages"),
+                            tr("Remove"),
+                            Act::Set(Rc::new(move |c| c.bar.stage.excluded.retain(|x| !x.eq_ignore_ascii_case(&k)))),
+                        );
+                    }
+                } else {
+                    l.note(tr("Turn on StageFlow to customise its strip, grouping and desktop click."));
+                }
+            });
+            l.group(tr("Alt + Tab switcher"), |l| {
+                l.tags("alt tab window switcher preview hotkey").toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+                if cfg.general.alt_tab {
+                    l.tags("alt tab switcher style icons only macos cmd tab live previews").pick(
+                        tr("Switcher style"),
+                        tr("Compact macOS-style icon row or full live window previews"),
+                        picks!(cfg.general.switcher_style, general.switcher_style;
+                            tr("Live previews") => SwitcherStyle::Previews,
+                            tr("Icons only") => SwitcherStyle::Icons
+                        ),
                     );
                 }
             });
-            if !cfg.bar.hidden_apps.is_empty() {
-                l.group(tr("Hidden apps"), |l| {
-                    for id in &cfg.bar.hidden_apps {
-                        let k = id.clone();
-                        l.tags("hidden app unhide show bar").button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
-                    }
-                });
-            }
+            l.group(tr("Snap and previews"), |l| {
+                l.tags("window zones fancyzones shift drag snap layout halves thirds quarters").toggle(
+                    tr("Window zones"),
+                    tr("Hold Shift while dragging a window to snap it into glass zones"),
+                    cfg.bar.zones,
+                    |c| c.bar.zones ^= true,
+                );
+                if cfg.bar.zones {
+                    l.tags("window zones layout halves thirds quarters priority focus upright").pick(
+                        tr("Zone layout"),
+                        tr("Adapts automatically on upright screens"),
+                        picks!(cfg.bar.zones_layout, bar.zones_layout;
+                            tr("Halves") => ZoneLayout::Halves,
+                            tr("Thirds") => ZoneLayout::Thirds,
+                            tr("Quarters") => ZoneLayout::Quarters,
+                            tr("Priority") => ZoneLayout::Priority,
+                            tr("Focus") => ZoneLayout::Focus
+                        ),
+                    );
+                }
+                l.tags("window pairs snap group side by side tile switcher")
+                    .toggle(tr("Window pairs"), tr("Two windows side by side show up as one tile"), cfg.bar.window_pairs, |c| c.bar.window_pairs ^= true);
+                l.tags("peek preview hover window show place").toggle(tr("Peek at windows"), tr("Rest on a preview to see that window in its place"), cfg.bar.peek, |c| c.bar.peek ^= true);
+            });
+            l.group(tr("Workspaces"), |l| {
+                l.tags("workspaces minimize hide other windows switch clean").toggle(
+                    tr("Minimize other windows when switching"),
+                    tr("Keep your screen clean when opening a saved workspace"),
+                    cfg.bar.space_hide_others,
+                    |c| c.bar.space_hide_others ^= true,
+                );
+            });
         }
         Page::Games => {
             l.group(tr("While you play"), |l| {
@@ -1592,7 +1591,7 @@ fn rows(l: &mut List, p: Page) {
                     tr("Ask an AI"),
                     &tr("{} in the search. Who answers: {}").replacen("{}", st.search_keys().0, 1).replacen("{}", usual, 1),
                     tr("Set up"),
-                    Act::Open(What::Settings(Page::Ask)),
+                    Act::Open(What::Settings(Page::Ai)),
                 );
                 what_enter_does(l);
                 l.tags("files index windows search documents folders").toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
@@ -1627,6 +1626,16 @@ fn rows(l: &mut List, p: Page) {
                     ],
                 );
                 if cfg.alerts.place.is_banner() {
+                    l.tags("banner position corner top bottom right middle center above").pick(
+                        tr("Banner position"),
+                        "",
+                        &[
+                            (tr("Top right"), cfg.alerts.place == AlertPlace::TopRight, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::TopRight)),
+                            (tr("Top middle"), cfg.alerts.place == AlertPlace::TopCenter, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::TopCenter)),
+                            (tr("Bottom right"), cfg.alerts.place == AlertPlace::BottomRight, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::BottomRight)),
+                            (tr("Bottom middle"), cfg.alerts.place == AlertPlace::BottomCenter, Rc::new(|c: &mut Config| c.alerts.place = AlertPlace::BottomCenter)),
+                        ],
+                    );
                     l.tags("swipe drag gesture dismiss close banner right")
                         .toggle(tr("Swipe right to dismiss"), tr("Hold and drag a banner right to clear it"), cfg.alerts.swipe, |c| c.alerts.swipe ^= true);
                 }
@@ -1642,18 +1651,6 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             });
-            if cfg.alerts.place.is_banner() {
-                l.group(tr("Banner position"), |l| {
-                    for (label, place) in [
-                        (tr("Top right"), AlertPlace::TopRight),
-                        (tr("Top middle"), AlertPlace::TopCenter),
-                        (tr("Bottom right"), AlertPlace::BottomRight),
-                        (tr("Bottom middle"), AlertPlace::BottomCenter),
-                    ] {
-                        l.tags("banner position corner top bottom right middle center above").choice(label, "", cfg.alerts.place == place, Act::Set(Rc::new(move |c| c.alerts.place = place)));
-                    }
-                });
-            }
             l.group(tr("Smart helpers"), |l| {
                 l.tags("otp 2fa verification login code sms copy clipboard")
                     .toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
@@ -1690,7 +1687,6 @@ fn rows(l: &mut List, p: Page) {
         Page::Keys => {
             l.group(tr("Taken over from Windows"), |l| {
                 l.tags("win key start menu shortcut hotkey").toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
-                l.tags("alt tab window switcher preview hotkey").toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
                 l.tags("volume media keys audio osd bubble pill")
                     .toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
                 l.tags("win+v clipboard history paste stash shortcut").toggle(
@@ -1715,18 +1711,14 @@ fn rows(l: &mut List, p: Page) {
                     cfg.general.emoji_key,
                     |c| c.general.emoji_key ^= true,
                 );
-                l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
-                    tr("Desktop right-click menu"),
-                    tr("Smoove menu on the empty desktop, with View, Sort, New and Windows menu"),
-                    cfg.general.desktop_menu,
-                    |c| c.general.desktop_menu ^= true,
+                l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(
+                    "Ctrl + Alt + B",
+                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
+                    cfg.general.fold_key,
+                    |c| c.general.fold_key ^= true,
                 );
-                l.tags("explorer files ctrl right click menu zip recycle bin properties").toggle(
-                    tr("Explorer file menu (Ctrl + right click)"),
-                    tr("Quick actions for selected files, sending deleted files to the Recycle Bin only"),
-                    cfg.general.file_menu,
-                    |c| c.general.file_menu ^= true,
-                );
+            });
+            l.group(tr("Files and desktop"), |l| {
                 l.tags("smoove preview space spacebar quicklook file viewer image pdf markdown zip").toggle(
                     tr("Smoove Preview (Space)"),
                     tr("Hold Space to peek at a file in Explorer or Desktop, tap to keep open"),
@@ -1741,13 +1733,17 @@ fn rows(l: &mut List, p: Page) {
                         Act::DisableQuickLook,
                     );
                 }
-            });
-            l.group(tr("Bar"), |l| {
-                l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(
-                    "Ctrl + Alt + B",
-                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
-                    cfg.general.fold_key,
-                    |c| c.general.fold_key ^= true,
+                l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
+                    tr("Desktop right-click menu"),
+                    tr("Smoove menu on the empty desktop, with View, Sort, New and Windows menu"),
+                    cfg.general.desktop_menu,
+                    |c| c.general.desktop_menu ^= true,
+                );
+                l.tags("explorer files ctrl right click menu zip recycle bin properties").toggle(
+                    tr("Explorer file menu (Ctrl + right click)"),
+                    tr("Quick actions for selected files, sending deleted files to the Recycle Bin only"),
+                    cfg.general.file_menu,
+                    |c| c.general.file_menu ^= true,
                 );
             });
             l.group(tr("All shortcuts"), |l| {
@@ -1757,11 +1753,11 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
             });
         }
-        Page::Ask => assistants(l),
         Page::Ai => {
+            assistants(l);
             use crate::jobs::AuthState;
             use smooth_core::ask::Tool;
-            l.group(tr("Sources"), |l| {
+            l.group(tr("Usage limits"), |l| {
                 let claude_sub = match st.found.claude {
                     AuthState::NeedLogin => tr("Sign in needed to read live limits"),
                     _ => tr("Live limits from your local account and status line"),
@@ -1947,6 +1943,12 @@ fn rows(l: &mut List, p: Page) {
                     &tr("{} of {} pages seen").replacen("{}", &seen.to_string(), 1).replacen("{}", &all.len().to_string(), 1),
                     tr("Open"),
                     Act::Open(What::Tour(0)),
+                );
+                l.tags("stageflow guide tutorial stages grouping shortcuts").button(
+                    tr("StageFlow guide"),
+                    tr("Step-by-step illustrated guide to stages, grouping and shortcuts"),
+                    tr("Open tutorial"),
+                    Act::TourGo(Round::StageFlow),
                 );
                 l.tags("suggestions hints notification habits quicker faster tips").toggle(
                     tr("Suggest quicker ways"),

@@ -14,21 +14,37 @@ use std::time::{Duration, Instant};
 
 /// How long to wait for windows that do not come.
 const PATIENCE: Duration = Duration::from_secs(35);
-/// Programs that had several windows often open them all by themselves, so the next is asked for late.
-const AGAIN: Duration = Duration::from_secs(4);
-const LOOK: u64 = 350;
-/// Many programs go back to their own place right after they have started.
-const PASSES: u8 = 6;
+/// Programs that had several windows often open them all by themselves, so the next is asked for after a brief pause.
+const AGAIN: Duration = Duration::from_millis(1500);
+/// Fast settle tick while locking already-open windows into place.
+const LOOK_FAST: u64 = 80;
+/// Poll tick while waiting for newly launched apps to open.
+const LOOK_LAUNCH: u64 = 180;
+/// Max settle checks for already-open windows (early-exits on the first check once bounds match).
+const PASSES_OPEN: u8 = 4;
+/// Newly launched apps sometimes override their own startup rect, so verify them a bit longer.
+const PASSES_NEW: u8 = 8;
 
 pub struct Bringing {
     space: Space,
     got: Vec<Option<isize>>,
     asked: HashMap<String, (usize, Instant)>,
-    settling: HashMap<isize, u8>,
+    /// `hwnd -> (remaining_passes, was_already_open)`
+    settling: HashMap<isize, (u8, bool)>,
+    /// Windows whose DWM transitions we temporarily disabled during the restore burst.
+    suppressed: HashSet<isize>,
     refused: Vec<String>,
     failed_launch: HashSet<String>,
     hid_others: bool,
+    raised_open: bool,
     until: Instant,
+}
+impl Drop for Bringing {
+    fn drop(&mut self) {
+        for h in self.suppressed.drain() {
+            wins::set_transitions_disabled(h, false);
+        }
+    }
 }
 
 fn screens() -> Vec<Screen> {
@@ -175,8 +191,18 @@ impl App {
         self.st.space_bringing = Some((id, 0, total));
         self.dirty |= topic::VIEW | topic::LISTS;
         let got = vec![None; total];
-        self.bringing =
-            Some(Bringing { space, got, asked: HashMap::new(), settling: HashMap::new(), refused: vec![], failed_launch: HashSet::new(), hid_others: false, until: Instant::now() + PATIENCE });
+        self.bringing = Some(Bringing {
+            space,
+            got,
+            asked: HashMap::new(),
+            settling: HashMap::new(),
+            suppressed: HashSet::new(),
+            refused: vec![],
+            failed_launch: HashSet::new(),
+            hid_others: false,
+            raised_open: false,
+            until: Instant::now() + PATIENCE,
+        });
         self.bring();
     }
     /// Another look: place what has come, start what is missing.
@@ -212,11 +238,17 @@ impl App {
             let Some(h) = h else { continue };
             b.got[i] = Some(h);
             let k = &b.space.windows[i];
-            let placed = k.place_visible(&screens).is_none_or(|(r, vis)| if vis { wins::put_visible(h, r, k.maximized) } else { wins::put(h, r, k.maximized) });
+            if b.suppressed.insert(h) {
+                wins::set_transitions_disabled(h, true);
+            }
+            let already_ok = k.place_visible(&screens).is_some_and(|(r, vis)| wins::is_in_place(h, r, vis, k.maximized));
+            let placed = already_ok || k.place_visible(&screens).is_none_or(|(r, vis)| if vis { wins::put_visible(h, r, k.maximized) } else { wins::put(h, r, k.maximized) });
             if placed {
-                // Give split-screen / un-maximizing / iconic windows enough settle passes so `SetWindowPos`
-                // always locks their exact halves after `SetWindowPlacement` completes asynchronously.
-                b.settling.insert(h, if first { 4 } else { PASSES });
+                // Already-open windows that already match need zero extra settle passes; otherwise run
+                // fast 80 ms early-exit checks so split-screen / un-maximizing / cross-DPI windows lock smoothly.
+                if !already_ok || !first {
+                    b.settling.insert(h, (if first { PASSES_OPEN } else { PASSES_NEW }, first));
+                }
                 fresh.push(h);
                 wins::raise(h);
             } else {
@@ -232,25 +264,40 @@ impl App {
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {
                 if !w.minimized && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() {
+                    if b.suppressed.insert(w.hwnd) {
+                        wins::set_transitions_disabled(w.hwnd, true);
+                    }
                     wins::minimize_quiet(w.hwnd);
                 }
             }
         }
         for (i, h) in b.got.iter().enumerate().filter_map(|(i, g)| Some((i, (*g)?))) {
-            let Some(left) = b.settling.get_mut(&h).filter(|_| !fresh.contains(&h)) else { continue };
+            let Some((left, already_open)) = b.settling.get_mut(&h).filter(|_| !fresh.contains(&h)) else { continue };
+            let target = b.space.windows[i].place_visible(&screens);
+            let matched = target.is_some_and(|(r, vis)| wins::is_in_place(h, r, vis, b.space.windows[i].maximized));
+            if *already_open && matched {
+                b.settling.remove(&h);
+                continue;
+            }
             *left -= 1;
             if *left == 0 {
                 b.settling.remove(&h);
             }
-            if let Some((r, vis)) = b.space.windows[i].place_visible(&screens) {
-                if vis {
-                    wins::settle_visible(h, r, b.space.windows[i].maximized);
-                } else {
-                    wins::settle(h, r, b.space.windows[i].maximized);
+            if !matched {
+                if let Some((r, vis)) = target {
+                    if vis {
+                        wins::settle_visible(h, r, b.space.windows[i].maximized);
+                    } else {
+                        wins::settle(h, r, b.space.windows[i].maximized);
+                    }
                 }
             }
         }
-        if first {
+        if first && b.settling.is_empty() && !b.raised_open && !self.run.hands_off {
+            b.raised_open = true;
+            let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+            wins::bring_stack_to_front(&stack);
+        } else if first {
             if let Some(h) = b.got.iter().flatten().next().filter(|_| !self.run.hands_off) {
                 wins::front(*h);
             }
@@ -291,6 +338,13 @@ impl App {
             }
         }
 
+        // If already-open windows just finished settling while other apps are still launching, raise them right away.
+        if !b.raised_open && b.settling.is_empty() && !b.got.iter().all(|g| g.is_none()) && !self.run.hands_off {
+            b.raised_open = true;
+            let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+            wins::bring_stack_to_front(&stack);
+        }
+
         let placed = b.got.iter().filter(|g| g.is_some()).count();
         let total = b.got.len();
         let done = (!waiting_on_launch && b.settling.is_empty()) || Instant::now() > b.until;
@@ -304,6 +358,9 @@ impl App {
                 let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
                 wins::bring_stack_to_front(&stack);
             }
+            // Drop `b` now so its `Drop` impl restores `DWMWA_TRANSITIONS_FORCEDISABLED` cleanly.
+            let refused = std::mem::take(&mut b.refused);
+            drop(b);
             // Refresh window list and split-pair tracking after workspace settle completes.
             self.windows();
             let names = |ids: &[String]| ids.iter().map(|a| self.st.app_name(a)).collect::<Vec<_>>().join(", ");
@@ -311,8 +368,8 @@ impl App {
                 let missing_ids: Vec<String> = short.iter().map(|(_, a, e)| if !a.is_empty() { a.clone() } else { e.clone() }).collect();
                 let who = names(&missing_ids);
                 self.say(tr("Some windows did not come"), &who);
-            } else if !b.refused.is_empty() {
-                let who = names(&b.refused);
+            } else if !refused.is_empty() {
+                let who = names(&refused);
                 self.say(tr("Windows did not allow it"), &who);
             }
             return;
@@ -322,8 +379,9 @@ impl App {
             self.st.space_bringing = progress;
             self.dirty |= topic::VIEW | topic::LISTS;
         }
+        let next_tick = if !b.settling.is_empty() { LOOK_FAST } else { LOOK_LAUNCH };
         self.bringing = Some(b);
-        self.later(Tick::Spaces, LOOK);
+        self.later(Tick::Spaces, next_tick);
     }
 }
 

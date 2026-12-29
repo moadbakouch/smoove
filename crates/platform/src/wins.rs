@@ -447,8 +447,8 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
         let work_r = smooth_core::spaces::work_rect_from_screen(r, work_offset_for_monitor(target_mon));
         let was_iconic = IsIconic(w).as_bool();
         let was_zoomed = IsZoomed(w).as_bool();
+        let restore_max = was_iconic && l.maximized;
         if was_iconic || was_zoomed {
-            let restore_max = was_iconic && l.maximized;
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
                 flags: if restore_max { WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED } else { WPF_ASYNCWINDOWPLACEMENT },
@@ -470,7 +470,7 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
                 }
             }
         }
-        if l.maximized && !was_iconic && !was_zoomed {
+        if l.maximized && !restore_max {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         }
         true
@@ -580,6 +580,14 @@ pub fn settle_visible(h: isize, visible: Rect, maximized: bool) {
         put_visible(h, visible, false);
     }
 }
+/// Check whether `h` already matches its target workspace rect and maximized state.
+pub fn is_in_place(h: isize, place: Rect, visible: bool, maximized: bool) -> bool {
+    if visible && !maximized {
+        in_place_visible(h, place)
+    } else {
+        in_place(h, place, maximized)
+    }
+}
 fn in_place_visible(h: isize, visible: Rect) -> bool {
     unsafe {
         let w = hwnd(h);
@@ -587,7 +595,7 @@ fn in_place_visible(h: isize, visible: Rect) -> bool {
             return false;
         }
         let Some(cur) = visible_frame(h) else { return false };
-        (cur.x - visible.x).abs() <= 6.0 && (cur.y - visible.y).abs() <= 6.0 && (cur.w - visible.w).abs() <= 6.0 && (cur.h - visible.h).abs() <= 6.0
+        (cur.x - visible.x).abs() <= 4.0 && (cur.y - visible.y).abs() <= 4.0 && (cur.w - visible.w).abs() <= 4.0 && (cur.h - visible.h).abs() <= 4.0
     }
 }
 fn in_place(h: isize, place: Rect, maximized: bool) -> bool {

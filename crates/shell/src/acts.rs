@@ -278,10 +278,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::PreviewMediaToggle => {
-                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::TogglePause);
+                self.preview_media_send(smooth_platform::preview_media::MediaCmd::TogglePause);
             }
             Act::PreviewMediaMute => {
-                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::ToggleMute);
+                self.preview_media_send(smooth_platform::preview_media::MediaCmd::ToggleMute);
             }
             Act::DisableQuickLook => {
                 smooth_platform::preview::disable_quicklook();

@@ -206,7 +206,7 @@ pub struct Services {
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
     pub preview: Sender<(u64, String, u32)>,
-    pub preview_media: Sender<os::preview_media::MediaCmd>,
+    pub preview_media: Option<Sender<os::preview_media::MediaCmd>>,
     pub loader: Loader,
 }
 
@@ -464,7 +464,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             preview: jobs::preview_service(&link),
-            preview_media: os::preview_media::start_service(link.post(Msg::PreviewMedia)),
+            preview_media: None,
             loader: Loader::new(&link),
         };
         if !st.cfg.home.media_disabled.is_empty() {
@@ -1647,10 +1647,10 @@ impl App {
                     self.st.preview_media_dur = 0;
                     if let Some((path, is_video)) = media_start {
                         self.st.preview_playing = true;
-                        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Play { seq, path, is_video });
+                        self.preview_media_send(os::preview_media::MediaCmd::Play { seq, path, is_video });
                     } else {
                         self.st.preview_playing = false;
-                        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
+                        self.preview_media_stop();
                     }
                     self.dirty |= topic::VIEW | topic::ICONS;
                 }
@@ -3198,7 +3198,7 @@ impl App {
         if p.what == What::Preview {
             self.preview_hold.close();
             keys::PREVIEW_OPEN.store(false, Relaxed);
-            let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
+            self.preview_media_stop();
             self.st.preview_playing = false;
             self.st.preview_media_pos = 0;
             self.st.preview_media_dur = 0;
@@ -3567,7 +3567,7 @@ impl App {
         if n <= 1 {
             return;
         }
-        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
+        self.preview_media_stop();
         self.st.preview_playing = false;
         self.st.preview_media_pos = 0;
         self.st.preview_media_dur = 0;
@@ -3611,17 +3611,36 @@ impl App {
         self.open(What::Preview, Some(mon), None);
         self.load_preview_at(start_idx);
     }
+    pub fn preview_media_send(&mut self, cmd: os::preview_media::MediaCmd) {
+        if matches!(cmd, os::preview_media::MediaCmd::Stop) {
+            self.preview_media_stop();
+            return;
+        }
+        let tx = self.to.preview_media.get_or_insert_with(|| os::preview_media::start_service(self.link.post(Msg::PreviewMedia)));
+        if tx.send(cmd).is_err() {
+            self.to.preview_media = None;
+        }
+    }
+    fn preview_media_stop(&mut self) {
+        if let Some(tx) = self.to.preview_media.take() {
+            let _ = tx.send(os::preview_media::MediaCmd::Stop);
+            self.later(Tick::Trim, 2000);
+        }
+    }
     pub fn close_preview(&mut self) {
         self.preview_hold.close();
         keys::PREVIEW_OPEN.store(false, Relaxed);
-        os::preview::audio_stop();
+        self.preview_media_stop();
         self.st.preview_playing = false;
+        self.st.preview_media_pos = 0;
+        self.st.preview_media_dur = 0;
         self.st.preview_pinned = false;
         self.st.preview = None;
         self.st.preview_image = None;
         if self.panel() == Some(&What::Preview) {
             self.close(true);
         }
+        self.later(Tick::Trim, 2000);
     }
     /// D: Synchronize desktop widgets (Clock, Weather, Music) — hidden during games or when off.
     fn sync_desktop_widgets(&mut self) {
@@ -3807,6 +3826,7 @@ impl App {
         self.powerboard_host.hide_all();
         keys::POWERBOARD_OPEN.store(false, Relaxed);
         self.cancel(Tick::Powerboard);
+        self.later(Tick::Trim, 2000);
     }
 
     fn powerboard_tick(&mut self) {
@@ -3815,6 +3835,14 @@ impl App {
             return;
         }
         self.powerboard_host.heartbeat();
+        // Rule 2/8: If an external app, UAC prompt, or Lock screen took foreground while fully open, dismiss cleanly.
+        if matches!(self.powerboard.phase, smooth_core::powerboard::BoardPhase::Open) {
+            let fg = wins::foreground();
+            if fg != 0 && !self.powerboard_host.is_own_window(fg) && !self.screens.iter().any(|s| s.show == fg || s.input == fg) {
+                self.powerboard_force_close();
+                return;
+            }
+        }
         let now = self.powerboard_now_ms();
         let fx = self.powerboard.handle(smooth_core::powerboard::BoardEvent::Tick, now);
         let dur = self.powerboard_duration_ms();
@@ -3828,6 +3856,7 @@ impl App {
             self.powerboard_host.hide_all();
             keys::POWERBOARD_OPEN.store(false, Relaxed);
             self.cancel(Tick::Powerboard);
+            self.later(Tick::Trim, 2000);
             if let Some(h) = fx.focus_win {
                 wins::activate(h);
             }
@@ -3966,7 +3995,8 @@ impl App {
             }
             BoardAction::CloseWindow(h) => {
                 wins::close(h);
-                self.later(Tick::Powerboard, 120);
+                self.windows();
+                self.powerboard_refresh(false);
             }
             BoardAction::ClickMinimized(h) => {
                 self.powerboard_force_close();
@@ -5179,7 +5209,7 @@ impl App {
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
         os::shell_menu::stop_hook();
-        let _ = self.to.preview_media.send(os::preview_media::MediaCmd::Stop);
+        self.preview_media_stop();
         self.desktop_widgets.hide_all();
         self.powerboard_force_close();
         self.end_zones();

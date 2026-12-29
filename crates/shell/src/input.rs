@@ -972,12 +972,12 @@ impl App {
             Slide::PreviewSeek => {
                 let pos = (self.st.preview_media_dur as f64 * v as f64).round() as u64;
                 self.st.preview_media_pos = pos;
-                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::Seek(v));
+                self.preview_media_send(smooth_platform::preview_media::MediaCmd::Seek(v));
                 self.dirty |= topic::VIEW;
             }
             Slide::PreviewVolume => {
                 self.st.preview_media_vol = v;
-                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::SetVolume(v));
+                self.preview_media_send(smooth_platform::preview_media::MediaCmd::SetVolume(v));
                 self.dirty |= topic::VIEW;
             }
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),

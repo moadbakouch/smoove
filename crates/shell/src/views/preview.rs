@@ -22,6 +22,14 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
                 let body_w = (body_h * aspect).clamp(420.0, max_w - PAD * 2.0);
                 return ((body_w + PAD * 2.0).min(max_w), (body_h + PAD * 2.0 + HEAD_H + FOOT_H + 18.0).min(max_h));
             }
+            PreviewContent::Media { is_video: true, .. } => {
+                let (vw, vh) = st.preview_image.as_ref().filter(|b| b.w > 0 && b.h > 0).map_or((16.0, 9.0), |b| (b.w as f32, b.h as f32));
+                let aspect = vw / vh.max(1.0);
+                let avail_w = max_w - PAD * 2.0 - 24.0;
+                let avail_h = max_h - PAD * 2.0 - HEAD_H - FOOT_H - 76.0;
+                let (body_w, body_h) = if avail_w / aspect <= avail_h { (avail_w, avail_w / aspect) } else { (avail_h * aspect, avail_h) };
+                return ((body_w + PAD * 2.0 + 24.0).clamp(480.0, max_w), (body_h + PAD * 2.0 + HEAD_H + FOOT_H + 76.0).clamp(360.0, max_h));
+            }
             PreviewContent::CloudOnly => return (480.0f32.min(max_w), 260.0),
             PreviewContent::Font { .. } => return (600.0f32.min(max_w), 360.0),
             _ => {}

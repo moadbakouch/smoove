@@ -260,18 +260,30 @@ impl Films {
 
 #[cfg(test)]
 static WATCH_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Reports every film that is finished in this folder from now on; sleeps in between.
 pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
+    #[cfg(test)]
+    let watch_gen = WATCH_GEN.fetch_add(1, Relaxed) + 1;
     crate::util::thread("captures", move || {
         let mut films = Films { newest: SystemTime::now(), coming: vec![] };
         loop {
+            #[cfg(test)]
+            if WATCH_GEN.load(Relaxed) != watch_gen {
+                return;
+            }
             // Before the first clip the folder is not there, and the one around it tells when it comes.
             let there = dir.is_dir();
             let Some(changes) = Changes::of(if there { &dir } else { dir.parent().unwrap_or(&dir) }) else { return };
             #[cfg(test)]
             WATCH_READY.store(true, Relaxed);
             while there == dir.is_dir() {
+                #[cfg(test)]
+                if WATCH_GEN.load(Relaxed) != watch_gen {
+                    return;
+                }
                 if films.look(&dir) {
                     expect_message();
                 }
@@ -338,6 +350,9 @@ mod tests {
     #[test]
     fn the_message_of_a_clip_is_never_seen_whatever_its_size() {
         let _one = ONE_BY_ONE.lock();
+        *APPEARED.lock().unwrap() = None;
+        *AWAITED.lock().unwrap() = None;
+        RECORDING.store(false, Relaxed);
         let dir = std::env::temp_dir().join(format!("smoove-clip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -425,6 +440,9 @@ mod tests {
         cloak(h, true);
         ours(false);
         STAND_IN.store(0, Relaxed);
+        WATCH_GEN.fetch_add(1, Relaxed);
+        RECORDING.store(false, Relaxed);
+        *AWAITED.lock().unwrap() = None;
         pump(h, 100);
         unsafe { DestroyWindow(h).unwrap() };
         let _ = std::fs::remove_dir_all(&dir);
@@ -540,6 +558,8 @@ mod tests {
         drop(f);
         assert_eq!(rx.recv_timeout(soon).unwrap(), long);
         assert!(rx.recv_timeout(never).is_err());
+        WATCH_GEN.fetch_add(1, Relaxed);
+        RECORDING.store(false, Relaxed);
         let _ = std::fs::remove_dir_all(&around);
     }
 }

@@ -5,6 +5,10 @@
 pub const MAX_TASKS: usize = 6;
 /// At most this many recent files are shown in an app's right-click menu.
 pub const MAX_FILES: usize = 8;
+/// At most this many items per custom Jump List category (e.g. Most visited, Recently closed).
+pub const MAX_CATEGORY_ITEMS: usize = 5;
+/// At most this many items total across all custom Jump List categories.
+pub const MAX_CUSTOM_TOTAL: usize = 8;
 
 /// `CLSID_ShellLink` (`{00021401-0000-0000-C000-000000000046}`) in binary little-endian form.
 const SHELL_LINK_CLSID: [u8; 16] = [0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
@@ -29,8 +33,21 @@ pub fn app_id_hash(id: &str) -> u64 {
 }
 
 /// Filename inside `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`.
+/// Windows formats the 64-bit hash with lowercase hex and **no** leading zero padding (`%I64x`).
 pub fn custom_destinations_name(id: &str) -> String {
-    format!("{:016x}.customDestinations-ms", app_id_hash(id))
+    format!("{:x}.customDestinations-ms", app_id_hash(id))
+}
+
+/// Candidate filenames for `id`: Windows' unpadded hex first, plus 16-char zero-padded fallback if different.
+pub fn custom_destinations_names(id: &str) -> Vec<String> {
+    let h = app_id_hash(id);
+    let unpadded = format!("{h:x}.customDestinations-ms");
+    let padded = format!("{h:016x}.customDestinations-ms");
+    if unpadded == padded {
+        vec![unpadded]
+    } else {
+        vec![unpadded, padded]
+    }
 }
 
 /// Replace a known folder prefix (e.g. `C:\Program Files`) with its `{GUID}` form used by Windows Jump Lists.
@@ -54,11 +71,31 @@ pub fn normalize_path_id(path: &str, known: &[(&str, &str)]) -> Option<String> {
     None
 }
 
+/// One custom Jump List category (e.g. *Most visited*, *Recently closed*, *Pinned*).
+#[derive(Debug, PartialEq, Eq)]
+pub struct CustomCategory<'a> {
+    pub title: String,
+    pub links: Vec<&'a [u8]>,
+}
+
+/// All parsed sections of a version-2 `.customDestinations-ms` file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ParsedDestinations<'a> {
+    pub tasks: Vec<&'a [u8]>,
+    pub categories: Vec<CustomCategory<'a>>,
+}
+
 /// Extract raw `IShellLink` binary streams from the Tasks category of a version-2 `.customDestinations-ms` file.
 /// Anything unknown, truncated, or malformed is skipped safely without panicking.
 /// Returns at most `MAX_TASKS` slices.
 pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::new();
+    parse_custom_destinations_full(data).tasks
+}
+
+/// Extract both custom categories (e.g. *Most visited*, *Recently closed*) and Tasks from a version-2
+/// `.customDestinations-ms` file. Anything unknown, truncated, or malformed is skipped safely without panicking.
+pub fn parse_custom_destinations_full(data: &[u8]) -> ParsedDestinations<'_> {
+    let mut out = ParsedDestinations::default();
     let Some(version) = read_u32(data, 0) else { return out };
     if version != 2 {
         return out;
@@ -70,6 +107,7 @@ pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
     }
     let mut pos = 12usize;
     let max_cats = categories.min(64);
+    let mut custom_total = 0usize;
     for _ in 0..max_cats {
         let Some(cat_type) = read_u32(data, pos) else { break };
         pos += 4;
@@ -82,15 +120,23 @@ pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
                 if next > data.len() {
                     break;
                 }
+                let units: Vec<u16> = data[pos..next].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+                let title = String::from_utf16_lossy(&units).trim_end_matches('\0').trim().to_string();
                 pos = next;
                 let Some(count) = read_u32(data, pos) else { break };
                 pos += 4;
-                let Some(after) = skip_links(data, pos, count, None) else { break };
+                let room = MAX_CUSTOM_TOTAL.saturating_sub(custom_total).min(MAX_CATEGORY_ITEMS);
+                let mut links = Vec::new();
+                let Some(after) = skip_links(data, pos, count, (room > 0).then_some((&mut links, room))) else { break };
                 pos = after;
                 if read_u32(data, pos) != Some(FOOTER) {
                     break;
                 }
                 pos += 4;
+                if !links.is_empty() && !title.is_empty() {
+                    custom_total += links.len();
+                    out.categories.push(CustomCategory { title, links });
+                }
             }
             // Known category (1 = Frequent, 2 = Recent): u32 known_id, footer.
             1 => {
@@ -107,7 +153,8 @@ pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
             2 => {
                 let Some(count) = read_u32(data, pos) else { break };
                 pos += 4;
-                let Some(after) = skip_links(data, pos, count, Some(&mut out)) else { break };
+                let room = MAX_TASKS.saturating_sub(out.tasks.len());
+                let Some(after) = skip_links(data, pos, count, (room > 0).then_some((&mut out.tasks, room))) else { break };
                 pos = after;
                 if read_u32(data, pos) != Some(FOOTER) {
                     break;
@@ -116,15 +163,12 @@ pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
             }
             _ => break,
         }
-        if out.len() >= MAX_TASKS {
-            break;
-        }
     }
-    out.truncate(MAX_TASKS);
+    out.tasks.truncate(MAX_TASKS);
     out
 }
 
-fn skip_links<'a>(data: &'a [u8], mut pos: usize, count: u32, mut collect: Option<&mut Vec<&'a [u8]>>) -> Option<usize> {
+fn skip_links<'a>(data: &'a [u8], mut pos: usize, count: u32, mut collect: Option<(&mut Vec<&'a [u8]>, usize)>) -> Option<usize> {
     let n = count.min(256);
     for _ in 0..n {
         if data.get(pos..pos + 16)? != SHELL_LINK_CLSID {
@@ -132,8 +176,8 @@ fn skip_links<'a>(data: &'a [u8], mut pos: usize, count: u32, mut collect: Optio
         }
         pos += 16;
         let len = shell_link_len(data.get(pos..)?)?;
-        if let Some(out) = collect.as_deref_mut() {
-            if out.len() < MAX_TASKS {
+        if let Some((out, max)) = collect.as_mut() {
+            if out.len() < *max {
                 out.push(&data[pos..pos + len]);
             }
         }
@@ -433,5 +477,52 @@ mod tests {
 
         // Respects max limit.
         assert_eq!(merge_recent(&recent, &pins, &[], 2).len(), 2);
+    }
+
+    #[test]
+    fn unpadded_hash_matches_brave_and_parses_custom_categories() {
+        assert_eq!(custom_destinations_name("Brave"), "407962ce3d4220f.customDestinations-ms");
+        assert_eq!(custom_destinations_names("Brave"), ["407962ce3d4220f.customDestinations-ms", "0407962ce3d4220f.customDestinations-ms"]);
+        assert_eq!(custom_destinations_name("Chrome"), "5d696d521de238c3.customDestinations-ms");
+        assert_eq!(custom_destinations_names("Chrome"), ["5d696d521de238c3.customDestinations-ms"]);
+
+        // Build a synthetic v2 file with 1 custom category ("Most visited", 2 items) + 1 Tasks category (2 items).
+        let mut b = Vec::new();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        // Category 0: Custom
+        b.extend_from_slice(&0u32.to_le_bytes());
+        let title: Vec<u16> = "Most visited".encode_utf16().collect();
+        b.extend_from_slice(&(title.len() as u16).to_le_bytes());
+        for u in title {
+            b.extend_from_slice(&u.to_le_bytes());
+        }
+        b.extend_from_slice(&2u32.to_le_bytes());
+        for _ in 0..2 {
+            b.extend_from_slice(&SHELL_LINK_CLSID);
+            b.extend_from_slice(&fake_link(true));
+        }
+        b.extend_from_slice(&FOOTER.to_le_bytes());
+        // Category 2: Tasks
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        for _ in 0..2 {
+            b.extend_from_slice(&SHELL_LINK_CLSID);
+            b.extend_from_slice(&fake_link(false));
+        }
+        b.extend_from_slice(&FOOTER.to_le_bytes());
+
+        let parsed = parse_custom_destinations_full(&b);
+        assert_eq!(parsed.categories.len(), 1);
+        assert_eq!(parsed.categories[0].title, "Most visited");
+        assert_eq!(parsed.categories[0].links.len(), 2);
+        assert_eq!(parsed.tasks.len(), 2);
+
+        // Truncating at every byte never panics.
+        for len in 0..=b.len() {
+            let p = parse_custom_destinations_full(&b[..len]);
+            assert!(p.tasks.len() <= MAX_TASKS);
+        }
     }
 }

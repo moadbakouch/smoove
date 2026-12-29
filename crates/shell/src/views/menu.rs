@@ -23,9 +23,12 @@ struct Item {
     extra: Vec<(char, &'static str, Act, bool)>,
 }
 const ROW: f32 = 34.0;
+const HEAD_ROW: f32 = 24.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
+/// Marks a subtle section heading inside a menu (e.g. *Most visited*, *Recently closed*).
+const HEADER: char = '\u{200b}';
 
 /// Names what the uninstaller belongs to, which may be more than the app that was clicked.
 pub fn question(st: &State, id: &str) -> String {
@@ -78,10 +81,30 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![];
             let jl = st.jump_list.as_ref().filter(|(aid, _)| aid == id).map(|(_, jl)| jl);
             if let Some(jl) = jl {
-                for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
-                    v.push(i(g::PLAY, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
+                if st.cfg.bar.app_recent {
+                    for cat in &jl.categories {
+                        if cat.items.is_empty() {
+                            continue;
+                        }
+                        v.push(Some(Item { glyph: HEADER, label: cat.name.clone(), act: Act::None, bad: false, off: false, extra: vec![] }));
+                        for item in cat.items.iter().take(smooth_core::jump::MAX_CATEGORY_ITEMS) {
+                            let is_web = item.args.contains("http://") || item.args.contains("https://");
+                            let glyph = if is_web { g::GLOBE } else { g::FILE };
+                            v.push(i(glyph, &item.name, Act::JumpTask(item.target.clone(), item.args.clone(), item.dir.clone())));
+                        }
+                        v.push(None);
+                    }
                 }
-                if !jl.tasks.is_empty() {
+                let mut shown_tasks = 0usize;
+                for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
+                    // Avoid repeating "New window" right above Smoove's own "New window" entry when open.
+                    if open && !game && task.name.eq_ignore_ascii_case("New window") && task.args.trim().is_empty() {
+                        continue;
+                    }
+                    v.push(i(g::PLAY, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
+                    shown_tasks += 1;
+                }
+                if shown_tasks > 0 {
                     v.push(None);
                 }
             }
@@ -530,11 +553,23 @@ fn mute(st: &State) -> Option<Item> {
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
     let v = items(st, m);
     let w = v.iter().flatten().map(|i| {
-        sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 }
-            + if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 }
+        let base = if i.glyph == HEADER {
+            sh.measure(&i.label, 11.5, 600, None).0 - 28.0
+        } else {
+            sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 }
+        };
+        base + if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 }
     });
     let w = w.fold(120.0, f32::max).min(340.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    let h: f32 = v
+        .iter()
+        .map(|i| match i {
+            None => GAP,
+            Some(item) if item.glyph == HEADER => HEAD_ROW,
+            Some(_) => ROW,
+        })
+        .sum();
+    (w.ceil() + 68.0, h + 14.0)
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
@@ -546,6 +581,11 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
             continue;
         };
+        if i.glyph == HEADER {
+            let r = a.cut_top(HEAD_ROW);
+            ui.text(&i.label, r.inset(11.0, 0.0), 11.5, 600, c.faint);
+            continue;
+        }
         let r = a.cut_top(ROW);
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
@@ -641,19 +681,25 @@ mod tests {
     }
     #[test]
     fn app_menu_shows_tasks_and_recent_files_above_standard_entries() {
-        use smooth_platform::jump::{JumpList, RecentFile, TaskEntry};
+        use smooth_platform::jump::{JumpCategory, JumpList, RecentFile, TaskEntry};
         let mut st = state();
         let tasks = (0..10).map(|n| TaskEntry { name: format!("Task {n}"), target: "C:\\app.exe".into(), args: String::new(), dir: String::new() }).collect();
+        let categories = vec![JumpCategory {
+            name: "Most visited".into(),
+            items: vec![TaskEntry { name: "GitHub".into(), target: "C:\\brave.exe".into(), args: "--win-jumplist-action=most-visited https://github.com/".into(), dir: String::new() }],
+        }];
         let files = (0..12).map(|n| RecentFile { name: format!("file{n}.txt"), path: format!("C:\\file{n}.txt") }).collect();
-        st.jump_list = Some(("Chrome".into(), JumpList { tasks, files }));
+        st.jump_list = Some(("Chrome".into(), JumpList { tasks, categories, files }));
         let w = words(&st, &Menu::App("Chrome".into()));
-        assert_eq!(w[0], "Task 0");
-        assert_eq!(w[5], "Task 5");
+        assert_eq!(w[0], "Most visited");
+        assert_eq!(w[1], "GitHub");
+        assert_eq!(w[2], "Task 0");
+        assert_eq!(w[7], "Task 5");
         assert!(!w.iter().any(|x| x == "Task 6"));
-        assert_eq!(w[6], "file0.txt");
-        assert_eq!(w[13], "file7.txt");
+        assert_eq!(w[8], "file0.txt");
+        assert_eq!(w[15], "file7.txt");
         assert!(!w.iter().any(|x| x == "file8.txt"));
-        assert_eq!(w[14], "Open");
+        assert_eq!(w[16], "Open");
         // Different app gets none of Chrome's list.
         let other = words(&st, &Menu::App("Other".into()));
         assert_eq!(other[0], "Open");
@@ -662,9 +708,9 @@ mod tests {
         st.cfg.bar.app_recent_pins.insert("Chrome".into(), vec!["C:\\file9.txt".into()]);
         st.cfg.bar.app_recent_hidden.insert("Chrome".into(), vec!["C:\\file0.txt".into()]);
         let w = words(&st, &Menu::App("Chrome".into()));
-        assert_eq!(w[6], "file9.txt");
+        assert_eq!(w[8], "file9.txt");
         assert!(!w.iter().any(|x| x == "file0.txt"));
-        assert_eq!(w[7], "file1.txt");
+        assert_eq!(w[9], "file1.txt");
 
         // RecentFile menu exposes pin and remove.
         let rf = words(&st, &Menu::RecentFile("C:\\file1.txt".into()));

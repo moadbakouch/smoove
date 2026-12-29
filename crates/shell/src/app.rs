@@ -2991,7 +2991,17 @@ impl App {
         self.jump_ready = None;
         self.jump_inflight = Some((seq, id.to_string()));
         let target = self.st.app(id).map(|a| a.target.clone()).unwrap_or_default();
-        jobs::jump_list(&self.link, seq, id.to_string(), target, self.st.cfg.bar.app_recent);
+        let mut extra_ids = Vec::new();
+        for w in &self.st.wins {
+            if self.st.owner.get(&w.hwnd).map(String::as_str) == Some(id) {
+                for s in [&w.aumid, &w.exe] {
+                    if !s.is_empty() && !s.eq_ignore_ascii_case(id) && !extra_ids.iter().any(|e: &String| e.eq_ignore_ascii_case(s)) {
+                        extra_ids.push(s.clone());
+                    }
+                }
+            }
+        }
+        jobs::jump_list(&self.link, seq, id.to_string(), target, extra_ids, self.st.cfg.bar.app_recent);
     }
     pub fn open_app_menu(&mut self, id: String, monitor: isize, x: f32, y: f32) {
         self.cancel_app_menu();

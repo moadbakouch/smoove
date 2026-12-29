@@ -8,8 +8,8 @@ those who use Smoove: what they will notice, in plain words.
 ### New
 
 - Notification banners can now appear at *Top right*, *Top middle*, *Bottom right*, or *Bottom middle* (*Settings → Notifications*), clearing the bar whether it is at the top or at the bottom.
-- Clicking the time and date on the bar can now open a dedicated Calendar and Weather panel instead of the main pill (*Settings → General → Time*).
-- Right click an app on the bar to see up to six of its tasks (such as *New private window*) and up to eight of its recent files. A click opens the file with that app, and each recent file can be pinned or removed individually. Switch it off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
+- Clicking the time and date on the bar can now open a dedicated Calendar and Weather panel instead of the main pill (*Settings → General → Time*), and the weather pill on the bar can be hidden via right-click or *Settings → Weather and calendars*.
+- Right click an app on the bar to see its Windows Jump List — tasks (such as *New private window*), custom sections (such as *Most visited* and *Recently closed* tabs), and up to eight recent files, each of which can be pinned or removed individually. Switch recent items off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
 - Recent items in the pill's clipboard (files, screenshots, text), Start's *Recent* section, and *Asked before* AI conversations can now be pinned or deleted individually, with pinned items staying at the top.
 - With two or more keyboard layouts installed in Windows, two letters (*EN*, *FR*, *AR*) appear beside the quick settings icons. Click them to see the full names and switch the layout for the window in front.
 - Rest on a window preview for a moment to peek at that window in its real place and size while the rest of the screen dims. Move away to end it, or click to bring the window forward. Switch it off under *Settings → Apps → Peek at windows*.

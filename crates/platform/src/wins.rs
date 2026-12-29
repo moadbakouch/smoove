@@ -896,10 +896,139 @@ pub fn is_window_presented(h: isize) -> bool {
     }
 }
 
-/// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect` and focusing.
-/// When restoring an iconic window to an explicit `target_rect`, uses atomic `SetWindowPlacement` (clearing
-/// `WPF_RESTORETOMAXIMIZED`) so the window restores directly into center stage with ZERO 1-frame maximized flash!
-pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>) -> bool {
+/// Flush DWM for one single vblank so a committed DirectComposition Frame 0 is guaranteed
+/// to be scanned out on screen before minimizing the real window behind it (zero start blink).
+pub fn flush_dwm() {
+    unsafe {
+        let _ = DwmFlush();
+    }
+}
+
+/// Capture a crisp BGRA snapshot of screen rectangle `vis` (downscaled cleanly to at most `max_w`
+/// wide to keep memory small) via desktop screen DC `BitBlt`.
+/// Works on hardware-accelerated Chromium/Electron/DirectX/WinUI windows with zero process handles
+/// and takes ~1 ms — used for Stage Manager's immutable zero-blink handover shield.
+pub fn capture_screen_rect(vis: Rect, max_w: u32) -> Option<crate::image::Pixels> {
+    let sx = vis.x.round() as i32;
+    let sy = vis.y.round() as i32;
+    let sw = vis.w.round() as i32;
+    let sh = vis.h.round() as i32;
+    if sw < 16 || sh < 16 || sw > 8192 || sh > 8192 {
+        return None;
+    }
+    let cap_w = max_w.max(64) as i32;
+    let (dw, dh) = if sw > cap_w {
+        let dh = ((sh as i64 * cap_w as i64) / sw as i64).clamp(16, 4096) as i32;
+        (cap_w, dh)
+    } else {
+        (sw, sh)
+    };
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: dw, biHeight: -dh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(screen_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return None;
+        };
+        let old = SelectObject(mem_dc, bmp.into());
+        let ok = if dw == sw && dh == sh {
+            BitBlt(mem_dc, 0, 0, dw, dh, Some(screen_dc), sx, sy, SRCCOPY).is_ok()
+        } else {
+            let _ = SetStretchBltMode(mem_dc, HALFTONE);
+            let _ = SetBrushOrgEx(mem_dc, 0, 0, None);
+            StretchBlt(mem_dc, 0, 0, dw, dh, Some(screen_dc), sx, sy, sw, sh, SRCCOPY).as_bool()
+        };
+        let out = if ok && !bits.is_null() {
+            let len = (dw as usize) * (dh as usize) * 4;
+            let mut bgra = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+            // Desktop screen DC leaves alpha byte at 0; set opaque 255 for premultiplied Direct2D!
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+            Some(crate::image::Pixels { w: dw as u32, h: dh as u32, bgra })
+        } else {
+            None
+        };
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        out
+    }
+}
+
+/// Extract a live `HICON` directly from a window (`WM_GETICON` with short timeout -> `GCLP_HICON`),
+/// used as a rock-solid fallback for Windows Terminal, console apps, and unpackaged windows.
+pub fn window_icon(h: isize) -> Option<crate::image::Pixels> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let mut hicon: usize = 0;
+        for kind in [ICON_BIG as usize, ICON_SMALL2 as usize, ICON_SMALL as usize] {
+            let mut res = 0usize;
+            if SendMessageTimeoutW(w, WM_GETICON, WPARAM(kind), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 35, Some(&mut res)).0 != 0 && res != 0 {
+                hicon = res;
+                break;
+            }
+        }
+        if hicon == 0 {
+            let cls = GetClassLongPtrW(w, GCLP_HICON);
+            if cls != 0 {
+                hicon = cls;
+            } else {
+                let cls_sm = GetClassLongPtrW(w, GCLP_HICONSM);
+                if cls_sm != 0 {
+                    hicon = cls_sm;
+                }
+            }
+        }
+        if hicon == 0 {
+            return None;
+        }
+        crate::image::from_hicon(HICON(hicon as _))
+    }
+}
+
+/// Resolve the executable path of the process owning `h` (even for child/progress dialogs not in `st.wins`).
+pub fn process_exe_for_window(h: isize) -> Option<String> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, Some(&mut pid));
+        if pid <= 4 {
+            return None;
+        }
+        process_path(pid).filter(|p| !p.is_empty())
+    }
+}
+
+/// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect`
+/// using its exact cached invisible DWM border `insets` (or restoring maximized directly when `restore_maximized`).
+pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>, insets: Option<(i32, i32, i32, i32)>, restore_maximized: bool) -> bool {
     unsafe {
         let w = hwnd(h);
         if !IsWindow(Some(w)).as_bool() {
@@ -908,7 +1037,7 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>)
         let _ = set_transitions_disabled(h, true);
         if let Some(vis) = target_rect {
             if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
-                let (dl, dt, dr, db) = (7.0, 0.0, 7.0, 7.0);
+                let (dl, dt, dr, db) = insets.map_or((7.0, 0.0, 7.0, 7.0), |(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32));
                 let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
                 let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
                 let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
@@ -928,7 +1057,8 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>)
             }
         } else if IsIconic(w).as_bool() {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            let cmd = if GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            let want_max = restore_maximized || (GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED));
+            let cmd = if want_max {
                 SW_SHOWMAXIMIZED
             } else if activate_focus {
                 SW_RESTORE
@@ -952,7 +1082,7 @@ pub fn tuck(h: isize) {
 }
 /// Restore a tucked window while preserving maximized state (used when bringing sibling windows of a stage group back).
 pub fn restore_no_focus(h: isize) {
-    let _ = restore_silent(h, false, None);
+    let _ = restore_silent(h, false, None, None, false);
 }
 /// What a window lets one do with it, as its own menu would say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

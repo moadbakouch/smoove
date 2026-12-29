@@ -63,6 +63,8 @@ pub struct StageCardSpec {
     pub rect: Rect,
     pub tilt_y_deg: f32,
     pub tilt_x_deg: f32,
+    /// Horizontal 3D hinge pivot (`0.0` = left outer edge, `1.0` = right outer edge) for razor-straight alignment.
+    pub pivot_x: f32,
     pub hover_scale: f32,
     pub hovered: bool,
     /// Dimmed while this card is being actively dragged out of the strip (no ghost duplicate!).
@@ -80,6 +82,8 @@ pub struct StageCardSpec {
 pub struct TransitionFlight {
     pub source_hwnd: isize,
     pub crop: Option<SourceCrop>,
+    /// Optional immutable frozen snapshot captured before tucking (prevents DWM live-thumbnail blink on restore!).
+    pub snapshot: Option<Rc<Bitmap>>,
     pub from_rect: Rect,
     pub to_rect: Rect,
     pub from_tilt_y: f32,
@@ -175,11 +179,15 @@ impl DCompTree {
 }
 
 /// Build an animated or static DirectComposition 3D transform group:
-/// `Translate(-cx,-cy) -> Scale(sx,sy) -> RotateX(tx) -> RotateY(ty) -> Perspective(d) -> Translate(dest_cx, dest_cy)`.
+/// `Translate(-px,-cy) -> Scale(sx,sy) -> RotateX(tx) -> RotateY(ty) -> Perspective(persp_d) -> Translate(dest_px, dest_cy)`.
+/// Passing `pivot_x_norm = 0.0` (Left strip) or `1.0` (Right strip) with a shared `persp_d` aligns
+/// every card's outer edge onto one razor-straight vertical plane while the inner edge recedes cleanly.
 #[allow(clippy::too_many_arguments)]
 fn build_3d_transform(
     tree: &DCompTree,
     local_size: (f32, f32),
+    pivot_x_norm: f32,
+    persp_d: f32,
     from_pos: (f32, f32),
     to_pos: (f32, f32),
     from_scale: (f32, f32),
@@ -192,11 +200,11 @@ fn build_3d_transform(
 ) -> Result<IDCompositionTransform3D> {
     unsafe {
         let (lw, lh) = (local_size.0.max(1.0), local_size.1.max(1.0));
-        let (cx, cy) = (lw * 0.5, lh * 0.5);
+        let (px, cy) = (lw * pivot_x_norm.clamp(0.0, 1.0), lh * 0.5);
         let animate = !dur.is_zero();
 
         let t0 = tree.dev.CreateTranslateTransform3D()?;
-        t0.SetOffsetX2(-cx)?;
+        t0.SetOffsetX2(-px)?;
         t0.SetOffsetY2(-cy)?;
 
         let sc = tree.dev.CreateScaleTransform3D()?;
@@ -228,8 +236,7 @@ fn build_3d_transform(
             ry.SetAngle2(to_ty)?;
         }
 
-        let span = (lw * to_scale.0.max(from_scale.0)).max(lh * to_scale.1.max(from_scale.1)).max(340.0);
-        let d = span * 2.55;
+        let d = persp_d.max(600.0);
         let persp = tree.dev.CreateMatrixTransform3D()?;
         persp.SetMatrix(&Matrix4x4 {
             M11: 1.0,
@@ -264,7 +271,19 @@ fn build_3d_transform(
     }
 }
 
-/// Pure 2-axis perspective projection helper (mirrors `build_3d_transform` for unit tests & verification).
+/// Pure outer-hinge / centered perspective projection helper (mirrors `build_3d_transform` for unit tests).
+pub fn project_hinge_3d((w, h): (f32, f32), pivot_x_norm: f32, persp_d: f32, (px, py): (f32, f32), tilt_y_deg: f32) -> (f32, f32) {
+    let (ax, cy) = (w * pivot_x_norm.clamp(0.0, 1.0), h * 0.5);
+    let (x0, y0) = (px - ax, py - cy);
+    let ry = tilt_y_deg.to_radians();
+    let (sy, cyr) = (ry.sin(), ry.cos());
+    let (x2, y2, z2) = (x0 * cyr, y0, -x0 * sy);
+    let d = persp_d.max(600.0);
+    let w_proj = (1.0 - z2 / d).max(0.1);
+    (x2 / w_proj + ax, y2 / w_proj + cy)
+}
+
+/// Pure 2-axis perspective projection helper (kept for compatibility with existing tests).
 pub fn project_2axis_3d((w, h): (f32, f32), (px, py): (f32, f32), tilt_y_deg: f32, tilt_x_deg: f32) -> (f32, f32) {
     let (cx, cy) = (w * 0.5, h * 0.5);
     let (x0, y0) = (px - cx, py - cy);
@@ -316,8 +335,9 @@ fn make_shadow_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, pad: f32, s
     })
 }
 
-/// Paint base 3D card chrome (subtle glass rim, floating high-DPI App Icon badge, multi-window count pill,
-/// and optional frosted-glass fallback if DWM had no live thumbnail). Never repainted on hover!
+/// Paint base 3D card chrome (subtle glass rim, floating high-DPI App Icon badge at bottom-outer corner,
+/// multi-window count pill, and optional frosted-glass fallback if DWM had no live thumbnail).
+/// Never repainted on hover; updated in-place if an icon finishes loading asynchronously!
 #[allow(clippy::too_many_arguments)]
 fn make_base_chrome_surface(
     tree: &DCompTree,
@@ -329,6 +349,7 @@ fn make_base_chrome_surface(
     accent: (u8, u8, u8),
     count: usize,
     icon: Option<&Bitmap>,
+    icon_on_right: bool,
     fallback_fill: bool,
 ) -> Result<IDCompositionSurface> {
     let overhang = (10.0 * scale).round();
@@ -360,7 +381,7 @@ fn make_base_chrome_surface(
         if !fallback_fill {
             if let Some(bmp) = icon {
                 let isz = (36.0 * scale).clamp(30.0, (ch * 0.34).max(30.0));
-                let ix = ox + (8.0 * scale);
+                let ix = if icon_on_right { ox + cw - isz - (8.0 * scale) } else { ox + (8.0 * scale) };
                 let iy = oy + ch - isz + (4.0 * scale);
                 if let Ok(sh_b) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.38), None) {
                     let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 2.0, top: iy, right: ix + isz + 2.0, bottom: iy + isz + 4.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
@@ -392,6 +413,32 @@ fn make_base_chrome_surface(
                 dc.FillRoundedRectangle(&front, &fb);
             }
         }
+    })
+}
+
+/// Paint an immutable frozen window snapshot onto a rounded DirectComposition surface (immune to DWM restore blink!).
+fn make_snapshot_surface(tree: &DCompTree, w: f32, h: f32, rad: f32, bmp: &Bitmap) -> Result<IDCompositionSurface> {
+    let sw = w.ceil().max(1.0) as u32;
+    let sh = h.ceil().max(1.0) as u32;
+    tree.create_surface(sw, sh, |dc| unsafe {
+        let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, radiusX: rad, radiusY: rad };
+        if let Ok(factory) = dc.GetFactory() {
+            if let Ok(geo) = factory.CreateRoundedRectangleGeometry(&rr) {
+                let layer_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geo.into())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    ..Default::default()
+                };
+                dc.PushLayer(&layer_params, None);
+                draw_bitmap_on(dc, bmp, D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h });
+                dc.PopLayer();
+                return;
+            }
+        }
+        draw_bitmap_on(dc, bmp, D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h });
     })
 }
 
@@ -492,9 +539,13 @@ struct StripCardNode {
     group_id: u64,
     windows_key: Vec<isize>,
     root: IDCompositionVisual2,
+    chrome_vis: Option<IDCompositionVisual2>,
     hover_rim: Option<IDCompositionVisual2>,
     thumbs: Vec<RegisteredThumb>,
+    fallback_fill: bool,
+    icon_ptr: usize,
     rect: Rect,
+    pivot_x: f32,
     tilt_y: f32,
     tilt_x: f32,
     scale: f32,
@@ -503,6 +554,14 @@ struct StripCardNode {
     count: usize,
     dark: bool,
     accent: (u8, u8, u8),
+}
+
+fn anchor_pos(r: Rect, pivot_x: f32) -> (f32, f32) {
+    (r.x + r.w * pivot_x.clamp(0.0, 1.0), r.cy())
+}
+
+fn icon_ptr_of(icon: &Option<Rc<Bitmap>>) -> usize {
+    icon.as_ref().map_or(0, |b| Rc::as_ptr(b) as usize)
 }
 
 /// Persistent GPU 3D Stage Strip scene attached to one monitor's `strip_bg_hwnd`.
@@ -564,23 +623,34 @@ impl StageStripScene {
             let existing = old.iter().position(|n| n.group_id == spec.group_id).map(|i| old.remove(i));
             // Hover & dim NEVER rebuild the card or re-register DWM thumbnails -> zero blink!
             let same_content = existing.as_ref().is_some_and(|n| {
-                n.windows_key == wkey && (n.rect.w - spec.rect.w).abs() < 2.0 && (n.rect.h - spec.rect.h).abs() < 2.0 && n.count == spec.count && n.dark == spec.dark && n.accent == spec.accent
+                n.windows_key == wkey
+                    && (n.rect.w - spec.rect.w).abs() < 2.0
+                    && (n.rect.h - spec.rect.h).abs() < 2.0
+                    && (n.pivot_x - spec.pivot_x).abs() < 0.05
+                    && n.count == spec.count
+                    && n.dark == spec.dark
+                    && n.accent == spec.accent
             });
 
             match (existing, same_content) {
                 (Some(mut node), true) => {
-                    let pose_changed = (node.rect.cx() - spec.rect.cx()).abs() > 0.5
-                        || (node.rect.cy() - spec.rect.cy()).abs() > 0.5
+                    let from_anchor = anchor_pos(node.rect, node.pivot_x);
+                    let to_anchor = anchor_pos(spec.rect, spec.pivot_x);
+                    let pose_changed = (from_anchor.0 - to_anchor.0).abs() > 0.5
+                        || (from_anchor.1 - to_anchor.1).abs() > 0.5
                         || (node.tilt_y - spec.tilt_y_deg).abs() > 0.1
                         || (node.tilt_x - spec.tilt_x_deg).abs() > 0.1
                         || (node.scale - spec.hover_scale).abs() > 0.005;
                     if let Some(tree) = &self.tree {
                         if pose_changed {
+                            let persp_d = 920.0 * spec.scale.max(1.0);
                             if let Ok(t3d) = build_3d_transform(
                                 tree,
                                 (node.rect.w, node.rect.h),
-                                (node.rect.cx(), node.rect.cy()),
-                                (spec.rect.cx(), spec.rect.cy()),
+                                spec.pivot_x,
+                                persp_d,
+                                from_anchor,
+                                to_anchor,
                                 (node.scale, node.scale),
                                 (spec.hover_scale, spec.hover_scale),
                                 node.tilt_y,
@@ -594,9 +664,34 @@ impl StageStripScene {
                                 }
                             }
                             node.rect = spec.rect;
+                            node.pivot_x = spec.pivot_x;
                             node.tilt_y = spec.tilt_y_deg;
                             node.tilt_x = spec.tilt_x_deg;
                             node.scale = spec.hover_scale;
+                        }
+                        // If the app icon finished loading asynchronously, repaint ONLY the chrome surface in-place (ZERO thumbnail blink!).
+                        let new_icon_ptr = icon_ptr_of(&spec.icon);
+                        if node.icon_ptr != new_icon_ptr && tree.has_d2d {
+                            if let Some(cv) = &node.chrome_vis {
+                                if let Ok(cs) = make_base_chrome_surface(
+                                    tree,
+                                    node.rect.w.max(40.0),
+                                    node.rect.h.max(32.0),
+                                    spec.radius,
+                                    spec.scale,
+                                    spec.dark,
+                                    spec.accent,
+                                    spec.count,
+                                    spec.icon.as_deref(),
+                                    spec.pivot_x > 0.5,
+                                    node.fallback_fill,
+                                ) {
+                                    unsafe {
+                                        let _ = cv.SetContent(&cs);
+                                    }
+                                    node.icon_ptr = new_icon_ptr;
+                                }
+                            }
                         }
                         if node.hovered != spec.hovered {
                             if let Some(rim) = &node.hover_rim {
@@ -671,18 +766,21 @@ impl StageStripScene {
 
         // 3. Base 3D-aligned glass rim, high-DPI floating App Icon badge & fallback fill.
         let fallback_fill = thumbs.is_empty();
+        let mut chrome_vis = None;
         let mut hover_rim = None;
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
-            if let (Ok(ch_vis), Ok(ch_surf)) =
-                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count, spec.icon.as_deref(), fallback_fill))
-            {
+            if let (Ok(ch_vis), Ok(ch_surf)) = (
+                unsafe { tree.dev.CreateVisual() },
+                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count, spec.icon.as_deref(), spec.pivot_x > 0.5, fallback_fill),
+            ) {
                 unsafe {
                     let _ = ch_vis.SetContent(&ch_surf);
                     let _ = ch_vis.SetOffsetX2(-overhang);
                     let _ = ch_vis.SetOffsetY2(-overhang);
                     let _ = root.AddVisual(&ch_vis, false, None);
                 }
+                chrome_vis = Some(ch_vis);
             }
             // Pre-rendered separate hover glow rim (smoothly animated opacity on hover -> zero blink!).
             if let (Ok(hr_vis), Ok(hr_surf)) = (unsafe { tree.dev.CreateVisual() }, make_hover_rim_surface(tree, cw, ch, spec.radius, spec.scale, spec.accent)) {
@@ -697,23 +795,27 @@ impl StageStripScene {
             }
         }
 
-        // 4. GPU 3D perspective transform (brand-new cards smoothly fade & scale in instead of popping!).
+        // 4. GPU 3D perspective transform hinged cleanly on outer edge (`pivot_x = 0.0` Left / `1.0` Right).
         let target_op = if spec.dimmed { 0.22 } else { 1.0 };
+        let to_anchor = anchor_pos(spec.rect, spec.pivot_x);
         let (from_pos, from_ty, from_tx, from_sc, dur) = match prev_pose {
-            Some((pr, pty, ptx, psc)) => ((pr.cx(), pr.cy()), pty, ptx, psc, anim_dur),
+            Some((pr, pty, ptx, psc)) => (anchor_pos(pr, spec.pivot_x), pty, ptx, psc, anim_dur),
             None => {
                 tree.set_visual_opacity(&root, 0.0, target_op, anim_dur);
-                ((spec.rect.cx(), spec.rect.cy()), spec.tilt_y_deg, spec.tilt_x_deg, 0.92, anim_dur)
+                (to_anchor, spec.tilt_y_deg, spec.tilt_x_deg, 0.92, anim_dur)
             }
         };
         if prev_pose.is_some() {
             tree.set_visual_opacity(&root, target_op, target_op, Duration::ZERO);
         }
+        let persp_d = 920.0 * spec.scale.max(1.0);
         if let Ok(t3d) = build_3d_transform(
             tree,
             (cw, ch),
+            spec.pivot_x,
+            persp_d,
             from_pos,
-            (spec.rect.cx(), spec.rect.cy()),
+            to_anchor,
             (from_sc, from_sc),
             (spec.hover_scale, spec.hover_scale),
             from_ty,
@@ -733,9 +835,13 @@ impl StageStripScene {
             group_id: spec.group_id,
             windows_key: spec.windows.iter().map(|w| w.0).collect(),
             root,
+            chrome_vis,
             hover_rim,
             thumbs,
+            fallback_fill,
+            icon_ptr: icon_ptr_of(&spec.icon),
             rect: spec.rect,
+            pivot_x: spec.pivot_x,
             tilt_y: spec.tilt_y_deg,
             tilt_x: spec.tilt_x_deg,
             scale: spec.hover_scale,
@@ -781,6 +887,7 @@ impl Drop for StageStripScene {
 struct FlightNode {
     root: IDCompositionVisual2,
     thumb: Option<RegisteredThumb>,
+    content_vis: Option<IDCompositionVisual2>,
     flight: TransitionFlight,
     base_size: (f32, f32),
 }
@@ -845,23 +952,41 @@ impl StageTransitionScene {
                     }
                 }
             }
-            let thumb = attach_cropped_thumb(self.win, tree, &root, f.source_hwnd, f.crop, rect(0.0, 0.0, base_w, base_h), f.radius, 1.0);
-            if thumb.is_none() && tree.has_d2d {
-                if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, 1, f.icon.as_deref(), true)) {
+            // Prefer immutable frozen snapshot (immune to DWM iconic->live surface invalidation blink!).
+            let mut thumb = None;
+            let mut content_vis = None;
+            if let (Some(bmp), true) = (f.snapshot.as_deref(), tree.has_d2d) {
+                if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_snapshot_surface(tree, base_w, base_h, f.radius, bmp)) {
                     unsafe {
                         let _ = cv.SetContent(&cs);
-                        let _ = cv.SetOffsetX2(-10.0);
-                        let _ = cv.SetOffsetY2(-10.0);
                         let _ = root.AddVisual(&cv, false, None);
+                    }
+                    content_vis = Some(cv);
+                }
+            }
+            if content_vis.is_none() {
+                thumb = attach_cropped_thumb(self.win, tree, &root, f.source_hwnd, f.crop, rect(0.0, 0.0, base_w, base_h), f.radius, 1.0);
+                if thumb.is_none() && tree.has_d2d {
+                    if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, 1, f.icon.as_deref(), false, true)) {
+                        unsafe {
+                            let _ = cv.SetContent(&cs);
+                            let _ = cv.SetOffsetX2(-10.0);
+                            let _ = cv.SetOffsetY2(-10.0);
+                            let _ = root.AddVisual(&cv, false, None);
+                        }
+                        content_vis = Some(cv);
                     }
                 }
             }
 
             let sx0 = f.from_rect.w / base_w;
             let sy0 = f.from_rect.h / base_h;
+            let persp_d = base_w.max(base_h).max(600.0) * 2.4;
             if let Ok(t3d) = build_3d_transform(
                 tree,
                 (base_w, base_h),
+                0.5,
+                persp_d,
                 (f.from_rect.cx(), f.from_rect.cy()),
                 (f.from_rect.cx(), f.from_rect.cy()),
                 (sx0, sy0),
@@ -878,7 +1003,7 @@ impl StageTransitionScene {
                     let _ = tree.root.AddVisual(&root, false, None);
                 }
             }
-            self.flights.push(FlightNode { root, thumb, flight: f.clone(), base_size: (base_w, base_h) });
+            self.flights.push(FlightNode { root, thumb, content_vis, flight: f.clone(), base_size: (base_w, base_h) });
         }
         unsafe {
             let _ = tree.dev.Commit();
@@ -896,9 +1021,12 @@ impl StageTransitionScene {
             let sy0 = f.from_rect.h / bh;
             let sx1 = f.to_rect.w / bw;
             let sy1 = f.to_rect.h / bh;
+            let persp_d = bw.max(bh).max(600.0) * 2.4;
             if let Ok(t3d) = build_3d_transform(
                 tree,
                 (bw, bh),
+                0.5,
+                persp_d,
                 (f.from_rect.cx(), f.from_rect.cy()),
                 (f.to_rect.cx(), f.to_rect.cy()),
                 (sx0, sy0),
@@ -917,6 +1045,42 @@ impl StageTransitionScene {
         }
         unsafe {
             let _ = tree.dev.Commit();
+        }
+    }
+
+    /// Replace any live-DWM-thumbnail flight visual with an immutable frozen bitmap surface right
+    /// before `restore_silent(h)` wakes the target window, preventing DWM iconic->live invalidation blink!
+    pub fn freeze_flights(&mut self, captures: &[(isize, Rc<Bitmap>)]) {
+        let Some(tree) = self.tree.as_ref() else { return };
+        if !tree.has_d2d || captures.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for node in &mut self.flights {
+            if node.thumb.is_none() {
+                continue;
+            }
+            let Some((_, bmp)) = captures.iter().find(|(h, _)| *h == node.flight.source_hwnd) else { continue };
+            let (bw, bh) = node.base_size;
+            if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_snapshot_surface(tree, bw, bh, node.flight.radius, bmp)) {
+                unsafe {
+                    let _ = cv.SetContent(&cs);
+                    let _ = node.root.AddVisual(&cv, false, None);
+                    if let Some(old_t) = node.thumb.take() {
+                        let _ = DwmUnregisterThumbnail(old_t.id);
+                        let _ = node.root.RemoveVisual(&old_t.vis);
+                    }
+                    if let Some(old_c) = node.content_vis.replace(cv) {
+                        let _ = node.root.RemoveVisual(&old_c);
+                    }
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            unsafe {
+                let _ = tree.dev.Commit();
+            }
         }
     }
 
@@ -992,7 +1156,7 @@ impl StageTransitionScene {
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
             if let (Ok(cv), Ok(cs)) =
-                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, 1, spec.icon.as_deref(), thumb.is_none()))
+                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, 1, spec.icon.as_deref(), false, thumb.is_none()))
             {
                 unsafe {
                     let _ = cv.SetContent(&cs);
@@ -1183,5 +1347,14 @@ mod tests {
         let top_w = project_2axis_3d(sz, (260.0, 0.0), 0.0, 5.5).0 - project_2axis_3d(sz, (0.0, 0.0), 0.0, 5.5).0;
         let bot_w = project_2axis_3d(sz, (260.0, 150.0), 0.0, 5.5).0 - project_2axis_3d(sz, (0.0, 150.0), 0.0, 5.5).0;
         assert!(bot_w > top_w, "bot_w={bot_w} should exceed top_w={top_w} under positive eye-line pitch");
+
+        // Outer-edge hinge alignment: left edge stays pinned at x=0 with exact crisp height, right edge recedes inward!
+        let l_top = project_hinge_3d(sz, 0.0, 920.0, (0.0, 0.0), 18.0);
+        let l_bot = project_hinge_3d(sz, 0.0, 920.0, (0.0, 150.0), 18.0);
+        let r_top = project_hinge_3d(sz, 0.0, 920.0, (260.0, 0.0), 18.0);
+        let r_bot = project_hinge_3d(sz, 0.0, 920.0, (260.0, 150.0), 18.0);
+        assert!(l_top.0.abs() < 0.01 && l_bot.0.abs() < 0.01, "left outer edge must stay razor-straight");
+        assert!(((l_bot.1 - l_top.1) - 150.0).abs() < 0.01, "outer hinge keeps exact height");
+        assert!((r_bot.1 - r_top.1) < 146.0, "inner edge recedes cleanly toward center stage");
     }
 }

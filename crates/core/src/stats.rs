@@ -5,6 +5,121 @@ const MB: f64 = 1024.0 * KB;
 const GB: f64 = 1024.0 * MB;
 const TB: f64 = 1024.0 * GB;
 
+/// Minimum sustained bandwidth (`1 MB/s`) before surfacing the top network-consuming app.
+pub const NET_TOP_THRESHOLD_BPS: f64 = MB;
+
+/// Known Windows telemetry, OS update, Defender, and spontaneous background system executables
+/// that should never be reported as the user's top network app.
+const NETWORK_NOISE_EXES: &[&str] = &[
+    "system",
+    "svchost.exe",
+    "compattelrunner.exe",
+    "diagtrack.exe",
+    "msmpeng.exe",
+    "mpdefendercoreservice.exe",
+    "nisSrv.exe",
+    "nissrv.exe",
+    "searchhost.exe",
+    "searchindexer.exe",
+    "searchapp.exe",
+    "tiworker.exe",
+    "trustedinstaller.exe",
+    "usocoreworker.exe",
+    "wuauclt.exe",
+    "mousocoreworker.exe",
+    "sedlauncher.exe",
+    "wermgr.exe",
+    "werfault.exe",
+    "backgroundtaskhost.exe",
+    "runtimebroker.exe",
+    "smartscreen.exe",
+    "dosvc.exe",
+    "deliveryoptimization.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "widgets.exe",
+    "widgetservice.exe",
+    "phoneexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "dllhost.exe",
+    "conhost.exe",
+    "smoove.exe",
+];
+
+/// True when `exe_path` is Windows telemetry, system update, background host, or anti-cheat noise.
+pub fn is_network_noise(exe_path: &str) -> bool {
+    let name = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path).trim();
+    if name.is_empty() {
+        return true;
+    }
+    if crate::anticheat::is_anticheat(name) {
+        return true;
+    }
+    NETWORK_NOISE_EXES.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Sustained per-app network attribution tracker:
+/// - Requires `>= 1 MB/s` over at least `2` consecutive 1-second samples (eliminates spontaneous bursts!).
+/// - Applies EWMA smoothing and a short `2`-sample hold so the Network flyout never flickers.
+#[derive(Clone, Debug, Default)]
+pub struct NetTopTracker {
+    candidate_exe: String,
+    candidate_streak: u8,
+    smoothed_bps: f64,
+    shown: Option<(String, f64)>,
+    hold_left: u8,
+}
+
+impl NetTopTracker {
+    /// Feed one 1-second sample: the NIC's true total `(down + up)` and the best non-noise candidate `(exe, rate_bps)`.
+    /// Returns `Some((exe, rate_bps))` only when a non-noise app is sustainably using `>= 1 MB/s`.
+    pub fn update(&mut self, nic_total_bps: f64, candidate: Option<(String, f64)>) -> Option<(String, f64)> {
+        let valid = candidate.filter(|(exe, rate)| !is_network_noise(exe) && nic_total_bps >= NET_TOP_THRESHOLD_BPS && *rate >= NET_TOP_THRESHOLD_BPS);
+        match valid {
+            Some((exe, rate)) => {
+                let capped = rate.min(nic_total_bps);
+                if self.candidate_exe.eq_ignore_ascii_case(&exe) {
+                    self.candidate_streak = self.candidate_streak.saturating_add(1);
+                    self.smoothed_bps = self.smoothed_bps * 0.45 + capped * 0.55;
+                } else {
+                    self.candidate_exe = exe.clone();
+                    self.candidate_streak = 1;
+                    self.smoothed_bps = capped;
+                }
+                if self.candidate_streak >= 2 && self.smoothed_bps >= NET_TOP_THRESHOLD_BPS {
+                    self.shown = Some((self.candidate_exe.clone(), self.smoothed_bps));
+                    self.hold_left = 2;
+                } else if let Some((_, prev_rate)) = &mut self.shown {
+                    // Keep previously shown app cleanly during brief 1-second candidate transition.
+                    if self.hold_left > 0 {
+                        self.hold_left -= 1;
+                        *prev_rate = (*prev_rate * 0.5 + nic_total_bps * 0.5).min(nic_total_bps);
+                    } else {
+                        self.shown = None;
+                    }
+                }
+            }
+            None => {
+                self.candidate_exe.clear();
+                self.candidate_streak = 0;
+                if nic_total_bps >= NET_TOP_THRESHOLD_BPS * 0.75 && self.hold_left > 0 {
+                    self.hold_left -= 1;
+                } else {
+                    self.shown = None;
+                    self.hold_left = 0;
+                }
+            }
+        }
+        self.shown.clone()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Overall CPU utilisation (0–1) from two `(idle, total)` 100 ns counters, matching `% Processor Time`.
 pub fn cpu_fraction(prev: (u64, u64), now: (u64, u64)) -> Option<f32> {
     let dt = now.1.saturating_sub(prev.1);
@@ -98,5 +213,33 @@ mod tests {
         assert_eq!(format_bytes((1536u64) << 20, true), "1,5 Go");
         // Avoids "100.0 MB" right below 100.
         assert_eq!(format_bytes((99.96 * MB) as u64, false), "100 MB");
+    }
+
+    #[test]
+    fn network_noise_filter_and_spike_suppression_work() {
+        assert!(is_network_noise(r"C:\Windows\System32\svchost.exe"));
+        assert!(is_network_noise(r"C:\Windows\System32\CompatTelRunner.exe"));
+        assert!(is_network_noise("MsMpEng.exe"));
+        assert!(is_network_noise("smoove.exe"));
+        assert!(!is_network_noise(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"));
+        assert!(!is_network_noise("steam.exe"));
+
+        let mut tr = NetTopTracker::default();
+        let brave = r"C:\Program Files\Brave\brave.exe".to_string();
+        // Below 1 MB/s -> never shown.
+        assert_eq!(tr.update(500_000.0, Some((brave.clone(), 500_000.0))), None);
+        // Single 1-second spontaneous spike -> rejected!
+        assert_eq!(tr.update(2.5 * MB, Some((brave.clone(), 2.5 * MB))), None);
+        // Drops back below 1 MB/s -> still None!
+        assert_eq!(tr.update(100_000.0, None), None);
+        // Sustained >= 1 MB/s across 2 consecutive samples -> shown cleanly!
+        assert_eq!(tr.update(1.4 * MB, Some((brave.clone(), 1.4 * MB))), None);
+        let top = tr.update(1.6 * MB, Some((brave.clone(), 1.6 * MB))).expect("sustained >1 MB/s must surface");
+        assert_eq!(top.0, brave);
+        assert!(top.1 >= NET_TOP_THRESHOLD_BPS && top.1 <= 1.6 * MB + 1.0);
+        // Telemetry process even at 5 MB/s -> always filtered out!
+        let mut tr2 = NetTopTracker::default();
+        assert_eq!(tr2.update(5.0 * MB, Some(("svchost.exe".into(), 5.0 * MB))), None);
+        assert_eq!(tr2.update(5.0 * MB, Some(("svchost.exe".into(), 5.0 * MB))), None);
     }
 }

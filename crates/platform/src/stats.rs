@@ -38,6 +38,12 @@ pub struct Process {
     pub cpu: f32,
     pub memory: u64,
 }
+/// Highest-bandwidth non-noise user app (only surfaced when sustained >= 1 MB/s).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetApp {
+    pub exe: String,
+    pub rate_bps: f64,
+}
 
 #[derive(Default)]
 pub struct Sampler {
@@ -47,6 +53,10 @@ pub struct Sampler {
     per_process: std::collections::HashMap<u32, (u64, u64)>,
     process_total: u64,
     process_at: Option<Instant>,
+    /// Previous `(create_time, read_bytes, write_bytes, other_ops)` per PID for non-admin network attribution.
+    per_proc_io: std::collections::HashMap<u32, (u64, u64, u64, u64)>,
+    io_at: Option<Instant>,
+    net_tracker: smooth_core::stats::NetTopTracker,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -163,6 +173,203 @@ impl Sampler {
         out.truncate(n);
         Some(out)
     }
+
+    /// Identify the highest-bandwidth user app when sustained NIC traffic exceeds 1 MB/s,
+    /// strictly excluding Windows telemetry, OS background services, anti-cheats, and 1-second spikes.
+    /// Runs 100% non-admin using `GetExtendedTcpTable` + `GetExtendedUdpTable` + `GetProcessIoCounters`,
+    /// and is invoked ONLY while the Network flyout is open (or during active high-rate download checks).
+    pub fn top_network(&mut self, nic_down: f64, nic_up: f64) -> Option<NetApp> {
+        let now = Instant::now();
+        let nic_total = (nic_down + nic_up).max(0.0);
+        let dt = self.io_at.map(|at| now.saturating_duration_since(at).as_secs_f64()).filter(|&s| s >= 0.2 && s <= STALE.as_secs_f64());
+
+        // Fast-exit when NIC is quiet (< 0.75 MB/s) — still lets NetTopTracker decay cleanly with zero process scanning.
+        if nic_total < smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.75 {
+            self.io_at = None;
+            self.per_proc_io.clear();
+            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+        }
+
+        let net_pids = active_external_socket_pids();
+        if net_pids.is_empty() {
+            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+        }
+
+        // First map active-socket PIDs to their executable paths so multi-process apps (e.g. Brave's
+        // Network Service child + main browser process) share attribution by executable!
+        let mut net_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut all_procs: Vec<(u32, String, u64, u64, u64, u64)> = Vec::new();
+        let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64)> = std::collections::HashMap::new();
+
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+            };
+            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut e).is_ok();
+            while more {
+                let pid = e.th32ProcessID;
+                let exe_name = crate::util::text(&e.szExeFile);
+                if pid > 4 && !smooth_core::stats::is_network_noise(&exe_name) {
+                    if let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                        let (mut a, mut b, mut k, mut u) = Default::default();
+                        let _ = GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u);
+                        let mut io = IO_COUNTERS::default();
+                        let io_ok = GetProcessIoCounters(p, &mut io).is_ok();
+                        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+                        let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
+                        let _ = CloseHandle(p);
+                        if io_ok && !exe.is_empty() && !smooth_core::stats::is_network_noise(&exe) {
+                            let create = ft(a);
+                            let key = exe.to_ascii_lowercase();
+                            if net_pids.contains(&pid) {
+                                net_exes.insert(key);
+                            }
+                            seen_io.insert(pid, (create, io.ReadTransferCount, io.WriteTransferCount, io.OtherOperationCount));
+                            all_procs.push((pid, exe, create, io.ReadTransferCount, io.WriteTransferCount, io.OtherOperationCount));
+                        }
+                    }
+                }
+                more = Process32NextW(snap, &mut e).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+
+        let candidate = if let Some(secs) = dt {
+            // Aggregate per-executable deltas strictly among apps holding live external sockets.
+            // `(display_exe, write_bps, read_bps, other_ops_ps)`
+            let mut by_exe: std::collections::HashMap<String, (String, f64, f64, f64)> = std::collections::HashMap::new();
+            for (pid, exe, create, r_now, w_now, o_now) in all_procs {
+                let low = exe.to_ascii_lowercase();
+                if !net_exes.contains(&low) {
+                    continue;
+                }
+                let Some(&(c0, r0, w0, o0)) = self.per_proc_io.get(&pid) else { continue };
+                if c0 != create {
+                    continue;
+                }
+                let dr = r_now.saturating_sub(r0) as f64 / secs;
+                let dw = w_now.saturating_sub(w0) as f64 / secs;
+                let do_ops = o_now.saturating_sub(o0) as f64 / secs;
+                let slot = by_exe.entry(low).or_insert_with(|| (exe, 0.0, 0.0, 0.0));
+                slot.1 += dw;
+                slot.2 += dr;
+                slot.3 += do_ops;
+            }
+
+            let downloading = nic_down >= nic_up;
+            // Primary signal: disk transfer matching direction (exact 1:1 for file/game downloads & uploads).
+            let primary_sum: f64 = by_exe.values().map(|v| if downloading { v.1 } else { v.2 }).sum();
+            let best = if primary_sum >= smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.45 {
+                by_exe
+                    .into_values()
+                    .map(|(exe, dw, dr, _)| {
+                        let own = if downloading { dw } else { dr };
+                        let share = (own / primary_sum.max(1.0)).clamp(0.0, 1.0);
+                        let est = (nic_total * share).min(own.max(nic_total * share));
+                        (exe, est.min(nic_total))
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+            } else {
+                // Secondary signal: Winsock socket IRP rate (`OtherOperationCount/s`) for pure RAM streaming (YouTube/Twitch/Discord).
+                let ops_sum: f64 = by_exe.values().map(|v| v.3).sum();
+                if ops_sum >= 20.0 {
+                    by_exe
+                        .into_values()
+                        .map(|(exe, _, _, ops)| {
+                            let share = (ops / ops_sum.max(1.0)).clamp(0.0, 1.0);
+                            (exe, nic_total * share)
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                } else {
+                    None
+                }
+            };
+            best
+        } else {
+            None
+        };
+
+        self.per_proc_io = seen_io;
+        self.io_at = Some(now);
+        self.net_tracker.update(nic_total, candidate).map(|(exe, rate_bps)| NetApp { exe, rate_bps })
+    }
+}
+
+/// Collect PIDs that currently hold at least one live non-loopback TCP (`ESTABLISHED`) or UDP socket.
+/// Uses `GetExtendedTcpTable` & `GetExtendedUdpTable` (100% documented, works without administrator rights).
+fn active_external_socket_pids() -> std::collections::HashSet<u32> {
+    const AF_INET: u32 = 2;
+    const AF_INET6: u32 = 23;
+    const MIB_TCP_STATE_ESTAB: u32 = 5;
+    let mut pids = std::collections::HashSet::new();
+    unsafe {
+        // 1. IPv4 TCP ESTABLISHED (non-loopback remote: remote_addr != 127.x.x.x && != 0).
+        let mut sz = 0u32;
+        let _ = GetExtendedTcpTable(None, &mut sz, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        if sz >= size_of::<MIB_TCPTABLE_OWNER_PID>() as u32 {
+            let mut buf = vec![0u8; sz as usize];
+            if GetExtendedTcpTable(Some(buf.as_mut_ptr() as _), &mut sz, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+                let row_sz = size_of::<MIB_TCPROW_OWNER_PID>();
+                for i in 0..n {
+                    let off = 4 + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = &*(buf.as_ptr().add(off) as *const MIB_TCPROW_OWNER_PID);
+                    let remote_b0 = (row.dwRemoteAddr & 0xFF) as u8;
+                    if row.dwState == MIB_TCP_STATE_ESTAB && row.dwRemoteAddr != 0 && remote_b0 != 127 && row.dwOwningPid > 4 {
+                        pids.insert(row.dwOwningPid);
+                    }
+                }
+            }
+        }
+        // 2. IPv6 TCP ESTABLISHED (exclude :: and ::1 loopback).
+        let mut sz6 = 0u32;
+        let _ = GetExtendedTcpTable(None, &mut sz6, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        if sz6 >= size_of::<MIB_TCP6TABLE_OWNER_PID>() as u32 {
+            let mut buf = vec![0u8; sz6 as usize];
+            if GetExtendedTcpTable(Some(buf.as_mut_ptr() as _), &mut sz6, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+                let row_sz = size_of::<MIB_TCP6ROW_OWNER_PID>();
+                for i in 0..n {
+                    let off = 4 + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = &*(buf.as_ptr().add(off) as *const MIB_TCP6ROW_OWNER_PID);
+                    let is_zero = row.ucRemoteAddr == [0u8; 16];
+                    let is_loop = row.ucRemoteAddr[..15] == [0u8; 15] && row.ucRemoteAddr[15] == 1;
+                    if row.dwState == MIB_TCP_STATE_ESTAB && !is_zero && !is_loop && row.dwOwningPid > 4 {
+                        pids.insert(row.dwOwningPid);
+                    }
+                }
+            }
+        }
+        // 3. IPv4 UDP (captures QUIC/HTTP3 browsers, games, Discord voice/video, torrents).
+        let mut usz = 0u32;
+        let _ = GetExtendedUdpTable(None, &mut usz, false, AF_INET, UDP_TABLE_OWNER_PID, 0);
+        if usz >= size_of::<MIB_UDPTABLE_OWNER_PID>() as u32 {
+            let mut buf = vec![0u8; usz as usize];
+            if GetExtendedUdpTable(Some(buf.as_mut_ptr() as _), &mut usz, false, AF_INET, UDP_TABLE_OWNER_PID, 0) == 0 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+                let row_sz = size_of::<MIB_UDPROW_OWNER_PID>();
+                for i in 0..n {
+                    let off = 4 + i * row_sz;
+                    if off + row_sz > buf.len() {
+                        break;
+                    }
+                    let row = &*(buf.as_ptr().add(off) as *const MIB_UDPROW_OWNER_PID);
+                    let local_b0 = (row.dwLocalAddr & 0xFF) as u8;
+                    if local_b0 != 127 && row.dwOwningPid > 4 {
+                        pids.insert(row.dwOwningPid);
+                    }
+                }
+            }
+        }
+    }
+    pids
 }
 
 fn traffic() -> Option<(u32, u64, u64)> {
@@ -229,5 +436,7 @@ mod tests {
         assert!(second.ready);
         assert!((0.0..=1.0).contains(&second.cpu));
         assert!(s.top(4, false).is_some());
+        // Quiet NIC (< 1 MB/s) returns None immediately without surfacing spikes.
+        assert_eq!(s.top_network(120_000.0, 20_000.0), None);
     }
 }

@@ -31,6 +31,9 @@ pub fn load(key: &str) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(HERO) {
         return image::load(p, 360).ok();
     }
+    if let Some(h) = key.strip_prefix("winicon:") {
+        return h.parse::<isize>().ok().and_then(smooth_platform::wins::window_icon);
+    }
     if key.starts_with("tray:") || key.starts_with("button:") || key.is_empty() {
         return None;
     }

@@ -290,6 +290,10 @@ impl StageStripHost {
             let oy = (wy - m.y) as f32;
             let mut card_specs = Vec::with_capacity(spec.cards.len());
             let mut hits = Vec::with_capacity(spec.cards.len());
+            let pivot_x = match spec.side {
+                StageSide::Left => 0.0,
+                StageSide::Right => 1.0,
+            };
             for c in &spec.cards {
                 let local_r = Rect { x: c.layout.rect.x - ox, y: c.layout.rect.y - oy, w: c.layout.rect.w, h: c.layout.rect.h };
                 hits.push(HitCard { rect: local_r, group_id: c.layout.group_id });
@@ -299,6 +303,7 @@ impl StageStripHost {
                     rect: local_r,
                     tilt_y_deg: c.layout.tilt_y_deg,
                     tilt_x_deg: c.layout.tilt_x_deg,
+                    pivot_x,
                     hover_scale: c.layout.scale,
                     hovered: spec.hovered == Some(c.layout.group_id),
                     dimmed: c.dimmed,
@@ -375,6 +380,13 @@ impl StageStripHost {
     pub fn launch_transition(&mut self, monitor_id: isize, duration: Duration) {
         if let Some(host) = self.strips.get_mut(&monitor_id) {
             host.fx_scene.launch_flight(duration);
+        }
+    }
+
+    /// Freeze any remaining live-DWM flight visuals into immutable bitmaps right before `restore_silent` runs.
+    pub fn freeze_transition_flights(&mut self, monitor_id: isize, captures: &[(isize, Rc<Bitmap>)]) {
+        if let Some(host) = self.strips.get_mut(&monitor_id) {
+            host.fx_scene.freeze_flights(captures);
         }
     }
 

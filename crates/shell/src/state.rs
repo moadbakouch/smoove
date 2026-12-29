@@ -1040,6 +1040,12 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    /// Highest-bandwidth non-noise user app (> 1 MB/s sustained), populated while Network flyout is open.
+    pub net_top: Option<os::stats::NetApp>,
+    /// Live active partial downloads in the user's Downloads folder (populated only while relevant).
+    pub active_downloads: Vec<os::downloads::ActiveFileDownload>,
+    /// Smoothed progress velocity per app id for live ETA on any taskbar-progress app.
+    pub progress_vel: HashMap<String, smooth_core::downloads::ProgressVelocity>,
 
     pub note_store: smooth_core::notes::NoteStore,
     pub notes: Vec<os::notify::Note>,
@@ -1121,6 +1127,8 @@ pub struct State {
     pub app_buttons: HashMap<isize, Vec<os::buttons::Button>>,
     /// How far windows are with something, and the picture they want on their icon.
     pub marks: HashMap<isize, (os::buttons::Mark, Option<Rc<Bitmap>>)>,
+    /// Process executable path for progress-reporting HWNDs (catches child/secondary progress dialogs).
+    pub mark_exes: HashMap<isize, String>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -1291,6 +1299,9 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            net_top: None,
+            active_downloads: vec![],
+            progress_vel: Default::default(),
             note_store: Default::default(),
             notes: vec![],
             notes_denied: false,
@@ -1350,6 +1361,7 @@ impl State {
             tray: vec![],
             app_buttons: Default::default(),
             marks: Default::default(),
+            mark_exes: Default::default(),
             weather: None,
             towns: vec![],
             events: vec![],
@@ -1803,20 +1815,99 @@ impl State {
         format!("{} + {}", name(p.a), name(p.b))
     }
     /// Progress, badge and what both are called, of an app.
+    /// Matches direct task windows, child/secondary progress dialogs owned by the same executable,
+    /// AND active growing partial files in Downloads so no downloading app is missed.
     pub fn mark(&self, t: &Task) -> (os::buttons::Progress, Option<Rc<Bitmap>>, String) {
         use os::buttons::Progress;
-        if !self.cfg.bar.marks || self.marks.is_empty() {
+        if !self.cfg.bar.marks {
             return Default::default();
         }
-        let all = || t.windows.iter().filter_map(|w| self.marks.get(w));
-        let p = Progress::of(all().map(|m| m.0.progress));
+        let task_exe = self.task_exe_lower(t);
+        let exe_ref = task_exe.as_str();
+        let direct = t.windows.iter().filter_map(|w| self.marks.get(w));
+        let by_exe = self
+            .marks
+            .iter()
+            .filter(move |(h, _)| !t.windows.contains(h) && !self.owner.contains_key(h) && !exe_ref.is_empty() && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe_ref)))
+            .map(|(_, m)| m);
+        let mut p = Progress::of(direct.clone().chain(by_exe.clone()).map(|m| m.0.progress));
+        if p == Progress::None && self.matching_partial_download(&t.id, &task_exe).is_some_and(|d| d.growing) {
+            p = Progress::Unknown;
+        }
         // Of several windows the one used last comes first.
-        let badge = all().find(|m| m.1.is_some());
+        let badge = direct.chain(by_exe).find(|m| m.1.is_some());
         let mut words = badge.map(|m| m.0.text.clone()).unwrap_or_default();
         if let Some(v) = p.part() {
             words = format!("{}{}{:.0} %", words, if words.is_empty() { "" } else { ", " }, v * 100.0);
         }
         (p, badge.and_then(|m| m.1.clone()), words)
+    }
+
+    fn task_exe_lower(&self, t: &Task) -> String {
+        for &h in &t.windows {
+            if let Some(w) = self.wins.iter().find(|w| w.hwnd == h && !w.exe.is_empty()) {
+                return w.exe.to_ascii_lowercase();
+            }
+        }
+        if let Some(a) = self.app(&t.id) {
+            if !a.target.is_empty() {
+                return a.target.to_ascii_lowercase();
+            }
+        }
+        String::new()
+    }
+
+    fn matching_partial_download(&self, app_id: &str, exe: &str) -> Option<&os::downloads::ActiveFileDownload> {
+        let probe = if !exe.is_empty() { exe } else { app_id };
+        self.active_downloads.iter().find(|d| smooth_core::downloads::app_matches_partial(probe, d.hint) || smooth_core::downloads::app_matches_partial(app_id, d.hint))
+    }
+
+    /// Rich live download/progress telemetry for `app_id` (displayed when hovering the app on the bar).
+    pub fn download_info(&self, app_id: &str) -> Option<smooth_core::downloads::DownloadInfo> {
+        use os::buttons::Progress;
+        use smooth_core::downloads::{estimate_total_bytes, extract_task_label_from_title, DownloadInfo, DownloadStatus};
+        if !self.cfg.bar.marks {
+            return None;
+        }
+        let task = self.tasks.iter().find(|t| t.id == app_id)?;
+        let (prog, _, _) = self.mark(task);
+        let exe = self.task_exe_lower(task);
+        let partial = self.matching_partial_download(app_id, &exe);
+        let net_speed = self.net_top.as_ref().filter(|n| !exe.is_empty() && n.exe.eq_ignore_ascii_case(&exe)).map(|n| n.rate_bps);
+
+        if prog == Progress::None && partial.is_none() {
+            return None;
+        }
+        let (status, fraction) = match prog {
+            Progress::Normal(v) => (DownloadStatus::Active, Some(v)),
+            Progress::Paused(v) => (DownloadStatus::Paused, Some(v)),
+            Progress::Error(v) => (DownloadStatus::Error, Some(v)),
+            Progress::Unknown => (DownloadStatus::Indeterminate, None),
+            Progress::None => (DownloadStatus::Indeterminate, None),
+        };
+
+        let app_name = self.app_name(app_id);
+        let mut name = partial.map(|d| d.clean_name.clone()).filter(|n| !n.is_empty()).unwrap_or_default();
+        if name.is_empty() {
+            let mark_win = task.windows.iter().find(|h| self.marks.get(h).is_some_and(|m| m.0.progress != Progress::None)).copied().or_else(|| task.windows.first().copied());
+            if let Some(h) = mark_win {
+                if let Some(w) = self.wins.iter().find(|w| w.hwnd == h) {
+                    if let Some(lbl) = extract_task_label_from_title(&w.title, &app_name) {
+                        name = lbl;
+                    }
+                }
+            }
+        }
+
+        let bytes_done = partial.map(|d| d.bytes_done).filter(|&b| b > 0);
+        let bytes_total = bytes_done.zip(fraction).and_then(|(done, frac)| estimate_total_bytes(done, frac));
+        let speed_bps = partial.and_then(|d| d.speed_bps).or(net_speed);
+        let eta_secs = match (bytes_done, bytes_total, speed_bps) {
+            (Some(done), Some(tot), Some(spd)) if tot > done && spd >= 1024.0 => Some(((tot - done) as f64 / spd).round() as u64),
+            _ => fraction.and_then(|f| self.progress_vel.get(app_id).and_then(|v| v.eta_secs(f))),
+        };
+
+        Some(DownloadInfo { name, fraction, status, bytes_done, bytes_total, speed_bps, eta_secs })
     }
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w))

@@ -1,6 +1,7 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod anticheat;
 pub mod ask;
+pub mod assets;
 pub mod calc;
 pub mod codes;
 pub mod config;

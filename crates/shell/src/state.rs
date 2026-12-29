@@ -410,6 +410,10 @@ pub enum Act {
     MatchKeep,
     /// Revert the *Match Windows* trial preview immediately.
     MatchRevert,
+    /// Pick a folder to tint with Smoove's folder icon (A8).
+    MatchFolderPick,
+    /// Restore all themed folder icons back to Windows defaults (A8).
+    MatchFoldersUndo,
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -974,6 +978,8 @@ pub struct State {
     pub pairs: Vec<smooth_core::pairs::Pair>,
     /// Active 15-second *Match Windows* trial: `(previous_settings, seconds_left)`.
     pub match_try: Option<(smooth_core::config::MatchWindows, u8)>,
+    /// Number of folders currently using Smoove's folder icon (A8).
+    pub match_folders: usize,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1186,6 +1192,7 @@ impl State {
             monitor_count: 1,
             pairs: Vec::new(),
             match_try: None,
+            match_folders: 0,
             quick_edit: false,
             quick_drag: None,
             desk: 0,

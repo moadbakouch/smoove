@@ -1762,6 +1762,20 @@ impl App {
             Msg::ChosenIcon(id, path) => self.set(|c| {
                 c.bar.icons.insert(id, path);
             }),
+            Msg::MatchFolder(Some(path)) => {
+                let p = std::path::PathBuf::from(&path);
+                if smooth_core::assets::is_sensitive_folder(&path, p.join(".git").exists()) {
+                    self.say(tr("Skipped cloud or Git folder"), &path);
+                } else {
+                    let rgb = self.effective_accent_rgb();
+                    let dark = self.effective_dark();
+                    if os::match_win::apply_folder_icon(&p, rgb, dark) {
+                        self.st.match_folders = os::match_win::themed_folders_count();
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
+            Msg::MatchFolder(None) => {}
             Msg::AiShown(None) => self.say(tr("That is none of them"), tr("Look for claude.exe, codex.exe, agy.exe, gemini.cmd, ollama.exe or lms.exe.")),
             Msg::AiShown(Some((t, path))) => {
                 self.set(|c| {
@@ -4148,6 +4162,51 @@ impl App {
         }
         // A3 Borders + A4 Title Bars
         self.sync_match_dwm();
+        // A5 Mouse pointers
+        if mw.enabled && mw.pointers {
+            let rgb = self.effective_accent_rgb();
+            let dark = self.effective_dark();
+            util::thread("match-pointers", move || {
+                let _ = os::match_win::apply_pointers(rgb, dark);
+            });
+        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Pointers) {
+            util::thread("undo-pointers", || {
+                let _ = os::match_win::undo_pointers();
+            });
+        }
+        // A6 System sounds
+        if mw.enabled && mw.sounds {
+            util::thread("match-sounds", || {
+                let _ = os::match_win::apply_sounds();
+            });
+        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Sounds) {
+            util::thread("undo-sounds", || {
+                let _ = os::match_win::undo_sounds();
+            });
+        }
+        // A7 Lock screen
+        if mw.enabled && mw.lock_screen {
+            let rgb = self.effective_accent_rgb();
+            let dark = self.effective_dark();
+            util::thread("match-lock", move || {
+                let _ = os::match_win::apply_lock_screen(rgb, dark);
+            });
+        } else if os::match_win::is_part_active(smooth_core::match_win::Part::LockScreen) {
+            util::thread("undo-lock", || {
+                let _ = os::match_win::undo_lock_screen();
+            });
+        }
+        // A8 Folder icons
+        if !(mw.enabled && mw.folders) && os::match_win::is_part_active(smooth_core::match_win::Part::Folders) {
+            let _ = os::match_win::undo_folder_icons();
+        }
+        self.st.match_folders = os::match_win::themed_folders_count();
+    }
+
+    pub fn undo_match_folders(&mut self) {
+        let _ = os::match_win::undo_folder_icons();
+        self.st.match_folders = os::match_win::themed_folders_count();
+        self.dirty |= topic::VIEW;
     }
 
     /// Synchronize DWM borders (A3) and title bars (A4) on open non-Smoove windows. Off during games.

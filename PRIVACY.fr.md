@@ -18,7 +18,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Minuteurs** (`timer.json`, `shutdown.json`) : ce qui est en cours en ce moment.
 - **Listes qui font gagner du temps** (`folder_index.json`, `ai-models.json`) : les programmes de ce PC et les modèles de vos programmes d'IA. Elles sont refaites au besoin.
 - **Limites de vos abonnements d'IA** (`claude.json`, `claude-line.txt`) : ce qui est déjà utilisé, tel que Claude Code l'indique, seulement si vous l'activez.
-- **Ce que Smoove a changé dans Windows** (`taskbar.txt`, `windows.json`, `match_windows.json`) : comment étaient la barre des tâches et les réglages Windows assortis avant, pour les remettre.
+- **Ce que Smoove a changé dans Windows** (`taskbar.txt`, `windows.json`, `match_windows.json`, `cursors`, `sounds`, `lockscreen.bmp`, `folder-accent.ico`) : comment étaient la barre des tâches et les réglages Windows assortis avant, pour les remettre, ainsi que les fichiers locaux de curseurs, sons, écran de verrouillage et icônes de dossiers générés par Smoove.
 - **Notes sur les pannes** (`crash.txt`, `winkey.txt`) : où Smoove a planté en dernier, et les 200 dernières fois où la touche Windows a été pressée dans un jeu ou n'est pas arrivée comme il faut. Aucune autre touche n'est notée.
 - **Suggestions** (`habits.json`) : combien de fois, et quels jours, vous avez fait quelque chose pour lequel il existe un geste plus rapide. Seulement des nombres et des jours, sans noms d'applications, de fichiers ou de recherches. Vous pouvez le désactiver.
 - **Mises à jour** (`update.json`) : quelle version a tourné en dernier, quelles pages de l'introduction vous avez vues, et quelle version de ce texte vous avez acceptée et quand.

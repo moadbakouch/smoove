@@ -1001,6 +1001,37 @@ fn rows(l: &mut List, p: Page) {
                         .toggle(tr("Window borders"), tr("Accent colour around the active window, off during games"), cfg.look.match_win.borders, |c| c.look.match_win.borders ^= true);
                     l.tags("title bar caption header window dwm")
                         .toggle(tr("Window title bars"), tr("Standard Windows title bars match Smoove's theme"), cfg.look.match_win.title_bars, |c| c.look.match_win.title_bars ^= true);
+                    l.tags("mouse cursor pointer accent arrow volantes").toggle(
+                        tr("Mouse pointer"),
+                        tr("Smoove's own pointer set in your accent colour; restores your previous set when off"),
+                        cfg.look.match_win.pointers,
+                        |c| c.look.match_win.pointers ^= true,
+                    );
+                    l.tags("system sound audio chime notification tone")
+                        .toggle(tr("System sounds"), tr("Soft Smoove chimes for Windows notifications and alerts"), cfg.look.match_win.sounds, |c| c.look.match_win.sounds ^= true);
+                    l.tags("lock screen wallpaper picture background").toggle(
+                        tr("Lock screen picture"),
+                        tr("Matches your lock screen to Smoove's colours and restores the previous one when off"),
+                        cfg.look.match_win.lock_screen,
+                        |c| c.look.match_win.lock_screen ^= true,
+                    );
+                    l.tags("folder icon desktop.ini explorer accent").toggle(
+                        tr("Folder icons"),
+                        tr("Only for folders you choose below; never touches cloud or Git folders"),
+                        cfg.look.match_win.folders,
+                        |c| c.look.match_win.folders ^= true,
+                    );
+                    if cfg.look.match_win.folders {
+                        l.tags("choose folder icon picker").button(tr("Style a folder"), tr("Pick a folder to give it Smoove's accent icon"), tr("Choose folder…"), Act::MatchFolderPick);
+                        if st.match_folders > 0 {
+                            l.tags("restore folder icons undo").button(
+                                tr("Themed folders"),
+                                &tr("{} folders styled by Smoove").replace("{}", &st.match_folders.to_string()),
+                                tr("Restore all"),
+                                Act::MatchFoldersUndo,
+                            );
+                        }
+                    }
                 }
             });
             l.group(tr("Text"), |l| {

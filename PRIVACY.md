@@ -18,7 +18,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Timers** (`timer.json`, `shutdown.json`): what is running right now.
 - **Lists that save time** (`folder_index.json`, `ai-models.json`): programs on this PC, and the models of your AI programs. They are made again when needed.
 - **Limits of your AI plans** (`claude.json`, `claude-line.txt`): how much is used up, as Claude Code tells it, only if you switch that on.
-- **What Smoove changed in Windows** (`taskbar.txt`, `windows.json`, `match_windows.json`): how the taskbar and matched Windows settings were before, to put them back.
+- **What Smoove changed in Windows** (`taskbar.txt`, `windows.json`, `match_windows.json`, `cursors`, `sounds`, `lockscreen.bmp`, `folder-accent.ico`): how the taskbar and matched Windows settings were before, to put them back, plus the local cursor, sound, lock screen and folder icon files Smoove generates.
 - **Notes about faults** (`crash.txt`, `winkey.txt`): where Smoove crashed last, and the last 200 times the Windows key was pressed in a game or did not arrive as it should. No other keys are written down.
 - **Suggestions** (`habits.json`): how often, and on which days, you did something for which there is a quicker way. Only numbers and days, and no names of apps, files or searches. You can switch it off.
 - **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.

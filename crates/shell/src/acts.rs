@@ -847,7 +847,7 @@ impl App {
                         }
                     });
                 }
-                if self.panel() != Some(&What::Folders) {
+                if !self.folders_open() {
                     self.open(What::Folders, Some(at.monitor), None);
                 }
                 self.st.folder_edit = Some(id);
@@ -869,7 +869,7 @@ impl App {
                 if self.st.field == Some(Field::FolderName) {
                     self.commit_field();
                 }
-                if self.panel() != Some(&What::Folders) {
+                if !self.folders_open() {
                     self.open(What::Folders, Some(at.monitor), None);
                 }
                 self.set_field(None);
@@ -939,9 +939,10 @@ impl App {
                 }
             }
             Act::FolderChooseIcon(id) => {
-                self.reopen_folders = self.panel() == Some(&What::Folders);
                 self.reopen_menu = if let Some(What::FolderMenu(root)) = self.panel() { Some((*root, self.st.folder_at)) } else { None };
-                self.close(false);
+                if !self.folders_open() {
+                    self.close(false);
+                }
                 jobs::choose_folder_icon(&self.link, id, None);
             }
             Act::FolderItemStartAdd(on) => {
@@ -1006,8 +1007,9 @@ impl App {
                 self.ensure_folder_index(true);
             }
             Act::FolderItemBrowse(fid) => {
-                self.reopen_folders = self.panel() == Some(&What::Folders);
-                self.close(false);
+                if !self.folders_open() {
+                    self.close(false);
+                }
                 jobs::choose_folder_item(&self.link, fid);
             }
             Act::FolderItemEdit(fid, item_id) => {
@@ -1015,7 +1017,7 @@ impl App {
                     self.commit_field();
                 }
                 let switched = self.st.folder_edit != Some(fid);
-                if self.panel() != Some(&What::Folders) {
+                if !self.folders_open() {
                     self.open(What::Folders, Some(at.monitor), None);
                 }
                 self.st.folder_edit = Some(fid);
@@ -1066,9 +1068,10 @@ impl App {
                 }
             }
             Act::FolderItemChooseIcon(fid, iid) => {
-                self.reopen_folders = self.panel() == Some(&What::Folders);
                 self.reopen_menu = if let Some(What::FolderMenu(root)) = self.panel() { Some((*root, self.st.folder_at)) } else { None };
-                self.close(false);
+                if !self.folders_open() {
+                    self.close(false);
+                }
                 jobs::choose_folder_icon(&self.link, fid, Some(iid));
             }
             Act::FolderItemResetIcon(fid, iid) => {

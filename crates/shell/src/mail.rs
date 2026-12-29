@@ -285,7 +285,7 @@ impl App {
                         } else {
                             b.all = new.reports;
                         }
-                        let reading = self.shown.desk == Some(Page::Users);
+                        let reading = self.shown.desk == Some(crate::overlay::Desk::Settings(Page::Users));
                         if let Some((name, line)) = newest.filter(|_| new.unseen > before && !older && !reading) {
                             let title = if new.unseen > 1 {
                                 plural(new.unseen as u64, "new report", "new reports", ["nouveau rapport", "nouveaux rapports"])

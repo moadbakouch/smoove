@@ -16,7 +16,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let max_h = (ctx.h * 0.80).clamp(360.0, 740.0);
     if let Some(pv) = &st.preview {
         match &pv.content {
-            PreviewContent::Image { w, h, .. } if *w > 0 && *h > 0 => {
+            PreviewContent::Image { w, h, .. } | PreviewContent::Pdf { w, h, .. } if *w > 0 && *h > 0 => {
                 let aspect = *w as f32 / (*h as f32).max(1.0);
                 let body_h = (max_h - PAD * 2.0 - HEAD_H - FOOT_H - 18.0).min((*h as f32).max(240.0));
                 let body_w = (body_h * aspect).clamp(420.0, max_w - PAD * 2.0);
@@ -91,15 +91,25 @@ pub fn draw(ui: &mut Ui) {
         PreviewContent::Image { .. } => {
             if let Some(bmp) = &st.preview_image {
                 draw_zoomed_image(ui, bmp, inner, st.preview_zoom);
-                // Zoom controls bottom-right inside image frame.
-                let z = format!("{}%", (st.preview_zoom * 100.0).round() as u32);
-                let pill = rect(inner.right() - 122.0, inner.bottom() - 30.0, 116.0, 26.0);
-                ui.p.fill(pill, 10.0, c.card);
-                ui.icon_button(rect(pill.x + 2.0, pill.y + 1.0, 24.0, 24.0), g::LEFT, tr("Zoom out"), Act::PreviewZoom(-1));
-                ui.center(&z, rect(pill.x + 26.0, pill.y, 64.0, 26.0), 11.5, 600, c.text);
-                ui.icon_button(rect(pill.right() - 26.0, pill.y + 1.0, 24.0, 24.0), g::RIGHT, tr("Zoom in"), Act::PreviewZoom(1));
+                draw_zoom_pill(ui, inner, st.preview_zoom);
             } else {
                 ui.p.icon(g::PICTURE, inner, 36.0, c.faint);
+            }
+        }
+        PreviewContent::Pdf { page, total_pages, .. } => {
+            if let Some(bmp) = &st.preview_image {
+                draw_zoomed_image(ui, bmp, inner, st.preview_zoom);
+                if *total_pages > 1 {
+                    let lbl = format!("{} / {}", *page + 1, *total_pages);
+                    let pill = rect(inner.x + 6.0, inner.bottom() - 30.0, 126.0, 26.0);
+                    ui.p.fill(pill, 10.0, c.card);
+                    ui.icon_button(rect(pill.x + 2.0, pill.y + 1.0, 24.0, 24.0), g::LEFT, tr("Previous page"), Act::PreviewPdfPage(-1));
+                    ui.center(&lbl, rect(pill.x + 26.0, pill.y, 74.0, 26.0), 11.5, 600, c.text);
+                    ui.icon_button(rect(pill.right() - 26.0, pill.y + 1.0, 24.0, 24.0), g::RIGHT, tr("Next page"), Act::PreviewPdfPage(1));
+                }
+                draw_zoom_pill(ui, inner, st.preview_zoom);
+            } else {
+                ui.p.icon(g::FILE, inner, 36.0, c.faint);
             }
         }
         PreviewContent::Text { text, .. } => {
@@ -203,6 +213,16 @@ pub fn body(ui: &mut Ui) {
         }
         _ => {}
     }
+}
+
+fn draw_zoom_pill(ui: &mut Ui, inner: Rect, zoom: f32) {
+    let c = ui.c;
+    let z = format!("{}%", (zoom * 100.0).round() as u32);
+    let pill = rect(inner.right() - 122.0, inner.bottom() - 30.0, 116.0, 26.0);
+    ui.p.fill(pill, 10.0, c.card);
+    ui.icon_button(rect(pill.x + 2.0, pill.y + 1.0, 24.0, 24.0), g::LEFT, tr("Zoom out"), Act::PreviewZoom(-1));
+    ui.center(&z, rect(pill.x + 26.0, pill.y, 64.0, 26.0), 11.5, 600, c.text);
+    ui.icon_button(rect(pill.right() - 26.0, pill.y + 1.0, 24.0, 24.0), g::RIGHT, tr("Zoom in"), Act::PreviewZoom(1));
 }
 
 fn draw_zoomed_image(ui: &mut Ui, bmp: &smooth_compose::Bitmap, a: Rect, zoom: f32) {

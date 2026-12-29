@@ -476,6 +476,7 @@ pub enum Act {
     PreviewPin,
     PreviewClose,
     PreviewStep(i32),
+    PreviewPdfPage(i32),
     PreviewZoom(i32),
     PreviewMediaToggle,
     DisableQuickLook,

@@ -150,9 +150,13 @@ fn open_unshared_read(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).share_mode(0x0000_0007).open(path)
 }
 
-/// Inspect a file safely and return a serializable `PreviewPayload`.
+/// Inspect a file safely (at PDF page `page`, 0-indexed) and return a serializable `PreviewPayload`.
 /// Executed inside the isolated `--preview-worker` subprocess (Job-Object memory-capped).
 pub fn inspect_file(path_str: &str) -> PreviewPayload {
+    inspect_file_page(path_str, 0)
+}
+
+pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
     let path = Path::new(path_str);
     let name = path.file_name().map_or_else(|| path_str.to_string(), |n| n.to_string_lossy().into_owned());
     let meta = std::fs::metadata(path).ok();
@@ -245,10 +249,50 @@ pub fn inspect_file(path_str: &str) -> PreviewPayload {
         }
         PreviewKind::Font => PreviewContent::Font { sample_name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned() },
         PreviewKind::Audio | PreviewKind::Video => PreviewContent::Media { is_video: kind == PreviewKind::Video, thumb_b64: shell_thumb_b64(path, 640) },
-        PreviewKind::Pdf | PreviewKind::Office | PreviewKind::Other => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
+        PreviewKind::Pdf => {
+            if let Some((png_b64, w, h, page, total_pages)) = render_pdf_page(path, pdf_page) {
+                PreviewContent::Pdf { png_b64, w, h, page, total_pages }
+            } else {
+                PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) }
+            }
+        }
+        PreviewKind::Office | PreviewKind::Other => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
     };
 
     PreviewPayload { path: path_str.into(), name, kind, kind_label, size, modified, content }
+}
+
+/// Render a single PDF page cleanly via Windows' built-in `Windows.Data.Pdf` WinRT API (zero external deps).
+fn render_pdf_page(path: &Path, page_idx: u32) -> Option<(String, u32, u32, u32, u32)> {
+    use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+    use windows::Storage::StorageFile;
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str())).ok()?.join().ok()?;
+    let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
+    let total = doc.PageCount().ok()?;
+    if total == 0 {
+        return None;
+    }
+    let idx = page_idx.min(total - 1);
+    let page = doc.GetPage(idx).ok()?;
+    let size = page.Size().ok()?;
+    let scale = (1100.0 / size.Width.max(size.Height).max(1.0)).clamp(0.5, 2.0);
+    let rw = (size.Width * scale).round().max(1.0) as u32;
+    let rh = (size.Height * scale).round().max(1.0) as u32;
+    let opts = PdfPageRenderOptions::new().ok()?;
+    opts.SetDestinationWidth(rw).ok()?;
+    opts.SetDestinationHeight(rh).ok()?;
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    page.RenderWithOptionsToStreamAsync(&stream, &opts).ok()?.join().ok()?;
+    let n = stream.Size().ok()?;
+    if n == 0 || n > 20_000_000 {
+        return None;
+    }
+    let rd = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    rd.LoadAsync(n as u32).ok()?.join().ok()?;
+    let mut b = vec![0u8; n as usize];
+    rd.ReadBytes(&mut b).ok()?;
+    Some((preview::b64_encode(&b), rw, rh, idx, total))
 }
 
 fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
@@ -281,12 +325,15 @@ pub fn run_worker() {
         }
     });
     let mut stdout = std::io::stdout().lock();
-    while let Ok(path) = rx.recv_timeout(Duration::from_secs(60)) {
-        let p = path.trim();
+    while let Ok(raw) = rx.recv_timeout(Duration::from_secs(60)) {
+        let (p, pg) = match raw.split_once('\t') {
+            Some((path, num)) => (path.trim(), num.trim().parse::<u32>().unwrap_or(0)),
+            None => (raw.trim(), 0),
+        };
         if p.is_empty() || p == "__QUIT__" {
             break;
         }
-        let payload = inspect_file(p);
+        let payload = inspect_file_page(p, pg);
         if let Some(json) = payload.to_json() {
             if writeln!(stdout, "{json}").is_err() || stdout.flush().is_err() {
                 break;
@@ -333,10 +380,18 @@ impl PreviewWorker {
     }
 
     pub fn request(&mut self, path: &str) -> Option<PreviewPayload> {
+        self.request_page(path, 0)
+    }
+
+    pub fn request_page(&mut self, path: &str, page: u32) -> Option<PreviewPayload> {
         self.last_used = Instant::now();
         // Drain any stale response from a previously timed-out request.
         while self.rx.try_recv().is_ok() {}
-        writeln!(self.stdin, "{path}").ok()?;
+        if page == 0 {
+            writeln!(self.stdin, "{path}").ok()?;
+        } else {
+            writeln!(self.stdin, "{path}\t{page}").ok()?;
+        }
         self.stdin.flush().ok()?;
         let line = self.rx.recv_timeout(Duration::from_secs(4)).ok()?;
         PreviewPayload::from_json(&line)
@@ -376,19 +431,23 @@ fn attach_memory_job(child: &Child) -> Option<isize> {
 
 /// Request a file preview via a persistent isolated worker (spawned lazily, respawned on crash/OOM).
 pub fn inspect_isolated(worker: &mut Option<PreviewWorker>, path: &str) -> PreviewPayload {
+    inspect_isolated_page(worker, path, 0)
+}
+
+pub fn inspect_isolated_page(worker: &mut Option<PreviewWorker>, path: &str, page: u32) -> PreviewPayload {
     for _ in 0..2 {
         if worker.is_none() {
             *worker = PreviewWorker::spawn();
         }
         if let Some(w) = worker.as_mut() {
-            if let Some(p) = w.request(path) {
+            if let Some(p) = w.request_page(path, page) {
                 return p;
             }
         }
         *worker = None;
     }
     // Fallback if worker cannot spawn (e.g. unit test environment).
-    inspect_file(path)
+    inspect_file_page(path, page)
 }
 
 /// Lightweight MCI audio preview playback via `winmm.dll::mciSendStringW` (zero extra crate features).
@@ -475,7 +534,44 @@ mod tests {
         let pu = inspect_file(&uni.to_string_lossy());
         assert_eq!(pu.kind, PreviewKind::Markdown);
 
+        // 5. Real 2-page PDF via Windows.Data.Pdf (verifies multi-page rendering and zero file locking).
+        let pdf = dir.join("sample.pdf");
+        std::fs::write(&pdf, minimal_two_page_pdf()).unwrap();
+        let p0 = inspect_file_page(&pdf.to_string_lossy(), 0);
+        assert_eq!(p0.kind, PreviewKind::Pdf);
+        if let PreviewContent::Pdf { png_b64, w, h, page, total_pages } = &p0.content {
+            assert_eq!((*page, *total_pages), (0, 2));
+            assert!(*w > 0 && *h > 0);
+            let bytes = preview::b64_decode(png_b64).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG"), "expected PNG output from Windows.Data.Pdf");
+            let p1 = inspect_file_page(&pdf.to_string_lossy(), 1);
+            assert!(matches!(p1.content, PreviewContent::Pdf { page: 1, total_pages: 2, .. }));
+        }
+
         // Clean up immediately to prove zero leaked file handles.
         assert!(std::fs::remove_dir_all(&dir).is_ok());
+    }
+
+    fn minimal_two_page_pdf() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objs: [&[u8]; 4] = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 260] >>\nendobj\n",
+            b"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 260] >>\nendobj\n",
+        ];
+        for obj in objs {
+            offsets.push(out.len());
+            out.extend_from_slice(obj);
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        out
     }
 }

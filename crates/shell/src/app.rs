@@ -203,7 +203,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<bool>>,
     pub clips: Sender<()>,
-    pub preview: Sender<(u64, String)>,
+    pub preview: Sender<(u64, String, u32)>,
     pub loader: Loader,
 }
 
@@ -3471,7 +3471,20 @@ impl App {
     fn load_preview_at(&mut self, idx: usize) {
         if let Some(path) = self.st.preview_list.get(idx).cloned() {
             self.preview_seq += 1;
-            let _ = self.to.preview.send((self.preview_seq, path));
+            let _ = self.to.preview.send((self.preview_seq, path, 0));
+        }
+    }
+    pub fn step_preview_pdf(&mut self, delta: i32) {
+        let Some(pv) = self.st.preview.as_ref() else { return };
+        let smooth_core::preview::PreviewContent::Pdf { page, total_pages, .. } = pv.content else { return };
+        if total_pages <= 1 {
+            return;
+        }
+        let next = (page as i32 + delta).clamp(0, (total_pages - 1) as i32) as u32;
+        if next != page {
+            let path = pv.path.clone();
+            self.preview_seq += 1;
+            let _ = self.to.preview.send((self.preview_seq, path, next));
         }
     }
     pub fn open_preview_for(&mut self, path: String, monitor: isize) {

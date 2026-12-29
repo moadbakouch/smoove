@@ -268,6 +268,7 @@ impl App {
             }
             Act::PreviewClose => self.close_preview(),
             Act::PreviewStep(delta) => self.step_preview(delta),
+            Act::PreviewPdfPage(delta) => self.step_preview_pdf(delta),
             Act::PreviewZoom(delta) => {
                 let next = if delta > 0 { self.st.preview_zoom * 1.25 } else { self.st.preview_zoom / 1.25 };
                 self.st.preview_zoom = next.clamp(0.5, 4.0);

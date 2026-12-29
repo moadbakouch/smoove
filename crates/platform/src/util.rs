@@ -167,6 +167,24 @@ pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<(
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
 }
+pub fn reg_set_expand_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
+    let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_EXPAND_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
+}
+pub fn reg_set_bytes(root: HKEY, path: &str, name: &str, value: &[u8]) -> Result<()> {
+    unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_BINARY.0, Some(value.as_ptr() as _), value.len() as u32).ok() }
+}
+pub fn reg_read_typed(root: HKEY, path: &str, name: &str) -> Option<(u32, Vec<u8>)> {
+    let (path, name) = (HSTRING::from(path), HSTRING::from(name));
+    unsafe {
+        let (mut kind, mut n) = (REG_VALUE_TYPE(0), 0u32);
+        RegGetValueW(root, &path, &name, RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), None, Some(&mut n)).ok().ok()?;
+        let mut v = vec![0u8; n as usize];
+        RegGetValueW(root, &path, &name, RRF_RT_ANY | RRF_NOEXPAND, Some(&mut kind), Some(v.as_mut_ptr() as _), Some(&mut n)).ok().ok()?;
+        v.truncate(n as usize);
+        Some((kind.0, v))
+    }
+}
 pub fn reg_set_u32(root: HKEY, path: &str, name: &str, value: u32) -> Result<()> {
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const _ as _), 4).ok() }
 }

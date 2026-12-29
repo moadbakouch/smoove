@@ -317,6 +317,35 @@ pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
 pub const APPS_WIDTH: (f32, f32) = (80.0, 6000.0);
 pub const MAX_GAP: f32 = 60.0;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatchWindows {
+    /// Master switch for matching Windows to Smoove. Always off by default for existing users.
+    pub enabled: bool,
+    /// A1: Windows accent colour & palette.
+    pub accent: bool,
+    /// A2: Windows light/dark theme.
+    pub theme: bool,
+    /// A3: DWM window borders in the accent colour.
+    pub borders: bool,
+    /// A4: DWM title bars matching Smoove's theme.
+    pub title_bars: bool,
+    /// A5: Smoove mouse pointers (off by default to preserve custom cursor packs).
+    pub pointers: bool,
+    /// A6: Smoove system sounds.
+    pub sounds: bool,
+    /// A7: Lock screen picture.
+    pub lock_screen: bool,
+    /// A8: Custom folder icons.
+    pub folders: bool,
+}
+
+impl MatchWindows {
+    pub fn any_active(&self) -> bool {
+        self.enabled && (self.accent || self.theme || self.borders || self.title_bars || self.pointers || self.sounds || self.lock_screen || self.folders)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -335,6 +364,8 @@ pub struct Look {
     pub album_colour: bool,
     /// 0 (square) – 1 (as round as it gets).
     pub corners: f32,
+    /// Match Windows colours, theme, borders, and more to Smoove (all off by default).
+    pub match_win: MatchWindows,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -570,6 +601,7 @@ impl Default for Look {
             marquee: true,
             album_colour: true,
             corners: 1.0,
+            match_win: MatchWindows::default(),
         }
     }
 }

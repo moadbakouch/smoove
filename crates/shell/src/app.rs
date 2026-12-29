@@ -70,6 +70,10 @@ pub enum Tick {
     AppMenu,
     /// Show a hovered preview window in its real place.
     Peek,
+    /// Debounce wallpaper-driven A1 Windows accent updates (3 s).
+    MatchAccent,
+    /// 1-second countdown for the 15-second *Match Windows* trial.
+    MatchTry,
     /// What is new in a big version, once the introduction is over.
     Notes,
     /// The picture in it goes on.
@@ -373,6 +377,8 @@ pub struct App {
     jump_pending: Option<(u64, String, isize, f32, f32)>,
     peek: crate::peek::Peek,
     peek_state: smooth_core::peek::PeekState,
+    /// Suppress WM_SETTINGCHANGE echo right after Smoove updates Windows' accent/theme (one-direction rule).
+    match_win_echo: Option<Instant>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -534,6 +540,7 @@ impl App {
             jump_pending: None,
             peek: crate::peek::Peek::default(),
             peek_state: smooth_core::peek::PeekState::Idle,
+            match_win_echo: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -552,6 +559,7 @@ impl App {
         a.take_over();
         a.windows();
         a.init_kbd();
+        a.sync_match_windows(true);
         // Everything else arrives while the bar is already on screen.
         wins::warm_game_store();
         wins::watch(a.link.post(Msg::Windows));
@@ -949,6 +957,19 @@ impl App {
                 let step = smooth_core::peek::timer_fired(&mut self.peek_state, ctx);
                 self.apply_peek(step);
             }
+            Tick::MatchAccent => self.apply_match_accent_now(),
+            Tick::MatchTry => {
+                if let Some((prev, left)) = self.st.match_try.clone() {
+                    if left <= 1 {
+                        self.st.match_try = None;
+                        self.set(|c| c.look.match_win = prev);
+                    } else {
+                        self.st.match_try = Some((prev, left - 1));
+                        self.dirty |= topic::VIEW;
+                        self.later(Tick::MatchTry, 1000);
+                    }
+                }
+            }
             Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
@@ -1195,12 +1216,16 @@ impl App {
                 if what == 0x14 {
                     self.wallpaper();
                 }
-                let look = util::system_look();
-                if look != self.st.look {
-                    self.st.look = look;
-                    self.look();
-                    self.restyle();
-                    self.wallpaper();
+                let echo = self.match_win_echo.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                if !echo {
+                    let look = util::system_look();
+                    if look != self.st.look {
+                        let drive_theme = self.st.cfg.look.match_win.enabled && self.st.cfg.look.match_win.theme;
+                        self.st.look = if drive_theme { util::SystemLook { dark: self.st.look.dark, ..look } } else { look };
+                        self.look();
+                        self.restyle();
+                        self.wallpaper();
+                    }
                 }
                 self.after(Tick::Display, 400);
                 self.refresh_kbd(0, true);
@@ -1391,6 +1416,7 @@ impl App {
             self.st.active = h;
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
+            self.sync_match_dwm();
         }
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
     }
@@ -1722,6 +1748,10 @@ impl App {
                     st.accent = accent;
                     self.look();
                     self.restyle();
+                    if self.st.cfg.look.match_win.enabled && self.st.cfg.look.match_win.accent && self.st.cfg.look.accent.trim().is_empty() {
+                        self.later(Tick::MatchAccent, 3000);
+                    }
+                    self.sync_match_dwm();
                 }
                 self.dirty |= topic::WALL;
             }
@@ -2169,6 +2199,7 @@ impl App {
         }
         self.activated();
         self.update_pairs();
+        self.sync_match_dwm();
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
@@ -2245,6 +2276,7 @@ impl App {
     fn play(&mut self, game: bool) {
         self.game = game;
         self.st.playing = game;
+        self.sync_match_dwm();
         self.game_win_override = None;
         if game {
             (self.revealed, self.revealed_left) = (None, None);
@@ -3857,9 +3889,22 @@ impl App {
                 self.wallpaper();
             }
             // What only moves differently, or has other corners, keeps its colours.
-            let colours =
-                |c: &smooth_core::config::Look| smooth_core::config::Look { style: Default::default(), speed: Default::default(), corners: 1.0, marquee: true, album_colour: true, ..c.clone() };
+            let colours = |c: &smooth_core::config::Look| smooth_core::config::Look {
+                style: Default::default(),
+                speed: Default::default(),
+                corners: 1.0,
+                marquee: true,
+                album_colour: true,
+                match_win: Default::default(),
+                ..c.clone()
+            };
             self.recolour |= colours(&was.look) != colours(&now.look);
+            if was.look.match_win != now.look.match_win
+                || (now.look.match_win.enabled && (was.look.accent != now.look.accent || was.look.theme != now.look.theme || was.look.glass_colour != now.look.glass_colour))
+            {
+                let immediate = was.look.match_win != now.look.match_win || was.look.accent != now.look.accent;
+                self.sync_match_windows(immediate);
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             self.start_over();
@@ -4040,7 +4085,132 @@ impl App {
             self.quit();
         }
     }
+    fn effective_accent_rgb(&self) -> u32 {
+        let c = Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+        smooth_core::match_win::pack_rgb((c.r * 255.0).round().clamp(0.0, 255.0) as u8, (c.g * 255.0).round().clamp(0.0, 255.0) as u8, (c.b * 255.0).round().clamp(0.0, 255.0) as u8)
+    }
+
+    fn effective_dark(&self) -> bool {
+        match self.st.cfg.look.theme {
+            Theme::Dark => true,
+            Theme::Light => false,
+            Theme::Auto => self.st.look.dark,
+        }
+    }
+
+    fn apply_match_accent_now(&mut self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let mw = &self.st.cfg.look.match_win;
+        if mw.enabled && mw.accent {
+            let rgb = self.effective_accent_rgb();
+            self.match_win_echo = Some(Instant::now());
+            util::thread("match-accent", move || {
+                let _ = os::match_win::apply_accent(rgb);
+            });
+        }
+    }
+
+    /// Synchronize Windows settings (A1 Accent, A2 Light/Dark, A3 Borders, A4 Title Bars) with `cfg.look.match_win`.
+    pub fn sync_match_windows(&mut self, immediate_accent: bool) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let mw = self.st.cfg.look.match_win.clone();
+        // A1 Accent
+        if mw.enabled && mw.accent {
+            if immediate_accent {
+                self.cancel(Tick::MatchAccent);
+                self.apply_match_accent_now();
+            } else {
+                self.later(Tick::MatchAccent, 3000);
+            }
+        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Accent) {
+            self.cancel(Tick::MatchAccent);
+            self.match_win_echo = Some(Instant::now());
+            util::thread("undo-accent", || {
+                let _ = os::match_win::undo_accent();
+            });
+        }
+        // A2 Theme
+        if mw.enabled && mw.theme {
+            let dark = self.effective_dark();
+            self.match_win_echo = Some(Instant::now());
+            util::thread("match-theme", move || {
+                let _ = os::match_win::apply_theme(dark);
+            });
+        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Theme) {
+            self.match_win_echo = Some(Instant::now());
+            util::thread("undo-theme", || {
+                let _ = os::match_win::undo_theme();
+            });
+        }
+        // A3 Borders + A4 Title Bars
+        self.sync_match_dwm();
+    }
+
+    /// Synchronize DWM borders (A3) and title bars (A4) on open non-Smoove windows. Off during games.
+    pub fn sync_match_dwm(&mut self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let mw = &self.st.cfg.look.match_win;
+        let borders = (mw.enabled && mw.borders).then(|| {
+            let rgb = smooth_core::match_win::readable_accent(self.effective_accent_rgb());
+            (smooth_core::match_win::colorref_bgr(rgb), smooth_core::match_win::muted_border_bgr(rgb, self.effective_dark()))
+        });
+        let caption = (mw.enabled && mw.title_bars).then(|| {
+            let glass_rgb = Color::parse(&self.st.cfg.look.glass_colour)
+                .map(|c| smooth_core::match_win::pack_rgb((c.r * 255.0).round().clamp(0.0, 255.0) as u8, (c.g * 255.0).round().clamp(0.0, 255.0) as u8, (c.b * 255.0).round().clamp(0.0, 255.0) as u8));
+            smooth_core::match_win::caption_bgr(self.effective_dark(), glass_rgb)
+        });
+        let hwnds: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+        os::match_win::sync_dwm(&hwnds, self.st.active, borders, caption, self.game);
+    }
+
+    pub fn start_match_try(&mut self) {
+        if self.st.match_try.is_some() {
+            return;
+        }
+        let prev = self.st.cfg.look.match_win.clone();
+        self.st.match_try = Some((prev, 15));
+        self.set(|c| {
+            c.look.match_win.enabled = true;
+            c.look.match_win.accent = true;
+            c.look.match_win.theme = true;
+            c.look.match_win.borders = true;
+        });
+        self.later(Tick::MatchTry, 1000);
+    }
+
+    pub fn keep_match_try(&mut self) {
+        self.st.match_try = None;
+        self.cancel(Tick::MatchTry);
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn revert_match_try(&mut self) {
+        self.cancel(Tick::MatchTry);
+        if let Some((prev, _)) = self.st.match_try.take() {
+            self.set(|c| c.look.match_win = prev);
+        }
+    }
+
     fn leave(&mut self) {
+        if let Some((prev, _)) = self.st.match_try.take() {
+            self.st.cfg.look.match_win = prev;
+            if !self.run.trial && !self.run.hands_off {
+                let mw = &self.st.cfg.look.match_win;
+                if !(mw.enabled && mw.accent) {
+                    let _ = os::match_win::undo_accent();
+                }
+                if !(mw.enabled && mw.theme) {
+                    let _ = os::match_win::undo_theme();
+                }
+            }
+        }
+        os::match_win::reset_all_dwm();
         self.ask_drop();
         jobs::serve_no_more();
         self.screen_time();

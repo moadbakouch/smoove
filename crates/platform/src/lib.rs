@@ -15,6 +15,7 @@ pub mod jump;
 pub mod kbd;
 pub mod keys;
 pub mod local;
+pub mod match_win;
 pub mod media;
 pub mod net;
 pub mod notify;

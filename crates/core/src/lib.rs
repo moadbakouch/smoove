@@ -16,6 +16,7 @@ pub mod jump;
 pub mod kbd;
 pub mod kept;
 pub mod layout;
+pub mod match_win;
 pub mod notes;
 pub mod pairs;
 pub mod peek;

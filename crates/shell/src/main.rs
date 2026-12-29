@@ -88,6 +88,7 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => {
+            smooth_platform::match_win::undo_all();
             notify::restore_banners();
             taskbar::restore();
             smooth_platform::quiet::undo_now();

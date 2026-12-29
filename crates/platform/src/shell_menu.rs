@@ -134,7 +134,7 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
         // Zero-cost fast path for 1000 Hz mouse movement: single integer comparison!
         if code == HC_ACTION as i32 && matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDOWN | WM_LBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
             let info = &*(l.0 as *const MSLLHOOKSTRUCT);
-            if msg == WM_RBUTTONUP {
+            if msg == WM_RBUTTONUP && info.dwExtraInfo != OURS {
                 if SWALLOW_UP.swap(false, Relaxed) {
                     return LRESULT(1);
                 }
@@ -192,18 +192,22 @@ pub fn start_hook(post: Post<MouseHit>) {
     }
     crate::util::thread("mouse-menu", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        // Ensure a Win32 message queue exists BEFORE installing the hook and publishing THREAD so PostThreadMessageW(WM_QUIT) can never miss.
+        let mut msg = MSG::default();
+        let _ = windows::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, None, 0, 0, windows::Win32::UI::WindowsAndMessaging::PM_NOREMOVE);
         let tid = GetCurrentThreadId();
-        THREAD.store(tid, Relaxed);
-        STARTING.store(false, Relaxed);
         POST.set(Some(post));
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if let Some(h) = hook {
-            let _ = UnhookWindowsHookEx(h);
+        THREAD.store(tid, Relaxed);
+        STARTING.store(false, Relaxed);
+        if hook.is_some() {
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if let Some(h) = hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
         }
         POST.set(None);
         SWALLOW_UP.store(false, Relaxed);
@@ -213,6 +217,11 @@ pub fn start_hook(post: Post<MouseHit>) {
 
 /// Stop the low-level mouse hook thread completely (zero hook overhead when off or during games).
 pub fn stop_hook() {
+    let mut waited = 0u32;
+    while STARTING.load(Relaxed) && waited < 40 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        waited += 1;
+    }
     let tid = THREAD.swap(0, Relaxed);
     SWALLOW_UP.store(false, Relaxed);
     if tid != 0 {

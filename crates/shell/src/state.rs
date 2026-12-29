@@ -226,11 +226,12 @@ impl Page {
             Page::Search => {
                 let own = to.search.clone();
                 (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
-                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.places) = (own.ai, own.talks, own.models, own.enter, own.fast, own.places);
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.local_idle, to.search.places) =
+                    (own.ai, own.talks, own.models, own.enter, own.fast, own.local_idle, own.places);
             }
             Page::Ask => {
-                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.places) =
-                    (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.places);
+                (to.search.ai, to.search.talks, to.search.models, to.search.enter, to.search.fast, to.search.local_idle, to.search.places) =
+                    (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.local_idle, c.search.places);
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
@@ -611,6 +612,8 @@ pub enum Act {
     AskLook,
     /// Show where one is that was not found.
     AskPlace,
+    /// Immediately unload any warm local Ollama model from VRAM/RAM.
+    AskUnload,
     /// Search or ask right where the pill has opened.
     SearchHere,
     /// Back to what it said last.
@@ -1229,6 +1232,12 @@ pub struct State {
     pub wipe: Option<Wipe>,
     /// The models of the programs on this computer, for those that are running.
     pub models: BTreeMap<smooth_core::ask::Tool, Vec<String>>,
+    /// Dynamic size/quant metadata per local model (from Ollama `/api/tags` & LM Studio `/api/v1/models`).
+    pub model_meta: BTreeMap<smooth_core::ask::Tool, Vec<smooth_core::ask::ModelMeta>>,
+    /// Live resident VRAM/RAM for currently warm Ollama models (from `/api/ps`).
+    pub model_live: Vec<smooth_core::ask::LiveModelUsage>,
+    /// Dedicated GPU VRAM in bytes (one-shot DXGI probe) for VRAM vs RAM classification.
+    pub gpu_vram: u64,
     /// The search has taken the place of the open pill, and goes back to it.
     pub here: bool,
     /// What the list of copied things shows, and which part of them.
@@ -1434,6 +1443,9 @@ impl State {
             trying: None,
             wipe: None,
             models: Default::default(),
+            model_meta: Default::default(),
+            model_live: vec![],
+            gpu_vram: 0,
             here: false,
             clips: vec![],
             sort: Sort::All,
@@ -1488,6 +1500,16 @@ impl State {
     pub fn with_model(&self, t: ask::Tool) -> Who {
         Who::of(t, self.cfg.search.models.get(&t).filter(|_| t.local()).map_or("", |m| m))
     }
+    /// Dynamic idle resource estimate (or exact live `/api/ps` measurement when warm) for any local model.
+    pub fn model_idle_estimate(&self, tool: smooth_core::ask::Tool, model: &str) -> Option<smooth_core::ask::IdleEstimate> {
+        if !tool.local() || model.is_empty() {
+            return None;
+        }
+        let meta = self.model_meta.get(&tool).and_then(|v| v.iter().find(|m| m.name.eq_ignore_ascii_case(model)));
+        let live = if tool == smooth_core::ask::Tool::Ollama { self.model_live.iter().find(|l| l.name.eq_ignore_ascii_case(model)) } else { None };
+        smooth_core::ask::estimate_idle_usage(meta, model, live, self.gpu_vram)
+    }
+
     /// Everybody who can answer, one row each.
     pub fn answerers(&self) -> Vec<Who> {
         ask::answerers(&self.ai, &self.models)
@@ -1831,7 +1853,8 @@ impl State {
             .filter(move |(h, _)| !t.windows.contains(h) && !self.owner.contains_key(h) && !exe_ref.is_empty() && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe_ref)))
             .map(|(_, m)| m);
         let mut p = Progress::of(direct.clone().chain(by_exe.clone()).map(|m| m.0.progress));
-        if p == Progress::None && self.matching_partial_download(&t.id, &task_exe).is_some_and(|d| d.growing) {
+        let has_real_prog = p != Progress::None;
+        if p == Progress::None && !t.windows.is_empty() && self.matching_partial_download(t, &task_exe, has_real_prog).is_some_and(|d| d.growing) {
             p = Progress::Unknown;
         }
         // Of several windows the one used last comes first.
@@ -1857,9 +1880,46 @@ impl State {
         String::new()
     }
 
-    fn matching_partial_download(&self, app_id: &str, exe: &str) -> Option<&os::downloads::ActiveFileDownload> {
-        let probe = if !exe.is_empty() { exe } else { app_id };
-        self.active_downloads.iter().find(|d| smooth_core::downloads::app_matches_partial(probe, d.hint) || smooth_core::downloads::app_matches_partial(app_id, d.hint))
+    fn task_has_real_progress(&self, t: &Task, exe: &str) -> bool {
+        use os::buttons::Progress;
+        t.windows.iter().any(|h| self.marks.get(h).is_some_and(|m| m.0.progress != Progress::None))
+            || (!exe.is_empty() && self.marks.iter().any(|(h, m)| m.0.progress != Progress::None && !self.owner.contains_key(h) && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe))))
+    }
+
+    fn matching_partial_download(&self, t: &Task, exe: &str, has_real_prog: bool) -> Option<&os::downloads::ActiveFileDownload> {
+        // Closed pinned apps can never own an active partial download.
+        if t.windows.is_empty() {
+            return None;
+        }
+        let probe = if !exe.is_empty() { exe } else { t.id.as_str() };
+        let is_net_top = self.net_top.as_ref().is_some_and(|n| !exe.is_empty() && n.exe.eq_ignore_ascii_case(exe));
+        self.active_downloads.iter().find(|d| {
+            if d.hint == smooth_core::downloads::PartialApp::Generic {
+                // Only attach generic `.download` files to an app with real taskbar progress or active network attribution.
+                return has_real_prog || is_net_top;
+            }
+            if !(smooth_core::downloads::app_matches_partial(probe, d.hint) || smooth_core::downloads::app_matches_partial(&t.id, d.hint)) {
+                return false;
+            }
+            // If multiple running browsers of the same family (e.g. Brave + Edge + Chrome) are open,
+            // only attach the partial file to the one reporting real progress or owning `net_top` (unless it's the sole running browser of that family).
+            if has_real_prog || is_net_top {
+                return true;
+            }
+            let same_family_running = self
+                .tasks
+                .iter()
+                .filter(|other| {
+                    if other.windows.is_empty() {
+                        return false;
+                    }
+                    let oexe = self.task_exe_lower(other);
+                    let oprobe = if !oexe.is_empty() { oexe.as_str() } else { other.id.as_str() };
+                    smooth_core::downloads::app_matches_partial(oprobe, d.hint) || smooth_core::downloads::app_matches_partial(&other.id, d.hint)
+                })
+                .count();
+            same_family_running <= 1
+        })
     }
 
     /// Rich live download/progress telemetry for `app_id` (displayed when hovering the app on the bar).
@@ -1870,12 +1930,16 @@ impl State {
             return None;
         }
         let task = self.tasks.iter().find(|t| t.id == app_id)?;
-        let (prog, _, _) = self.mark(task);
+        if task.windows.is_empty() {
+            return None;
+        }
         let exe = self.task_exe_lower(task);
-        let partial = self.matching_partial_download(app_id, &exe);
+        let has_real_prog = self.task_has_real_progress(task, &exe);
+        let (prog, _, _) = self.mark(task);
+        let partial = self.matching_partial_download(task, &exe, has_real_prog);
         let net_speed = self.net_top.as_ref().filter(|n| !exe.is_empty() && n.exe.eq_ignore_ascii_case(&exe)).map(|n| n.rate_bps);
 
-        if prog == Progress::None && partial.is_none() {
+        if prog == Progress::None && !partial.is_some_and(|d| d.growing) {
             return None;
         }
         let (status, fraction) = match prog {
@@ -1901,10 +1965,14 @@ impl State {
 
         let bytes_done = partial.map(|d| d.bytes_done).filter(|&b| b > 0);
         let bytes_total = bytes_done.zip(fraction).and_then(|(done, frac)| estimate_total_bytes(done, frac));
-        let speed_bps = partial.and_then(|d| d.speed_bps).or(net_speed);
-        let eta_secs = match (bytes_done, bytes_total, speed_bps) {
-            (Some(done), Some(tot), Some(spd)) if tot > done && spd >= 1024.0 => Some(((tot - done) as f64 / spd).round() as u64),
-            _ => fraction.and_then(|f| self.progress_vel.get(app_id).and_then(|v| v.eta_secs(f))),
+        let speed_bps = if matches!(status, DownloadStatus::Paused | DownloadStatus::Error) { None } else { partial.and_then(|d| d.speed_bps).or(net_speed) };
+        let eta_secs = if matches!(status, DownloadStatus::Paused | DownloadStatus::Error) {
+            None
+        } else {
+            match (bytes_done, bytes_total, speed_bps) {
+                (Some(done), Some(tot), Some(spd)) if tot > done && spd >= 1024.0 => Some(((tot - done) as f64 / spd).round() as u64),
+                _ => fraction.and_then(|f| self.progress_vel.get(app_id).and_then(|v| v.eta_secs(f))),
+            }
         };
 
         Some(DownloadInfo { name, fraction, status, bytes_done, bytes_total, speed_bps, eta_secs })
@@ -2119,6 +2187,7 @@ warn = false
         c.look.match_win.title_bars = true;
         c.look.widgets.enabled = true;
         c.look.widgets.clock.x = 120.0;
+        c.search.local_idle = LocalIdle::Long;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

@@ -49,7 +49,8 @@ pub struct StripCard {
     pub windows: Vec<smooth_compose::stage3d::WindowThumb>,
     pub count: usize,
     pub dimmed: bool,
-    pub icon: Option<Rc<Bitmap>>,
+    /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last).
+    pub icons: Vec<Rc<Bitmap>>,
 }
 
 #[derive(Clone)]
@@ -312,7 +313,7 @@ impl StageStripHost {
                     scale,
                     dark: spec.dark,
                     accent: spec.accent,
-                    icon: c.icon.clone(),
+                    icons: c.icons.clone(),
                 });
             }
 
@@ -337,17 +338,27 @@ impl StageStripHost {
     }
 
     /// Hide any strip `bg_hwnd` whose smooth slide-out animation has completed.
-    pub fn complete_hides(&mut self) {
+    /// Returns `Some(ms)` if another strip hide is still finishing so the caller can re-arm the timer.
+    pub fn complete_hides(&mut self) -> Option<u64> {
         let now = Instant::now();
+        let mut next_wait: Option<u64> = None;
         for st in self.strips.values_mut() {
-            if !st.strip_shown && st.hide_after.is_some_and(|t| now >= t) {
-                st.hide_after = None;
-                st.strip_scene.clear();
-                unsafe {
-                    let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
+            if !st.strip_shown {
+                if let Some(t) = st.hide_after {
+                    if now >= t {
+                        st.hide_after = None;
+                        st.strip_scene.clear();
+                        unsafe {
+                            let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
+                        }
+                    } else {
+                        let rem = t.saturating_duration_since(now).as_millis() as u64 + 8;
+                        next_wait = Some(next_wait.map_or(rem, |w| w.min(rem)));
+                    }
                 }
             }
         }
+        next_wait
     }
 
     /// Smoothly crossfade landed transition visuals (`1.0 -> 0.0`) right after the real window appears!
@@ -417,11 +428,11 @@ impl StageStripHost {
         }
     }
 
-    /// Clear drop zone highlight and `SW_HIDE` `fx_hwnd` if no flight/drag is running.
+    /// Clear drop zone highlight and `SW_HIDE` `fx_hwnd` only if no flight/drag is currently active.
     pub fn clear_drop_zone(&mut self) {
         for host in self.strips.values_mut() {
             host.fx_scene.clear_drop_zone();
-            if host.fx_visible {
+            if host.fx_visible && !host.fx_scene.is_busy() {
                 unsafe {
                     let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
                 }

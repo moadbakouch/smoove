@@ -76,6 +76,9 @@ impl DownloadScanner {
                         let ewma = if prev_ewma <= 1.0 { inst } else { prev_ewma * 0.55 + inst * 0.45 };
                         self.prev.insert(path_str.clone(), (bytes_done, now, ewma));
                         ((ewma >= 1024.0).then_some(ewma), bytes_done > prev_bytes || age <= Duration::from_secs(5))
+                    } else if dt > 10.0 {
+                        self.prev.insert(path_str.clone(), (bytes_done, now, 0.0));
+                        (None, age <= Duration::from_secs(5))
                     } else {
                         ((prev_ewma >= 1024.0).then_some(prev_ewma), age <= Duration::from_secs(5))
                     }

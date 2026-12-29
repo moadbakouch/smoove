@@ -84,6 +84,8 @@ pub enum Msg {
     /// Those that can answer, and the apps of their makers.
     AiTools(Vec<Tool>, Vec<(Tool, &'static str)>),
     AiModels(BTreeMap<Tool, Vec<String>>),
+    /// Metadata + live VRAM/RAM residency for local AI models + GPU VRAM capacity.
+    AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Vec<smooth_core::ask::LiveModelUsage>, u64),
     /// What has come of the question with this number.
     Asked(u64, Heard),
     Weather(Option<Weather>),
@@ -610,6 +612,8 @@ pub struct Question {
     pub text: String,
     /// The quickest model of its maker, not the one that was chosen last in the tool itself.
     pub fast: bool,
+    /// How long local models should stay warm in memory after answering.
+    pub idle: smooth_core::config::LocalIdle,
 }
 /// Where a program on this computer listens.
 fn port(t: Tool) -> u16 {
@@ -618,7 +622,7 @@ fn port(t: Tool) -> u16 {
         _ => 1234,
     }
 }
-fn models(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<Vec<String>> {
+fn models_and_meta(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<(Vec<String>, Vec<smooth_core::ask::ModelMeta>)> {
     let paths: &[&str] = if t == Tool::Ollama { &["/api/tags"] } else { &["/api/v1/models", "/v1/models"] };
     for path in paths {
         let mut all = String::new();
@@ -628,18 +632,63 @@ fn models(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<Vec<String>
         })?;
         let v = smooth_core::ask::models(t, &all);
         if !v.is_empty() {
-            return Ok(v);
+            let meta = smooth_core::ask::parse_model_meta(t, &all);
+            return Ok((v, meta));
         }
     }
-    Ok(vec![])
+    Ok((vec![], vec![]))
 }
-/// The models of those that are running anyway. Nobody is started for this.
+fn ollama_ps(leash: &Arc<os::child::Leash>) -> Vec<smooth_core::ask::LiveModelUsage> {
+    if !os::local::answers(port(Tool::Ollama)) {
+        return Vec::new();
+    }
+    let mut all = String::new();
+    let ok = os::local::talk(leash, port(Tool::Ollama), "/api/ps", None, Duration::from_secs(3), |l| {
+        all += l;
+        all.len() < 1 << 19
+    });
+    if ok.is_ok() {
+        smooth_core::ask::parse_ollama_ps(&all)
+    } else {
+        Vec::new()
+    }
+}
+/// The models of those that are running anyway, plus their dynamic size metadata & live VRAM/RAM usage. Nobody is started for this.
 pub fn ai_models(link: &Link) {
     let link = link.clone();
     thread("ai models", move || {
         let Some(leash) = os::child::Leash::new() else { return };
-        let all = Tool::ALL.into_iter().filter(|t| t.local() && ai_program(*t).is_some() && os::local::answers(port(*t)));
-        link.send(Msg::AiModels(all.filter_map(|t| Some((t, models(&leash, t).ok()?))).collect()));
+        let mut map = BTreeMap::new();
+        let mut metas = BTreeMap::new();
+        for t in Tool::ALL.into_iter().filter(|t| t.local() && ai_program(*t).is_some() && os::local::answers(port(*t))) {
+            if let Ok((names, ms)) = models_and_meta(&leash, t) {
+                map.insert(t, names);
+                metas.insert(t, ms);
+            }
+        }
+        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { Vec::new() };
+        let vram = os::stats::gpu_vram_bytes();
+        link.send(Msg::AiModels(map));
+        link.send(Msg::AiModelInfo(metas, live, vram));
+    });
+}
+/// Immediately unload all loaded local models from GPU VRAM / RAM (e.g., when a game starts or user clicks "Unload now").
+pub fn unload_local_models(link: &Link) {
+    let link = link.clone();
+    thread("ai unload", move || {
+        let Some(leash) = os::child::Leash::new() else { return };
+        if ai_program(Tool::Ollama).is_some() && os::local::answers(port(Tool::Ollama)) {
+            let loaded = ollama_ps(&leash);
+            for m in loaded {
+                let body = smooth_core::ask::unload_request(&m.name);
+                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+            }
+        }
+        // Also stop our self-spawned Ollama server if we started it.
+        serve_no_more();
+        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { Vec::new() };
+        let vram = os::stats::gpu_vram_bytes();
+        link.send(Msg::AiModelInfo(BTreeMap::new(), live, vram));
     });
 }
 /// Ask, and pass on the answer as it comes. Nothing is told any more once the leash is cut.
@@ -728,8 +777,6 @@ fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Hea
 /// The Ollama that was started from here, and how many questions it was needed for. Beginning anew for every question of a talk takes
 /// many seconds each time.
 static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64)> = Mutex::new((None, 0));
-/// So long after an answer it still waits for the next question, as the model does.
-const SERVES_ON: Duration = Duration::from_secs(120);
 /// It ends now. One that was running anyway is left alone.
 pub fn serve_no_more() {
     if let Some(l) = SERVED.lock().unwrap().0.take() {
@@ -747,12 +794,12 @@ fn serve(exe: &Path) -> std::io::Result<()> {
     s.0 = Some(l);
     Ok(())
 }
-/// Held while a question is asked. The last one to go sees to it that the server ends after a while.
-struct Needed;
+/// Held while a question is asked. The last one to go sees to it that the server ends after `idle` elapses (or stays alive when `Always`).
+struct Needed(smooth_core::config::LocalIdle);
 impl Needed {
-    fn new() -> Needed {
+    fn new(idle: smooth_core::config::LocalIdle) -> Needed {
         SERVED.lock().unwrap().1 += 1;
-        Needed
+        Needed(idle)
     }
 }
 impl Drop for Needed {
@@ -761,25 +808,27 @@ impl Drop for Needed {
         s.1 += 1;
         let (now, there) = (s.1, s.0.is_some());
         drop(s);
-        if there {
-            thread("ollama rests", move || {
-                std::thread::sleep(SERVES_ON);
-                let mut s = SERVED.lock().unwrap();
-                if s.1 == now {
-                    if let Some(l) = s.0.take() {
-                        l.cut();
+        if let Some(secs) = self.0.serve_idle_secs() {
+            if there {
+                thread("ollama rests", move || {
+                    std::thread::sleep(Duration::from_secs(secs));
+                    let mut s = SERVED.lock().unwrap();
+                    if s.1 == now {
+                        if let Some(l) = s.0.take() {
+                            l.cut();
+                        }
                     }
-                }
-            });
+                });
+            }
         }
     }
 }
-/// Somebody on this computer. Ollama is started when it does not run, and ends a while after the last answer.
+/// Somebody on this computer. Ollama is started when it does not run, and ends after `q.idle` elapses.
 fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
     // Without a fast graphics card the first word takes its time.
     const PATIENCE: Duration = Duration::from_secs(300);
     let at = port(q.tool);
-    let _needed = (q.tool == Tool::Ollama).then(Needed::new);
+    let _needed = (q.tool == Tool::Ollama).then(|| Needed::new(q.idle));
     if !os::local::answers(at) {
         if q.tool == Tool::Ollama {
             h.stage = smooth_core::ask::Stage::Starting;
@@ -804,11 +853,14 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     if !leash.is_cut() {
         link.send(Msg::Asked(id, h.clone()));
     }
-    let all = models(leash, q.tool)?;
+    let (all, metas) = models_and_meta(leash, q.tool)?;
     if leash.is_cut() {
         return Ok(os::child::End::Cut);
     }
+    let live = if q.tool == Tool::Ollama { ollama_ps(leash) } else { Vec::new() };
+    let vram = os::stats::gpu_vram_bytes();
     link.send(Msg::AiModels([(q.tool, all.clone())].into()));
+    link.send(Msg::AiModelInfo([(q.tool, metas)].into(), live, vram));
     let model = match all.iter().find(|m| **m == q.model) {
         Some(m) => m,
         None if q.model.is_empty() && !all.is_empty() => &all[0],
@@ -818,8 +870,13 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
         }
     };
     let path = if q.tool == Tool::Ollama { "/api/chat" } else { "/v1/chat/completions" };
-    let body = smooth_core::ask::request(q.tool, model, &q.before, &q.text);
-    os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l))
+    let body = smooth_core::ask::request(q.tool, model, &q.before, &q.text, q.idle);
+    let end = os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
+    if q.tool == Tool::Ollama && !leash.is_cut() {
+        let live_after = ollama_ps(leash);
+        link.send(Msg::AiModelInfo(BTreeMap::new(), live_after, vram));
+    }
+    end
 }
 /// This one keeps a copy of every question among the user's own conversations. Only the one with this number goes.
 fn forget(tool: Tool, exe: &Path, session: &str) {

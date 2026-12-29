@@ -578,6 +578,51 @@ pub struct WeatherCfg {
     pub show_on_bar: bool,
 }
 
+/// How long a local AI model (Ollama / LM Studio) stays warm in memory after an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LocalIdle {
+    /// Unload after 2 minutes (saves VRAM/RAM; default for existing users).
+    #[default]
+    Short,
+    /// Stay warm for 10 minutes after the last question.
+    Medium,
+    /// Stay warm for 30 minutes after the last question.
+    Long,
+    /// Keep warm indefinitely for instant replies; still unloads immediately when a game starts.
+    Always,
+}
+
+impl LocalIdle {
+    /// Ollama `keep_alive` JSON value (`"2m"`, `"10m"`, `"30m"`, or `-1` for indefinite).
+    pub fn ollama_keep_alive(self) -> serde_json::Value {
+        match self {
+            Self::Short => serde_json::json!("2m"),
+            Self::Medium => serde_json::json!("10m"),
+            Self::Long => serde_json::json!("30m"),
+            Self::Always => serde_json::json!(-1),
+        }
+    }
+    /// LM Studio `ttl` seconds (`None` when `Always` so LM Studio keeps it loaded).
+    pub fn lm_studio_ttl(self) -> Option<u64> {
+        match self {
+            Self::Short => Some(120),
+            Self::Medium => Some(600),
+            Self::Long => Some(1800),
+            Self::Always => None,
+        }
+    }
+    /// How long Smoove's own `ollama serve` stays alive after the last answer (`None` = stay running until game/quit).
+    pub fn serve_idle_secs(self) -> Option<u64> {
+        match self {
+            Self::Short => Some(120),
+            Self::Medium => Some(600),
+            Self::Long => Some(1800),
+            Self::Always => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchCfg {
@@ -605,6 +650,8 @@ pub struct SearchCfg {
     pub enter: Enter,
     /// Ask the quickest model of each maker, not the one that was chosen last in its own program.
     pub fast: bool,
+    /// How long local AI models (Ollama / LM Studio) stay warm in memory for faster replies.
+    pub local_idle: LocalIdle,
     /// Where the user has shown a tool to be that was not found.
     pub places: BTreeMap<crate::ask::Tool, String>,
 }
@@ -841,6 +888,7 @@ impl Default for SearchCfg {
             models: BTreeMap::new(),
             enter: Enter::Web,
             fast: true,
+            local_idle: LocalIdle::Short,
             places: BTreeMap::new(),
         }
     }

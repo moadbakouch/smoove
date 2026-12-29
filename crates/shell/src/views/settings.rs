@@ -967,6 +967,42 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("album art cover music tint colour color adaptive")
                     .toggle(tr("Colour from the album cover"), tr("For the music in the pill"), cfg.look.album_colour, |c| c.look.album_colour ^= true);
             });
+            l.group(tr("Match Windows"), |l| {
+                l.tags("match windows accent theme borders title bars system sync undo").toggle(
+                    tr("Match Windows to Smoove"),
+                    tr("Every change is backed up and restored when switched off"),
+                    cfg.look.match_win.enabled,
+                    |c| {
+                        c.look.match_win.enabled ^= true;
+                        if c.look.match_win.enabled && !c.look.match_win.accent && !c.look.match_win.theme && !c.look.match_win.borders && !c.look.match_win.title_bars {
+                            c.look.match_win.accent = true;
+                            c.look.match_win.theme = true;
+                            c.look.match_win.borders = true;
+                        }
+                    },
+                );
+                if let Some((_, left)) = &st.match_try {
+                    l.tags("try preview keep revert countdown").button(tr("Preview active"), &tr("Reverts in {} s unless kept").replace("{}", &left.to_string()), tr("Keep"), Act::MatchKeep);
+                    l.tags("revert undo cancel preview").button(tr("Undo preview"), "", tr("Revert"), Act::MatchRevert);
+                } else {
+                    l.tags("try preview 15 seconds test match windows").button(
+                        tr("Preview for 15 seconds"),
+                        tr("Applies accent, theme and window borders, then puts everything back unless you keep it"),
+                        tr("Try it"),
+                        Act::MatchTry,
+                    );
+                }
+                if cfg.look.match_win.enabled {
+                    l.tags("accent colour color palette windows")
+                        .toggle(tr("Windows accent colour"), tr("Follows Smoove's accent colour"), cfg.look.match_win.accent, |c| c.look.match_win.accent ^= true);
+                    l.tags("light dark mode theme windows")
+                        .toggle(tr("Windows light or dark"), tr("Matches Smoove's theme in Windows apps"), cfg.look.match_win.theme, |c| c.look.match_win.theme ^= true);
+                    l.tags("window border outline frame dwm accent")
+                        .toggle(tr("Window borders"), tr("Accent colour around the active window, off during games"), cfg.look.match_win.borders, |c| c.look.match_win.borders ^= true);
+                    l.tags("title bar caption header window dwm")
+                        .toggle(tr("Window title bars"), tr("Standard Windows title bars match Smoove's theme"), cfg.look.match_win.title_bars, |c| c.look.match_win.title_bars ^= true);
+                }
+            });
             l.group(tr("Text"), |l| {
                 l.tags("font typeface text family segoe inter").field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
                 l.tags("marquee scroll song title track overflow").toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);

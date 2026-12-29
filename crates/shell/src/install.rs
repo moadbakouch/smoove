@@ -220,6 +220,7 @@ pub fn uninstall() -> Done {
     std::thread::sleep(Duration::from_millis(1500));
     // Nobody comes after this one.
     smooth_platform::tray::end_between();
+    smooth_platform::match_win::undo_all();
     taskbar::restore();
     smooth_platform::quiet::undo_now();
     let _ = claude_undo();

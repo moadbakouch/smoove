@@ -404,6 +404,12 @@ pub enum Act {
     AppRecentPin(String, String),
     /// Remove a recent file from an app's right-click menu.
     AppRecentRemove(String, String),
+    /// Start the 15-second *Match Windows* trial preview.
+    MatchTry,
+    /// Keep the currently previewed *Match Windows* settings.
+    MatchKeep,
+    /// Revert the *Match Windows* trial preview immediately.
+    MatchRevert,
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -966,6 +972,8 @@ pub struct State {
     pub monitor_count: usize,
     /// Remembered pairs of tiled windows (kept in memory only, up to 5).
     pub pairs: Vec<smooth_core::pairs::Pair>,
+    /// Active 15-second *Match Windows* trial: `(previous_settings, seconds_left)`.
+    pub match_try: Option<(smooth_core::config::MatchWindows, u8)>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1177,6 +1185,7 @@ impl State {
             primary_monitor: 0,
             monitor_count: 1,
             pairs: Vec::new(),
+            match_try: None,
             quick_edit: false,
             quick_drag: None,
             desk: 0,
@@ -1839,6 +1848,11 @@ warn = false
         );
         c.ai.accounts.insert("me".into(), Seat::Hidden);
         c.quick.sizes.insert(Control::Volume, ControlSize::Compact);
+        c.look.match_win.enabled = true;
+        c.look.match_win.accent = true;
+        c.look.match_win.theme = true;
+        c.look.match_win.borders = true;
+        c.look.match_win.title_bars = true;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

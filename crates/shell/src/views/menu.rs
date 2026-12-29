@@ -226,12 +226,18 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
-            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+            vec![
+                i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+                i(g::PICTURE, tr("Preview"), Act::PreviewPath(path.clone())),
+                i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
+            ]
         }
         Menu::RecentFile(path) => {
             let pinned = smooth_core::jump::is_pinned(&st.cfg.search.recent_pins, path);
             vec![
                 i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+                i(g::PICTURE, tr("Preview"), Act::PreviewPath(path.clone())),
                 i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
                 i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
                 None,

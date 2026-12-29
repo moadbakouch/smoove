@@ -226,7 +226,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
-        Island::Spaces if st.cfg.bar.stage.enabled => tr("Opening a workspace will turn off Stage Manager").into(),
+        Island::Spaces if st.cfg.bar.stage.enabled => tr("Opening a workspace will turn off StageFlow").into(),
         _ => String::new(),
     }
 }

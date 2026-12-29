@@ -228,7 +228,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.icon(g::INFO, wr.cut_left(22.0), 15.0, c.warn);
                 wr.cut_left(6.0);
                 ui.p.text(
-                    tr("Stage Manager is on. Opening a workspace will turn it off, and saving is disabled."),
+                    tr("StageFlow is on. Opening a workspace will turn it off, and saving is disabled."),
                     wr,
                     smooth_compose::TextStyle { size: 11.8, weight: 500, align: smooth_compose::Align::Left, color: c.text, wrap: true },
                 );
@@ -251,13 +251,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let mut foot = a.cut_bottom(48.0);
             foot.cut_top(12.0);
             if stage_on {
-                // Saving a workspace is disabled while Stage Manager is active so tucked windows are never saved broken.
+                // Saving a workspace is disabled while StageFlow is active so tucked windows are never saved broken.
                 ui.p.fill(foot, 11.0, c.card.alpha(0.55));
                 ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(0.5));
-                ui.center(tr("Turn off Stage Manager to save a workspace"), foot, 12.0, 500, c.faint);
-                let ds = ui.spot(foot, tr("Turn off Stage Manager to save a workspace"), 11.0, Act::None);
+                ui.center(tr("Turn off StageFlow to save a workspace"), foot, 12.0, 500, c.faint);
+                let ds = ui.spot(foot, tr("Turn off StageFlow to save a workspace"), 11.0, Act::None);
                 ds.glow = None;
-                ds.tip = Some(tr("Turn off Stage Manager to save a workspace").into());
+                ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
             } else {
                 let label = tr("Save what is open");
                 let w = ui.p.measure(label, 13.0, 600) + 32.0;
@@ -322,7 +322,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let stage_on = st.cfg.bar.stage.enabled;
     let card_spot = ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
     if stage_on {
-        card_spot.tip = Some(tr("Opening this workspace will turn off Stage Manager").into());
+        card_spot.tip = Some(tr("Opening this workspace will turn off StageFlow").into());
     }
     for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id)))] {
         let b = a.cut_right(32.0).center(30.0, 30.0);
@@ -331,9 +331,9 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let save_b = a.cut_right(32.0).center(30.0, 30.0);
     if stage_on {
         ui.p.icon(g::SAVE, save_b, 14.0, c.faint.alpha(0.45));
-        let ds = ui.spot(save_b, tr("Turn off Stage Manager to save a workspace"), 9.0, Act::None);
+        let ds = ui.spot(save_b, tr("Turn off StageFlow to save a workspace"), 9.0, Act::None);
         ds.glow = None;
-        ds.tip = Some(tr("Turn off Stage Manager to save a workspace").into());
+        ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
     } else {
         ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
     }

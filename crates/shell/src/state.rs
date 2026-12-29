@@ -489,8 +489,9 @@ pub enum Act {
     PreviewMediaToggle,
     PreviewMediaMute,
     DisableQuickLook,
-    /// Stage Manager actions.
+    /// StageFlow actions.
     StageToggle,
+    StageSwitch(isize, u64),
     StageMerge(isize, u64),
     StageSplit(isize),
     StageCloseGroup(u64),
@@ -911,6 +912,17 @@ pub enum Round {
     New,
     All,
     Chapter(u8),
+    /// Dedicated 8-step illustrated ELI5 StageFlow guide.
+    StageFlow,
+}
+
+/// One tile inside Alt+Tab when StageFlow is active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwitchStage {
+    /// A StageFlow group on `monitor` (1 or more bundled windows, back-to-front).
+    Group { monitor: isize, group_id: u64, windows: Vec<isize> },
+    /// A floating/excluded window not owned by any StageFlow group.
+    Floating(isize),
 }
 /// A page of it that is being tried on the real bar.
 #[derive(Clone, Debug)]
@@ -1248,6 +1260,8 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    /// StageFlow Alt+Tab entries (populated instead of `switch` when StageFlow is active).
+    pub switch_stages: Vec<SwitchStage>,
     /// What Show Desktop has hidden, front to back.
     pub desktop_saved: Vec<os::wins::Snapshot>,
     /// Those that refused to be minimised.
@@ -1453,6 +1467,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            switch_stages: vec![],
             desktop_saved: vec![],
             desktop_stubborn: vec![],
             desktop_placing: vec![],
@@ -1814,9 +1829,48 @@ impl State {
             })
             .collect()
     }
-    /// Active window pairs shown at the end of Alt + Tab (after all single windows).
+    /// True while Alt+Tab is operating in StageFlow stage-switching mode.
+    pub fn stage_switcher_active(&self) -> bool {
+        !self.switch_stages.is_empty()
+    }
+    /// Up to 3 deduplicated app IDs for a StageFlow group's windows (frontmost first for headers).
+    pub fn stage_app_ids(&self, windows: &[isize]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for &h in windows.iter().rev() {
+            let id = self.owner.get(&h).cloned().or_else(|| self.wins.iter().find(|w| w.hwnd == h).map(|w| w.exe.clone())).unwrap_or_default();
+            if !id.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                out.push(id);
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+    /// Human-readable title for a StageFlow stage tile in Alt+Tab.
+    pub fn stage_title(&self, windows: &[isize]) -> String {
+        if windows.len() == 1 {
+            if let Some(w) = self.wins.iter().find(|x| x.hwnd == windows[0]) {
+                if !w.title.trim().is_empty() {
+                    return w.title.clone();
+                }
+            }
+        }
+        let ids = self.stage_app_ids(windows);
+        if ids.len() >= 2 {
+            let names: Vec<String> = ids.iter().map(|id| self.app_name(id)).collect();
+            return names.join(" + ");
+        }
+        let base = ids.first().map(|id| self.app_name(id)).unwrap_or_else(|| windows.last().and_then(|h| self.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()).unwrap_or_default());
+        if windows.len() > 1 {
+            format!("{base} · {}", windows.len())
+        } else {
+            base
+        }
+    }
+    /// Active window pairs shown at the end of Alt + Tab (after all single windows, when StageFlow is off).
     pub fn switcher_pairs(&self) -> Vec<&smooth_core::pairs::Pair> {
-        if !self.cfg.bar.window_pairs {
+        if !self.cfg.bar.window_pairs || self.stage_switcher_active() {
             return Vec::new();
         }
         let q = self.draft(Field::Filter).trim().to_lowercase();
@@ -2080,7 +2134,7 @@ pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0
 gap = 20.0
-free = true
+free_pills = false
 placed = ["pill"]
 launcher = true
 pins = ["a"]

@@ -292,9 +292,29 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::StageToggle => self.stage_toggle(),
+            Act::StageSwitch(mon, gid) => {
+                if self.panel() == Some(&What::Switcher) {
+                    self.end_switch();
+                }
+                self.stage_switch_group(mon, gid);
+            }
             Act::StageMerge(mon, gid) => self.stage_merge(mon, gid),
             Act::StageSplit(hwnd) => self.stage_split(hwnd),
-            Act::StageCloseGroup(gid) => self.stage_close_group(gid),
+            Act::StageCloseGroup(gid) => {
+                if self.panel() == Some(&What::Switcher) {
+                    if let Some(i) = self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Group { group_id, .. } if *group_id == gid)) {
+                        self.st.switch_stages.remove(i);
+                        self.switch_stages_all.retain(|s| !matches!(s, SwitchStage::Group { group_id, .. } if *group_id == gid));
+                        if self.st.switch_stages.is_empty() {
+                            self.end_switch();
+                        } else {
+                            self.st.selected = self.st.selected.min(self.st.switch_stages.len() - 1);
+                            self.dirty |= topic::VIEW;
+                        }
+                    }
+                }
+                self.stage_close_group(gid);
+            }
             Act::StageExclude(app_id) => {
                 if !app_id.is_empty() {
                     self.set(|c| {

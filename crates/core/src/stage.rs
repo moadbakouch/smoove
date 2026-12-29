@@ -394,6 +394,32 @@ impl StageManager {
         list
     }
 
+    /// All stages on the current virtual desktop in deterministic Alt+Tab MRU order:
+    /// 1. Active stage on `primary_monitor` (index 0, so a quick Alt+Tab tap lands on index 1 — the previous stage!)
+    /// 2. Inactive stages on `primary_monitor` sorted by `last_used` descending
+    /// 3. Stages on other monitors sorted by `last_used` descending
+    pub fn switcher_order(&self, primary_monitor: isize) -> Vec<(isize, u64)> {
+        let Some(d) = self.desk() else { return Vec::new() };
+        let mut out = Vec::new();
+        let primary_active = d.active.get(&primary_monitor).copied().filter(|_| !d.desktop_revealed.contains_key(&primary_monitor));
+        if let Some(aid) = primary_active {
+            if d.groups.iter().any(|g| g.id == aid && g.monitor == primary_monitor && !g.windows.is_empty()) {
+                out.push((primary_monitor, aid));
+            }
+        }
+        let mut same_mon: Vec<&StageGroup> = d.groups.iter().filter(|g| g.monitor == primary_monitor && Some(g.id) != primary_active && !g.windows.is_empty()).collect();
+        same_mon.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
+        for g in same_mon {
+            out.push((g.monitor, g.id));
+        }
+        let mut other_mon: Vec<&StageGroup> = d.groups.iter().filter(|g| g.monitor != primary_monitor && !g.windows.is_empty()).collect();
+        other_mon.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
+        for g in other_mon {
+            out.push((g.monitor, g.id));
+        }
+        out
+    }
+
     /// All currently managed window HWNDs on the current virtual desktop (used for `DWMWA_TRANSITIONS_FORCEDISABLED`).
     pub fn managed_hwnds(&self) -> Vec<isize> {
         self.desk().map(|d| d.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default()
@@ -1403,5 +1429,23 @@ mod tests {
         mgr.regroup_current_desktop(&wins, &[], StageGrouping::SingleWindow);
         let total_groups = mgr.strip_groups(1).len() + usize::from(mgr.active_group(1).is_some());
         assert_eq!(total_groups, 2);
+    }
+
+    #[test]
+    fn switcher_order_puts_active_first_then_mru_strip_then_other_monitors() {
+        let mut mgr = StageManager::default();
+        let cfg = StageConfig { enabled: true, ..Default::default() };
+        let work = HashMap::new();
+        let wins = vec![win(1, "code", 1, false), win(2, "brave", 1, false), win(3, "discord", 1, false), win(4, "spotify", 2, false)];
+        mgr.engage(&wins, 1, &cfg, &work);
+        let g1 = mgr.active_group_id(1).unwrap();
+        let g4 = mgr.active_group_id(2).unwrap();
+        let order = mgr.switcher_order(1);
+        // Active stage on monitor 1 is index 0, followed by monitor 1's 2 inactive stages, then monitor 2's stage.
+        assert_eq!(order.len(), 4);
+        assert_eq!(order[0], (1, g1));
+        assert_eq!(order[1].0, 1);
+        assert_eq!(order[2].0, 1);
+        assert_eq!(order[3], (2, g4));
     }
 }

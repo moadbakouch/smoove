@@ -38,6 +38,15 @@ pub enum Scene {
     Pills,
     Banner,
     Look,
+    /// StageFlow ELI5 tutorial diagrams.
+    StageDesk,
+    StageSwitch,
+    StageGroup,
+    StagePark,
+    StageEdge,
+    StageDesktop,
+    StageDesktops,
+    StageSafe,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
@@ -55,6 +64,7 @@ pub enum Pick {
     Motion,
     Colours,
     Switch(Island),
+    StageFlow,
 }
 #[derive(Clone, Debug)]
 pub struct Feature {
@@ -292,12 +302,12 @@ pub fn all(st: &State) -> Vec<Feature> {
         .since(smooth_core::release::Version(0, 7, 1))
         .page(Page::Apps),
         f(
-            "stage-manager",
+            "stageflow",
             3,
             g::SPACES,
-            tr("Turn on Stage Manager"),
-            tr("Press Ctrl + Alt + S or use Quick settings to focus on one app or group. Drag a card from the edge strip to combine windows."),
-            Scene::Keys(&["Ctrl", "Alt", "S"]),
+            tr("Turn on StageFlow"),
+            tr("Press Ctrl + Alt + S or use Quick settings to focus on one stage. Drag cards from the side strip to group apps together."),
+            Scene::StageDesk,
         )
         .since(smooth_core::release::Version(0, 7, 1))
         .page(Page::Apps),
@@ -361,6 +371,95 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("widgets", 5, g::CLOCK, tr("Place widgets on the desktop"), tr("Clock, weather and music stay quietly below all windows and hide during games. Drag to move or resize them."), Scene::Clocks)
             .since(smooth_core::release::Version(0, 7, 1))
             .page(Page::Look),
+    ]
+}
+
+/// Complete, foolproof 8-step illustrated StageFlow guide ("Explain Like I'm 5").
+pub fn stageflow_guide() -> Vec<Feature> {
+    let v = smooth_core::release::Version(0, 7, 1);
+    vec![
+        f(
+            "stageflow-1",
+            3,
+            g::SPACES,
+            tr("Meet StageFlow — your clean desk"),
+            tr("Think of your screen like a desk. StageFlow puts only the one thing you are doing right in the middle, while your other open apps wait neatly tilted on the side. Toggle it here or press Ctrl + Alt + S anytime."),
+            Scene::StageDesk,
+        )
+        .since(v)
+        .pick(Pick::StageFlow)
+        .page(Page::Apps),
+        f(
+            "stageflow-2",
+            3,
+            g::SWITCH,
+            tr("Switch with one click — or Alt + Tab"),
+            tr("Click any waiting card on the side and it glides smoothly into the middle while your old app takes its exact spot. While StageFlow is on, Alt + Tab switches whole stages together instead of messy single windows."),
+            Scene::StageSwitch,
+        )
+        .since(v)
+        .page(Page::Apps)
+        .keys(&["Alt + Tab"]),
+        f(
+            "stageflow-3",
+            3,
+            g::WINDOW,
+            tr("Put 2 or 3 apps on the same stage"),
+            tr("Need two apps side by side, like notes and a browser? Grab a card from the side and drop it into the middle — or Shift + click it. Now they are glued together as one team and wait as a stacked card with all their icons."),
+            Scene::StageGroup,
+        )
+        .since(v)
+        .page(Page::Apps),
+        f(
+            "stageflow-4",
+            3,
+            g::RIGHT,
+            tr("Send a window back to the side"),
+            tr("Done with one window in your group, or just want it out of the way without closing it? Grab its title bar and drag it toward the side strip until the glowing drop box shows up, then let go."),
+            Scene::StagePark,
+        )
+        .since(v)
+        .page(Page::Apps),
+        f(
+            "stageflow-5",
+            3,
+            g::HIDE,
+            tr("When a big window needs the whole screen"),
+            tr("Whenever a wide or maximized window reaches the edge, StageFlow politely tucks the side strip away so nothing covers your buttons. Just bump the screen edge or corner with your mouse to peek it right back."),
+            Scene::StageEdge,
+        )
+        .since(v)
+        .page(Page::Apps),
+        f(
+            "stageflow-6",
+            3,
+            g::SCREEN,
+            tr("Click the wallpaper & right-click tricks"),
+            tr("Click any empty spot on your wallpaper to slide your current stage aside and reach your desktop icons. Right-click any side card to add it to your stage, close it, or choose Keep across all stages so it always floats."),
+            Scene::StageDesktop,
+        )
+        .since(v)
+        .page(Page::Apps),
+        f(
+            "stageflow-7",
+            3,
+            g::DOCK,
+            tr("Every Virtual Desktop keeps its own stages"),
+            tr("Switch Windows Virtual Desktops (Win + Ctrl + Left / Right) and each desktop remembers its own stages and app groups separately. Turning StageFlow off brings all windows back — and turning it on later remembers every group."),
+            Scene::StageDesktops,
+        )
+        .since(v)
+        .page(Page::Apps),
+        f(
+            "stageflow-8",
+            3,
+            g::GAME,
+            tr("Safe in games, Workspaces & Win + Tab"),
+            tr("Start any fullscreen or borderless game and StageFlow steps completely aside with zero focus stealing. Win + Tab stays 100% normal Windows, and opening a saved Workspace turns StageFlow off cleanly for you."),
+            Scene::StageSafe,
+        )
+        .since(v)
+        .page(Page::Apps),
     ]
 }
 

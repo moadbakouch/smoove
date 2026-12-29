@@ -1,5 +1,5 @@
 //! The introduction: one page for each feature, with a picture that moves. What is told is in `features`.
-use super::features::{all, chapters, Feature, On, Pick, Scene};
+use super::features::{all, chapters, stageflow_guide, Feature, On, Pick, Scene};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -33,18 +33,22 @@ pub fn beat(st: &State) -> Duration {
 }
 /// The pages of a round, by their names.
 pub fn round(st: &State, r: Round) -> Vec<&'static str> {
+    if r == Round::StageFlow {
+        return stageflow_guide().into_iter().map(|f| f.id).collect();
+    }
     let takes = |f: &Feature| match r {
         Round::Short => f.short,
         Round::New => f.is_new(),
         Round::All => true,
         Round::Chapter(n) => f.chapter == n,
+        Round::StageFlow => unreachable!(),
     };
     all(st).iter().filter(|f| takes(f)).map(|f| f.id).collect()
 }
 /// What page `n` of the round is about; 0 is the start, which is about nothing.
 pub fn page(st: &State, n: u8) -> Option<Feature> {
     let id = st.tour.get((n as usize).checked_sub(1)?)?;
-    all(st).into_iter().find(|f| f.id == *id)
+    all(st).into_iter().find(|f| f.id == *id).or_else(|| stageflow_guide().into_iter().find(|f| f.id == *id))
 }
 /// Why this cannot be tried right now, if it cannot.
 pub fn missing(st: &State, f: &Feature) -> Option<&'static str> {
@@ -106,7 +110,34 @@ fn draw_start(ui: &mut Ui) {
     for (i, ((label, act), r)) in row.into_iter().zip(a.cut_top(40.0).columns(3, 10.0)).enumerate() {
         ui.button(r, None, label, if i == 0 { Kind::Primary } else { Kind::Normal }, act);
     }
-    a.cut_top(18.0);
+    a.cut_top(12.0);
+
+    // Featured full-width StageFlow ELI5 tutorial banner.
+    let sf_pages = stageflow_guide();
+    let sf_done = sf_pages.iter().filter(|f| st.seen.iter().any(|s| s == f.id)).count();
+    let sf = a.cut_top(48.0);
+    ui.p.fill(sf, 14.0, c.accent.alpha(0.13));
+    ui.p.stroke(sf, 14.0, 1.0, c.accent.alpha(0.32));
+    let sfs = ui.spot(sf, tr("StageFlow guide"), 14.0, Act::TourGo(Round::StageFlow));
+    sfs.detail = tr("{} of {} pages seen").replacen("{}", &sf_done.to_string(), 1).replacen("{}", &sf_pages.len().to_string(), 1);
+    let mut sq = sf.inset(14.0, 0.0);
+    let sf_ico = sq.cut_left(32.0).center(32.0, 32.0);
+    ui.p.fill(sf_ico, 10.0, c.accent);
+    ui.p.icon(g::SPACES, sf_ico, 15.0, c.on_accent);
+    sq.cut_left(12.0);
+    let sf_end = sq.cut_right(46.0);
+    if sf_done == sf_pages.len() {
+        ui.p.icon(g::CHECK, rect(sf_end.right() - 18.0, sf_end.cy() - 9.0, 18.0, 18.0), 13.0, c.accent);
+    } else {
+        ui.p.text(
+            &format!("{sf_done}/{}", sf_pages.len()),
+            rect(sf_end.x, sf_end.cy() - 9.0, sf_end.w, 18.0),
+            smooth_compose::TextStyle { size: 11.5, weight: 600, align: smooth_compose::Align::Right, color: c.accent, wrap: false },
+        );
+    }
+    ui.text(tr("StageFlow guide (8 easy steps)"), rect(sq.x, sq.cy() - 17.0, sq.w, 18.0), 13.5, 600, c.text);
+    ui.text(tr("Learn stages, grouping, side strip and Alt + Tab in plain words"), rect(sq.x, sq.cy() + 1.0, sq.w, 16.0), 11.5, 400, c.dim);
+    a.cut_top(12.0);
 
     let high = (a.h - 2.0 * 10.0) / 3.0;
     for (i, (glyph, name, about)) in chapters().into_iter().enumerate() {
@@ -152,7 +183,7 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
         let w = ui.p.measure(label, 12.5, 600) + 24.0;
         ui.button(top.cut_right(w), None, label, Kind::Quiet, Act::Open(What::Settings(p)));
     }
-    let (_, chapter, _) = chapters()[f.chapter as usize];
+    let chapter = if f.id.starts_with("stageflow-") { tr("StageFlow guide") } else { chapters()[f.chapter as usize].1 };
     let w = ui.p.measure(chapter, 11.5, 600) + 40.0;
     let badge = top.cut_left(w).center(w, 24.0);
     ui.p.fill(badge, 12.0, c.accent.alpha(0.16));
@@ -263,6 +294,13 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
                     }
                 }),
             );
+        }
+        Pick::StageFlow => {
+            let on = cfg.bar.stage.enabled;
+            let label = tr("Turn on StageFlow (Ctrl + Alt + S)");
+            ui.p.fill(r, 12.0, ui.c.card);
+            ui.text(label, rect(r.x + 14.0, r.y, r.w - 80.0, r.h), 13.0, 600, ui.c.text);
+            ui.toggle(r, 12.0, 12.0, on, label, Act::StageToggle);
         }
     }
 }
@@ -777,6 +815,223 @@ fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
             t.ui.p.stroke(rect(x - 23.0, y - 23.0, 46.0, 46.0), 23.0, 2.5, c.text);
             t.hand([at(0), at(1), at(2), at(3)], [true; 4]);
         }
+        Scene::StageDesk => {
+            // Beat 0: messy overlapping windows -> Beats 1..3: clean center stage + 3 side cards.
+            let card_w = 78.0;
+            let card_h = ((r.h - 32.0) / 3.0).clamp(32.0, 48.0);
+            let sx = r.x + 16.0;
+            let sy0 = r.y + (r.h - (card_h * 3.0 + 16.0)) / 2.0;
+            let slot = |i: usize| rect(sx, sy0 + i as f32 * (card_h + 8.0), card_w, card_h);
+            let center = rect(r.x + 122.0, r.y + 18.0, (r.w - 144.0).max(160.0), (r.h - 36.0).max(96.0));
+            if beat == 0 {
+                // Messy overlapping desk before StageFlow.
+                t.window(rect(r.x + 48.0, r.y + 18.0, 220.0, (r.h - 56.0).max(80.0)), g::FOLDER, false);
+                t.window(rect(r.x + 160.0, r.y + 34.0, 220.0, (r.h - 56.0).max(80.0)), g::MUSIC, false);
+                t.window(rect(r.x + 240.0, r.y + 14.0, 210.0, (r.h - 52.0).max(80.0)), g::GLOBE, true);
+            } else {
+                for (i, gl) in [g::FOLDER, g::MUSIC, g::CODE].into_iter().enumerate() {
+                    let s = slot(i);
+                    t.plate(s, 8.0);
+                    t.ui.p.icon(gl, rect(s.x + 7.0, s.y + 6.0, 14.0, 14.0), 10.0, c.dim);
+                    t.line(s.x + 25.0, s.y + 11.0, s.w - 34.0);
+                    t.line(s.x + 10.0, s.bottom() - 12.0, s.w - 20.0);
+                }
+                t.window(center, g::GLOBE, true);
+                t.ui.p.stroke(center, 10.0, 1.5, c.accent);
+            }
+        }
+        Scene::StageSwitch => {
+            // Side card swaps slot-for-slot with center stage, plus Alt+Tab indicator on beat 3.
+            let card_w = 80.0;
+            let card_h = ((r.h - 32.0) / 3.0).clamp(32.0, 48.0);
+            let sx = r.x + 16.0;
+            let sy0 = r.y + (r.h - (card_h * 3.0 + 16.0)) / 2.0;
+            let slot = |i: usize| rect(sx, sy0 + i as f32 * (card_h + 8.0), card_w, card_h);
+            let center = rect(r.x + 124.0, r.y + 18.0, (r.w - 146.0).max(160.0), (r.h - 36.0).max(96.0));
+            let swapped = beat >= 2;
+            let top_slot = slot(0);
+            let mid_slot = slot(1);
+            let bot_slot = slot(2);
+            for (s, gl, on) in [(top_slot, g::FOLDER, false), (mid_slot, if swapped { g::GLOBE } else { g::MUSIC }, !swapped && beat == 1), (bot_slot, g::CODE, false)] {
+                t.plate(s, 8.0);
+                if on {
+                    t.ui.p.stroke(s, 8.0, 1.5, c.accent);
+                }
+                t.ui.p.icon(gl, rect(s.x + 7.0, s.y + 6.0, 14.0, 14.0), 10.0, if on { c.accent } else { c.dim });
+                t.line(s.x + 25.0, s.y + 11.0, s.w - 34.0);
+                t.line(s.x + 10.0, s.bottom() - 12.0, s.w - 20.0);
+            }
+            t.window(center, if swapped { g::MUSIC } else { g::GLOBE }, true);
+            if swapped {
+                let badge = rect(center.right() - 88.0, center.bottom() - 28.0, 78.0, 20.0);
+                t.ui.p.fill(badge, 10.0, c.accent.alpha(0.18));
+                t.ui.center("Alt + Tab", badge, 10.5, 600, c.accent);
+            }
+            t.hand([mid(center), mid(mid_slot), mid(mid_slot), (center.cx(), center.cy() + 10.0)], [false, false, true, false]);
+        }
+        Scene::StageGroup => {
+            // Drag side card into center stage -> two windows sit side by side + stacked preview badge.
+            let card_w = 78.0;
+            let card_h = ((r.h - 32.0) / 3.0).clamp(32.0, 46.0);
+            let sx = r.x + 16.0;
+            let sy0 = r.y + (r.h - (card_h * 3.0 + 16.0)) / 2.0;
+            let s0 = rect(sx, sy0, card_w, card_h);
+            let s1 = rect(sx, sy0 + card_h + 8.0, card_w, card_h);
+            let s2 = rect(sx, sy0 + (card_h + 8.0) * 2.0, card_w, card_h);
+            t.plate(s0, 8.0);
+            t.ui.p.icon(g::FOLDER, rect(s0.x + 7.0, s0.y + 6.0, 14.0, 14.0), 10.0, c.dim);
+            t.line(s0.x + 25.0, s0.y + 11.0, s0.w - 34.0);
+            if beat == 0 {
+                t.plate(s1, 8.0);
+                t.ui.p.icon(g::CODE, rect(s1.x + 7.0, s1.y + 6.0, 14.0, 14.0), 10.0, c.accent);
+                t.line(s1.x + 25.0, s1.y + 11.0, s1.w - 34.0);
+            } else if beat == 3 {
+                // Show fanned stacked card in slot 2 representing a 2-app bundle.
+                let back = s2.offset(5.0, -4.0);
+                t.plate(back, 8.0);
+                t.plate(s2, 8.0);
+                t.ui.p.fill(rect(s2.x + 6.0, s2.bottom() - 18.0, 14.0, 14.0), 4.0, c.accent);
+                t.ui.p.fill(rect(s2.x + 16.0, s2.bottom() - 18.0, 14.0, 14.0), 4.0, c.track);
+                t.ui.p.icon(g::GLOBE, rect(s2.x + 6.0, s2.bottom() - 18.0, 14.0, 14.0), 8.5, c.on_accent);
+                t.ui.p.icon(g::CODE, rect(s2.x + 16.0, s2.bottom() - 18.0, 14.0, 14.0), 8.5, c.text);
+            }
+            let area = rect(r.x + 118.0, r.y + 16.0, (r.w - 134.0).max(180.0), (r.h - 32.0).max(96.0));
+            if beat < 2 {
+                t.window(area, g::GLOBE, true);
+            } else {
+                let half = (area.w - 10.0) / 2.0;
+                t.window(rect(area.x, area.y, half, area.h), g::GLOBE, true);
+                let right = rect(area.x + half + 10.0, area.y, half, area.h);
+                t.window(right, g::CODE, true);
+                t.ui.p.stroke(right, 10.0, 1.5, c.accent);
+            }
+            if beat == 1 {
+                t.piece("drag", rect(area.cx() - 40.0, area.cy() - 26.0, 80.0, 52.0), 9.0, c.accent.alpha(0.75));
+            }
+            t.hand([mid(s1), (area.cx(), area.cy()), (area.x + area.w * 0.75, area.cy()), (area.x + area.w * 0.75, area.cy())], [false, true, true, false]);
+        }
+        Scene::StagePark => {
+            // Drag active window back toward the left edge -> glowing drop zone -> parks as a card.
+            let zone = rect(r.x + 14.0, r.y + 14.0, 88.0, (r.h - 28.0).max(90.0));
+            let area = rect(r.x + 118.0, r.y + 16.0, (r.w - 134.0).max(180.0), (r.h - 32.0).max(96.0));
+            let half = (area.w - 10.0) / 2.0;
+            let left_w = rect(area.x, area.y, half, area.h);
+            let right_w = rect(area.x + half + 10.0, area.y, half, area.h);
+            if beat == 1 || beat == 2 {
+                t.ui.p.fill(zone, 12.0, c.accent.alpha(0.18));
+                t.ui.p.stroke(zone, 12.0, 1.5, c.accent);
+                t.ui.p.icon(g::BACK, rect(zone.cx() - 10.0, zone.cy() - 10.0, 20.0, 20.0), 14.0, c.accent);
+            } else {
+                let s0 = rect(zone.x + 4.0, zone.y + 8.0, 80.0, 44.0);
+                t.plate(s0, 8.0);
+                t.ui.p.icon(g::FOLDER, rect(s0.x + 7.0, s0.y + 6.0, 14.0, 14.0), 10.0, c.dim);
+                t.line(s0.x + 25.0, s0.y + 11.0, s0.w - 34.0);
+                if beat == 3 {
+                    let s1 = rect(zone.x + 4.0, zone.y + 60.0, 80.0, 44.0);
+                    t.plate(s1, 8.0);
+                    t.ui.p.stroke(s1, 8.0, 1.5, c.accent);
+                    t.ui.p.icon(g::CODE, rect(s1.x + 7.0, s1.y + 6.0, 14.0, 14.0), 10.0, c.accent);
+                    t.line(s1.x + 25.0, s1.y + 11.0, s1.w - 34.0);
+                }
+            }
+            t.window(left_w, g::GLOBE, true);
+            if beat == 0 {
+                t.window(right_w, g::CODE, false);
+            } else if beat == 1 || beat == 2 {
+                let drag = if beat == 1 { rect(left_w.x + 20.0, left_w.y + 12.0, 110.0, 70.0) } else { rect(zone.x + 12.0, zone.cy() - 28.0, 82.0, 56.0) };
+                t.piece("park", drag, 9.0, c.accent.alpha(0.8));
+            }
+            t.hand([(right_w.cx(), right_w.y + 14.0), (left_w.cx(), left_w.y + 24.0), (zone.cx(), zone.cy()), (zone.cx() + 40.0, zone.cy())], [false, true, true, false]);
+        }
+        Scene::StageEdge => {
+            // Wide window fills screen -> strip hides -> cursor bumps left edge -> strip peeks out.
+            let big = rect(r.x + 18.0, r.y + 14.0, r.w - 36.0, r.h - 28.0);
+            t.window(big, g::GLOBE, true);
+            let shown = beat == 0 || beat >= 2;
+            let sx = if shown { r.x + 16.0 } else { r.x + 2.0 };
+            let sw = if shown { 78.0 } else { 5.0 };
+            for i in 0..3 {
+                let card_h = ((r.h - 44.0) / 3.0).clamp(28.0, 44.0);
+                let sy = r.y + 18.0 + i as f32 * (card_h + 7.0);
+                t.piece(["ec0", "ec1", "ec2"][i], rect(sx, sy, sw, card_h), if shown { 8.0 } else { 2.5 }, if shown { c.accent.alpha(0.9) } else { c.accent.alpha(0.45) });
+            }
+            t.hand([(r.cx(), r.cy()), (r.cx() - 40.0, r.cy()), (r.x + 6.0, r.cy()), (r.x + 48.0, r.cy())], [false; 4]);
+        }
+        Scene::StageDesktop => {
+            // Click empty wallpaper -> center stage slides aside to reveal desktop icons; right-click card menu.
+            let wall = rect(r.x + 14.0, r.y + 14.0, r.w - 28.0, r.h - 28.0);
+            for i in 0..3 {
+                t.icon(rect(wall.right() - 46.0, wall.y + 10.0 + i as f32 * 38.0, 28.0, 28.0), [g::FOLDER, g::FILE, g::PICTURE][i], false);
+            }
+            let s0 = rect(wall.x + 6.0, wall.y + 12.0, 76.0, 44.0);
+            t.plate(s0, 8.0);
+            t.ui.p.icon(g::MUSIC, rect(s0.x + 7.0, s0.y + 6.0, 14.0, 14.0), 10.0, c.accent);
+            t.line(s0.x + 25.0, s0.y + 11.0, s0.w - 34.0);
+            if beat < 2 {
+                t.window(rect(wall.x + 102.0, wall.y + 8.0, (wall.w - 170.0).max(160.0), wall.h - 16.0), g::GLOBE, true);
+            } else {
+                // Tucked aside so desktop icons shine, plus card context menu on beat 3.
+                t.piece("tucked", rect(wall.x + 6.0, wall.y + 66.0, 76.0, 44.0), 8.0, c.accent.alpha(0.75));
+                if beat == 3 {
+                    let m = rect(s0.right() + 10.0, s0.y, 196.0, 76.0);
+                    t.plate(m, 10.0);
+                    for (i, (gl, lbl)) in [(g::ADD, tr("Add to current stage")), (g::PIN, tr("Keep across all stages")), (g::CLOSE, tr("Close group"))].into_iter().enumerate() {
+                        let row = rect(m.x + 6.0, m.y + 6.0 + i as f32 * 22.0, m.w - 12.0, 20.0);
+                        if i == 1 {
+                            t.ui.p.fill(row, 6.0, c.accent.alpha(0.2));
+                        }
+                        t.ui.p.icon(gl, rect(row.x + 4.0, row.y, 14.0, row.h), 10.0, if i == 1 { c.accent } else { c.dim });
+                        t.ui.text(lbl, rect(row.x + 24.0, row.y, row.w - 26.0, row.h), 10.5, if i == 1 { 600 } else { 400 }, if i == 1 { c.text } else { c.dim });
+                    }
+                }
+            }
+            let empty_spot = (wall.right() - 70.0, wall.bottom() - 28.0);
+            t.hand([empty_spot, empty_spot, mid(s0), (s0.right() + 90.0, s0.y + 38.0)], [false, true, true, false]);
+        }
+        Scene::StageDesktops => {
+            // Two Virtual Desktops side by side, each keeping its own separate stages.
+            let gap = 14.0;
+            let dw = (r.w - 40.0 - gap) / 2.0;
+            let dh = (r.h - 46.0).max(96.0);
+            let d1 = rect(r.x + 20.0, r.y + 14.0, dw, dh);
+            let d2 = rect(d1.right() + gap, r.y + 14.0, dw, dh);
+            let on2 = beat >= 2;
+            for (desk, name, active, center_gl, side_gl) in [(d1, "Desktop 1", !on2, g::CODE, g::FOLDER), (d2, "Desktop 2", on2, g::MUSIC, g::GLOBE)] {
+                t.plate(desk, 12.0);
+                if active {
+                    t.ui.p.stroke(desk, 12.0, 2.0, c.accent);
+                }
+                t.ui.text(name, rect(desk.x + 10.0, desk.y + 6.0, desk.w - 20.0, 16.0), 11.0, 600, if active { c.accent } else { c.dim });
+                let s = rect(desk.x + 10.0, desk.y + 28.0, 44.0, 32.0);
+                t.plate(s, 6.0);
+                t.ui.p.icon(side_gl, s, 11.0, c.dim);
+                let main_w = rect(desk.x + 62.0, desk.y + 28.0, (desk.w - 72.0).max(70.0), (desk.h - 38.0).max(50.0));
+                t.window(main_w, center_gl, active);
+            }
+            let badge = rect(r.cx() - 96.0, r.bottom() - 26.0, 192.0, 20.0);
+            t.ui.p.fill(badge, 10.0, c.accent.alpha(0.16));
+            t.ui.center("Win + Ctrl + ← / →", badge, 11.0, 600, c.accent);
+        }
+        Scene::StageSafe => {
+            // Game fullscreen takes over -> StageFlow steps completely aside with shield/check badge.
+            let game = rect(r.x + 24.0, r.y + 14.0, r.w - 48.0, r.h - 28.0);
+            t.plate(game, 12.0);
+            if beat >= 1 {
+                t.ui.p.fill(game, 12.0, c.accent.alpha(0.12));
+                t.ui.p.stroke(game, 12.0, 1.5, c.accent);
+            }
+            let ico = rect(game.cx() - 24.0, game.y + 18.0, 48.0, 48.0);
+            t.icon(ico, g::GAME, beat >= 1);
+            let chips = [(g::GAME, tr("Games untouched")), (g::WINDOW, tr("Native Win + Tab")), (g::SPACES, tr("Workspaces clean"))];
+            let chip_w = (game.w - 44.0) / 3.0;
+            for (i, (gl, lbl)) in chips.into_iter().enumerate() {
+                let ch = rect(game.x + 12.0 + i as f32 * (chip_w + 10.0), game.bottom() - 40.0, chip_w, 28.0);
+                let lit = beat as usize > i || still;
+                t.ui.p.fill(ch, 9.0, if lit { c.accent.alpha(0.2) } else { c.track });
+                t.ui.p.icon(gl, rect(ch.x + 7.0, ch.y, 16.0, ch.h), 11.0, if lit { c.accent } else { c.dim });
+                t.ui.text(lbl, rect(ch.x + 26.0, ch.y, ch.w - 30.0, ch.h), 10.5, 600, if lit { c.text } else { c.dim });
+            }
+        }
     }
 }
 
@@ -801,5 +1056,19 @@ mod tests {
         assert_eq!(tried, ["pill", "search", "quick", "move", "resize", "filters", "volume", "peek"]);
         // With nothing open there is no app to scroll over.
         assert!(all(&st).iter().filter(|f| f.id == "volume").all(|f| missing(&st, f).is_some()));
+    }
+    #[test]
+    fn stageflow_tutorial_has_all_8_pages_in_en_and_fr() {
+        let mut st = State::new(Config::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
+        let ids = round(&st, Round::StageFlow);
+        assert_eq!(ids.len(), 8);
+        assert_eq!(ids[0], "stageflow-1");
+        assert_eq!(ids[7], "stageflow-8");
+        st.tour = ids;
+        for step in 1..=8u8 {
+            let f = page(&st, step).unwrap_or_else(|| panic!("missing stageflow step {step}"));
+            assert!(!f.title.is_empty() && !f.text.is_empty());
+        }
+        assert!(page(&st, 9).is_none());
     }
 }

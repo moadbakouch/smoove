@@ -1433,20 +1433,26 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
             });
-            l.group(tr("Stage Manager"), |l| {
-                l.tags("stage manager focus group left strip macos control center").toggle(
-                    tr("Stage Manager"),
+            l.group(tr("StageFlow"), |l| {
+                l.tags("stageflow stage manager focus group left strip macos control center").toggle(
+                    tr("StageFlow"),
                     tr("Keeps one app or group in focus while recent apps sit tilted along the edge"),
                     cfg.bar.stage.enabled,
                     |c| c.bar.stage.enabled ^= true,
                 );
-                l.tags("stage manager shortcut ctrl+alt+s hotkey").toggle(
+                l.tags("stageflow stage manager tutorial guide help how to learn").button(
+                    tr("How StageFlow works"),
+                    tr("Step-by-step illustrated guide to stages, grouping and shortcuts"),
+                    tr("Open tutorial"),
+                    Act::TourGo(Round::StageFlow),
+                );
+                l.tags("stageflow stage manager shortcut ctrl+alt+s hotkey").toggle(
                     tr("Toggle with Ctrl + Alt + S"),
-                    tr("Turns Stage Manager on or off without touching Win + Tab"),
+                    tr("Turns StageFlow on or off without touching Win + Tab"),
                     cfg.bar.stage.shortcut,
                     |c| c.bar.stage.shortcut ^= true,
                 );
-                l.tags("stage manager strip auto hide edge always").pick(
+                l.tags("stageflow stage manager strip auto hide edge always").pick(
                     tr("Recent strip"),
                     tr("Hides automatically when a window reaches the edge"),
                     picks!(cfg.bar.stage.hide, bar.stage.hide;
@@ -1455,7 +1461,7 @@ fn rows(l: &mut List, p: Page) {
                         tr("Edge only") => StageHide::EdgeOnly
                     ),
                 );
-                l.tags("stage manager side left right").pick(
+                l.tags("stageflow stage manager side left right").pick(
                     tr("Strip side"),
                     "",
                     picks!(cfg.bar.stage.side, bar.stage.side;
@@ -1463,7 +1469,7 @@ fn rows(l: &mut List, p: Page) {
                         tr("Right") => StageSide::Right
                     ),
                 );
-                l.tags("stage manager windows grouping all at once one at a time").pick(
+                l.tags("stageflow stage manager windows grouping all at once one at a time").pick(
                     tr("Windows of an app"),
                     "",
                     picks!(cfg.bar.stage.grouping, bar.stage.grouping;
@@ -1471,19 +1477,19 @@ fn rows(l: &mut List, p: Page) {
                         tr("One at a time") => StageGrouping::SingleWindow
                     ),
                 );
-                l.tags("stage manager fit maximized fullscreen center").toggle(
+                l.tags("stageflow stage manager fit maximized fullscreen center").toggle(
                     tr("Fit maximized windows to center stage"),
                     tr("Resizes an active maximized window beside the 3D strip and restores it when turned off"),
                     cfg.bar.stage.fit_maximized,
                     |c| c.bar.stage.fit_maximized ^= true,
                 );
-                l.tags("stage manager nudge space clear strip").toggle(
+                l.tags("stageflow stage manager nudge space clear strip").toggle(
                     tr("Keep space for the side strip"),
                     tr("Gently nudges floating windows clear of the 3D strip when they fit beside it"),
                     cfg.bar.stage.nudge_clear,
                     |c| c.bar.stage.nudge_clear ^= true,
                 );
-                l.tags("stage manager desktop click wallpaper reveal").toggle(
+                l.tags("stageflow stage manager desktop click wallpaper reveal").toggle(
                     tr("Click desktop to hide stage"),
                     tr("Clicking empty wallpaper tucks the current stage sideways until you click again"),
                     cfg.bar.stage.desktop_click,
@@ -1491,7 +1497,7 @@ fn rows(l: &mut List, p: Page) {
                 );
                 for app_id in &cfg.bar.stage.excluded {
                     let k = app_id.clone();
-                    l.tags("stage manager excluded floating app").button(
+                    l.tags("stageflow stage manager excluded floating app").button(
                         &st.app_name(app_id),
                         tr("Always stays visible across stages"),
                         tr("Remove"),

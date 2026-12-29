@@ -24,23 +24,41 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let n = st.switch.len() + st.switcher_pairs().len();
+    let stage_mode = st.stage_switcher_active();
+    let n = if stage_mode { st.switch_stages.len() } else { st.switch.len() + st.switcher_pairs().len() };
+    let header = if stage_mode { 32.0 } else { 0.0 };
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
     if n == 0 {
-        return (380.0, 130.0 + filter);
+        return (380.0, 130.0 + header + filter);
     }
     let (cols, w, h) = grid(n, ctx);
-    ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
+    ((cols as f32 * w + 2.0 * PAD).max(320.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + header + filter)
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    let stage_mode = st.stage_switcher_active();
+    if stage_mode {
+        let mut hdr = a.cut_top(26.0);
+        a.cut_top(6.0);
+        let badge_txt = tr("StageFlow");
+        let bw = ui.p.measure(badge_txt, 11.5, 600) + 20.0;
+        let badge = hdr.cut_left(bw).center(bw, 22.0);
+        ui.p.fill(badge, 11.0, c.accent.alpha(0.18));
+        ui.center(badge_txt, badge, 11.5, 600, c.accent);
+        hdr.cut_left(8.0);
+        ui.text(tr("Switching stages"), hdr, 12.0, 500, c.dim);
+    }
     if !st.draft(Field::Filter).is_empty() {
         let mut f = a.cut_top(34.0);
         a.cut_top(6.0);
         ui.p.icon(g::SEARCH, f.cut_left(28.0), 14.0, c.dim);
         ui.edit(f, Field::Filter, "", 14.0);
+    }
+    if stage_mode {
+        draw_stages(ui, a);
+        return;
     }
     let pairs = st.switcher_pairs();
     let total = st.switch.len() + pairs.len();
@@ -121,6 +139,106 @@ pub fn draw(ui: &mut Ui) {
     // After all the tiles, because what comes later lies on top.
     for (r, hwnd, title) in closers {
         ui.icon_button(r, g::CLOSE, &format!("{} {title}", tr("Close")), Act::CloseWindow(hwnd));
+    }
+}
+
+fn draw_stages(ui: &mut Ui, a: smooth_core::Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let total = st.switch_stages.len();
+    if total == 0 {
+        return ui.empty(a, g::SPACES, tr("No stages"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
+    }
+    let (cols, w, h) = grid(total, ui.ctx);
+    let left = a.cx() - cols as f32 * w / 2.0;
+    let mut closers: Vec<(smooth_core::Rect, Act, String)> = vec![];
+
+    for (i, item) in st.switch_stages.iter().enumerate() {
+        let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
+        let on = i == st.selected;
+        if on {
+            ui.p.stroke(r, 16.0, 2.0, c.accent);
+        }
+        match item {
+            SwitchStage::Group { monitor, group_id, windows } => {
+                let title = st.stage_title(windows);
+                let s = ui.spot(r, &title, 16.0, Act::StageSwitch(*monitor, *group_id));
+                s.role = Role::Radio(on);
+                s.glow = None;
+                let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+                let app_ids = st.stage_app_ids(windows);
+                for (ai, aid) in app_ids.iter().take(3).enumerate() {
+                    if ai > 0 {
+                        t.cut_left(3.0);
+                    }
+                    ui.picture(&IconRef::App(aid.clone()), t.cut_left(16.0).center(16.0, 16.0));
+                }
+                t.cut_left(7.0);
+                let roomy = r.w >= 130.0;
+                if on || roomy {
+                    closers.push((t.cut_right(24.0).center(24.0, 24.0), Act::StageCloseGroup(*group_id), title.clone()));
+                }
+                if i < 9 && (roomy || !on) {
+                    ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+                }
+                ui.text(&title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+
+                let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
+                ui.p.fill(shot, 11.0, c.card);
+                // Show up to 3 live DWM thumbnails cleanly arranged inside the stage card!
+                let show: Vec<isize> = windows.iter().rev().take(3).copied().collect();
+                match show.as_slice() {
+                    [only] => {
+                        if st.wins.iter().any(|w| w.hwnd == *only && w.minimized) {
+                            if let Some(aid) = app_ids.first() {
+                                ui.picture(&IconRef::App(aid.clone()), shot.center(48.0, 48.0));
+                            }
+                        }
+                        ui.out.thumbs.push((*only, shot));
+                    }
+                    [first, second] => {
+                        let half = (shot.w - 4.0) / 2.0;
+                        ui.out.thumbs.push((*first, rect(shot.x, shot.y, half, shot.h)));
+                        ui.out.thumbs.push((*second, rect(shot.x + half + 4.0, shot.y, half, shot.h)));
+                    }
+                    [first, second, third] => {
+                        let left_w = ((shot.w - 4.0) * 0.56).round();
+                        let right_w = shot.w - left_w - 4.0;
+                        let half_h = (shot.h - 4.0) / 2.0;
+                        ui.out.thumbs.push((*first, rect(shot.x, shot.y, left_w, shot.h)));
+                        ui.out.thumbs.push((*second, rect(shot.x + left_w + 4.0, shot.y, right_w, half_h)));
+                        ui.out.thumbs.push((*third, rect(shot.x + left_w + 4.0, shot.y + half_h + 4.0, right_w, half_h)));
+                    }
+                    _ => {}
+                }
+            }
+            SwitchStage::Floating(hwnd) => {
+                let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
+                let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+                let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
+                s.role = Role::Radio(on);
+                s.glow = None;
+                let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+                ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+                t.cut_left(7.0);
+                let roomy = r.w >= 130.0;
+                if on || roomy {
+                    closers.push((t.cut_right(24.0).center(24.0, 24.0), Act::CloseWindow(*hwnd), win.title.clone()));
+                }
+                if i < 9 && (roomy || !on) {
+                    ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+                }
+                ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
+                ui.p.fill(shot, 11.0, c.card);
+                if win.minimized {
+                    ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
+                }
+                ui.out.thumbs.push((*hwnd, shot));
+            }
+        }
+    }
+    for (r, act, title) in closers {
+        ui.icon_button(r, g::CLOSE, &format!("{} {title}", tr("Close")), act);
     }
 }
 
@@ -259,5 +377,37 @@ pub mod tests {
         let cols = |n| grid(n, ctx).0;
         assert_eq!((cols(1), cols(2), cols(3), cols(4)), (1, 2, 3, 2));
         assert_eq!((cols(5), cols(6), cols(7), cols(8), cols(9)), (3, 3, 4, 4, 3));
+    }
+
+    #[test]
+    fn stageflow_switcher_renders_single_and_bundled_stage_tiles() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.stage.enabled = true;
+        for (hwnd, title, app) in [(10, "Notes", "Notes"), (11, "Browser", "Browser"), (12, "Code", "Code"), (13, "Spotify", "Spotify")] {
+            st.wins.push(smooth_platform::wins::Win { hwnd, title: title.into(), aumid: String::new(), exe: String::new(), pid: hwnd as u32, minimized: false, monitor: 0 });
+            st.owner.insert(hwnd, app.into());
+        }
+        st.switch_stages = vec![SwitchStage::Group { monitor: 0, group_id: 1, windows: vec![10, 11] }, SwitchStage::Group { monitor: 0, group_id: 2, windows: vec![12] }, SwitchStage::Floating(13)];
+        st.selected = 0;
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (w, h) = size(&st, ctx);
+        let mut out = Out::default();
+        let gfx = test_gfx();
+        gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+            p.inner(rect(0.0, 0.0, w, h), |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                draw(&mut ui);
+                out = ui.out;
+            })
+        })
+        .unwrap();
+        // Group 1 has 2 windows (back-to-front [10, 11] -> frontmost 11 first), Group 2 has 12, Floating has 13.
+        let thumb_hwnds: Vec<isize> = out.thumbs.iter().map(|t| t.0).collect();
+        assert_eq!(thumb_hwnds, [11, 10, 12, 13]);
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageSwitch(0, 1))));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageSwitch(0, 2))));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Window(13))));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::StageCloseGroup(1))));
     }
 }

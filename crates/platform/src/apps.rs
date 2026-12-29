@@ -434,6 +434,28 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
+/// Launch an additional window of an app that already has at least one window open (used when a
+/// Workspace saves 2+ split-screen windows of the same browser, editor, terminal, or Explorer).
+pub fn launch_new_window(app: &str, exe: &str) -> bool {
+    let exe = exe.trim();
+    if !exe.is_empty() && Path::new(exe).is_file() {
+        let stem = Path::new(exe).file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let flag = match stem.as_str() {
+            "chrome" | "brave" | "msedge" | "vivaldi" | "opera" | "arc" | "firefox" | "zen" | "waterfox" => Some("--new-window"),
+            "code" | "code - insiders" | "cursor" | "windsurf" | "antigravity" | "antigravity ide" => Some("-n"),
+            "wt" | "windowsterminal" => Some("-w new"),
+            "explorer" => Some(""),
+            _ => None,
+        };
+        if let Some(args) = flag {
+            if crate::util::run(exe, args, false) {
+                return true;
+            }
+        }
+    }
+    (!app.is_empty() && launch(app, false)) || (!exe.is_empty() && !exe.eq_ignore_ascii_case(app) && launch(exe, false))
+}
+
 /// Launch a custom folder item: URLs/Steam via `util::open` (without admin), `.lnk` shortcuts
 /// resolved via `behind()` when `admin` is true, filesystem/executable targets via `util::run`,
 /// and AUMIDs via `launch`.

@@ -139,19 +139,50 @@ pub fn draw(ui: &mut Ui) {
         }
         PreviewContent::Media { is_video, .. } => {
             let mut r = inner;
-            let ctrl = r.cut_bottom(44.0);
+            let mut ctrl = r.cut_bottom(46.0);
             r.cut_bottom(8.0);
             if let Some(bmp) = &st.preview_image {
                 draw_zoomed_image(ui, bmp, r, 1.0);
             } else {
                 ui.p.icon(if *is_video { g::PLAY } else { g::MUSIC }, r, 48.0, c.accent);
             }
-            if !*is_video {
-                let (gl, lbl) = if st.preview_playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-                ui.button(ctrl.center(120.0, 34.0), Some(gl), lbl, Kind::Primary, Act::PreviewMediaToggle);
-            } else {
-                ui.button(ctrl.center(140.0, 34.0), Some(g::PLAY), tr("Play in app"), Kind::Primary, Act::PreviewOpen);
-            }
+            let click = ui.spot(r, if st.preview_playing { tr("Pause") } else { tr("Play") }, 8.0, Act::PreviewMediaToggle);
+            click.glow = None;
+            // Glass transport bar: Play/Pause, elapsed, seek scrubber, duration, Mute, Volume slider.
+            ui.p.fill(ctrl, 12.0, c.card);
+            ctrl = ctrl.inset(8.0, 4.0);
+            let (gl, lbl) = if st.preview_playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+            ui.icon_button(ctrl.cut_left(34.0).center(32.0, 32.0), gl, lbl, Act::PreviewMediaToggle);
+            ctrl.cut_left(6.0);
+
+            // Volume slider + mute button on the right.
+            let vol_box = ctrl.cut_right(76.0);
+            let vol_bar = rect(vol_box.x, vol_box.cy() - 2.0, vol_box.w, 4.0);
+            let vol_v = ui.held(&Slide::PreviewVolume, if st.preview_media_muted { 0.0 } else { st.preview_media_vol });
+            ui.track("pv-vol", vol_bar, |v| rect(vol_bar.x, vol_bar.y, 4.0 + (vol_bar.w - 4.0) * v, 4.0), c.accent, Some((5.0, c.accent.mix(c.text, 0.3))), false, &Slide::PreviewVolume, vol_v);
+            let vs = ui.spot(vol_box, tr("Volume"), 0.0, Act::Slide(Slide::PreviewVolume));
+            vs.role = Role::Slider;
+            vs.glow = None;
+            vs.value = vol_v;
+            ctrl.cut_right(4.0);
+            let mgl = if st.preview_media_muted || st.preview_media_vol <= 0.01 { g::MUTE } else { g::VOLUME[2] };
+            ui.icon_button(ctrl.cut_right(32.0).center(30.0, 30.0), mgl, tr("Mute"), Act::PreviewMediaMute);
+            ctrl.cut_right(8.0);
+
+            // Time labels + interactive seek bar in the middle.
+            let pos_str = preview::format_media_time(st.preview_media_pos);
+            let dur_str = preview::format_media_time(st.preview_media_dur);
+            ui.text(&pos_str, ctrl.cut_left(44.0), 11.5, 600, c.dim);
+            ui.right(&dur_str, ctrl.cut_right(44.0), 11.5, 600, c.dim);
+            let seek_area = ctrl.inset(6.0, 0.0);
+            let frac = if st.preview_media_dur > 0 { (st.preview_media_pos as f32 / st.preview_media_dur as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let sv = ui.held(&Slide::PreviewSeek, frac);
+            let bar = rect(seek_area.x, seek_area.cy() - 2.0, seek_area.w, 4.0);
+            ui.track("pv-seek", bar, |v| rect(bar.x, bar.y, 4.0 + (bar.w - 4.0) * v, 4.0), c.accent, Some((5.5, c.accent.mix(c.text, 0.3))), false, &Slide::PreviewSeek, sv);
+            let ss = ui.spot(seek_area, tr("Position"), 0.0, Act::Slide(Slide::PreviewSeek));
+            ss.role = Role::Slider;
+            ss.glow = None;
+            ss.value = sv;
         }
         PreviewContent::Thumb { .. } => {
             if let Some(bmp) = &st.preview_image {

@@ -135,7 +135,7 @@ fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
         Slide::AppMixer(_) => (r.bottom() - y, r.h, 20.0, 0.0),
         _ if thick => (x - r.x, r.w, r.h, 0.0),
         Slide::App(_) => (x - r.x, r.w, 6.0, 6.0),
-        Slide::Seek => (x - r.x, r.w, 4.0, 0.0),
+        Slide::Seek | Slide::PreviewSeek | Slide::PreviewVolume => (x - r.x, r.w, 4.0, 0.0),
         Slide::ColorHue(_) | Slide::ColorSat(_) | Slide::ColorLit(_) => (x - r.x, r.w, 6.5, 6.5),
         _ => (x - r.x, r.w, 0.0, 0.0),
     };
@@ -968,6 +968,17 @@ impl App {
                     self.sought = Some(t.title.clone());
                     self.dirty |= topic::MEDIA;
                 }
+            }
+            Slide::PreviewSeek => {
+                let pos = (self.st.preview_media_dur as f64 * v as f64).round() as u64;
+                self.st.preview_media_pos = pos;
+                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::Seek(v));
+                self.dirty |= topic::VIEW;
+            }
+            Slide::PreviewVolume => {
+                self.st.preview_media_vol = v;
+                let _ = self.to.preview_media.send(smooth_platform::preview_media::MediaCmd::SetVolume(v));
+                self.dirty |= topic::VIEW;
             }
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
             Slide::PillWidth => self.set(|c| c.bar.pill_width = (PILL_WIDTH.0 + (PILL_WIDTH.1 - PILL_WIDTH.0) * v).round()),
@@ -1875,6 +1886,18 @@ impl App {
             }
             VK_RETURN if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewOpen, self.keyboard());
+                return;
+            }
+            VK_K if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
+                if matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Media { .. })) {
+                    self.act(Act::PreviewMediaToggle, self.keyboard());
+                }
+                return;
+            }
+            VK_M if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
+                if matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Media { .. })) {
+                    self.act(Act::PreviewMediaMute, self.keyboard());
+                }
                 return;
             }
             VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Emoji) && !menu => {

@@ -404,6 +404,12 @@ pub fn send_space() {
         SendInput(&[press(VK_SPACE, false), press(VK_SPACE, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Send a `Ctrl+C` marked `OURS` to probe the selected file(s) in a third-party file manager (e.g. RustyFiles).
+pub fn send_ctrl_c() {
+    unsafe {
+        SendInput(&[press(VK_CONTROL, false), press(VK_C, false), press(VK_C, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
+    }
+}
 /// Type Unicode text directly into the foreground window without touching the clipboard.
 /// Handles full UTF-16 surrogate pairs (emoji, ZWJ sequences, skin tones, symbols).
 pub fn type_unicode(text: &str) {

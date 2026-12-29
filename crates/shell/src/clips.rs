@@ -61,6 +61,9 @@ const LARGE: usize = 12;
 impl App {
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
+        if clipboard::is_suppressed() {
+            return;
+        }
         // A code that was just offered is already there.
         if let (StashKind::Text(t), Some(code)) = (&c.kind, &self.st.code) {
             if *t == code.digits {

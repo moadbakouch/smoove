@@ -7,6 +7,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows::core::*;
@@ -20,8 +21,30 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Check whether the foreground window is Explorer/Desktop AND keyboard focus is in the file list
-/// (NEVER an Edit/Search/Address/Rename text input). Runs in <15 µs for safe hook use.
+static CACHED_3P_HWND: AtomicIsize = AtomicIsize::new(0);
+static CACHED_3P_IS_FM: AtomicBool = AtomicBool::new(false);
+
+/// True when `fg` belongs to a supported third-party file explorer (e.g. RustyFiles, Files, OneCommander).
+/// Cached by HWND so keyboard-hook checks stay under 1 µs.
+pub fn is_third_party_file_manager_hwnd(fg: HWND) -> bool {
+    let hid = crate::util::id(fg);
+    if hid == 0 {
+        return false;
+    }
+    if CACHED_3P_HWND.load(Relaxed) == hid {
+        return CACHED_3P_IS_FM.load(Relaxed);
+    }
+    let pid = crate::wins::pid(fg);
+    let yes =
+        pid != 0 && crate::util::process_path(pid).and_then(|p| Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|stem| preview::is_third_party_file_manager(&stem));
+    CACHED_3P_HWND.store(hid, Relaxed);
+    CACHED_3P_IS_FM.store(yes, Relaxed);
+    yes
+}
+
+/// Check whether the foreground window is Explorer/Desktop OR a supported third-party file explorer
+/// (like RustyFiles) AND keyboard focus is not inside a text input / search / rename box.
+/// Runs in <15 µs for safe low-level keyboard hook use.
 pub fn is_explorer_file_list_focused() -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -29,26 +52,96 @@ pub fn is_explorer_file_list_focused() -> bool {
             return false;
         }
         let fcls = class_of(fg);
-        if !matches!(fcls.as_str(), "CabinetWClass" | "Progman" | "WorkerW") {
-            return false;
-        }
         let tid = GetWindowThreadProcessId(fg, None);
         if tid == 0 {
             return false;
         }
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        if GetGUIThreadInfo(tid, &mut info).is_err() || info.hwndFocus.is_invalid() {
-            return false;
+        let has_gui = GetGUIThreadInfo(tid, &mut info).is_ok();
+
+        if matches!(fcls.as_str(), "CabinetWClass" | "Progman" | "WorkerW") {
+            if !has_gui || info.hwndFocus.is_invalid() {
+                return false;
+            }
+            let cls = class_of(info.hwndFocus);
+            // Reject EVERY text input / inline rename / search / address bar control!
+            let low = cls.to_ascii_lowercase();
+            if low.contains("edit") || low.contains("search") || low.contains("combo") || low.contains("textbox") || low.contains("breadcrumb") || low.contains("richedit") {
+                return false;
+            }
+            // Only allow the actual shell file list surfaces.
+            return matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView");
         }
-        let cls = class_of(info.hwndFocus);
-        // Reject EVERY text input / inline rename / search / address bar control!
-        let low = cls.to_ascii_lowercase();
-        if low.contains("edit") || low.contains("search") || low.contains("combo") || low.contains("textbox") || low.contains("breadcrumb") || low.contains("richedit") {
-            return false;
+
+        // Third-party file explorers (RustyFiles, Files, OneCommander, TotalCmd, Directory Opus, Everything, etc.).
+        if is_third_party_file_manager_hwnd(fg) {
+            if has_gui {
+                // Reject Win32 text inputs or active blinking Win32 carets (rename / search / address fields).
+                if (info.flags.0 & 1) != 0 {
+                    return false;
+                }
+                if !info.hwndFocus.is_invalid() {
+                    let cls = class_of(info.hwndFocus).to_ascii_lowercase();
+                    if cls.contains("edit") || cls.contains("search") || cls.contains("combo") || cls.contains("textbox") || cls.contains("richedit") {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
-        // Only allow the actual shell file list surfaces.
-        matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView")
+
+        false
     }
+}
+
+/// Probe selected file(s) from the foreground file manager.
+/// - Windows Explorer / Desktop: direct COM query (`IShellWindows` / `IFolderView2`, zero clipboard touch).
+/// - Third-party file explorers (e.g. RustyFiles): silent `Ctrl+C` clipboard probe with immediate restore
+///   and Smoove clipboard-history suppression (`Win+V` stays completely untouched).
+pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
+    let shell_files = crate::shell_menu::selected_files(fg);
+    if !shell_files.is_empty() {
+        return shell_files;
+    }
+    if !is_third_party_file_manager_hwnd(crate::util::hwnd(fg)) {
+        return Vec::new();
+    }
+    probe_selected_files_via_clipboard(owner_hwnd)
+}
+
+fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
+    crate::clipboard::suppress_for(700);
+    let saved = crate::clipboard::read_direct(owner_hwnd);
+    let seq0 = crate::clipboard::sequence_number();
+    crate::keys::send_ctrl_c();
+
+    let mut changed = false;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(5));
+        if crate::clipboard::sequence_number() != seq0 {
+            changed = true;
+            break;
+        }
+    }
+
+    let found = if changed {
+        match crate::clipboard::read_direct(owner_hwnd) {
+            Some(crate::clipboard::Clip::Files(paths)) => paths.into_iter().filter(|p| Path::new(p).exists()).collect(),
+            Some(crate::clipboard::Clip::Text(txt)) => preview::parse_clipboard_paths(&txt).into_iter().filter(|p| Path::new(p).exists()).collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
+    // Restore the user's previous clipboard silently while suppression is still active.
+    if changed {
+        crate::clipboard::suppress_for(500);
+        if let Some(prev) = saved {
+            let _ = crate::clipboard::write(owner_hwnd, &prev);
+        }
+    }
+    found
 }
 
 fn class_of(h: HWND) -> String {

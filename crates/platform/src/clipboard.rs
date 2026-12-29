@@ -1,12 +1,31 @@
 //! Reading and writing the clipboard. Anything a password manager marks as secret is ignored.
 use crate::image::Pixels;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Shell::*;
+
+static SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Temporarily tell Smoove's clipboard history watcher to ignore transient internal probes (e.g. Preview).
+pub fn suppress_for(ms: u64) {
+    let until = unsafe { GetTickCount64() }.saturating_add(ms);
+    SUPPRESS_UNTIL_MS.store(until, Relaxed);
+}
+
+pub fn is_suppressed() -> bool {
+    let until = SUPPRESS_UNTIL_MS.load(Relaxed);
+    until != 0 && unsafe { GetTickCount64() } < until
+}
+
+pub fn sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Clip {
@@ -94,9 +113,19 @@ pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
 }
 
+/// Read clipboard directly, even during an internal suppression window (used by Smoove Preview probe).
+pub fn read_direct(owner: isize) -> Option<Clip> {
+    let _open = Open::new(owner)?;
+    read_open()
+}
+
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
+    if is_suppressed() {
+        *last = sequence_number();
+        return None;
+    }
     unsafe {
         let _open = Open::new(owner)?;
         let sequence = GetClipboardSequenceNumber();

@@ -421,6 +421,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
+            if let Some(active) = smooth_core::kbd::active(&st.kbd_layouts, st.kbd_current) {
+                let code = smooth_core::kbd::short_code(&active.tag);
+                let full = smooth_core::kbd::list_label(active, &st.kbd_layouts);
+                chunk(f, tr("Keyboard language"), full, Act::Open(What::Menu(Menu::Keyboard)), Menu::Keyboard, &mut |f| {
+                    f.text(&code, 12.5, 600, c.text);
+                });
+            }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), Menu::Quick, &mut |f| {
                 if !st.in_use.microphone.is_empty() {

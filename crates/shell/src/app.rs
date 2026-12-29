@@ -538,6 +538,7 @@ impl App {
         let _ = a.settle();
         a.take_over();
         a.windows();
+        a.init_kbd();
         // Everything else arrives while the bar is already on screen.
         wins::warm_game_store();
         wins::watch(a.link.post(Msg::Windows));
@@ -1173,6 +1174,7 @@ impl App {
                     self.wallpaper();
                 }
                 self.after(Tick::Display, 400);
+                self.refresh_kbd(0, true);
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
@@ -1231,9 +1233,47 @@ impl App {
         }
     }
 
+    fn init_kbd(&mut self) {
+        if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
+            self.st.kbd_layouts = smooth_core::kbd::sample_layouts();
+            self.st.kbd_current = self.st.kbd_layouts.first().map(|l| l.hkl);
+        } else {
+            self.st.kbd_layouts = smooth_platform::kbd::layouts();
+            self.st.kbd_current = smooth_platform::kbd::active_for(0);
+        }
+    }
+    fn refresh_kbd(&mut self, h: isize, reload_list: bool) {
+        if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
+            return;
+        }
+        let mut changed = false;
+        if reload_list {
+            let list = smooth_platform::kbd::layouts();
+            if list != self.st.kbd_layouts {
+                self.st.kbd_layouts = list;
+                changed = true;
+            }
+        }
+        if smooth_core::kbd::visible(&self.st.kbd_layouts) {
+            if let Some(hkl) = smooth_platform::kbd::active_for(h) {
+                if self.st.kbd_current != Some(hkl) {
+                    self.st.kbd_current = Some(hkl);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.dirty |= topic::CLOCK;
+        }
+    }
     fn shell(&mut self, code: u32, h: isize) {
         const ACTIVATED: [u32; 2] = [4, 0x8004];
         const FLASH: u32 = 0x8006;
+        const LANGUAGE: u32 = 8;
+        if code == LANGUAGE {
+            self.refresh_kbd(h, true);
+            return;
+        }
         if code == FLASH && self.pass_to(h) {
             return;
         }
@@ -1252,6 +1292,7 @@ impl App {
             }
             self.activated();
             self.raise();
+            self.refresh_kbd(h, false);
         }
         self.after(Tick::Windows, 40);
     }

@@ -115,6 +115,7 @@ pub enum Menu {
     /// The parts of the pill with the clock.
     Weather,
     Quick,
+    Keyboard,
     Clock,
     SwitchPill(Island),
     Folder(u64),
@@ -387,6 +388,8 @@ pub enum Act {
     OpenWith(String, String),
     /// Run a Jump List task shortcut (target, args, dir).
     JumpTask(String, String, String),
+    /// Switch the active window's keyboard layout to this `HKL`.
+    Keyboard(isize),
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
@@ -933,6 +936,8 @@ pub struct State {
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     /// Tasks and recent files loaded for the open right-click menu of an app.
     pub jump_list: Option<(String, os::jump::JumpList)>,
+    pub kbd_layouts: Vec<smooth_core::kbd::Layout>,
+    pub kbd_current: Option<isize>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1135,6 +1140,8 @@ impl State {
             app_mixer: None,
             app_mixer_pending: None,
             jump_list: None,
+            kbd_layouts: Vec::new(),
+            kbd_current: None,
             quick_edit: false,
             quick_drag: None,
             desk: 0,

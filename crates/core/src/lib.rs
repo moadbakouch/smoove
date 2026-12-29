@@ -13,6 +13,7 @@ pub mod habits;
 pub mod i18n;
 pub mod ics;
 pub mod jump;
+pub mod kbd;
 pub mod kept;
 pub mod layout;
 pub mod notes;

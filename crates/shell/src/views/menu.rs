@@ -276,6 +276,17 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Keyboard => {
+            let active = smooth_core::kbd::active(&st.kbd_layouts, st.kbd_current).map(|l| l.hkl);
+            st.kbd_layouts
+                .iter()
+                .map(|l| {
+                    let on = active == Some(l.hkl);
+                    let label = smooth_core::kbd::list_label(l, &st.kbd_layouts);
+                    i(if on { g::CHECK } else { g::GLOBE }, &label, if on { Act::None } else { Act::Keyboard(l.hkl) })
+                })
+                .collect()
+        }
         Menu::Clock => {
             let mut v = vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), i(g::TIMER, &format!("{} 5 min", tr("Timer")), Act::Timer(5 * 60)), focus(), None];
             // Without a pill of their own, notifications are in the panel behind the clock.

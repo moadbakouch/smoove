@@ -2969,7 +2969,7 @@ impl App {
             since: left.map_or(Duration::MAX, |l| l.0.elapsed()),
             text: left.is_some() && !self.st.draft(Field::Search).trim().is_empty(),
             talk: left.is_some_and(|l| l.1),
-            busy: self.st.chat.as_ref().is_some_and(|c| c.stage == Asked::Thinking),
+            busy: self.st.chat.as_ref().is_some_and(|c| c.stage.busy()),
             unseen: std::mem::take(&mut self.unseen) && self.st.chat.is_some(),
         });
         let st = &mut self.st;

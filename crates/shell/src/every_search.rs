@@ -67,7 +67,9 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
             if (st.chatting || d.roll(3) == 0) && (st.ask_view == AskView::Talk || d.roll(2) == 0) {
                 let stage = d.of(&[
                     Asked::Ready,
-                    Asked::Thinking,
+                    Asked::Busy(smooth_core::ask::Stage::Starting),
+                    Asked::Busy(smooth_core::ask::Stage::Loading),
+                    Asked::Busy(smooth_core::ask::Stage::Reasoning),
                     Asked::Failed(Why::SignedOut),
                     Asked::Failed(Why::NoModel),
                     Asked::Failed(Why::Asleep),

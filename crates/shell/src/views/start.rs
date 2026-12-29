@@ -2,7 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::ask::{Talk, Tool, Who, Why};
+use smooth_core::ask::{Stage, Talk, Tool, Who, Why};
 use smooth_core::config::StartStyle;
 use smooth_core::date::{minutes, Date};
 use smooth_core::i18n::{long_date, plural, tr};
@@ -387,7 +387,17 @@ fn under<'a>(chat: &'a Chat, i: usize) -> (Option<String>, std::borrow::Cow<'a, 
             let (title, text) = trouble(&chat.who(), why);
             (Some(title), text.into())
         }
-        Asked::Thinking if last && t.answer.is_empty() => (None, tr("{} is thinking…").replace("{}", chat.who().name()).into()),
+        Asked::Busy(stage) if last && t.answer.is_empty() => {
+            let line = match stage {
+                Stage::Starting => tr("{} is turning on…"),
+                Stage::Loading => tr("Loading {}…"),
+                Stage::Connecting => tr("Connecting to {}…"),
+                Stage::Reasoning => tr("{} is reasoning…"),
+                Stage::Searching => tr("{} is searching the web…"),
+                Stage::Working => tr("{} is answering…"),
+            };
+            (None, line.replace("{}", chat.who().name()).into())
+        }
         _ => (None, (&t.answer).into()),
     }
 }
@@ -453,7 +463,7 @@ fn draw_chat(ui: &mut Ui) {
                 ui.icon_button(foot.cut_right(38.0).center(34.0, 34.0), g::ADD, tr("New question"), Act::AskNew).tip = Some(tr("New question").into());
             }
             match &chat.stage {
-                Asked::Thinking => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
+                Asked::Busy(_) => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
                 Asked::Failed(Why::SignedOut) => {
                     buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
@@ -612,7 +622,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     if admin {
         hints.push(("Ctrl + Enter", tr("As administrator")));
     }
-    hints.extend([("↑ ↓", tr("Choose")), ("Esc", tr("Close")), ("Ctrl + 1…4", tr("Filter"))]);
+    hints.extend([("Tab", tr("Complete")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close")), ("Ctrl + 1…4", tr("Filter"))]);
     for (key, what) in hints {
         // Whatever has no room is left out.
         if ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 37.0 > foot.w {

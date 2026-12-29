@@ -758,6 +758,10 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     let _needed = (q.tool == Tool::Ollama).then(Needed::new);
     if !os::local::answers(at) {
         if q.tool == Tool::Ollama {
+            h.stage = smooth_core::ask::Stage::Starting;
+            if !leash.is_cut() {
+                link.send(Msg::Asked(id, h.clone()));
+            }
             serve(exe)?;
         }
         let since = Instant::now();
@@ -771,6 +775,10 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
             h.end = Some(Err(Why::Asleep));
             return Ok(os::child::End::Done(String::new()));
         }
+    }
+    h.stage = smooth_core::ask::Stage::Loading;
+    if !leash.is_cut() {
+        link.send(Msg::Asked(id, h.clone()));
     }
     let all = models(leash, q.tool)?;
     if leash.is_cut() {

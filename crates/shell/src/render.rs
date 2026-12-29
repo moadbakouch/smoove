@@ -242,7 +242,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 "ask-thinking" | "ask-signed-out" | "ask-limit" => {
                     turns[1].answer.clear();
                     stage = match name {
-                        "ask-thinking" => Asked::Thinking,
+                        "ask-thinking" => Asked::Busy(smooth_core::ask::Stage::Reasoning),
                         "ask-limit" => Asked::Failed(Why::Limit),
                         _ => Asked::Failed(Why::SignedOut),
                     };

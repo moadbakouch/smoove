@@ -773,8 +773,13 @@ pub enum AskView {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
     Ready,
-    Thinking,
+    Busy(smooth_core::ask::Stage),
     Failed(smooth_core::ask::Why),
+}
+impl Asked {
+    pub fn busy(&self) -> bool {
+        matches!(self, Asked::Busy(_))
+    }
 }
 
 /// What was saved, in the pieces it can be deleted in.

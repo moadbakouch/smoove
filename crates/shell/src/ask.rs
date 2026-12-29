@@ -3,7 +3,7 @@ use crate::app::{App, Tick};
 use crate::jobs;
 use crate::state::*;
 use crate::views::topic;
-use smooth_core::ask::{self, Heard, Named, Turn, Who, Why};
+use smooth_core::ask::{self, Heard, Named, Stage, Turn, Who, Why};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_platform::child::Leash;
@@ -18,19 +18,23 @@ impl Chat {
         self.rest();
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
-        self.stage = Asked::Thinking;
+        self.stage = Asked::Busy(Stage::Starting);
         jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
         let t = self.turns.last_mut()?;
         t.answer = ask::plain(&h.text);
-        match h.end? {
-            Ok(()) => {
+        match h.end {
+            None => {
+                self.stage = Asked::Busy(h.stage);
+                None
+            }
+            Some(Ok(())) => {
                 self.stage = Asked::Ready;
                 Some(t.answer.clone())
             }
-            Err(why) => {
+            Some(Err(why)) => {
                 // Half an answer is not one.
                 t.answer.clear();
                 let said = crate::views::start::trouble(&self.who(), &why).0;
@@ -41,7 +45,7 @@ impl Chat {
     }
     /// Take back the question that is being answered.
     fn take_back(&mut self) -> Option<String> {
-        if self.stage != Asked::Thinking {
+        if !self.stage.busy() {
             return None;
         }
         self.stage = Asked::Ready;
@@ -209,7 +213,7 @@ impl App {
     }
     /// What was typed below an answer.
     pub fn ask_next(&mut self, text: &str) {
-        let thinking = self.st.chat.as_ref().is_none_or(|c| c.stage == Asked::Thinking);
+        let thinking = self.st.chat.as_ref().is_none_or(|c| c.stage.busy());
         if text.is_empty() && self.st.chat.as_ref().is_some_and(|c| c.stage == Asked::Failed(Why::Terms)) {
             return self.ask_again();
         }
@@ -263,7 +267,7 @@ impl App {
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;
-        let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage == Asked::Thinking) else { return };
+        let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage.busy()) else { return };
         if let Some(said) = c.hear(h) {
             self.asking = None;
             if c.stage == Asked::Ready && self.st.cfg.search.talks {
@@ -354,7 +358,7 @@ mod tests {
         let mut c = Chat::new(Tool::Codex.into());
         assert!(c.begin("one").before.is_empty());
         assert_eq!(c.hear(heard("**A", None)), None);
-        assert_eq!((c.turns[0].answer.as_str(), &c.stage), ("**A", &Asked::Thinking));
+        assert_eq!((c.turns[0].answer.as_str(), &c.stage), ("**A", &Asked::Busy(Stage::Starting)));
         assert_eq!(c.hear(heard("**A**nswer", Some(Ok(())))), Some("Answer".into()));
         assert!(c.begin("two").before.iter().any(|t| t.answer == "Answer"), "the next question knows what was said");
         c.hear(heard("half", None));

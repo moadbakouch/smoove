@@ -249,6 +249,7 @@ impl App {
                     self.act(Act::Url(p), at);
                 }
             }
+            Act::PreviewPath(path) => self.open_preview_for(path, at.monitor),
             Act::PreviewOpenWith => {
                 if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
                     util::thread("preview-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));

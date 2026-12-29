@@ -281,25 +281,25 @@ fn paint_snip(hwnd: HWND) {
             // 1. Paint dimmed full virtual desktop.
             let _ = StretchDIBits(mem_dc, 0, 0, vw, vh, 0, 0, vw, vh, Some(s.dimmed.as_ptr() as _), &bi, DIB_RGB_COLORS, SRCCOPY);
 
-            // 2. Paint bright selection area from working buffer.
+            // Create a top-down source DC for `s.work` so BitBlt/StretchBlt use exact top-down (x, y) coords on every GPU/driver.
+            let work_dc = CreateCompatibleDC(Some(dc));
+            let mut work_bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let work_hbmp = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut work_bits, None, 0).ok();
+            let old_work = if let Some(wb) = work_hbmp {
+                if !work_bits.is_null() {
+                    std::ptr::copy_nonoverlapping(s.work.as_ptr(), work_bits as *mut u8, s.work.len());
+                }
+                Some(SelectObject(work_dc, wb.into()))
+            } else {
+                None
+            };
+
+            // 2. Paint bright selection area from working buffer via exact top-down BitBlt.
             let active_rect = s.hovered_rect();
             if active_rect.is_valid() {
-                let src_y_bottom_up = vh - (active_rect.y + active_rect.h);
-                let _ = StretchDIBits(
-                    mem_dc,
-                    active_rect.x,
-                    active_rect.y,
-                    active_rect.w,
-                    active_rect.h,
-                    active_rect.x,
-                    src_y_bottom_up,
-                    active_rect.w,
-                    active_rect.h,
-                    Some(s.work.as_ptr() as _),
-                    &bi,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
+                if old_work.is_some() {
+                    let _ = BitBlt(mem_dc, active_rect.x, active_rect.y, active_rect.w, active_rect.h, Some(work_dc), active_rect.x, active_rect.y, SRCCOPY);
+                }
                 // Crisp 2px accent border around the selection.
                 let pen = CreatePen(PS_SOLID, 2, COLORREF(s.accent_ref));
                 let old_pen = SelectObject(mem_dc, pen.into());
@@ -357,9 +357,10 @@ fn paint_snip(hwnd: HWND) {
                 let ly = if s.cursor.1 + lh + 48 < vh { s.cursor.1 + 22 } else { (s.cursor.1 - lh - 48).max(8) };
                 let sx = (s.cursor.0 - loupe_src / 2).clamp(0, (vw - loupe_src).max(0));
                 let sy = (s.cursor.1 - loupe_src / 2).clamp(0, (vh - loupe_src).max(0));
-                let src_y = vh - (sy + loupe_src);
                 SetStretchBltMode(mem_dc, COLORONCOLOR);
-                let _ = StretchDIBits(mem_dc, lx, ly, lw, lh, sx, src_y, loupe_src, loupe_src, Some(s.work.as_ptr() as _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                if old_work.is_some() {
+                    let _ = StretchBlt(mem_dc, lx, ly, lw, lh, Some(work_dc), sx, sy, loupe_src, loupe_src, SRCCOPY);
+                }
                 let pen = CreatePen(PS_SOLID, 2, COLORREF(s.accent_ref));
                 let old_pen = SelectObject(mem_dc, pen.into());
                 let old_br = SelectObject(mem_dc, GetStockObject(HOLLOW_BRUSH));
@@ -406,6 +407,11 @@ fn paint_snip(hwnd: HWND) {
             }
 
             let _ = BitBlt(dc, 0, 0, vw, vh, Some(mem_dc), 0, 0, SRCCOPY);
+            if let (Some(old_w), Some(wb)) = (old_work, work_hbmp) {
+                SelectObject(work_dc, old_w);
+                let _ = DeleteObject(wb.into());
+            }
+            let _ = DeleteDC(work_dc);
             SelectObject(mem_dc, old_bmp);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(mem_dc);
@@ -658,5 +664,48 @@ mod tests {
         assert!(cap.pixels.w > 0 && cap.pixels.h > 0);
         assert_eq!(cap.pixels.bgra.len(), (cap.pixels.w * cap.pixels.h * 4) as usize);
         assert!(!cap.monitors.is_empty());
+    }
+
+    #[test]
+    fn stretch_dibits_top_down_subrect_matches_expected_row() {
+        // 4x4 top-down BGRA image: top half (rows 0..2) = pure RED, bottom half (rows 2..4) = pure BLUE.
+        let (w, h) = (4i32, 4i32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let px: [u8; 4] = if y < 2 { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
+            for x in 0..w {
+                let off = ((y * w + x) * 4) as usize;
+                bgra[off..off + 4].copy_from_slice(&px);
+            }
+        }
+        unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(dc, bmp.into());
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+                ..Default::default()
+            };
+            let work_dc = CreateCompatibleDC(Some(screen));
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let work_bmp = CreateDIBSection(Some(screen), &bi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, bgra.len());
+            let old_w = SelectObject(work_dc, work_bmp.into());
+            let _ = BitBlt(dc, 0, 0, 4, 2, Some(work_dc), 0, 0, SRCCOPY);
+            let top_px = GetPixel(dc, 1, 0).0;
+            let _ = BitBlt(dc, 0, 2, 4, 2, Some(work_dc), 0, 2, SRCCOPY);
+            let bot_px = GetPixel(dc, 1, 2).0;
+            SelectObject(work_dc, old_w);
+            let _ = DeleteObject(work_bmp.into());
+            let _ = DeleteDC(work_dc);
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            // COLORREF is 0x00BBGGRR: red = 0x000000FF, blue = 0x00FF0000.
+            assert_eq!(top_px, 0x0000_00FF, "top subrect should be RED (0xFF), got 0x{top_px:08X}");
+            assert_eq!(bot_px, 0x00FF_0000, "bottom subrect should be BLUE (0xFF0000), got 0x{bot_px:08X}");
+        }
     }
 }

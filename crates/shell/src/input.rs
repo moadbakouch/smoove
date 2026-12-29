@@ -1365,6 +1365,15 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if slot == Slot::Pop && self.panel() == Some(&What::Preview) && matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Image { .. })) {
+            self.turned += delta;
+            let steps = self.turned / 120;
+            if steps != 0 {
+                self.turned -= steps * 120;
+                self.act(Act::PreviewZoom(steps), self.keyboard());
+            }
+            return;
+        }
         if slot == Slot::Tip {
             if let Some(m) = self.st.app_mixer.clone() {
                 self.turned += delta;

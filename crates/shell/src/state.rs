@@ -470,6 +470,7 @@ pub enum Act {
     FilesRecycle,
     /// C4: Smoove Preview actions.
     PreviewOpen,
+    PreviewPath(String),
     PreviewOpenWith,
     PreviewShare,
     PreviewPin,

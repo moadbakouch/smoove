@@ -1234,7 +1234,8 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                if !on && !self.soft && here(&self.shown.panel) && self.panel().is_some_and(closes_on_blur) {
+                let keep_pinned_preview = self.panel() == Some(&What::Preview) && self.st.preview_pinned;
+                if !on && !self.soft && !keep_pinned_preview && here(&self.shown.panel) && self.panel().is_some_and(closes_on_blur) {
                     self.close(false);
                 } else if !on && here(&self.shown.menu) {
                     self.close_menu();
@@ -3467,6 +3468,22 @@ impl App {
             self.preview_seq += 1;
             let _ = self.to.preview.send((self.preview_seq, path));
         }
+    }
+    pub fn open_preview_for(&mut self, path: String, monitor: isize) {
+        let list = os::preview::sibling_files(&path);
+        let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&path)).unwrap_or(0);
+        self.st.preview_list = list;
+        self.st.preview_idx = start_idx;
+        self.st.preview_zoom = 1.0;
+        self.st.preview_pinned = false;
+        self.st.preview_playing = false;
+        self.st.preview = None;
+        self.st.preview_image = None;
+        self.preview_hold = smooth_core::preview::HoldState::Tapped;
+        keys::PREVIEW_OPEN.store(true, Relaxed);
+        let mon = if monitor != 0 { monitor } else { self.here() };
+        self.open(What::Preview, Some(mon), None);
+        self.load_preview_at(start_idx);
     }
     pub fn close_preview(&mut self) {
         self.preview_hold.close();

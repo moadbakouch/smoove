@@ -260,7 +260,10 @@ impl StageStripHost {
                     if st.strip_shown {
                         st.strip_shown = false;
                         st.last_origin = None;
-                        let hide_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(170) };
+                        // When the last miniature just flew back to center stage (`spec.cards.is_empty()`),
+                        // clear it IMMEDIATELY so the miniature never lingers sliding off-screen while the window is already back!
+                        // Keep the smooth 170ms slide-out only when hiding a non-empty strip (auto-hide / bar yield).
+                        let hide_dur = if spec.reduce_motion || spec.cards.is_empty() { Duration::ZERO } else { Duration::from_millis(170) };
                         if hide_dur.is_zero() {
                             st.hide_after = None;
                             st.strip_scene.clear();

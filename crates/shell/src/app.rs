@@ -6073,6 +6073,19 @@ impl App {
         }
         self.stage_in_flight = in_flight;
 
+        // Rehome minimized windows moved directly from one monitor's strip onto another monitor's strip
+        // (updates Windows' `rcNormalPosition` without un-minimizing so `Lister::list()` keeps them on the new screen!).
+        for &(h, r) in &fx.rehome {
+            let insets = self.stage_mgr.remembered_geometry(h).map(|g| g.insets);
+            if wins::set_minimized_placement(h, r, insets) {
+                if let Some(mon) = target_mon {
+                    if let Some(w) = self.st.wins.iter_mut().find(|w| w.hwnd == h) {
+                        w.monitor = mon;
+                    }
+                }
+            }
+        }
+
         // Place already-visible active windows right away (instead of deferring 280 ms until `stage_finish_pending`)
         // so enabling StageFlow frames the active window immediately without a delayed flash or jump!
         let mut remaining_place = Vec::with_capacity(fx.place.len());
@@ -6510,15 +6523,23 @@ impl App {
                 let h = (w / aspect).clamp(110.0 * s.scale, 180.0 * s.scale).round();
                 let lx = (px - m.x) as f32 - w * 0.5;
                 let ly = (py - m.y) as f32 - h * 0.5;
-                let cfg = &self.st.cfg.bar.stage;
-                let base_tilt = match cfg.side {
+                let side = self.st.cfg.bar.stage.side;
+                let base_tilt = match side {
                     smooth_core::config::StageSide::Left => 18.0,
                     smooth_core::config::StageSide::Right => -18.0,
                 };
-                let inward = if cross_mon {
+                let sw = smooth_core::stage::strip_width(m.w as f32, m.h as f32, s.scale);
+                let dist_to_strip = match side {
+                    smooth_core::config::StageSide::Left => (px - m.x) as f32,
+                    smooth_core::config::StageSide::Right => (m.x + m.w - px) as f32,
+                };
+                let over_dest_strip = cross_mon && dist_to_strip <= sw + 24.0 * s.scale;
+                let inward = if over_dest_strip {
+                    0.0
+                } else if cross_mon {
                     1.0
                 } else {
-                    match cfg.side {
+                    match side {
                         smooth_core::config::StageSide::Left => ((px - m.x) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
                         smooth_core::config::StageSide::Right => ((m.x + m.w - px) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
                     }
@@ -6540,27 +6561,27 @@ impl App {
                     icons: self.stage_icons_for_group(&g.windows),
                 };
                 self.stage_host.clear_drag_except(dest_mon);
-                if cross_mon {
-                    let sw = smooth_core::stage::strip_width(m.w as f32, m.h as f32, s.scale);
-                    let dist = match cfg.side {
-                        smooth_core::config::StageSide::Left => (px - m.x) as f32,
-                        smooth_core::config::StageSide::Right => (m.x + m.w - px) as f32,
+                if over_dest_strip {
+                    let pad_x = (14.0 * s.scale).round();
+                    let pad_y = (64.0 * s.scale).round();
+                    let zx = match side {
+                        smooth_core::config::StageSide::Left => pad_x,
+                        smooth_core::config::StageSide::Right => (m.w as f32) - sw - pad_x,
                     };
-                    if dist <= sw {
-                        let pad_x = (14.0 * s.scale).round();
-                        let pad_y = (64.0 * s.scale).round();
-                        let zx = match cfg.side {
-                            smooth_core::config::StageSide::Left => pad_x,
-                            smooth_core::config::StageSide::Right => (m.w as f32) - sw - pad_x,
-                        };
-                        let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
-                        let rad = (14.0 * self.st.cfg.look.corners * s.scale).clamp(10.0, 18.0);
-                        self.stage_host.show_drop_zone(&self.gfx, &m, cfg.side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
-                    } else {
-                        self.stage_host.clear_drop_zone();
+                    let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
+                    let rad = (14.0 * self.st.cfg.look.corners * s.scale).clamp(10.0, 18.0);
+                    self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
+                    // Reveal destination screen's auto-hidden strip while hovering over its drop zone so
+                    // the user can see the cards already parked there!
+                    if self.stage_reveal != Some(dest_mon) {
+                        self.stage_reveal = Some(dest_mon);
+                        self.stage_reveal_left = None;
+                        self.stage_sync_strips();
                     }
+                } else {
+                    self.stage_host.clear_drop_zone();
                 }
-                self.stage_host.show_drag_preview(&self.gfx, &m, cfg.side, bar_hwnd, &spec);
+                self.stage_host.show_drag_preview(&self.gfx, &m, side, bar_hwnd, &spec);
             }
             crate::stage::StageUiEvent::DragDrop { monitor, group_id, px, py, ready_to_merge, shift } => {
                 self.stage_hover = None;
@@ -6577,7 +6598,13 @@ impl App {
                         smooth_core::config::StageSide::Left => (px - ds.m.x) as f32,
                         smooth_core::config::StageSide::Right => (ds.m.x + ds.m.w - px) as f32,
                     };
-                    let park_only = dist <= sw;
+                    let park_only = dist <= sw + 24.0 * ds.scale;
+                    if park_only {
+                        // Keep destination strip briefly visible after parking so the user immediately sees
+                        // the landed card even when `hide = "auto"` and another window overlaps that edge.
+                        self.stage_reveal = Some(dest_mon);
+                        self.stage_reveal_left = None;
+                    }
                     let snap = self.stage_snapshot();
                     let work = self.stage_work_areas();
                     let cfg = self.st.cfg.bar.stage.clone();

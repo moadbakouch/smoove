@@ -57,11 +57,14 @@ pub struct StageActions {
     pub tuck: Vec<isize>,
     /// Active windows to gently fit/nudge into center stage (`(hwnd, target_visible_rect)`).
     pub place: Vec<(isize, Rect)>,
+    /// Minimized windows whose `WINDOWPLACEMENT.rcNormalPosition` must be rehomed onto another monitor
+    /// without un-minimizing them (cross-monitor strip-to-strip drag!).
+    pub rehome: Vec<(isize, Rect)>,
 }
 
 impl StageActions {
     pub fn is_empty(&self) -> bool {
-        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty() && self.place.is_empty()
+        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty() && self.place.is_empty() && self.rehome.is_empty()
     }
 }
 
@@ -1204,8 +1207,12 @@ impl StageManager {
 
         if park_only {
             let mut fx = StageActions::default();
-            for &h in &g_wins {
-                if wins.iter().any(|w| w.hwnd == h && !w.minimized && !w.fullscreen && !w.is_game) {
+            for (h, dst_r, _) in places {
+                let is_min = wins.iter().find(|w| w.hwnd == h).is_none_or(|w| w.minimized);
+                if is_min {
+                    fx.rehome.push((h, dst_r));
+                } else if wins.iter().any(|w| w.hwnd == h && !w.fullscreen && !w.is_game) {
+                    fx.rehome.push((h, dst_r));
                     fx.tuck.push(h);
                     if !self.tucked_by_us.contains(&h) {
                         self.tucked_by_us.push(h);
@@ -2073,6 +2080,19 @@ mod tests {
         assert_eq!(mgr.active_group_id(2), Some(g2));
         let dst_r = fx.place.iter().find(|(h, _)| *h == 2).unwrap().1;
         assert!(dst_r.x >= 1920.0 && dst_r.right() <= 3000.0, "moved window must land on monitor 2: {dst_r:?}");
+
+        // Dragging a minimized card directly from monitor 1's strip into monitor 2's strip (`park_only = true`)
+        // emits `fx.rehome` so Windows updates `rcNormalPosition` onto monitor 2 without un-minimizing it!
+        let wins_min = vec![win(1, "brave", 1, true), win(2, "code", 2, false), win(3, "discord", 2, true)];
+        mgr.sync_windows(&wins_min, &c.excluded, c.grouping);
+        let (_, g1) = mgr.group_for_hwnd(1).unwrap();
+        let fx_park = mgr.move_group_to_monitor(g1, 2, true, false, &wins_min, &c, &work);
+        assert!(fx_park.restore.is_empty(), "strip-to-strip park must keep window minimized");
+        assert_eq!(fx_park.rehome.len(), 1, "strip-to-strip park must rehome WINDOWPLACEMENT onto monitor 2");
+        assert_eq!(fx_park.rehome[0].0, 1);
+        assert!(fx_park.rehome[0].1.x >= 1920.0, "rehomed rect must lie on monitor 2");
+        assert!(mgr.strip_groups(2).iter().any(|g| g.id == g1), "parked card must now appear on monitor 2's strip");
+        assert!(!mgr.strip_groups(1).iter().any(|g| g.id == g1), "parked card must leave monitor 1's strip");
     }
 
     #[test]

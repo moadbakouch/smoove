@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const MAX_HISTORY: usize = 200;
 const MAX_DISMISSED: usize = 600;
-/// Drop old dismissed markers after 14 days so `notes.json` never grows unbounded.
-const DISMISSED_TTL: i64 = 14 * 86_400;
+/// Tolerance between Windows `UserNotification.CreationTime` and `wpndatabase.db` `ArrivalTime`
+/// (including sleep/wake or clock adjustments) when matching the same Windows notification `id`.
+const DISMISSED_SKEW: i64 = 86_400;
 
 /// One notification stored in Smoove's notification centre.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -131,7 +132,7 @@ impl NoteStore {
     }
 
     pub fn is_dismissed(&self, id: u32, at: i64, app_key: &str) -> bool {
-        if id != 0 && self.dismissed.iter().any(|m| m.id == id && m.at == at) {
+        if id != 0 && self.dismissed.iter().any(|m| m.id == id && (m.at - at).abs() <= DISMISSED_SKEW) {
             return true;
         }
         if self.cleared_before > 0 && at < self.cleared_before {
@@ -156,10 +157,10 @@ impl NoteStore {
     pub fn sync(&mut self, live: Vec<NoteItem>, announce: bool, now_utc: i64) -> SyncOut {
         let mut out = SyncOut::default();
         let before = self.items.clone();
-        let live_keys: HashSet<(u32, i64)> = live.iter().filter(|n| n.id != 0).map(|n| (n.id, n.at)).collect();
+        let live_keys: Vec<(u32, i64)> = live.iter().filter(|n| n.id != 0).map(|n| (n.id, n.at)).collect();
 
         for item in &mut self.items {
-            let still_live = item.id != 0 && live_keys.contains(&(item.id, item.at));
+            let still_live = item.id != 0 && live_keys.iter().any(|&(id, at)| id == item.id && (item.at - at).abs() <= DISMISSED_SKEW);
             if item.active != still_live {
                 item.active = still_live;
                 out.changed = true;
@@ -176,9 +177,20 @@ impl NoteStore {
             }
             incoming.active = true;
 
-            // Exact existing notification (same Windows id and same arrival window — CreationTime and SQLite ArrivalTime can differ by ~1s): refresh metadata in place.
+            // Exact existing notification (same Windows id within arrival skew — CreationTime and SQLite ArrivalTime can differ,
+            // and WinRT fallback can omit AUMID/actions while wpndatabase.db is briefly locked): refresh metadata in place.
             if incoming.id != 0 {
-                if let Some(existing) = self.items.iter_mut().find(|n| n.id == incoming.id && n.app_key() == key && (n.at - incoming.at).abs() <= 5) {
+                if let Some(existing) = self.items.iter_mut().find(|n| n.id == incoming.id && (n.at - incoming.at).abs() <= DISMISSED_SKEW) {
+                    // Never downgrade rich DB metadata with a sparser WinRT fallback snapshot.
+                    let is_rich = |n: &NoteItem| !n.launch.is_empty() || !n.actions.is_empty() || !n.inputs.is_empty() || n.face.is_some() || n.hero.is_some() || !n.tag.is_empty() || n.link.is_some();
+                    let sparse_fallback = (incoming.aumid.is_empty() && !existing.aumid.is_empty()) || (!is_rich(&incoming) && is_rich(existing));
+                    if sparse_fallback {
+                        if !existing.active {
+                            existing.active = true;
+                            out.changed = true;
+                        }
+                        continue;
+                    }
                     let uid = existing.uid;
                     incoming.uid = uid;
                     if *existing != incoming {
@@ -267,9 +279,10 @@ impl NoteStore {
             }
         }
         self.items = kept;
-        if max_at > 0 {
+        let watermark = now_utc.max(if max_at > 0 { max_at.saturating_add(1) } else { 0 });
+        if watermark > 0 && !norm.is_empty() {
             let entry = self.cleared_apps.entry(norm).or_insert(0);
-            *entry = (*entry).max(max_at);
+            *entry = (*entry).max(watermark);
         }
         self.prune_dismissed(now_utc);
         win_ids
@@ -279,15 +292,16 @@ impl NoteStore {
     /// Returns all Windows notification IDs that were cleared so the caller can also remove them in Windows.
     pub fn clear_all(&mut self, now_utc: i64) -> Vec<u32> {
         let mut win_ids = vec![];
-        let mut max_at = self.cleared_before;
+        let mut max_item_at = 0i64;
         for item in std::mem::take(&mut self.items) {
-            max_at = max_at.max(item.at);
+            max_item_at = max_item_at.max(item.at);
             if item.id != 0 {
                 win_ids.push(item.id);
                 self.record_dismissed(item.id, item.at);
             }
         }
-        self.cleared_before = max_at.max(now_utc);
+        let item_floor = if max_item_at > 0 { max_item_at.saturating_add(1) } else { 0 };
+        self.cleared_before = self.cleared_before.max(now_utc).max(item_floor);
         self.prune_dismissed(now_utc);
         win_ids
     }
@@ -343,10 +357,10 @@ impl NoteStore {
         }
     }
 
-    fn prune_dismissed(&mut self, now_utc: i64) {
-        if now_utc > DISMISSED_TTL {
-            let cutoff = now_utc - DISMISSED_TTL;
-            self.dismissed.retain(|m| m.at >= cutoff || m.at >= self.cleared_before);
+    fn prune_dismissed(&mut self, _now_utc: i64) {
+        if self.cleared_before > 0 {
+            // Marks well below `cleared_before` are already permanently blocked even with max timestamp skew.
+            self.dismissed.retain(|m| m.at.saturating_add(DISMISSED_SKEW) >= self.cleared_before);
         }
         if self.dismissed.len() > MAX_DISMISSED {
             self.dismissed.sort_by_key(|m| std::cmp::Reverse(m.at));
@@ -439,5 +453,44 @@ mod tests {
         assert_eq!(removed.len(), 2);
         assert_eq!(store.items.len(), 1);
         assert_eq!(store.items[0].app, "Discord");
+    }
+
+    #[test]
+    fn dismissed_or_group_cleared_notes_stay_gone_across_timestamp_and_aumid_drift() {
+        let mut store = NoteStore::default();
+        // Initial notification arrives via WinRT fallback (CreationTime=1000, empty AUMID).
+        let n1 = mk(77, "Discord", "", "Alice", "Hey", 1000);
+        let n2 = mk(78, "WhatsApp", "wa!App", "Bob", "Yo", 1002);
+        store.sync(vec![n1, n2], true, 1002);
+        assert_eq!(store.items.len(), 2);
+
+        // User dismisses n1 individually and clears WhatsApp group at t=1002 (same second as n2!).
+        let uid1 = store.items.iter().find(|n| n.id == 77).unwrap().uid;
+        assert_eq!(store.dismiss_uid(uid1, 1002), Some(77));
+        assert_eq!(store.clear_app("wa!App", 1002), vec![78]);
+        assert!(store.items.is_empty());
+
+        // Later, wpndatabase.db flushes ArrivalTime (+2s) & full AUMID, or briefly falls back to WinRT (-3s, empty AUMID).
+        let drift_db = vec![mk(77, "Discord", "com.squirrel.Discord.Discord", "Alice", "Hey", 1002), mk(78, "WhatsApp", "wa!App", "Bob", "Yo", 1004)];
+        let drift_winrt = vec![mk(77, "Discord", "", "Alice", "Hey", 997), mk(78, "WhatsApp", "", "Bob", "Yo", 999)];
+        let r1 = store.sync(drift_db, true, 1030);
+        let r2 = store.sync(drift_winrt, true, 1060);
+        assert!(store.items.is_empty(), "dismissed/cleared items must not resurrect when timestamps or AUMIDs drift");
+        assert!(r1.fresh_uids.is_empty() && r2.fresh_uids.is_empty());
+
+        // Even after clear_all with a notification arriving in the same second whose DB ArrivalTime is +2s later, it stays gone.
+        let n3 = mk(79, "Mail", "mail!App", "Subj", "Body", 2000);
+        store.sync(vec![n3], true, 2000);
+        assert_eq!(store.clear_all(2000), vec![79]);
+        let r3 = store.sync(vec![mk(79, "Mail", "mail!App", "Subj", "Body", 2002)], true, 2005);
+        assert!(store.items.is_empty() && r3.fresh_uids.is_empty());
+
+        // Dismissed items also never resurrect after >14 days without Clear All.
+        let n4 = mk(80, "Calendar", "cal!App", "Meeting", "Now", 3000);
+        store.sync(vec![n4.clone()], true, 3000);
+        let uid4 = store.items[0].uid;
+        assert_eq!(store.dismiss_uid(uid4, 3000), Some(80));
+        let r4 = store.sync(vec![n4], true, 3000 + 30 * 86_400);
+        assert!(store.items.is_empty() && r4.fresh_uids.is_empty());
     }
 }

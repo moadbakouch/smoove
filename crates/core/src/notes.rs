@@ -176,9 +176,9 @@ impl NoteStore {
             }
             incoming.active = true;
 
-            // Exact existing notification (same Windows id and timestamp): refresh metadata only.
+            // Exact existing notification (same Windows id and same arrival window — CreationTime and SQLite ArrivalTime can differ by ~1s): refresh metadata in place.
             if incoming.id != 0 {
-                if let Some(existing) = self.items.iter_mut().find(|n| n.id == incoming.id && n.at == incoming.at) {
+                if let Some(existing) = self.items.iter_mut().find(|n| n.id == incoming.id && n.app_key() == key && (n.at - incoming.at).abs() <= 5) {
                     let uid = existing.uid;
                     incoming.uid = uid;
                     if *existing != incoming {

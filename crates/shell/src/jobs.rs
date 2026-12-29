@@ -33,7 +33,7 @@ pub enum Msg {
     /// The Game Bar has saved a film there.
     Clip(std::path::PathBuf),
     Notes(os::notify::Event),
-    NoteActivated(String, os::notify::ActivateResult),
+    NoteActivated(String, u32, os::notify::ActivateResult),
     Tray(os::tray::Event),
     Mail(crate::mail::Mail),
     Windows(os::wins::Change),
@@ -996,11 +996,11 @@ pub fn choose_folder_icon(link: &Link, folder_id: u64, item_id: Option<u64>) {
     });
 }
 /// Invoke a notification body, button, or inline reply through Windows' native COM/Shell activator.
-pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: String) {
+pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: String, win_id: u32) {
     let link = link.clone();
     thread("note activate", move || {
         let res = os::notify::activate(req);
-        link.send(Msg::NoteActivated(fallback_app, res));
+        link.send(Msg::NoteActivated(fallback_app, win_id, res));
     });
 }
 

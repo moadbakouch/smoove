@@ -91,11 +91,12 @@ impl App {
                     let _ = smooth_platform::jump::open_file_with(&id, &target, &path);
                 });
             }
-            Act::JumpTask(target, args, dir) => {
+            Act::JumpTask(aumid, target, args, dir) => {
                 self.expect();
+                wins::let_forward();
                 self.close(false);
-                util::thread("jump-task", move || {
-                    let _ = smooth_platform::jump::run_task(&target, &args, &dir);
+                let _ = std::thread::Builder::new().name("jump-task".into()).stack_size(512 * 1024).spawn(move || {
+                    let _ = smooth_platform::jump::run_task(&aumid, &target, &args, &dir);
                 });
             }
             Act::RecentPin(path) => {
@@ -354,9 +355,11 @@ impl App {
             }
             Act::NoteOpen(uid) => {
                 let note = self.st.note_by_uid(uid).cloned();
-                self.dismiss_note(uid);
+                let win_id = self.dismiss_note_local(uid);
                 if let Some(n) = note {
-                    self.open_note(n, at);
+                    self.open_note(n, win_id, at);
+                } else if let Some(id) = win_id {
+                    let _ = self.to.notes.send(notify::Cmd::Remove(id));
                 }
             }
             Act::NoteDismiss(uid) => self.dismiss_note(uid),
@@ -387,15 +390,26 @@ impl App {
                     // A click beside the buttons is no answer.
                     return;
                 }
+                let fresh_note = if t.note.uid != 0 { self.st.note_by_uid(t.note.uid).cloned().unwrap_or(t.note) } else { t.note };
                 self.hide_toast(seq);
-                if t.note.uid != 0 {
-                    self.dismiss_note(t.note.uid);
-                }
+                let win_id = if fresh_note.uid != 0 { self.dismiss_note_local(fresh_note.uid) } else { None };
                 match t.to {
-                    To::Sender => self.open_note(t.note, at),
-                    To::Offer | To::Update => self.act(Act::Open(What::Update), at),
-                    To::Crash | To::Try => {}
+                    To::Sender => self.open_note(fresh_note, win_id, at),
+                    To::Offer | To::Update => {
+                        if let Some(id) = win_id {
+                            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+                        }
+                        self.act(Act::Open(What::Update), at);
+                    }
+                    To::Crash | To::Try => {
+                        if let Some(id) = win_id {
+                            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+                        }
+                    }
                     To::Hint(h) => {
+                        if let Some(id) = win_id {
+                            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+                        }
                         self.hint_never(h);
                         self.act(Act::TourShow(h.id()), at)
                     }
@@ -1273,9 +1287,14 @@ impl App {
     }
     /// Permanently dismiss a notification from Smoove's history and Windows Action Center.
     fn dismiss_note(&mut self, uid: u64) {
-        if let Some(win_id) = self.st.note_store.dismiss_uid(uid, util::now()) {
+        if let Some(win_id) = self.dismiss_note_local(uid) {
             let _ = self.to.notes.send(notify::Cmd::Remove(win_id));
         }
+    }
+    /// Remove a notification from Smoove's UI immediately without removing it from Windows Action Center yet,
+    /// returning its Windows notification ID so removal can happen after COM activation completes.
+    fn dismiss_note_local(&mut self, uid: u64) -> Option<u32> {
+        let win_id = self.st.note_store.dismiss_uid(uid, util::now());
         self.st.sync_notes_view();
         self.st.toasts.retain(|t| t.note.uid != uid);
         self.st.drafts.retain(|k, _| !matches!(k, Field::NoteReply(u, _) if *u == uid));
@@ -1284,6 +1303,7 @@ impl App {
             self.set_field(None);
         }
         self.notes_changed();
+        win_id
     }
     /// Hide a popup banner only, keeping the notification in Notification Center history (like Windows 11).
     fn hide_toast(&mut self, seq: u64) {
@@ -1295,19 +1315,26 @@ impl App {
         self.st.toasts.retain(|t| t.seq != seq);
         self.dirty |= topic::NOTES | topic::PILL;
     }
-    fn open_note(&mut self, n: notify::Note, at: At) {
+    fn open_note(&mut self, n: notify::Note, win_id: Option<u32>, at: At) {
+        let remove_now = |this: &Self, id: Option<u32>| {
+            if let Some(id) = id {
+                let _ = this.to.notes.send(notify::Cmd::Remove(id));
+            }
+        };
         if let Some(l) = n.link {
+            remove_now(self, win_id);
             self.act(Act::Url(l), at);
             return;
         }
         if smooth_core::toast::is_snipping_aumid(&n.aumid) {
             if let Some(path) = self.recent_shot_path() {
+                remove_now(self, win_id);
                 self.draw_on(path);
                 return;
             }
         }
         let sender = self.st.sender(&n);
-        if !n.launch.is_empty() && !n.aumid.is_empty() {
+        if !n.aumid.is_empty() {
             self.expect();
             wins::let_forward();
             if self.shown.panel.is_some() {
@@ -1317,9 +1344,10 @@ impl App {
                 smooth_core::toast::ActivationType::Protocol => smooth_core::toast::ActivationType::Protocol,
                 _ => smooth_core::toast::ActivationType::Foreground,
             };
-            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation, inputs: vec![] }, sender);
+            jobs::activate_note(&self.link, notify::ActivateReq { aumid: n.aumid, arguments: n.launch, activation, inputs: vec![] }, sender, win_id.unwrap_or(0));
             return;
         }
+        remove_now(self, win_id);
         if !sender.is_empty() {
             self.show(&sender);
         }
@@ -1370,18 +1398,18 @@ impl App {
             }
             ActivationType::Background => {
                 let fallback = String::new();
-                self.dismiss_note(uid);
-                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Background, inputs }, fallback);
+                let win_id = self.dismiss_note_local(uid).unwrap_or(0);
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Background, inputs }, fallback, win_id);
             }
             ActivationType::Foreground => {
                 let sender = self.st.sender(&note);
-                self.dismiss_note(uid);
+                let win_id = self.dismiss_note_local(uid).unwrap_or(0);
                 self.expect();
                 wins::let_forward();
                 if self.shown.panel.is_some() {
                     self.close(false);
                 }
-                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Foreground, inputs }, sender);
+                jobs::activate_note(&self.link, notify::ActivateReq { aumid: note.aumid, arguments: action.arguments, activation: ActivationType::Foreground, inputs }, sender, win_id);
             }
         }
     }

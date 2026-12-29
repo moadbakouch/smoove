@@ -100,7 +100,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                             } else {
                                 g::FILE
                             };
-                            v.push(i(glyph, &item.name, Act::JumpTask(item.target.clone(), item.args.clone(), item.dir.clone())));
+                            v.push(i(glyph, &item.name, Act::JumpTask(item.aumid.clone(), item.target.clone(), item.args.clone(), item.dir.clone())));
                         }
                         v.push(None);
                     }
@@ -109,7 +109,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
                     let low = task.name.to_ascii_lowercase();
                     let glyph = if low.starts_with("new ") || low.starts_with("nouvelle ") || low.starts_with("nouveau ") { g::ADD } else { g::PLAY };
-                    v.push(i(glyph, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
+                    v.push(i(glyph, &task.name, Act::JumpTask(task.aumid.clone(), task.target.clone(), task.args.clone(), task.dir.clone())));
                     shown_tasks += 1;
                 }
                 if shown_tasks > 0 {
@@ -691,10 +691,16 @@ mod tests {
     fn app_menu_shows_tasks_and_recent_files_above_standard_entries() {
         use smooth_platform::jump::{JumpCategory, JumpList, RecentFile, TaskEntry};
         let mut st = state();
-        let tasks = (0..10).map(|n| TaskEntry { name: format!("Task {n}"), target: "C:\\app.exe".into(), args: String::new(), dir: String::new() }).collect();
+        let tasks = (0..10).map(|n| TaskEntry { name: format!("Task {n}"), aumid: String::new(), target: "C:\\app.exe".into(), args: String::new(), dir: String::new() }).collect();
         let categories = vec![JumpCategory {
             name: "Most visited".into(),
-            items: vec![TaskEntry { name: "GitHub".into(), target: "C:\\brave.exe".into(), args: "--win-jumplist-action=most-visited https://github.com/".into(), dir: String::new() }],
+            items: vec![TaskEntry {
+                name: "GitHub".into(),
+                aumid: String::new(),
+                target: "C:\\brave.exe".into(),
+                args: "--win-jumplist-action=most-visited https://github.com/".into(),
+                dir: String::new(),
+            }],
         }];
         let files = (0..12).map(|n| RecentFile { name: format!("file{n}.txt"), path: format!("C:\\file{n}.txt") }).collect();
         st.jump_list = Some(("Chrome".into(), JumpList { tasks, categories, files }));
@@ -750,8 +756,8 @@ mod tests {
             "Brave".into(),
             JumpList {
                 tasks: vec![
-                    TaskEntry { name: "New window".into(), target: "C:\\brave.exe".into(), args: String::new(), dir: String::new() },
-                    TaskEntry { name: "New private window".into(), target: "C:\\brave.exe".into(), args: "--incognito".into(), dir: String::new() },
+                    TaskEntry { name: "New window".into(), aumid: String::new(), target: "C:\\brave.exe".into(), args: String::new(), dir: String::new() },
+                    TaskEntry { name: "New private window".into(), aumid: String::new(), target: "C:\\brave.exe".into(), args: "--incognito".into(), dir: String::new() },
                 ],
                 categories: vec![],
                 files: vec![],

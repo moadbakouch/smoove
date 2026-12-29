@@ -1472,20 +1472,25 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
-            Msg::NoteActivated(fallback_app, res) => match res {
-                notify::ActivateResult::FallbackShowApp if !fallback_app.is_empty() => self.show(&fallback_app),
-                notify::ActivateResult::ActivatedForeground if !fallback_app.is_empty() => {
-                    self.windows();
-                    let wins = self.windows_of(&fallback_app);
-                    let front = wins::foreground();
-                    if !wins.is_empty() && !wins.contains(&front) {
-                        if let Some(w) = smooth_core::tasks::to_show(&wins, self.st.active) {
-                            wins::activate(w);
+            Msg::NoteActivated(fallback_app, win_id, res) => {
+                if win_id != 0 {
+                    let _ = self.to.notes.send(notify::Cmd::Remove(win_id));
+                }
+                match res {
+                    notify::ActivateResult::FallbackShowApp if !fallback_app.is_empty() => self.show(&fallback_app),
+                    notify::ActivateResult::ActivatedForeground if !fallback_app.is_empty() => {
+                        self.windows();
+                        let wins = self.windows_of(&fallback_app);
+                        let front = wins::foreground();
+                        if !wins.is_empty() && !wins.contains(&front) {
+                            if let Some(w) = smooth_core::tasks::to_show(&wins, self.st.active) {
+                                wins::activate(w);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Msg::Tray(e) => self.tray(e),
             Msg::Mail(m) => self.mail(m),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
@@ -3114,6 +3119,14 @@ impl App {
                 self.st.notes_denied = false;
                 let sync = self.st.note_store.sync(live, !initial, util::now());
                 self.st.sync_notes_view();
+                // Keep any live toast banners in sync once wpndatabase.db commits rich XML (launch args, actions, face/hero).
+                for t in &mut self.st.toasts {
+                    if t.note.uid != 0 {
+                        if let Some(updated) = self.st.notes.iter().find(|n| n.uid == t.note.uid) {
+                            t.note = updated.clone();
+                        }
+                    }
+                }
                 if sync.changed {
                     self.notes_changed();
                 }

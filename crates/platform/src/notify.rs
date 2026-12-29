@@ -305,33 +305,39 @@ pub fn activate(req: ActivateReq) -> ActivateResult {
             }
         }
         ActivationType::Background | ActivationType::Foreground => {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
             if req.activation == ActivationType::Foreground {
                 crate::util::earn_foreground();
                 crate::wins::let_forward();
             }
-            if let Some(clsid) = resolve_toast_clsid(&req.aumid) {
-                if invoke_com_activator(&clsid, &req.aumid, &req.arguments, &req.inputs).is_ok() {
-                    return if req.activation == ActivationType::Foreground { ActivateResult::ActivatedForeground } else { ActivateResult::Done };
+            let res = (|| {
+                if let Some(clsid) = resolve_toast_clsid(&req.aumid) {
+                    if invoke_com_activator(&clsid, &req.aumid, &req.arguments, &req.inputs).is_ok() {
+                        return if req.activation == ActivationType::Foreground { ActivateResult::ActivatedForeground } else { ActivateResult::Done };
+                    }
                 }
-            }
-            // Fallback for packaged UWP apps without a desktop COM activator (foreground only).
-            if req.activation == ActivationType::Foreground && req.aumid.contains('!') {
-                unsafe {
-                    if let Ok(mgr) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL) {
-                        if mgr.ActivateApplication(&HSTRING::from(&req.aumid), &HSTRING::from(&req.arguments), AO_NONE).is_ok() {
-                            return ActivateResult::ActivatedForeground;
+                // Fallback for packaged UWP/MSIX apps with launch arguments but no desktop COM activator.
+                if req.activation == ActivationType::Foreground && req.aumid.contains('!') && !req.arguments.is_empty() {
+                    unsafe {
+                        if let Ok(mgr) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL) {
+                            if mgr.ActivateApplication(&HSTRING::from(&req.aumid), &HSTRING::from(&req.arguments), AO_NONE).is_ok() {
+                                return ActivateResult::ActivatedForeground;
+                            }
                         }
                     }
                 }
+                if req.activation == ActivationType::Background {
+                    ActivateResult::Done
+                } else {
+                    ActivateResult::FallbackShowApp
+                }
+            })();
+            if com_ok {
+                unsafe {
+                    CoUninitialize();
+                }
             }
-            if req.activation == ActivationType::Background {
-                ActivateResult::Done
-            } else {
-                ActivateResult::FallbackShowApp
-            }
+            res
         }
     }
 }

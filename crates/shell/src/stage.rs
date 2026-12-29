@@ -358,14 +358,37 @@ impl StageStripHost {
             host.strip_scene.sync(gfx, &card_specs, window_shift, dur);
             let pose_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
             let (target_x, target_op) = if spec.edge_peek {
-                // Leave a crisp ~18px sliver of the tucked cards right along the outer screen bezel so
-                // the user knows StageFlow is still active while keeping all desktop icons unobstructed!
-                let sliver = (18.0 * scale).round();
+                // Compute the exact 3D-projected inner card edge (accounting for Y-tilt perspective foreshortening!)
+                // so a crisp ~28px sliver of the tucked cards always peeks visibly out of the screen bezel.
+                let sliver = (28.0 * scale).round();
+                let persp_d = 920.0 * scale;
                 let peek_x = match spec.side {
-                    StageSide::Left => -(max_x as f32 - sliver).max(0.0),
-                    StageSide::Right => ((m.w - min_x) as f32 - sliver).max(0.0),
+                    StageSide::Left => {
+                        let proj_right = spec
+                            .cards
+                            .iter()
+                            .map(|c| {
+                                let (w, h) = (c.layout.rect.w, c.layout.rect.h);
+                                let tip = smooth_compose::stage3d::project_hinge_3d((w, h), 0.0, persp_d, (w, h * 0.5), c.layout.tilt_y_deg).0;
+                                c.layout.rect.x + tip
+                            })
+                            .fold(0.0f32, f32::max);
+                        -(proj_right - sliver).max(0.0)
+                    }
+                    StageSide::Right => {
+                        let proj_left = spec
+                            .cards
+                            .iter()
+                            .map(|c| {
+                                let (w, h) = (c.layout.rect.w, c.layout.rect.h);
+                                let tip = smooth_compose::stage3d::project_hinge_3d((w, h), 1.0, persp_d, (0.0, h * 0.5), c.layout.tilt_y_deg).0;
+                                c.layout.rect.x + tip
+                            })
+                            .fold(m.w as f32, f32::min);
+                        ((m.w as f32 - proj_left) - sliver).max(0.0)
+                    }
                 };
-                (peek_x, 0.62)
+                (peek_x, 0.72)
             } else {
                 (0.0, 1.0)
             };

@@ -2332,10 +2332,27 @@ impl App {
     pub fn aside(&mut self) {
         let now = Instant::now();
         let has_banners = !self.st.banner_ids(now).is_empty();
-        let free = if has_banners { self.free_screens() } else { vec![] };
-        if !self.shown.banner_monitor.is_some_and(|m| free.contains(&m)) {
-            let here = self.here();
-            self.shown.banner_monitor = free.iter().copied().find(|m| *m == here).or(free.first().copied());
+        let has_clip = has_banners && self.st.has_clip_banner(now);
+        if has_clip {
+            // Player-triggered clip notifications (Win+Alt+G) belong on the current active/game screen, not the other monitor.
+            let front_mon = wins::monitor_of(wins::foreground());
+            let target = self
+                .screens
+                .iter()
+                .map(|s| s.m.id)
+                .find(|&m| m == front_mon)
+                .or_else(|| {
+                    let here = self.here();
+                    self.screens.iter().map(|s| s.m.id).find(|&m| m == here)
+                })
+                .or_else(|| self.screens.first().map(|s| s.m.id));
+            self.shown.banner_monitor = target;
+        } else {
+            let free = if has_banners { self.free_screens() } else { vec![] };
+            if !self.shown.banner_monitor.is_some_and(|m| free.contains(&m)) {
+                let here = self.here();
+                self.shown.banner_monitor = free.iter().copied().find(|m| *m == here).or(free.first().copied());
+            }
         }
         self.ring();
         for n in 0..self.screens.len() {
@@ -2361,7 +2378,7 @@ impl App {
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| alone(&self.st, &p.what, full || self.called.is_some()));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
-            let banner = has_banners && self.shown.banner_monitor == Some(id) && !full;
+            let banner = has_banners && self.shown.banner_monitor == Some(id) && (!full || has_clip);
             // The card of a screenshot is the pill still, and the rest of the bar stays away.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill while it is pointed at.
@@ -3607,7 +3624,7 @@ impl App {
     }
     /// Beside a game on another screen this comes at once; with a single screen, once the game makes room.
     fn tell_clips(&mut self) {
-        if self.clips.is_empty() || self.free_screens().is_empty() {
+        if self.clips.is_empty() || self.screens.is_empty() {
             return;
         }
         let all = std::mem::take(&mut self.clips);

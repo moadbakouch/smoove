@@ -1535,9 +1535,14 @@ impl State {
     /// Newest first.
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
         // The card of what is being tried is never in the pill, which may be what is tried.
-        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || t.to == To::Try;
+        // Clip-saved alerts during a game also show as a banner on the active game screen even when desktop alerts use the pill.
+        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || t.to == To::Try || (self.playing && matches!(t.to, To::Clip(_)));
         // Only what the player asked for is worth showing beside a game.
         self.toasts.iter().filter(|t| t.until > now && here(t) && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
+    }
+    /// Whether an active banner is a player-triggered game clip notification (`Win+Alt+G`).
+    pub fn has_clip_banner(&self, now: Instant) -> bool {
+        self.banner_ids(now).iter().any(|seq| self.toast_by_seq(*seq).is_some_and(|t| matches!(t.to, To::Clip(_))))
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
@@ -1962,6 +1967,13 @@ warn = false
         st.cfg.alerts.place = AlertPlace::Pill;
         assert_eq!(st.pill(), Pill::Toast);
         assert!(st.banner_ids(Instant::now()).is_empty());
+
+        // During a game, a player-triggered clip notification surfaces as a banner even if desktop alerts use the pill.
+        st.playing = true;
+        st.push_toast(note(6), soon, To::Clip(r"C:\Videos\clip.mp4".into()));
+        let now = Instant::now();
+        assert_eq!(st.banner_ids(now).len(), 1);
+        assert!(st.has_clip_banner(now));
     }
     #[test]
     fn sender_resolves_case_insensitive_aumids_prefixes_and_open_windows() {

@@ -9,6 +9,7 @@ use smooth_core::i18n::{long_date, plural, tr};
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
+pub const START_APP: &str = "start-app:";
 const PILL_PAD: f32 = 16.0;
 pub const PILL_H: f32 = 58.0;
 const PILL_W: f32 = 560.0;
@@ -206,11 +207,16 @@ fn last_answer(ui: &mut Ui, r: Rect) {
     ui.text(asked, r, 12.5, 400, c.dim);
 }
 
-fn tile(ui: &mut Ui, r: Rect, id: &str) {
+fn tile(ui: &mut Ui, r: Rect, id: &str, reorderable: bool) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
     let s = ui.spot(q, &name, 16.0, Act::Launch(id.into()));
-    (s.alt, s.take) = (Act::Open(What::Menu(Menu::StartApp(id.into()))), Some(Take::App(id.into())));
+    s.alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    if reorderable {
+        s.drag = Some(format!("{START_APP}{id}"));
+    } else {
+        s.take = Some(Take::App(id.into()));
+    }
     let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
     ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
@@ -243,7 +249,7 @@ pub fn body(ui: &mut Ui) {
     }
     for row in pins.chunks(COLS) {
         for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id);
+            tile(ui, r, id, true);
         }
     }
     let recents = recent_list(st);
@@ -309,7 +315,7 @@ pub fn body(ui: &mut Ui) {
     }
     for row in listed(st).chunks(COLS) {
         for (app, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, &app.id);
+            tile(ui, r, &app.id, false);
         }
     }
 }

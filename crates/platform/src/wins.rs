@@ -1186,6 +1186,10 @@ pub fn allows(h: isize) -> Allows {
         may(style, IsIconic(w).as_bool(), IsZoomed(w).as_bool())
     }
 }
+/// True when the window has a resizable frame (`WS_THICKFRAME`), even while minimized or maximized.
+pub fn is_resizable(h: isize) -> bool {
+    unsafe { WINDOW_STYLE(GetWindowLongW(hwnd(h), GWL_STYLE) as u32).contains(WS_THICKFRAME) }
+}
 fn may(style: WINDOW_STYLE, minimized: bool, zoomed: bool) -> Allows {
     let normal = !minimized && !zoomed;
     Allows {

@@ -14,7 +14,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Notifications** (`notes.json`) : les 200 dernières que des applications vous ont montrées, pour le centre de notifications. Gardées jusqu'à ce que vous les effaciez.
 - **Temps d'écran** (`screen.json`) : combien de temps vous avez utilisé quelle application, sur environ deux mois.
 - **Questions à une IA** (`talks.json`) : les 60 dernières conversations. Vous pouvez le désactiver.
-- **Espaces de travail et dossiers d'applications** (`spaces.json`, `folders.json`) : quelles applications et fenêtres vont ensemble, avec les titres des fenêtres. Gardés jusqu'à ce que vous les supprimiez.
+- **Espaces de travail, tailles StageFlow et dossiers d'applications** (`spaces.json`, `stage_sizes.json`, `folders.json`) : quelles applications et fenêtres vont ensemble, les tailles de fenêtres StageFlow mémorisées si vous activez l'option, et les titres des fenêtres. Gardés jusqu'à ce que vous les supprimiez.
 - **Minuteurs** (`timer.json`, `shutdown.json`) : ce qui est en cours en ce moment.
 - **Listes qui font gagner du temps** (`folder_index.json`, `ai-models.json`, `run.json`, `emoji.json`) : les programmes de ce PC, les modèles de vos programmes d'IA, l'historique d'*Exécuter* (`Win + R`) et vos émojis récents. Ils restent sur ce PC et sont effacés par *Supprimer ce qui est enregistré*.
 - **Limites de vos abonnements d'IA** (`claude.json`, `claude-line.txt`) : ce qui est déjà utilisé, tel que Claude Code l'indique, seulement si vous l'activez.

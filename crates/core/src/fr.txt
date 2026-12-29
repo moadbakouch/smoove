@@ -1387,8 +1387,12 @@ Press Ctrl + Alt + S or use Quick settings to focus on one stage. Drag cards fro
 Windows of an app = Fenêtres d’une application
 All at once = Toutes à la fois
 One at a time = Une par une
-Fit maximized windows to center stage = Adapter les fenêtres maximisées au centre
-Resizes an active maximized window beside the 3D strip and restores it when turned off = Ajuste une fenêtre maximisée à côté de la bande 3D et la rétablit à la désactivation
+Frame windows for StageFlow = Ajuster les fenêtres dans StageFlow
+Fits resizable windows neatly beside the strip on first use (restored when turned off) = Place les fenêtres redimensionnables à côté de la bande au premier affichage (rétablies à la désactivation)
+Window sizes when turning on = Taille des fenêtres à l’activation
+Reset resizable windows each time you switch back from normal use, or keep the sizes you set = Réinitialise la taille à chaque retour depuis l’usage normal, ou conserve vos tailles
+Reset to neat size = Taille soignée
+Remember my sizes = Mémoriser mes tailles
 Keep space for the side strip = Laisser de la place à la bande latérale
 Gently nudges floating windows clear of the 3D strip when they fit beside it = Décale doucement les fenêtres flottantes pour laisser voir la bande 3D
 Click desktop to hide stage = Cliquer sur le bureau pour masquer la scène

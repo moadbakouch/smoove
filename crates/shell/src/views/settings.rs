@@ -1436,12 +1436,22 @@ fn rows(l: &mut List, p: Page) {
                             tr("One at a time") => StageGrouping::SingleWindow
                         ),
                     );
-                    l.tags("stageflow stage manager fit maximized fullscreen center").toggle(
-                        tr("Fit maximized windows to center stage"),
-                        tr("Resizes an active maximized window beside the 3D strip and restores it when turned off"),
+                    l.tags("stageflow stage manager fit maximized fullscreen center resize window size").toggle(
+                        tr("Frame windows for StageFlow"),
+                        tr("Fits resizable windows neatly beside the strip on first use (restored when turned off)"),
                         cfg.bar.stage.fit_maximized,
                         |c| c.bar.stage.fit_maximized ^= true,
                     );
+                    if cfg.bar.stage.fit_maximized {
+                        l.tags("stageflow stage manager remember reset window sizes small floating").pick(
+                            tr("Window sizes when turning on"),
+                            tr("Reset resizable windows each time you switch back from normal use, or keep the sizes you set"),
+                            picks!(cfg.bar.stage.remember_sizes, bar.stage.remember_sizes;
+                                tr("Reset to neat size") => false,
+                                tr("Remember my sizes") => true
+                            ),
+                        );
+                    }
                     l.tags("stageflow stage manager nudge space clear strip").toggle(
                         tr("Keep space for the side strip"),
                         tr("Gently nudges floating windows clear of the 3D strip when they fit beside it"),

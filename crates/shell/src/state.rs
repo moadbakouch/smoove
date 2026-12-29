@@ -561,6 +561,7 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     Bluetooth(bool),
+    NightLight,
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -1048,6 +1049,7 @@ pub struct State {
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
+    pub night_light: bool,
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
@@ -1316,6 +1318,7 @@ impl State {
             screens: vec![],
             mode: None,
             plans: vec![],
+            night_light: false,
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
@@ -2244,6 +2247,7 @@ warn = false
         c.look.widgets.clock.x = 120.0;
         c.search.local_idle = LocalIdle::Long;
         c.general.switcher_style = SwitcherStyle::Icons;
+        c.bar.stage.remember_sizes = true;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

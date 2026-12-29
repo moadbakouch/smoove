@@ -2,11 +2,12 @@
 use crate::jobs::{Link, Msg};
 use smooth_core::color::Color;
 use smooth_core::i18n::tr;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI64, AtomicIsize, AtomicU8, Ordering::SeqCst};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
@@ -87,10 +88,123 @@ pub fn several(label: &str, spec: &str) -> Vec<String> {
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);
+static PICK_CURSOR: AtomicIsize = AtomicIsize::new(0);
 const IDLE: u8 = 0;
 const LOOKING: u8 = 1;
 const TAKEN: u8 = 2;
 const DROPPED: u8 = 3;
+
+/// Build a 32×32 high-contrast precision crosshair cursor (hotspot `(16, 16)`) with an open 3×3
+/// transparent center so the exact target pixel is completely unobstructed, framed by crisp 1-px
+/// white arms with a 1-px black outline for maximum contrast on both dark and light surfaces.
+fn create_crosshair_cursor() -> Option<HCURSOR> {
+    const N: i32 = 32;
+    const CENTER: i32 = 16;
+    const WHITE: u32 = 0xFFFF_FFFF;
+    const BLACK: u32 = 0xFF00_0000;
+    const CLEAR: u32 = 0x0000_0000;
+
+    let mut pixels = [CLEAR; (N * N) as usize];
+    let mut set = |x: i32, y: i32, color: u32| {
+        if (0..N).contains(&x) && (0..N).contains(&y) {
+            pixels[(y * N + x) as usize] = color;
+        }
+    };
+
+    // Draw black 1-px outline around all 4 arms (leaving a crisp open 3×3 center 15..=17).
+    for x in (3..=14).chain(18..=29) {
+        for dy in -1..=1 {
+            set(x, CENTER + dy, BLACK);
+        }
+    }
+    for y in (3..=14).chain(18..=29) {
+        for dx in -1..=1 {
+            set(CENTER + dx, y, BLACK);
+        }
+    }
+    // Draw crisp 1-px white core lines inside the arms.
+    for x in (4..=13).chain(19..=28) {
+        set(x, CENTER, WHITE);
+    }
+    for y in (4..=13).chain(19..=28) {
+        set(CENTER, y, WHITE);
+    }
+
+    // Monochrome AND mask: bit=1 where transparent, bit=0 where opaque (4 bytes per 32-px row).
+    let mut mask = [0xFFu8; (N * (N / 8)) as usize];
+    for y in 0..N {
+        for x in 0..N {
+            if pixels[(y * N + x) as usize] != CLEAR {
+                let byte_idx = (y * (N / 8) + x / 8) as usize;
+                mask[byte_idx] &= !(0x80 >> (x % 8));
+            }
+        }
+    }
+
+    unsafe {
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = N;
+        bmi.bmiHeader.biHeight = -N; // top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB.0;
+
+        let mut bits = std::ptr::null_mut();
+        let Ok(color_bmp) = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            return None;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(color_bmp.into());
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
+
+        let mask_bmp = CreateBitmap(N, N, 1, 1, Some(mask.as_ptr() as _));
+        if mask_bmp.is_invalid() {
+            let _ = DeleteObject(color_bmp.into());
+            return None;
+        }
+
+        let info = ICONINFO { fIcon: BOOL(0), xHotspot: CENTER as u32, yHotspot: CENTER as u32, hbmMask: mask_bmp, hbmColor: color_bmp };
+        let icon = CreateIconIndirect(&info).ok();
+        let _ = DeleteObject(color_bmp.into());
+        let _ = DeleteObject(mask_bmp.into());
+        icon.map(|ic| HCURSOR(ic.0))
+    }
+}
+
+unsafe extern "system" fn cursor_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        let cur = PICK_CURSOR.load(SeqCst);
+        if cur != 0 {
+            unsafe { SetCursor(Some(HCURSOR(cur as _))) };
+            return LRESULT(1);
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// Invisible topmost window spanning the entire virtual desktop that routes `WM_SETCURSOR`
+/// to our precision crosshair without modifying global system cursors and without tinting
+/// screen reads (`WDA_EXCLUDEFROMCAPTURE` excludes it from `GetPixel`).
+unsafe fn create_cursor_overlay(cursor: HCURSOR) -> Option<HWND> {
+    let class = w!("SmooveColorPickerCursor");
+    let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).ok()?.into() };
+    let wc = WNDCLASSW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(cursor_wnd_proc), hInstance: hinst, hCursor: cursor, lpszClassName: class, ..Default::default() };
+    unsafe {
+        let _ = RegisterClassW(&wc);
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP | WS_VISIBLE, vx, vy, vw, vh, None, None, Some(hinst), None).ok()?;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        SetCursor(Some(cursor));
+        Some(hwnd)
+    }
+}
 
 fn under(x: i32, y: i32) -> Color {
     unsafe {
@@ -140,15 +254,31 @@ pub fn colour(link: &Link) {
     let (x, y) = smooth_platform::util::cursor();
     AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
     smooth_platform::util::thread("colour hook", || unsafe {
+        let custom_cursor = create_crosshair_cursor();
+        let active_cursor = custom_cursor.or_else(|| LoadCursorW(None, IDC_CROSS).ok());
+        if let Some(cur) = active_cursor {
+            PICK_CURSOR.store(cur.0 as isize, SeqCst);
+        }
+        let overlay = active_cursor.and_then(|cur| create_cursor_overlay(cur));
         let hooks = [SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0), SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0)];
         if hooks.iter().all(|h| h.is_ok()) {
             let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
         } else {
             STATE.store(DROPPED, SeqCst);
         }
         for h in hooks.into_iter().flatten() {
             let _ = UnhookWindowsHookEx(h);
+        }
+        if let Some(hwnd) = overlay {
+            let _ = DestroyWindow(hwnd);
+        }
+        PICK_CURSOR.store(0, SeqCst);
+        if let Some(cur) = custom_cursor {
+            let _ = DestroyIcon(HICON(cur.0));
         }
     });
     let link = link.clone();
@@ -175,4 +305,18 @@ pub fn colour(link: &Link) {
         }
         STATE.store(IDLE, SeqCst);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precision_crosshair_cursor_creates_and_destroys_cleanly() {
+        let cur = create_crosshair_cursor().expect("CreateIconIndirect should succeed");
+        assert!(!cur.0.is_null());
+        unsafe {
+            assert!(DestroyIcon(HICON(cur.0)).is_ok());
+        }
+    }
 }

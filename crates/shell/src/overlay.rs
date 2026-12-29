@@ -76,8 +76,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(st: &State, w: &What) -> bool {
-    matches!(w, What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Switcher | What::Folders)
-        || (matches!(w, What::Start | What::StartApps | What::Clips) && st.start_style() == StartStyle::Pill)
+    matches!(w, What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Switcher) || (matches!(w, What::Start | What::StartApps | What::Clips) && st.start_style() == StartStyle::Pill)
 }
 
 /// Whether a panel keeps to itself in the middle and leaves the bar where it is. Over a game and whatever else is full
@@ -146,11 +145,26 @@ pub fn other_name(i: Island, a: Island, b: Island) -> Island {
     }
 }
 
+/// What is currently shown inside Smoove's own desktop window (`desk`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desk {
+    Settings(Page),
+    Folders,
+}
+impl Desk {
+    pub fn what(self) -> What {
+        match self {
+            Desk::Settings(p) => What::Settings(p),
+            Desk::Folders => What::Folders,
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
-    /// The page of the settings, while their window is open.
-    pub desk: Option<Page>,
+    /// What is shown in the desktop window (Settings or App folders), while it is open.
+    pub desk: Option<Desk>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
@@ -861,11 +875,11 @@ impl Overlay {
         Ok(true)
     }
 
-    /// The same for the window of the settings: one page as large as the window, and its bubbles.
-    pub fn refresh_desk(&mut self, st: &State, motion: Motion, page: Page, shown: &Shown, dirty: u32) -> Result<()> {
+    /// The same for the window of the settings (and app folders): one page as large as the window, its menus, and its bubbles.
+    pub fn refresh_desk(&mut self, st: &State, motion: Motion, desk: Desk, shown: &Shown, dirty: u32) -> Result<()> {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
-        let (what, all) = (What::Settings(page), rect(0.0, 0.0, self.ctx.w, self.ctx.h));
+        let (what, all) = (desk.what(), rect(0.0, 0.0, self.ctx.w, self.ctx.h));
         match &mut self.sheet {
             Some(s) => s.update(&cx, &what, all, dirty, motion.panel().filter(|_| self.flying.is_some()))?,
             None => {
@@ -878,6 +892,31 @@ impl Overlay {
                 s.glass.show()?;
                 self.sheet = Some(s);
             }
+        }
+        let menu = shown.menu.as_ref().filter(|p| p.monitor == self.m.id);
+        match (self.menu.as_mut(), menu) {
+            (Some(s), Some(p)) => {
+                let (w, h) = views::size(st, &self.gfx.shared, self.ctx, &p.what);
+                let x = p.from.x.clamp(8.0, (self.ctx.w - w - 8.0).max(8.0));
+                let y = if p.from.y + h + 8.0 <= self.ctx.h { p.from.y } else { (p.from.y - h).clamp(8.0, (self.ctx.h - h - 8.0).max(8.0)) };
+                s.update(&cx, &p.what, rect(x, y, w, h), dirty, motion.panel())?;
+            }
+            (None, Some(p)) => {
+                let (w, h) = views::size(st, &self.gfx.shared, self.ctx, &p.what);
+                let x = p.from.x.clamp(8.0, (self.ctx.w - w - 8.0).max(8.0));
+                let y = if p.from.y + h + 8.0 <= self.ctx.h { p.from.y } else { (p.from.y - h).clamp(8.0, (self.ctx.h - h - 8.0).max(8.0)) };
+                let r = rect(x, y, w, h);
+                let s = Surface::new(&cx, &self.style, size, &p.what, r, (0.0, 0.0))?;
+                self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                s.glass.grow_in((p.from.x * self.scale, p.from.y * self.scale), POP, motion.popover())?;
+                self.menu = Some(s);
+            }
+            (Some(_), None) => {
+                let s = self.menu.take().unwrap();
+                s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                self.leaving.push((s, None));
+            }
+            (None, None) => {}
         }
         let tip = shown.tip.as_ref().filter(|p| p.monitor == self.m.id);
         match (self.tip.as_mut(), tip) {

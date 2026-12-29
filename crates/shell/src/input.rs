@@ -1711,8 +1711,8 @@ impl App {
                         self.set_field(None);
                         self.dirty |= topic::EDIT | topic::NOTES;
                     }
-                    // Cancel an in-progress folder item form before closing the folder manager itself.
-                    _ if self.panel() == Some(&What::Folders) && (self.st.folder_adding_item || self.st.folder_item_edit.is_some()) => {
+                    // Cancel an in-progress folder item form before clearing focus.
+                    _ if self.folders_open() && (self.st.folder_adding_item || self.st.folder_item_edit.is_some()) => {
                         self.st.folder_adding_item = false;
                         self.st.folder_item_edit = None;
                         self.st.folder_manual_form = false;
@@ -1730,7 +1730,7 @@ impl App {
                 }
                 return;
             }
-            VK_F if ctrl && desk => {
+            VK_F if ctrl && desk && !self.folders_open() => {
                 self.show_focus(None);
                 self.set_field(Some(Field::SettingsSearch));
                 if let Some(t) = self.st.drafts.get_mut(&Field::SettingsSearch) {
@@ -1764,7 +1764,7 @@ impl App {
                 }
                 return;
             }
-            VK_UP | VK_DOWN if self.focus.is_none() && self.st.field == Some(Field::FolderAppSearch) && self.panel() == Some(&What::Folders) && self.st.folder_adding_item => {
+            VK_UP | VK_DOWN if self.focus.is_none() && self.st.field == Some(Field::FolderAppSearch) && self.folders_open() && self.st.folder_adding_item => {
                 let fid = self.st.folder_edit.or_else(|| self.st.folders.first().map(|f| f.id));
                 if let Some(folder) = fid.and_then(|id| self.st.folder(id)) {
                     let n = crate::views::folders::search_hits(&self.st, folder).len().min(crate::views::folders::MAX_SEARCH_ROWS);
@@ -1797,7 +1797,7 @@ impl App {
                         self.act(admin.unwrap_or(h.act), self.keyboard());
                         self.search_used();
                     }
-                } else if self.st.field == Some(Field::FolderAppSearch) && self.panel() == Some(&What::Folders) && self.st.folder_adding_item {
+                } else if self.st.field == Some(Field::FolderAppSearch) && self.folders_open() && self.st.folder_adding_item {
                     let fid = self.st.folder_edit.or_else(|| self.st.folders.first().map(|f| f.id));
                     if let Some((fid, hit)) = fid.and_then(|id| {
                         let folder = self.st.folder(id)?;

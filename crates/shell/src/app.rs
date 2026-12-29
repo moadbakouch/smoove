@@ -2,7 +2,7 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, Top};
-use crate::overlay::{alone, Overlay, Panel, Scene, Screens, Shown, Side, Slot};
+use crate::overlay::{alone, Desk, Overlay, Panel, Scene, Screens, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -1034,7 +1034,7 @@ impl App {
             }
             Tick::FolderSearch => {
                 let q = self.st.draft(Field::FolderAppSearch).trim().to_string();
-                if self.panel() == Some(&What::Folders) && self.st.folder_adding_item && q.chars().count() >= 2 {
+                if self.folders_open() && self.st.folder_adding_item && q.chars().count() >= 2 {
                     jobs::folder_search(&self.link, q, self.st.folder_search_mode);
                 }
             }
@@ -1147,9 +1147,14 @@ impl App {
         match e {
             Ev::Active(h, on) if h == self.st.desk => {
                 self.desk_active = on;
-                if !on && self.shown.panel.is_none() {
-                    self.set_field(None);
-                    self.show_focus(None);
+                if !on {
+                    if self.shown.menu.as_ref().is_some_and(|p| p.monitor == self.st.desk) {
+                        self.close_menu();
+                    }
+                    if self.shown.panel.is_none() {
+                        self.set_field(None);
+                        self.show_focus(None);
+                    }
                 }
             }
             Ev::Moved(h) if h == self.st.desk => self.desk_moved(),
@@ -1173,17 +1178,8 @@ impl App {
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
-                if !on && !self.soft && here(&self.shown.panel) {
-                    if self.panel().is_some_and(closes_on_blur) {
-                        self.close(false);
-                    } else {
-                        if here(&self.shown.menu) {
-                            self.close_menu();
-                        }
-                        if self.panel() == Some(&What::Folders) {
-                            self.set_field(None);
-                        }
-                    }
+                if !on && !self.soft && here(&self.shown.panel) && self.panel().is_some_and(closes_on_blur) {
+                    self.close(false);
                 } else if !on && here(&self.shown.menu) {
                     self.close_menu();
                 }
@@ -1783,6 +1779,8 @@ impl App {
                 }
                 if std::mem::take(&mut self.reopen_folders) {
                     self.open(What::Folders, None, None);
+                } else if self.folders_open() {
+                    self.show_desk();
                 }
             }
             Msg::ChosenFolderIcon(fid, item_id, path) => {
@@ -1798,6 +1796,8 @@ impl App {
                 }
                 if std::mem::take(&mut self.reopen_folders) {
                     self.open(What::Folders, None, None);
+                } else if self.folders_open() {
+                    self.show_desk();
                 }
                 if let Some((root, at)) = self.reopen_menu.take().filter(|(root, _)| self.st.folder(*root).is_some()) {
                     self.open(What::FolderMenu(root), None, None);
@@ -2498,8 +2498,13 @@ impl App {
         self.screens.iter().find(|s| s.m.id == id)
     }
 
-    /// Show a page of the settings in their window, which stays until somebody closes it.
-    fn open_desk(&mut self, page: Page) {
+    /// Whether the App folders manager is currently open in the desktop window.
+    pub fn folders_open(&self) -> bool {
+        self.shown.desk == Some(Desk::Folders)
+    }
+
+    /// Show Settings or App folders in Smoove's own desktop window, which stays until closed.
+    fn open_desk(&mut self, desk: Desk) {
         let id = self.here();
         let from = self.screen(id).filter(|_| self.motion.panel().is_some()).and_then(|s| s.source(&self.st));
         if self.shown.panel.is_some() {
@@ -2508,13 +2513,21 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
-        self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
+        if matches!(desk, Desk::Settings(_)) {
+            self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
+        }
         self.shown.tip = None;
-        if self.screens.desk.is_none() {
+        let fresh = self.screens.desk.is_none();
+        let switched_kind = self.shown.desk.is_some_and(|was| std::mem::discriminant(&was) != std::mem::discriminant(&desk));
+        if fresh {
             let Some(m) = self.screen(id).or(self.screens.first()).map(|s| s.m.clone()) else { return };
             let (w, h) = self.desk_size(&m);
             let (x, y) = self.desk_at.filter(|(x, y)| util::monitor_at(x + w / 2, y + 40) == m.id).unwrap_or((m.x + (m.w - w) / 2, m.y + (m.h - h) * 2 / 5));
-            let Ok(win) = win::desk(&format!("{} – {}", tr("Settings"), smooth_core::APP), x, y, w, h, self.st.pal.dark) else { return };
+            let title = match desk {
+                Desk::Settings(_) => format!("{} – {}", tr("Settings"), smooth_core::APP),
+                Desk::Folders => format!("{} – {}", tr("App folders"), smooth_core::APP),
+            };
+            let Ok(win) = win::desk(&title, x, y, w, h, self.st.pal.dark) else { return };
             let at = util::Monitor { id: win, x, y, w, h, ..m };
             self.st.desk = win;
             match Overlay::desk(&self.gfx, &self.st, &at) {
@@ -2527,16 +2540,20 @@ impl App {
             self.launch = from.map(|f| (id, f));
             win::cloak(win, self.launch.is_some());
             self.restyle();
-            self.prepare(&What::Settings(page));
         }
-        (self.st.reset_ask, self.st.talks_doomed, self.st.wipe) = (None, false, None);
-        if page == Page::Ask {
-            self.ask_look();
+        if fresh || switched_kind {
+            self.prepare(&desk.what());
         }
-        if page == Page::Users {
-            self.look_inbox(false);
+        if let Desk::Settings(page) = desk {
+            (self.st.reset_ask, self.st.talks_doomed, self.st.wipe) = (None, false, None);
+            if page == Page::Ask {
+                self.ask_look();
+            }
+            if page == Page::Users {
+                self.look_inbox(false);
+            }
         }
-        self.shown.desk = Some(page);
+        self.shown.desk = Some(desk);
         self.desk_active = true;
         self.dirty |= topic::VIEW;
         // Once there is something in it.
@@ -2664,7 +2681,10 @@ impl App {
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
         if let What::Settings(page) = what {
-            return self.open_desk(page);
+            return self.open_desk(Desk::Settings(page));
+        }
+        if what == What::Folders {
+            return self.open_desk(Desk::Folders);
         }
         if matches!(what, What::Start | What::Menu(Menu::Home | Menu::Power)) {
             (self.st.can_hibernate, self.st.update_waits) = (util::session::can_hibernate(), util::session::update_waits());
@@ -3053,7 +3073,7 @@ impl App {
         self.clear_tray_menu();
         prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, what, monitor, x, y);
         if !self.run.hands_off {
-            if let Some(h) = self.screen(monitor).map(|s| s.input) {
+            if let Some(h) = self.screens.number_of(monitor).map(|n| self.screens[n].input) {
                 let front = wins::foreground();
                 if front != h {
                     if !wins::is_taskbar(front) {
@@ -4092,7 +4112,7 @@ fn next_look(rests: Duration) -> u64 {
 
 /// Whether clicking another window dismisses this panel automatically.
 pub fn closes_on_blur(what: &What) -> bool {
-    !matches!(what, What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Folders)
+    !matches!(what, What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_))
 }
 
 /// Next game-isolation state. While Alt+Tab is open, keep `current` steady so `keys::stop()` is never
@@ -4148,8 +4168,9 @@ mod tests {
     }
 
     #[test]
-    fn folders_manager_stays_open_when_focus_leaves() {
-        assert!(!closes_on_blur(&What::Folders));
+    fn desk_enum_maps_settings_and_folders() {
+        assert_eq!(Desk::Settings(Page::Apps).what(), What::Settings(Page::Apps));
+        assert_eq!(Desk::Folders.what(), What::Folders);
         assert!(!closes_on_blur(&What::Switcher));
         assert!(!closes_on_blur(&What::Welcome(0)));
         assert!(!closes_on_blur(&What::Tour(0)));

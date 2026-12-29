@@ -98,7 +98,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     // On a very narrow screen the pages need the room more.
     let mut nav = a.cut_left((a.w * 0.32).clamp(148.0, NAV)).inset(12.0, 14.0);
 
-    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
+    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32 + 1.0;
     // On a very low screen the pages need the height too.
     if nav.h >= 86.0 + count * 15.0 {
         let mut top = nav.cut_top(34.0);
@@ -143,6 +143,15 @@ pub fn draw(ui: &mut Ui, p: Page) {
             if x == Page::About && ui.st.update.newer().is_some() || x == Page::Users && ui.st.inbox.unseen > 0 {
                 ui.p.circle(r.right() - 12.0, r.cy(), 3.5, c.accent);
             }
+        }
+        if gi == 0 {
+            let r = nav.cut_top(row).inset(0.0, 1.0);
+            let name = tr("App folders");
+            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Button;
+            let mut q = r.inset(10.0, 0.0);
+            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, c.dim);
+            q.cut_left(10.0);
+            ui.text(name, q, 13.0, 400, c.dim.mix(c.text, 0.55));
         }
     }
 

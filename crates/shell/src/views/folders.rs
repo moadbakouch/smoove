@@ -318,6 +318,13 @@ pub fn manage_draw(ui: &mut Ui) {
 
     let mut head = a.cut_top(38.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    if st.desk != 0 {
+        ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimise"), Act::Minimize);
+        head.cut_right(6.0);
+        let back_lbl = tr("Settings");
+        let bw = ui.p.measure(back_lbl, 13.0, 600) + 38.0;
+        ui.button(head.cut_right(bw).center(bw, 32.0), Some(g::SETTINGS), back_lbl, Kind::Normal, Act::Open(What::Settings(Page::Apps)));
+    }
     if !st.cfg.bar.order.contains(&Island::Folders) {
         head.cut_right(8.0);
         let label = tr("Show on bar");

@@ -264,7 +264,7 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 /// Corner radius of the glass.
 pub fn radius(st: &State, w: &What, h: f32) -> f32 {
     // Windows 10 knows no windows with round corners.
-    if st.desk != 0 && matches!(w, What::Settings(_)) && !smooth_platform::util::win11() {
+    if st.desk != 0 && matches!(w, What::Settings(_) | What::Folders) && !smooth_platform::util::win11() {
         return 0.0;
     }
     let round = match w {

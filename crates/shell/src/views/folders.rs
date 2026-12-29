@@ -19,8 +19,10 @@ const CELL: f32 = 56.0;
 const CELL_ICON: f32 = 34.0;
 const BAR_RESERVE: f32 = 86.0;
 
-const MANAGE_PAD: f32 = 18.0;
-const SIDEBAR_W: f32 = 238.0;
+const MANAGE_PAD_X: f32 = 20.0;
+const MANAGE_PAD_Y: f32 = 16.0;
+const SIDEBAR_MIN: f32 = 158.0;
+const SIDEBAR_MAX: f32 = 196.0;
 /// A folder in the list on the left, when there are many.
 const SIDE_LEAST: f32 = 28.0;
 
@@ -305,7 +307,7 @@ fn draw_folder_icon(ui: &Ui, folder: &Folder, r: Rect, size: f32, col: smooth_co
 }
 
 pub fn manage_size(_st: &State, ctx: Ctx) -> (f32, f32) {
-    (820.0f32.min(ctx.w - 24.0), 600.0f32.min(ctx.h - 48.0))
+    (super::settings::W.min(ctx.w - 24.0), super::settings::H.min(ctx.h - 48.0))
 }
 
 fn selected_folder(st: &State) -> Option<&Folder> {
@@ -313,17 +315,16 @@ fn selected_folder(st: &State) -> Option<&Folder> {
 }
 
 pub fn manage_draw(ui: &mut Ui) {
+    if !ui.st.draft(Field::SettingsSearch).trim().is_empty() {
+        return super::settings::draw(ui, Page::General);
+    }
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(MANAGE_PAD, MANAGE_PAD);
+    let mut a = super::settings::draw_nav(ui, None, true).inset(MANAGE_PAD_X, MANAGE_PAD_Y);
 
-    let mut head = a.cut_top(38.0);
+    let mut head = a.cut_top(48.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
     if st.desk != 0 {
         ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimise"), Act::Minimize);
-        head.cut_right(6.0);
-        let back_lbl = tr("Settings");
-        let bw = ui.p.measure(back_lbl, 13.0, 600) + 38.0;
-        ui.button(head.cut_right(bw).center(bw, 32.0), Some(g::SETTINGS), back_lbl, Kind::Normal, Act::Open(What::Settings(Page::Apps)));
     }
     if !st.cfg.bar.order.contains(&Island::Folders) {
         head.cut_right(8.0);
@@ -331,18 +332,19 @@ pub fn manage_draw(ui: &mut Ui) {
         let w = ui.p.measure(label, 13.0, 600) + 28.0;
         ui.button(head.cut_right(w).center(w, 32.0), None, label, Kind::Primary, Act::FoldersShowOnBar);
     }
-    let badge = head.cut_left(34.0).center(34.0, 34.0);
+    let badge = head.cut_left(36.0).center(34.0, 34.0);
     ui.p.fill(badge, 10.0, c.accent.alpha(0.16));
     ui.p.icon(g::FOLDER, badge, 16.0, c.accent);
     head.cut_left(12.0);
-    ui.text(tr("App folders"), rect(head.x, head.y, head.w, 22.0), 17.5, 600, c.text);
-    ui.text(tr("Group apps, shortcuts, and links into bar menus"), rect(head.x, head.y + 21.0, head.w, 16.0), 11.5, 400, c.faint);
+    ui.text(tr("App folders"), rect(head.x, head.y + 4.0, head.w, 22.0), 17.5, 600, c.text);
+    ui.text(tr("Group apps, shortcuts, and links into bar menus"), rect(head.x, head.y + 26.0, head.w, 16.0), 11.5, 400, c.faint);
 
-    a.cut_top(14.0);
-    let mut side = a.cut_left(SIDEBAR_W);
-    a.cut_left(14.0);
+    a.cut_top(12.0);
+    let side_w = (a.w * 0.28).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+    let mut side = a.cut_left(side_w);
+    a.cut_left(12.0);
     ui.p.fill(rect(a.x, a.y, 1.0, a.h), 0.0, c.line);
-    a.cut_left(15.0);
+    a.cut_left(13.0);
 
     ui.button(side.cut_top(34.0), Some(g::ADD), tr("New folder"), Kind::Primary, Act::FolderCreate);
     side.cut_top(10.0);
@@ -439,6 +441,9 @@ fn stepper(ui: &mut Ui, r: Rect, name: &str, value: u8, (least, most): (u8, u8),
 }
 
 pub fn manage_body(ui: &mut Ui) {
+    if !ui.st.draft(Field::SettingsSearch).trim().is_empty() {
+        return super::settings::body(ui, Page::General);
+    }
     let Some(folder) = selected_folder(ui.st).cloned() else { return };
     let a = ui.p.area();
     render_manage_content(ui, &folder, a, false);
@@ -558,10 +563,19 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
         );
 
         inner.cut_top(10.0);
-        let [mut left, right] = inner.cut_top(54.0).columns(2, 12.0)[..] else { return 0.0 };
+        let mut layout_row = inner.cut_top(54.0);
         let (layout, (cols, rows)) = (folder.layout, folder.grid());
         let grid = |n: (u8, u8)| Act::FolderLayout(fid, FolderLayout::Grid, n.0, n.1);
         let is = |n: (u8, u8)| layout == FolderLayout::Grid && (cols, rows) == n;
+        let mut left = if layout == FolderLayout::Grid {
+            let lw = ((layout_row.w - 10.0) * 0.56).round();
+            let l = layout_row.cut_left(lw);
+            layout_row.cut_left(10.0);
+            l
+        } else {
+            layout_row
+        };
+        let right = layout_row;
         ui.text(tr("Menu layout"), left.cut_top(18.0), 11.5, 600, c.dim);
         left.cut_top(4.0);
         ui.segments(
@@ -579,7 +593,7 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
             ],
         );
         if layout == FolderLayout::Grid {
-            let [mut wide, mut tall] = right.columns(2, 12.0)[..] else { return 0.0 };
+            let [mut wide, mut tall] = right.columns(2, 8.0)[..] else { return 0.0 };
             ui.text(tr("Columns"), wide.cut_top(18.0), 11.5, 600, c.dim);
             wide.cut_top(4.0);
             stepper(ui, wide.cut_top(32.0), tr("Columns"), cols, (MIN_GRID.0, MAX_GRID.0), |n| grid((n, rows)));
@@ -629,25 +643,37 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
     a.cut_top(14.0);
 
     // 2. Items section header
-    let hdr_r = a.cut_top(34.0);
+    let title = format!("{} ({})", tr("Items"), folder.items.len() + inside(&st.folders, fid).count());
+    let editing_bar = st.folder_adding_item || st.folder_item_edit.is_some();
+    let bw = ui.p.measure(tr("Browse…"), 13.0, 600) + 42.0;
+    let aw = ui.p.measure(tr("Add item"), 13.0, 600) + 42.0;
+    let sw = ui.p.measure(tr("Add folder"), 13.0, 600) + 42.0;
+    let title_w = ui.p.measure(&title, 14.5, 600) + 12.0;
+    let stacked = !editing_bar && title_w + bw + aw + sw + 12.0 > a.w;
+    let hdr_r = a.cut_top(if stacked { 60.0 } else { 34.0 });
     if !dry {
         let mut h = hdr_r;
-        let title = format!("{} ({})", tr("Items"), folder.items.len() + inside(&st.folders, fid).count());
-        if st.folder_adding_item || st.folder_item_edit.is_some() {
+        if editing_bar {
             let cancel_act = if st.folder_item_edit.is_some() { Act::FolderItemEdit(fid, None) } else { Act::FolderItemStartAdd(false) };
             let cw = ui.p.measure(tr("Cancel"), 12.5, 600) + 26.0;
             ui.button(h.cut_right(cw).center(cw, 30.0), None, tr("Cancel"), Kind::Normal, cancel_act);
+            ui.text(&title, h, 14.5, 600, c.text);
+        } else if stacked {
+            ui.text(&title, h.cut_top(22.0), 14.5, 600, c.text);
+            h.cut_top(6.0);
+            ui.button(h.cut_left(sw).center(sw, 30.0), Some(g::FOLDER), tr("Add folder"), Kind::Normal, Act::FolderCreateIn(fid)).tip = Some(tr("A new folder inside this one").into());
+            h.cut_left(6.0);
+            ui.button(h.cut_left(aw).center(aw, 30.0), Some(g::ADD), tr("Add item"), Kind::Primary, Act::FolderItemStartAdd(true));
+            h.cut_left(6.0);
+            ui.button(h.cut_left(bw).center(bw, 30.0), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
         } else {
-            let bw = ui.p.measure(tr("Browse…"), 12.5, 600) + 40.0;
             ui.button(h.cut_right(bw).center(bw, 30.0), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
-            h.cut_right(8.0);
-            let aw = ui.p.measure(tr("Add item"), 12.5, 600) + 40.0;
+            h.cut_right(6.0);
             ui.button(h.cut_right(aw).center(aw, 30.0), Some(g::ADD), tr("Add item"), Kind::Primary, Act::FolderItemStartAdd(true));
-            h.cut_right(8.0);
-            let sw = ui.p.measure(tr("Add folder"), 12.5, 600) + 40.0;
+            h.cut_right(6.0);
             ui.button(h.cut_right(sw).center(sw, 30.0), Some(g::FOLDER), tr("Add folder"), Kind::Normal, Act::FolderCreateIn(fid)).tip = Some(tr("A new folder inside this one").into());
+            ui.text(&title, h, 14.5, 600, c.text);
         }
-        ui.text(&title, h, 14.5, 600, c.text);
     }
 
     a.cut_top(8.0);

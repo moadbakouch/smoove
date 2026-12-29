@@ -549,6 +549,7 @@ impl App {
                 self.st.toasts.retain(|t| t.note.app_key() != norm);
                 self.st.sync_notes_view();
                 self.notes_changed();
+                self.save();
             }
             Act::NotesGroupToggle(key) => {
                 if !self.st.notes_collapsed.remove(&key) {
@@ -602,6 +603,7 @@ impl App {
                     self.set_field(None);
                 }
                 self.notes_changed();
+                self.save();
             }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
@@ -879,6 +881,10 @@ impl App {
                 }
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::LimitsRefresh => {
+                self.st.claude_ready = crate::install::claude_ready();
+                jobs::limits(&self.link, &self.st.cfg.ai, true);
             }
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => self.fetch_update(false),

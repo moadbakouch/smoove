@@ -158,6 +158,86 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+/// Live Claude / Claude Code account limits from `https://api.anthropic.com/api/oauth/usage`.
+pub fn claude_oauth(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let win = |k: &str, label: &str, length: i64| {
+        let w = v.get(k).filter(|x| x.is_object())?;
+        let used = num(w, &["utilization", "used_percentage", "used_percent"])?.clamp(0.0, 100.0) as f32;
+        let resets_at = w.get("resets_at").and_then(moment).unwrap_or(0);
+        Some(Window { label: label.into(), used, resets_at, length })
+    };
+    let mut windows: Vec<Window> =
+        [win("five_hour", "", 5 * 3600), win("seven_day", "", 7 * DAY), win("seven_day_opus", "Opus", 7 * DAY), win("seven_day_sonnet", "Sonnet", 7 * DAY)].into_iter().flatten().collect();
+    if let Some(extra) = v.get("extra_usage").filter(|x| x.get("is_enabled").and_then(Value::as_bool) == Some(true)) {
+        if let Some(used) = num(extra, &["utilization"]) {
+            windows.push(Window { label: "Extra".into(), used: used.clamp(0.0, 100.0) as f32, resets_at: 0, length: 30 * DAY });
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+
+/// Live Codex / ChatGPT limits from `https://chatgpt.com/backend-api/wham/usage`.
+pub fn codex_api(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let parse_win = |w: &Value, label: &str, default_len: i64| -> Option<Window> {
+        if !w.is_object() {
+            return None;
+        }
+        let used = num(w, &["used_percent", "usedPercent"])?.clamp(0.0, 100.0) as f32;
+        let length = num(w, &["limit_window_seconds"]).map(secs).filter(|l| *l > 0).unwrap_or(default_len);
+        let resets_at = w.get("reset_at").or_else(|| w.get("resets_at")).and_then(moment).or_else(|| num(w, &["reset_after_seconds", "resets_in_seconds"]).map(|s| seen + secs(s))).unwrap_or(0);
+        Some(Window { label: label.into(), used, resets_at, length })
+    };
+    let mut windows = vec![];
+    if let Some(rl) = v.get("rate_limit").filter(|x| x.is_object()) {
+        if let Some(w) = rl.get("primary_window").and_then(|w| parse_win(w, "", 5 * 3600)) {
+            windows.push(w);
+        }
+        if let Some(w) = rl.get("secondary_window").and_then(|w| parse_win(w, "", 7 * DAY)) {
+            windows.push(w);
+        }
+    }
+    if let Some(cr) = v.pointer("/code_review_rate_limit/primary_window").and_then(|w| parse_win(w, "Code review", 7 * DAY)) {
+        windows.push(cr);
+    }
+    let spare = v.pointer("/rate_limit_reset_credits/available_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+    (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare })
+}
+
+/// Live Antigravity quota from `agy usage --json`.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let groups = v.pointer("/command/data/groups").or_else(|| v.get("groups"))?.as_array()?;
+    let mut windows = vec![];
+    for g in groups {
+        let raw_name = g.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        let short = match raw_name {
+            "Gemini Models" => "Gemini",
+            "Claude and GPT models" => "Claude & GPT",
+            other => other,
+        };
+        let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
+        let mut group_wins: Vec<(i64, Window)> = vec![];
+        for b in buckets {
+            let Some(rem) = num(b, &["remaining_fraction"]) else { continue };
+            let win_kind = b.get("window").and_then(Value::as_str).unwrap_or("");
+            let (len, suffix) = match win_kind {
+                "5h" => (5 * 3600, "5h"),
+                "weekly" => (7 * DAY, "Week"),
+                _ => (0, b.get("name").and_then(Value::as_str).unwrap_or("Limit")),
+            };
+            let label = if short.is_empty() { suffix.to_string() } else { format!("{short} · {suffix}") };
+            let used = ((1.0 - rem.clamp(0.0, 1.0)) * 100.0) as f32;
+            let resets_at = b.get("reset_time").and_then(moment).unwrap_or(0);
+            group_wins.push((len, Window { label, used, resets_at, length: len }));
+        }
+        group_wins.sort_by_key(|(len, _)| if *len == 0 { i64::MAX } else { *len });
+        windows.extend(group_wins.into_iter().map(|(_, w)| w));
+    }
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+}
+
 /// The last limits recorded in a Codex session file (one JSON object per line).
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
@@ -212,6 +292,37 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+    }
+    #[test]
+    fn reads_claude_oauth_codex_api_and_antigravity() {
+        let c = claude_oauth(
+            r#"{"five_hour":{"utilization":28.5,"resets_at":"1970-01-01T05:00:00.000000+00:00"},"seven_day":{"utilization":64,"resets_at":"1970-01-08T00:00:00Z"},"seven_day_opus":{"utilization":12,"resets_at":"1970-01-08T00:00:00Z"},"seven_day_sonnet":null}"#,
+            100,
+        )
+        .unwrap();
+        assert_eq!(c.id, "claude");
+        assert_eq!(c.windows.len(), 3);
+        assert_eq!(c.windows[0], win(28.5, 18000, 18000));
+        assert_eq!(c.windows[1], win(64.0, 7 * DAY, 7 * DAY));
+        assert_eq!(c.windows[2].label, "Opus");
+
+        let x = codex_api(
+            r#"{"plan_type":"free","rate_limit":{"primary_window":{"used_percent":2,"limit_window_seconds":2592000,"reset_after_seconds":2434200,"reset_at":1800984818},"secondary_window":null},"rate_limit_reset_credits":{"available_count":2}}"#,
+            500,
+        )
+        .unwrap();
+        assert_eq!((x.id.as_str(), x.spare, x.windows.len()), ("codex", 2, 1));
+        assert_eq!(x.windows[0], win(2.0, 1_800_984_818, 2_592_000));
+
+        let a = antigravity(
+            r#"{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.4,"reset_time":"1970-01-08T00:00:00Z"},{"window":"5h","remaining_fraction":0.25,"reset_time":"1970-01-01T05:00:00Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1.0}]}]}}}"#,
+            200,
+        )
+        .unwrap();
+        assert_eq!((a.id.as_str(), a.maker.as_str(), a.windows.len()), ("antigravity", "Antigravity", 3));
+        assert_eq!((a.windows[0].label.as_str(), a.windows[0].used.round()), ("Gemini · 5h", 75.0));
+        assert_eq!((a.windows[1].label.as_str(), a.windows[1].used.round()), ("Gemini · Week", 60.0));
+        assert_eq!((a.windows[2].label.as_str(), a.windows[2].used.round()), ("Claude & GPT · 5h", 0.0));
     }
     #[test]
     fn reads_the_last_codex_line() {

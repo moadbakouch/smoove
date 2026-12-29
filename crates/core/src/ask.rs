@@ -495,10 +495,30 @@ fn reached_out(tool: Option<&str>) -> Why {
     Why::Other(format!("It was stopped, because it used a tool: {}", tool.unwrap_or("?")))
 }
 
+/// What an AI is actively doing before its answer text appears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// Starting the local server or CLI process (e.g. launching `ollama serve`).
+    #[default]
+    Starting,
+    /// Loading a local model into memory before streaming tokens.
+    Loading,
+    /// Connecting to a remote service or reconnecting.
+    Connecting,
+    /// Actively reasoning / thinking (`<think>`, `thinking`, `reasoning`).
+    Reasoning,
+    /// Searching the web before answering.
+    Searching,
+    /// Connected and waiting for the answer text to begin.
+    Working,
+}
+
 /// What has been heard of an answer so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Heard {
     pub text: String,
+    /// What the AI is currently doing before answer text appears.
+    pub stage: Stage,
     /// It is over, well or not.
     pub end: Option<Result<(), Why>>,
     /// The last thing it complained about.
@@ -509,6 +529,14 @@ pub struct Heard {
     step: Option<i64>,
 }
 impl Heard {
+    fn set_stage(&mut self, stage: Stage) -> bool {
+        if self.stage == stage {
+            false
+        } else {
+            self.stage = stage;
+            true
+        }
+    }
     /// One line of what the tool writes; `true` when it told something new.
     pub fn line(&mut self, tool: Tool, line: &str) -> bool {
         if tool == Tool::LmStudio && line == "data: [DONE]" {
@@ -524,9 +552,13 @@ impl Heard {
             _ => {}
         }
         match (tool, s("/type")) {
+            (Tool::Codex, Some("thread.started" | "turn.started")) => return self.set_stage(Stage::Working),
+            (Tool::Codex, Some("item.started" | "item.updated" | "item.completed")) if s("/item/type") == Some("reasoning") => return self.set_stage(Stage::Reasoning),
+            (Tool::Codex, Some("item.started" | "item.updated")) if s("/item/type") == Some("web_search") => return self.set_stage(Stage::Searching),
             (Tool::Codex, Some("item.completed")) if s("/item/type") == Some("agent_message") => {
                 // It may say what it is about to do first; the last message is the answer.
                 self.text = s("/item/text").unwrap_or("").to_string();
+                self.stage = Stage::Working;
             }
             (Tool::Codex, Some("turn.completed")) => self.end = Some(self.good()),
             (Tool::Codex, Some("turn.failed")) => self.end = Some(Err(Why::of(s("/error/message").unwrap_or("")))),
@@ -536,10 +568,18 @@ impl Heard {
                 let again = self.trouble.strip_prefix("Reconnecting... ").and_then(|t| t.chars().next()?.to_digit(10));
                 if again.is_some_and(|n| n >= 3) {
                     self.end = Some(Err(Why::Offline));
+                } else if again.is_some() {
+                    return self.set_stage(Stage::Connecting);
                 }
+            }
+            (Tool::Claude, Some("system")) => return self.set_stage(Stage::Working),
+            (Tool::Claude, Some("stream_event")) if s("/event/type") == Some("message_start") => return self.set_stage(Stage::Working),
+            (Tool::Claude, Some("stream_event")) if s("/event/delta/type") == Some("thinking_delta") || s("/event/content_block/type") == Some("thinking") => {
+                return self.set_stage(Stage::Reasoning);
             }
             (Tool::Claude, Some("stream_event")) if s("/event/delta/type") == Some("text_delta") => {
                 self.text += s("/event/delta/text").unwrap_or("");
+                self.stage = Stage::Working;
             }
             (Tool::Claude, Some("result")) => {
                 let said = s("/result").unwrap_or("");
@@ -552,7 +592,12 @@ impl Heard {
                     self.end = Some(self.good());
                 }
             }
-            (Tool::GeminiCli, Some("message")) if s("/role") == Some("assistant") => self.text += s("/content").unwrap_or(""),
+            (Tool::GeminiCli, Some("init")) => return self.set_stage(Stage::Connecting),
+            (Tool::GeminiCli, Some("thought")) => return self.set_stage(Stage::Reasoning),
+            (Tool::GeminiCli, Some("message")) if s("/role") == Some("assistant") => {
+                self.text += s("/content").unwrap_or("");
+                self.stage = Stage::Working;
+            }
             (Tool::GeminiCli, Some("tool_result")) if s("/status") == Some("success") => self.end = Some(Err(reached_out(s("/tool_id")))),
             (Tool::GeminiCli, Some("error")) => {
                 self.trouble = s("/message").unwrap_or("").to_string();
@@ -572,7 +617,7 @@ impl Heard {
         match s("/event") {
             Some("init") => {
                 self.session = s("/conversation_id").map(String::from);
-                false
+                self.set_stage(Stage::Connecting)
             }
             Some("step_update") => match (s("/step_update/step_type"), s("/step_update/state")) {
                 (Some("agent_response"), _) => {
@@ -584,8 +629,11 @@ impl Heard {
                         self.text.clear();
                     }
                     self.text += t;
+                    self.stage = Stage::Working;
                     true
                 }
+                (Some(kind), _) if kind.contains("thought") || kind.contains("think") || kind.contains("reason") => self.set_stage(Stage::Reasoning),
+                (Some("tool"), Some("ACTIVE")) if s("/step_update/tool_name") == Some("search_web") => self.set_stage(Stage::Searching),
                 // All of them are forbidden, so none can have worked. Should one ever, that is the end of it.
                 (Some("tool"), Some("DONE")) if !s("/step_update/tool_name").is_some_and(|n| HARMLESS.contains(&n)) => {
                     self.end = Some(Err(reached_out(s("/step_update/tool_name"))));
@@ -614,13 +662,25 @@ impl Heard {
             self.end = Some(Err(Why::Other(e.chars().take(300).collect())));
             return true;
         }
+        let thinking = match tool {
+            Tool::Ollama => s("/message/thinking").unwrap_or(""),
+            _ => s("/choices/0/delta/reasoning_content").or(s("/choices/0/delta/reasoning")).unwrap_or(""),
+        };
         let more = s(if tool == Tool::Ollama { "/message/content" } else { "/choices/0/delta/content" }).unwrap_or("");
         self.text += more;
+        let in_think_tag = self.text.trim_start().starts_with("<think>") && !self.text.contains("</think>");
+        let mut changed = false;
+        if !thinking.is_empty() || in_think_tag {
+            changed |= self.set_stage(Stage::Reasoning);
+        } else if !more.is_empty() {
+            self.stage = Stage::Working;
+            changed = true;
+        }
         if tool == Tool::Ollama && v.get("done").and_then(Value::as_bool) == Some(true) {
             self.end = Some(self.good());
             return true;
         }
-        !more.is_empty()
+        changed
     }
     /// It has stopped talking. `complaint` is what it wrote besides.
     pub fn over(&mut self, complaint: &str) {
@@ -958,7 +1018,11 @@ mod tests {
     #[test]
     fn codex_is_understood() {
         let mut h = Heard::default();
-        assert!(!h.line(Codex, r#"{"type":"thread.started","thread_id":"1"}"#));
+        assert_eq!(h.stage, Stage::Starting);
+        assert!(h.line(Codex, r#"{"type":"thread.started","thread_id":"1"}"#));
+        assert_eq!(h.stage, Stage::Working);
+        assert!(h.line(Codex, r#"{"type":"item.started","item":{"id":"r1","type":"reasoning"}}"#));
+        assert_eq!(h.stage, Stage::Reasoning);
         assert!(!h.line(Codex, r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Code Mode is unavailable","severity":"warning"}}"#));
         assert!(!h.line(Codex, "not json"));
         assert!(h.line(Codex, r#"{"type":"item.completed","item":{"type":"agent_message","text":"I will look"}}"#));
@@ -991,7 +1055,11 @@ mod tests {
     #[test]
     fn claude_is_understood() {
         let mut h = Heard::default();
-        assert!(!h.line(Claude, r#"{"type":"system","subtype":"init"}"#));
+        assert!(h.line(Claude, r#"{"type":"system","subtype":"init"}"#));
+        assert_eq!(h.stage, Stage::Working);
+        assert!(h.line(Claude, r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}}"#));
+        assert_eq!(h.stage, Stage::Reasoning);
+        assert!(!h.line(Claude, r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"..."}}}"#));
         for t in ["Ra", "bat"] {
             assert!(h.line(Claude, &format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{t}"}}}}}}"#)));
         }
@@ -1022,11 +1090,12 @@ mod tests {
     #[test]
     fn gemini_is_understood() {
         let mut h = Heard::default();
-        assert!(!h.line(Gemini, r#"{"event":"init","conversation_id":"6-a","init":{"tools":["view_file"]}}"#));
-        assert_eq!(h.session.as_deref(), Some("6-a"));
+        assert!(h.line(Gemini, r#"{"event":"init","conversation_id":"6-a","init":{"tools":["view_file"]}}"#));
+        assert_eq!((h.session.as_deref(), h.stage), (Some("6-a"), Stage::Connecting));
         let say = |n: u8, t: &str| format!(r#"{{"event":"step_update","step_update":{{"step_index":{n},"state":"ACTIVE","step_type":"agent_response","text_delta":"{t}"}}}}"#);
         assert!(h.line(Gemini, &say(1, "I will look")));
         let tool = |name: &str, state: &str| format!(r#"{{"event":"step_update","step_update":{{"step_index":2,"state":"{state}","step_type":"tool","tool_name":"{name}"}}}}"#);
+        assert!(h.line(Gemini, &tool("search_web", "ACTIVE")) && h.stage == Stage::Searching);
         for (n, s) in [("run_command", "ACTIVE"), ("run_command", "ERROR"), ("search_web", "DONE")] {
             assert!(!h.line(Gemini, &tool(n, s)) && h.end.is_none(), "{n} {s}");
         }
@@ -1061,14 +1130,19 @@ mod tests {
     #[test]
     fn models_on_this_computer_are_understood() {
         let mut h = Heard::default();
+        assert!(h.line(Ollama, r#"{"message":{"role":"assistant","content":"","thinking":"hm"},"done":false}"#));
+        assert_eq!(h.stage, Stage::Reasoning);
+        assert!(!h.line(Ollama, r#"{"message":{"role":"assistant","content":"","thinking":"more"},"done":false}"#));
         assert!(h.line(Ollama, r#"{"message":{"role":"assistant","content":"Ra"},"done":false}"#));
-        assert!(!h.line(Ollama, r#"{"message":{"role":"assistant","content":"","thinking":"hm"},"done":false}"#));
+        assert_eq!(h.stage, Stage::Working);
         h.line(Ollama, r#"{"message":{"content":"bat"},"done":true,"done_reason":"stop"}"#);
         assert_eq!((h.text.as_str(), h.end), ("Rabat", Some(Ok(()))));
         let mut h = Heard::default();
         h.line(Ollama, r#"{"error":"model 'x' not found"}"#);
         assert_eq!(h.end, Some(Err(Why::Other("model 'x' not found".into()))));
         let mut h = Heard::default();
+        assert!(h.line(LmStudio, r#"data: {"choices":[{"delta":{"reasoning_content":"step 1"}}]}"#));
+        assert_eq!(h.stage, Stage::Reasoning);
         h.line(LmStudio, r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#);
         h.line(LmStudio, r#"data: {"choices":[{"delta":{"content":"Rabat"}}]}"#);
         assert!(h.end.is_none());

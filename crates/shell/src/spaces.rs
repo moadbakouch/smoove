@@ -32,12 +32,19 @@ pub struct Bringing {
 }
 
 fn screens() -> Vec<Screen> {
-    util::monitors().into_iter().map(|m| Screen { name: m.name, at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), primary: m.primary }).collect()
+    util::monitors()
+        .into_iter()
+        .map(|m| {
+            let (work, device_id) = util::monitor_details(&m);
+            Screen { name: m.name, device_id, at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), work, primary: m.primary }
+        })
+        .collect()
 }
 
 impl App {
     fn open_now(&self) -> Vec<Kept> {
         let monitors = util::monitors();
+        let details: Vec<(smooth_core::Rect, String)> = monitors.iter().map(util::monitor_details).collect();
         let kept = |w: &wins::Win| {
             // What fills the screen is a game or a video, and neither is a place to come back to.
             // The settings are no part of it either.
@@ -49,11 +56,14 @@ impl App {
             if app.is_empty() && exe.is_empty() {
                 return None;
             }
-            let m = monitors.iter().find(|m| m.id == w.monitor)?;
-            let on = Screen { name: m.name.clone(), at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), primary: m.primary };
+            let slot = monitors.iter().position(|m| m.id == w.monitor)?;
+            let m = &monitors[slot];
+            let (work, device_id) = &details[slot];
+            let on = Screen { name: m.name.clone(), device_id: device_id.clone(), at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), work: *work, primary: m.primary };
             let (place, maximized) = wins::place_of(w.hwnd)?;
+            let visible = if maximized { place } else { wins::visible_frame(w.hwnd).unwrap_or(place) };
             let primary_id = if !app.is_empty() { app } else { exe };
-            Some(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe))
+            Some(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe).with_visible(visible, &on, slot))
         };
         self.st.wins.iter().filter_map(kept).collect()
     }
@@ -191,7 +201,8 @@ impl App {
             let Some(h) = h else { continue };
             b.got[i] = Some(h);
             let k = &b.space.windows[i];
-            if k.place(&screens).is_none_or(|r| wins::put(h, r, k.maximized)) {
+            let placed = k.place_visible(&screens).is_none_or(|(r, vis)| if vis { wins::put_visible(h, r, k.maximized) } else { wins::put(h, r, k.maximized) });
+            if placed {
                 b.settling.insert(h, if first { 3 } else { PASSES });
                 fresh.push(h);
                 wins::raise(h);
@@ -218,8 +229,12 @@ impl App {
             if *left == 0 {
                 b.settling.remove(&h);
             }
-            if let Some(r) = b.space.windows[i].place(&screens) {
-                wins::settle(h, r, b.space.windows[i].maximized);
+            if let Some((r, vis)) = b.space.windows[i].place_visible(&screens) {
+                if vis {
+                    wins::settle_visible(h, r, b.space.windows[i].maximized);
+                } else {
+                    wins::settle(h, r, b.space.windows[i].maximized);
+                }
             }
         }
         if first {
@@ -274,6 +289,8 @@ impl App {
                     wins::front(*h);
                 }
             }
+            // Refresh window list and split-pair tracking after workspace settle completes.
+            self.windows();
             let names = |ids: &[String]| ids.iter().map(|a| self.st.app_name(a)).collect::<Vec<_>>().join(", ");
             if !short.is_empty() {
                 let missing_ids: Vec<String> = short.iter().map(|(_, a, e)| if !a.is_empty() { a.clone() } else { e.clone() }).collect();

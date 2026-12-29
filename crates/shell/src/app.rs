@@ -1171,7 +1171,7 @@ impl App {
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
+                jobs::limits(&self.link, &self.st.cfg.ai, false);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Update => {
@@ -2772,9 +2772,7 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
-        if matches!(desk, Desk::Settings(_)) {
-            self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
-        }
+        self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
         let switched_kind = self.shown.desk.is_some_and(|was| std::mem::discriminant(&was) != std::mem::discriminant(&desk));
@@ -3056,7 +3054,7 @@ impl App {
             since: left.map_or(Duration::MAX, |l| l.0.elapsed()),
             text: left.is_some() && !self.st.draft(Field::Search).trim().is_empty(),
             talk: left.is_some_and(|l| l.1),
-            busy: self.st.chat.as_ref().is_some_and(|c| c.stage == Asked::Thinking),
+            busy: self.st.chat.as_ref().is_some_and(|c| c.stage.busy()),
             unseen: std::mem::take(&mut self.unseen) && self.st.chat.is_some(),
         });
         let st = &mut self.st;
@@ -3184,7 +3182,7 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Shutdown => drop(self.st.drafts.remove(&Field::Shutdown)),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) => jobs::limits(&self.link, &self.st.cfg.ai, true),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -3193,7 +3191,7 @@ impl App {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
-            What::Settings(_) => {
+            What::Settings(page) => {
                 self.st.ai_looked = false;
                 self.st.about = self.about_this();
                 self.setting_fields();
@@ -3201,6 +3199,9 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 jobs::ai_tools(&self.link, &self.st.cfg.search.places);
                 jobs::ai_models(&self.link);
+                if *page == Page::Ai {
+                    jobs::limits(&self.link, &self.st.cfg.ai, true);
+                }
             }
             _ => {}
         }
@@ -4665,7 +4666,7 @@ impl App {
             self.close(false);
         }
         if was.ai != now.ai {
-            self.after(Tick::Limits, 0);
+            jobs::limits(&self.link, &self.st.cfg.ai, true);
         }
         if now.general.updates && !was.general.updates || now.general.auto_update && !was.general.auto_update || now.general.soft_patches && !was.general.soft_patches {
             self.look_for_update();

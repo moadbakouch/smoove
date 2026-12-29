@@ -89,10 +89,11 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
-pub fn draw(ui: &mut Ui, p: Page) {
+/// Draws the shared Settings navigation sidebar (including the *App folders* entry) and divider,
+/// returning the remaining right-hand content area.
+pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect {
     let c = ui.c;
-    let query = ui.st.draft(Field::SettingsSearch).trim().to_string();
-    let searching = !query.is_empty();
+    let searching = !ui.st.draft(Field::SettingsSearch).trim().is_empty();
 
     let mut a = ui.p.area();
     // On a very narrow screen the pages need the room more.
@@ -130,7 +131,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, 1.0);
-            let on = !searching && (x == p || x == Page::About && p == Page::Report);
+            let on = !searching && active.is_some_and(|p| x == p || x == Page::About && p == Page::Report);
             let (gl, name, _) = page_info(x);
             if on {
                 ui.out.ring = Some((r, 10.0));
@@ -146,18 +147,29 @@ pub fn draw(ui: &mut Ui, p: Page) {
         }
         if gi == 0 {
             let r = nav.cut_top(row).inset(0.0, 1.0);
+            let on = !searching && folders_active;
             let name = tr("App folders");
-            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Button;
+            if on {
+                ui.out.ring = Some((r, 10.0));
+            }
+            ui.spot(r, name, 10.0, Act::Open(What::Folders)).role = Role::Radio(on);
             let mut q = r.inset(10.0, 0.0);
-            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, c.dim);
+            ui.p.icon(g::FOLDER, q.cut_left(17.0), 14.5, if on { c.accent } else { c.dim });
             q.cut_left(10.0);
-            ui.text(name, q, 13.0, 400, c.dim.mix(c.text, 0.55));
+            ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.55) });
         }
     }
 
     ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    a
+}
 
-    let mut a = a.inset(26.0, 16.0);
+pub fn draw(ui: &mut Ui, p: Page) {
+    let c = ui.c;
+    let query = ui.st.draft(Field::SettingsSearch).trim().to_string();
+    let searching = !query.is_empty();
+
+    let mut a = draw_nav(ui, Some(p), false).inset(26.0, 16.0);
     let mut head = a.cut_top(48.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
     if ui.st.desk != 0 {
@@ -1692,13 +1704,37 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ask => assistants(l),
         Page::Ai => {
+            use crate::jobs::AuthState;
+            use smooth_core::ask::Tool;
             l.group(tr("Sources"), |l| {
-                if st.claude_ready {
-                    l.tags("claude code anthropic ai limits").row("Claude Code", tr("Connected: limits update while you use it"), 0.0);
-                } else {
-                    l.tags("claude code anthropic ai limits connect").button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
+                let claude_sub = match st.found.claude {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from your local account and status line"),
+                };
+                l.tags("claude code anthropic ai limits usage oauth").toggle("Claude", claude_sub, cfg.ai.claude, |c| c.ai.claude ^= true);
+                if cfg.ai.claude && st.found.claude == AuthState::NeedLogin {
+                    l.tags("claude login sign in oauth").button("Claude", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Claude));
                 }
-                l.tags("codex openai ai limits usage").toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+                if cfg.ai.claude && !st.claude_ready {
+                    l.tags("claude code status line connect").button(tr("Status line"), tr("Reads your limits from its status line, never your account"), tr("Connect status line"), Act::ClaudeSetup);
+                }
+                let agy_sub = match st.found.antigravity {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from Antigravity CLI"),
+                };
+                l.tags("antigravity gemini agy google ai limits quota").toggle("Antigravity", agy_sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+                if cfg.ai.antigravity && st.found.antigravity == AuthState::NeedLogin {
+                    l.tags("antigravity login sign in").button("Antigravity", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Gemini));
+                }
+                let codex_sub = match st.found.codex {
+                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
+                    _ => tr("Live limits from your local account and sessions"),
+                };
+                l.tags("codex openai chatgpt ai limits usage").toggle("Codex", codex_sub, cfg.ai.codex, |c| c.ai.codex ^= true);
+                if cfg.ai.codex && st.found.codex == AuthState::NeedLogin {
+                    l.tags("codex login sign in").button("Codex", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Codex));
+                }
+                l.tags("refresh reload ai limits update").button(tr("Refresh limits"), "", tr("Refresh"), Act::LimitsRefresh);
                 for (i, s) in cfg.ai.sources.iter().enumerate() {
                     let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                     let sub = match st.found.own.get(i) {

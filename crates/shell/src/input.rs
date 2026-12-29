@@ -1821,7 +1821,7 @@ impl App {
                 }
                 return;
             }
-            VK_F if ctrl && desk && !self.folders_open() => {
+            VK_F if ctrl && desk => {
                 self.show_focus(None);
                 self.set_field(Some(Field::SettingsSearch));
                 if let Some(t) = self.st.drafts.get_mut(&Field::SettingsSearch) {
@@ -1834,6 +1834,27 @@ impl App {
             VK_1 | VK_2 | VK_3 | VK_4 if ctrl && searching && !win::held(VK_MENU) => {
                 self.way("filters");
                 return self.act(Act::Only(Only::ALL[(k.0 - VK_1.0) as usize]), self.keyboard());
+            }
+            VK_TAB if !shift && !ctrl && !alt && self.focus.is_none() && self.st.field == Some(Field::Search) && self.panel() == Some(&What::Start) => {
+                let query = self.st.draft(Field::Search).to_string();
+                let next = if chatting && self.st.ask_view == AskView::Talk {
+                    smooth_core::ask::commands(&query, &self.st.ai, &self.st.models).first().and_then(|(key, _)| smooth_core::search::tab_complete(&query, &format!("/{key}"), true, false))
+                } else if searching {
+                    self.st.results.get(self.st.selected).and_then(|h| {
+                        let is_ai = matches!(h.act, Act::Ask(..) | Act::AskUsual(..));
+                        let web_fallback = h.kind == tr("Web") && h.sub.starts_with(tr("Search with"));
+                        smooth_core::search::tab_complete(&query, &h.title, is_ai, web_fallback)
+                    })
+                } else {
+                    None
+                };
+                if let Some(completed) = next {
+                    self.st.drafts.insert(Field::Search, TextBox::new(&completed));
+                    self.edited(Field::Search);
+                    self.dirty |= topic::EDIT | topic::VIEW;
+                    return;
+                }
+                return self.step(1);
             }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if asked > 0 && self.focus.is_none() => {

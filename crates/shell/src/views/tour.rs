@@ -629,7 +629,7 @@ fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
                 t.ui.p.icon(g::CLOSE, rect(p.right() - 26.0, p.y + 7.0, 16.0, 16.0), 10.0, c.dim);
                 let play = rect(p.x + 14.0, p.bottom() - 34.0, 144.0, 24.0);
                 t.ui.p.fill(rect(p.x + 14.0, p.y + 28.0, 144.0, (p.h - 28.0 - 42.0).max(4.0)), 7.0, c.accent.alpha(0.22));
-                for (i, gl) in [g::PREV, if beat == 3 { g::PLAY } else { g::PAUSE }, g::NEXT, g::MUTE].into_iter().enumerate() {
+                for (i, gl) in [g::PREV, if beat == 3 { g::PLAY } else { g::PAUSE }, g::NEXT, g::VOLUME[3]].into_iter().enumerate() {
                     t.icon(rect(play.x + i as f32 * 37.0, play.y, 33.0, play.h), gl, i == 1);
                 }
             }

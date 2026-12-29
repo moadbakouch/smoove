@@ -202,7 +202,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Settings(p) => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { format!("{p:?}") } else { "search".into() }),
         // As icons it is another page than as a list.
         What::FolderMenu(id) => (format!("fm{id}/{}{:?}", st.folder_shown(*id), st.folder(st.folder_shown(*id)).map(|f| f.layout)), String::new()),
-        What::Folders => ("folders".into(), String::new()),
+        What::Folders => ("settings".into(), if st.draft(Field::SettingsSearch).trim().is_empty() { "folders".into() } else { "search".into() }),
         What::Banner(seq) => (st.toast_by_seq(*seq).map_or_else(|| format!("b{seq}"), |t| format!("b{}{}", t.seq, t.note.title)), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
@@ -372,6 +372,7 @@ mod tests {
         st.month = true;
         assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
+        assert_eq!(change(&key(&st, &What::Settings(Page::Apps)), &key(&st, &What::Folders)), Change::Content);
         let clips = key(&st, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;
         assert_eq!(change(&clips, &key(&st, &What::Clips)), Change::Content);

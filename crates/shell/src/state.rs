@@ -590,6 +590,8 @@ pub enum Act {
     /// Copy Smoove to `%LOCALAPPDATA%\Programs\Smoove` and hand over to the installed copy.
     Install,
     ClaudeSetup,
+    /// Force an immediate refresh of all AI limits sources.
+    LimitsRefresh,
     /// Ask an AI, or only get ready to when there is no question yet.
     Ask(smooth_core::ask::Who, String),
     /// The same with the usual one. Where there is none yet, the user chooses.
@@ -782,8 +784,13 @@ pub enum AskView {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
     Ready,
-    Thinking,
+    Busy(smooth_core::ask::Stage),
     Failed(smooth_core::ask::Why),
+}
+impl Asked {
+    pub fn busy(&self) -> bool {
+        matches!(self, Asked::Busy(_))
+    }
 }
 
 /// What was saved, in the pieces it can be deleted in.
@@ -2002,6 +2009,8 @@ exes = ["g.exe"]
 calendars = ["https://a.b/c.ics"]
 clipboard = false
 [ai]
+claude = false
+antigravity = false
 codex = false
 sources = ["x.json"]
 number = "week"

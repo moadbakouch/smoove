@@ -486,10 +486,49 @@ pub fn place_of(h: isize) -> Option<(Rect, bool)> {
         (r.right > r.left && r.bottom > r.top).then_some((from(r), false))
     }
 }
+/// Visible window bounds (`DWMWA_EXTENDED_FRAME_BOUNDS`, excluding invisible resize shadows), falling back to `GetWindowRect`.
+pub fn visible_frame(h: isize) -> Option<Rect> {
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() && r.right > r.left && r.bottom > r.top {
+            return Some(from(r));
+        }
+        GetWindowRect(w, &mut r).ok()?;
+        (r.right > r.left && r.bottom > r.top).then_some(from(r))
+    }
+}
+/// Invisible DWM border widths `(left, top, right, bottom)` around `w`.
+fn dwm_borders(w: HWND) -> (f32, f32, f32, f32) {
+    unsafe {
+        let (mut wr, mut vf) = (RECT::default(), RECT::default());
+        if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+            ((vf.left - wr.left).max(0) as f32, (vf.top - wr.top).max(0) as f32, (wr.right - vf.right).max(0) as f32, (wr.bottom - vf.bottom).max(0) as f32)
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        }
+    }
+}
+fn compensate_visible(w: HWND, visible: Rect) -> Rect {
+    let (dl, dt, dr, db) = dwm_borders(w);
+    rect(visible.x - dl, visible.y - dt, visible.w + dl + dr, visible.h + dt + db)
+}
 /// Bring a window to a place, out of the taskbar if it has to be. `false` when Windows does not allow it.
 /// One that is to be maximised only goes to its screen; `settle` does the rest once it is there.
 pub fn put(h: isize, place: Rect, maximized: bool) -> bool {
     in_place(h, place, maximized) || move_to(h, &Landing { monitor: 0, seen: place, place, maximized: false })
+}
+/// Like `put`, but `visible` is the target visible frame (excluding invisible DWM borders), so split-screen
+/// windows align flush to the work area and each other across DPI scales.
+pub fn put_visible(h: isize, visible: Rect, maximized: bool) -> bool {
+    if maximized {
+        return put(h, visible, true);
+    }
+    if in_place_visible(h, visible) {
+        return true;
+    }
+    let raw = compensate_visible(hwnd(h), visible);
+    move_to(h, &Landing { monitor: 0, seen: visible, place: raw, maximized: false })
 }
 /// A while after `put`: see that it is where it should be. Both at once would cross on their way, and
 /// leave a window that calls itself maximised and is not.
@@ -506,6 +545,25 @@ pub fn settle(h: isize, place: Rect, maximized: bool) {
         } else {
             put(h, place, maximized);
         }
+    }
+}
+/// Like `settle`, verifying against the window's visible DWM bounds so DPI border changes settle flush.
+pub fn settle_visible(h: isize, visible: Rect, maximized: bool) {
+    if maximized {
+        return settle(h, visible, true);
+    }
+    if !in_place_visible(h, visible) {
+        put_visible(h, visible, false);
+    }
+}
+fn in_place_visible(h: isize, visible: Rect) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            return false;
+        }
+        let Some(cur) = visible_frame(h) else { return false };
+        (cur.x - visible.x).abs() <= 6.0 && (cur.y - visible.y).abs() <= 6.0 && (cur.w - visible.w).abs() <= 6.0 && (cur.h - visible.h).abs() <= 6.0
     }
 }
 fn in_place(h: isize, place: Rect, maximized: bool) -> bool {

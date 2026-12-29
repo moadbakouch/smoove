@@ -119,6 +119,9 @@ mod tests {
             ("antigravity.google", "your browser"),
             ("ollama.com", "your browser"),
             ("lmstudio.ai", "your browser"),
+            // Live AI plan limits, only when enabled with your own local account.
+            ("api.anthropic.com", "AI plan limits"),
+            ("chatgpt.com", "AI plan limits"),
             // The name of a format, not a place.
             ("www.microsoft.com", ""),
         ];

@@ -240,6 +240,37 @@ pub fn settings_score(query: &str, title: &str, sub: &str, section: &str, page: 
     Some(total)
 }
 
+/// Complete the search box text from the selected prediction when pressing `Tab`.
+/// For slash AI commands (`/ol` → `/ollama `, `/ollama` → `/ollama `), appends a trailing space so the user
+/// can type their question right away without ever overwriting an already-typed question.
+/// Returns `None` when the text already matches the prediction or the hit is only the fallback web search.
+pub fn tab_complete(query: &str, hit_title: &str, is_ai: bool, is_web_fallback: bool) -> Option<String> {
+    if is_web_fallback {
+        return None;
+    }
+    let title = hit_title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    if title.starts_with('/') {
+        let trimmed = query.trim_start();
+        let rest = trimmed.split_once(char::is_whitespace).map_or("", |(_, r)| r.trim_start());
+        let next = if rest.is_empty() { format!("{title} ") } else { format!("{title} {rest}") };
+        return (query != next).then_some(next);
+    }
+    if is_ai {
+        let trimmed = query.trim_start();
+        if trimmed.starts_with(['/', '／']) && !trimmed.contains(char::is_whitespace) {
+            return Some(format!("{trimmed} "));
+        }
+        return None;
+    }
+    if query.trim().eq_ignore_ascii_case(title) {
+        return None;
+    }
+    Some(title.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +326,16 @@ mod tests {
         let kw_hit = settings_score("theme", "Secondary colour", "Automatic follows the theme", "Colours", "Appearance", "glass tint").unwrap();
         assert!(title_hit > kw_hit);
         assert_eq!(settings_score("zzzzzz", "Theme", "", "Theme & Surface", "Appearance", "dark light"), None);
+    }
+    #[test]
+    fn tab_complete_expands_ai_commands_and_apps() {
+        assert_eq!(tab_complete("/ol", "/ollama", true, false).as_deref(), Some("/ollama "));
+        assert_eq!(tab_complete("/ollama", "Ask Ollama", true, false).as_deref(), Some("/ollama "));
+        assert_eq!(tab_complete("/ollama ", "Ask Ollama", true, false), None);
+        assert_eq!(tab_complete("/ollama what is rust", "what is rust", true, false), None);
+        assert_eq!(tab_complete("/g how are you", "/gemma4", true, false).as_deref(), Some("/gemma4 how are you"));
+        assert_eq!(tab_complete("disc", "Discord", false, false).as_deref(), Some("Discord"));
+        assert_eq!(tab_complete("Discord", "Discord", false, false), None);
+        assert_eq!(tab_complete("hello", "hello", false, true), None);
     }
 }

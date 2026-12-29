@@ -21,11 +21,13 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Events posted by the optional low-level mouse hook (installed ONLY when B2 or B3 is enabled and NOT in a game).
+/// Events posted by the optional low-level mouse hook (installed ONLY when B2, B3, or Stage Manager desktop-click is enabled and NOT in a game).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseHit {
     /// Right-click on the desktop at screen physical pixels `(x, y)`.
     Desktop(i32, i32),
+    /// Clean single left-click on empty desktop wallpaper at `(x, y)` (Stage Manager Reveal Desktop).
+    DesktopLeft(i32, i32),
     /// Ctrl+Right-click inside an Explorer window (`hwnd`) at screen physical pixels `(x, y)`.
     Explorer(isize, i32, i32),
 }
@@ -60,6 +62,7 @@ pub struct DesktopState {
 
 pub static DESKTOP_MENU: AtomicBool = AtomicBool::new(false);
 pub static FILE_MENU: AtomicBool = AtomicBool::new(false);
+pub static STAGE_DESKTOP_CLICK: AtomicBool = AtomicBool::new(false);
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static STARTING: AtomicBool = AtomicBool::new(false);
@@ -69,12 +72,33 @@ const OURS: usize = 0x534d_4f4f;
 
 thread_local! {
     static POST: std::cell::RefCell<Option<Post<MouseHit>>> = const { std::cell::RefCell::new(None) };
+    /// Tracks a clean left-button-down on empty desktop `(x, y, tick_ms)` so marquee drags and double-clicks are never intercepted.
+    static LEFT_DOWN: std::cell::Cell<Option<(i32, i32, u32)>> = const { std::cell::Cell::new(None) };
+    static LAST_LEFT_UP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn class_of(h: HWND) -> String {
     let mut b = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+fn is_desktop_hwnd(h: HWND) -> bool {
+    if h.is_invalid() {
+        return false;
+    }
+    let cls = class_of(h);
+    let is_desktop = if cls == "SysListView32" {
+        let parent = unsafe { GetParent(h) }.unwrap_or_default();
+        !parent.is_invalid() && class_of(parent) == "SHELLDLL_DefView"
+    } else {
+        matches!(cls.as_str(), "SHELLDLL_DefView" | "Progman" | "WorkerW")
+    };
+    if !is_desktop {
+        return false;
+    }
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    matches!(class_of(root).as_str(), "Progman" | "WorkerW")
 }
 
 /// Fast-path classification used inside `WH_MOUSE_LL`: returns `Some(MouseHit)` ONLY on
@@ -92,20 +116,8 @@ fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: 
         return None;
     }
     let cls = class_of(h);
-    if desktop_on && !ctrl {
-        let is_desktop = if cls == "SysListView32" {
-            let parent = unsafe { GetParent(h) }.unwrap_or_default();
-            !parent.is_invalid() && class_of(parent) == "SHELLDLL_DefView"
-        } else {
-            matches!(cls.as_str(), "SHELLDLL_DefView" | "Progman" | "WorkerW")
-        };
-        if is_desktop {
-            let root = unsafe { GetAncestor(h, GA_ROOT) };
-            let rcls = class_of(root);
-            if rcls == "Progman" || rcls == "WorkerW" {
-                return Some(MouseHit::Desktop(pt.x, pt.y));
-            }
-        }
+    if desktop_on && !ctrl && is_desktop_hwnd(h) {
+        return Some(MouseHit::Desktop(pt.x, pt.y));
     }
     if file_on && ctrl {
         let root = unsafe { GetAncestor(h, GA_ROOT) };
@@ -120,13 +132,13 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         let msg = w.0 as u32;
         // Zero-cost fast path for 1000 Hz mouse movement: single integer comparison!
-        if code == HC_ACTION as i32 && (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
+        if code == HC_ACTION as i32 && matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDOWN | WM_LBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
             let info = &*(l.0 as *const MSLLHOOKSTRUCT);
             if msg == WM_RBUTTONUP {
                 if SWALLOW_UP.swap(false, Relaxed) {
                     return LRESULT(1);
                 }
-            } else {
+            } else if msg == WM_RBUTTONDOWN {
                 let d_on = DESKTOP_MENU.load(Relaxed);
                 let f_on = FILE_MENU.load(Relaxed);
                 if d_on || f_on {
@@ -140,6 +152,31 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
                             }
                         });
                         return LRESULT(1);
+                    }
+                }
+            } else if STAGE_DESKTOP_CLICK.load(Relaxed) && info.dwExtraInfo != OURS {
+                if msg == WM_LBUTTONDOWN {
+                    let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+                    let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+                    let alt = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+                    if !shift && !ctrl && !alt && is_desktop_hwnd(WindowFromPoint(info.pt)) {
+                        LEFT_DOWN.set(Some((info.pt.x, info.pt.y, info.time)));
+                    } else {
+                        LEFT_DOWN.set(None);
+                    }
+                } else if msg == WM_LBUTTONUP {
+                    if let Some((dx0, dy0, t0)) = LEFT_DOWN.take() {
+                        let moved = (info.pt.x - dx0).abs() <= 6 && (info.pt.y - dy0).abs() <= 6;
+                        let quick = info.time.wrapping_sub(t0) <= 450;
+                        let dbl = info.time.wrapping_sub(LAST_LEFT_UP.get()) <= GetDoubleClickTime();
+                        LAST_LEFT_UP.set(info.time);
+                        if moved && quick && !dbl {
+                            POST.with_borrow(|p| {
+                                if let Some(p) = p {
+                                    p(MouseHit::DesktopLeft(info.pt.x, info.pt.y));
+                                }
+                            });
+                        }
                     }
                 }
             }

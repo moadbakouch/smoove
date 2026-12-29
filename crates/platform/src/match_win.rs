@@ -13,7 +13,7 @@ use windows::core::*;
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW};
@@ -579,6 +579,7 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
 /// Reset `DWMWA_BORDER_COLOR` and `DWMWA_CAPTION_COLOR` back to `DWMWA_COLOR_DEFAULT` on every visible
 /// top-level window. Called on clean exit, `--restore`, `--uninstall`, and by the guard process on crash.
 pub fn reset_all_dwm() {
+    crate::wins::reset_all_stage_transitions();
     if let Ok(mut set) = touched_dwm().lock() {
         for &h in set.iter() {
             let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
@@ -588,6 +589,8 @@ pub fn reset_all_dwm() {
     }
     unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
         unsafe {
+            let off = 0u32;
+            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const u32 as _, 4);
             if IsWindowVisible(h).as_bool() {
                 let def = DWMWA_COLOR_DEFAULT;
                 let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &def as *const u32 as _, 4);

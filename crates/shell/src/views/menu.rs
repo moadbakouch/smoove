@@ -179,15 +179,20 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }
                 return v;
             }
-            vec![
+            let mut v = vec![
                 row(g::WINDOW, tr("Restore"), Command::Restore, |a| a.restore),
                 row(g::PLACE, tr("Move"), Command::Move, |a| a.move_),
                 row(g::SWITCH, tr("Resize"), Command::Size, |a| a.size),
                 row(g::MINIMIZE, tr("Minimise"), Command::Minimize, |a| a.minimize),
                 row(g::SCREEN, tr("Maximise"), Command::Maximize, |a| a.maximize),
-                None,
-                i(g::CLOSE, tr("Close"), all.first().map_or(Act::None, |h| Act::CloseWindow(*h))),
-            ]
+            ];
+            if st.cfg.bar.stage.enabled {
+                if let Some(&h) = all.first() {
+                    v.push(i(g::SPACES, tr("Send to side strip"), Act::StageSplit(h)));
+                }
+            }
+            v.extend([None, i(g::CLOSE, tr("Close"), all.first().map_or(Act::None, |h| Act::CloseWindow(*h)))]);
+            v
         }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);

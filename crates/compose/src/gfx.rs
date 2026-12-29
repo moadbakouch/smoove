@@ -63,6 +63,10 @@ impl Gfx {
     pub fn generation(&self) -> u64 {
         self.generation.get()
     }
+    /// Cloned COM handle to the shared WARP-first Direct2D device (used by DirectComposition 3D surfaces).
+    pub fn d2d_device(&self) -> ID2D1Device {
+        self.device.borrow().clone()
+    }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
         unsafe {

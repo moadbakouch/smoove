@@ -491,6 +491,7 @@ pub enum Act {
     /// Stage Manager actions.
     StageToggle,
     StageMerge(isize, u64),
+    StageSplit(isize),
     StageCloseGroup(u64),
     StageExclude(String),
     /// Switch the active window's keyboard layout to this `HKL`.
@@ -1932,6 +1933,10 @@ enabled = true
 shortcut = false
 hide = "edge-only"
 side = "right"
+grouping = "single-window"
+fit_maximized = false
+nudge_clear = false
+desktop_click = false
 excluded = ["pip.exe"]
 [home]
 blocks = ["calendar", "music", "timer", "apps", "clipboard", "lists"]

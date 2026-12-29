@@ -617,6 +617,12 @@ fn place_fx_above_strip(host: &MonitorStage, m: &Monitor, bar_hwnd: isize) {
     }
 }
 
+fn stage_dcomp_ex_style() -> WINDOW_EX_STYLE {
+    // `WS_EX_TRANSPARENT` only passes mouse/cursor events through to OTHER processes when paired
+    // with `WS_EX_LAYERED` (+ `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)`), matching `win.rs::pair`.
+    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP
+}
+
 fn create_monitor_stage(monitor_id: isize, side: StageSide, mon_box: (i32, i32, i32, i32), bar_hwnd: isize) -> MonitorStage {
     let (mx, my, mw, mh) = mon_box;
     unsafe {
@@ -629,39 +635,18 @@ fn create_monitor_stage(monitor_id: isize, side: StageSide, mon_box: (i32, i32, 
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(hit_proc), hInstance: hinst.into(), hCursor: cur, lpszClassName: ui_cls, ..Default::default() });
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bg_proc), hInstance: hinst.into(), hCursor: cur, lpszClassName: fx_cls, ..Default::default() });
 
-        let bg = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
-            bg_cls,
-            w!("Smoove Stage"),
-            WS_POPUP,
-            mx,
-            my,
-            64,
-            64,
-            None,
-            None,
-            Some(hinst.into()),
-            None,
-        )
-        .unwrap_or_default();
+        let dcomp_ex = stage_dcomp_ex_style();
+        let bg = CreateWindowExW(dcomp_ex, bg_cls, w!("Smoove Stage"), WS_POPUP, mx, my, 64, 64, None, None, Some(hinst.into()), None).unwrap_or_default();
+        if !bg.is_invalid() {
+            let _ = SetLayeredWindowAttributes(bg, COLORREF(0), 255, LWA_ALPHA);
+        }
         let hit = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, ui_cls, w!("Smoove Stage Hit"), WS_POPUP, mx, my, 64, 64, None, None, Some(hinst.into()), None)
             .unwrap_or_default();
         // `fx_hwnd` starts HIDDEN (`!WS_VISIBLE`) so it never touches DirectFlip/MPO when idle!
-        let fx = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
-            fx_cls,
-            w!("Smoove Stage FX"),
-            WS_POPUP,
-            mx,
-            my,
-            mw,
-            mh,
-            None,
-            None,
-            Some(hinst.into()),
-            None,
-        )
-        .unwrap_or_default();
+        let fx = CreateWindowExW(dcomp_ex, fx_cls, w!("Smoove Stage FX"), WS_POPUP, mx, my, mw, mh, None, None, Some(hinst.into()), None).unwrap_or_default();
+        if !fx.is_invalid() {
+            let _ = SetLayeredWindowAttributes(fx, COLORREF(0), 255, LWA_ALPHA);
+        }
 
         for w in [bg, hit, fx] {
             let yes = 1u32;
@@ -742,6 +727,9 @@ fn post(ev: StageUiEvent) {
 }
 
 unsafe extern "system" fn bg_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
     unsafe { DefWindowProcW(h, msg, w, l) }
 }
 
@@ -974,5 +962,17 @@ fn paint_hit_mask(h: HWND, (wx, wy, ww, wh): (i32, i32, i32, i32), hits: &[HitCa
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem_dc);
         ReleaseDC(None, screen_dc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_dcomp_windows_are_cross_process_click_through() {
+        let ex = stage_dcomp_ex_style();
+        assert!(ex.contains(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+        assert!(ex.contains(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
     }
 }

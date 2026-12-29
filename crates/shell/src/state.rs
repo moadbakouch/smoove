@@ -193,7 +193,7 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -1636,6 +1636,7 @@ show_desktop = false
 space_hide_others = false
 app_scroll_volume = false
 app_recent = false
+peek = false
 pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0

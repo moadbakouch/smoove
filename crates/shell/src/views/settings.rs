@@ -1236,6 +1236,7 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.app_recent,
                     |c| c.bar.app_recent ^= true,
                 );
+                l.tags("peek preview hover window show place").toggle(tr("Peek at windows"), tr("Rest on a preview to see that window in its place"), cfg.bar.peek, |c| c.bar.peek ^= true);
             });
             if !cfg.bar.hidden_apps.is_empty() {
                 l.group(tr("Hidden apps"), |l| {

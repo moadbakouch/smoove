@@ -393,6 +393,8 @@ pub struct App {
     /// C4: Hold-vs-tap state machine and request sequence for Smoove Preview.
     pub preview_hold: smooth_core::preview::HoldState,
     preview_seq: u64,
+    /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
+    desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -564,6 +566,7 @@ impl App {
             zone_overlay: Default::default(),
             preview_hold: Default::default(),
             preview_seq: 0,
+            desktop_widgets: Default::default(),
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -574,6 +577,7 @@ impl App {
         a.st.seen.clone_from(&a.memory.seen);
         a.st.can_install = !run.trial && !run.hands_off && crate::install::should_offer_install();
         a.st.want_install = a.st.can_install;
+        a.desktop_widgets.set_post(a.link.post(Msg::DesktopWidget));
         a.tidy();
         a.look();
         a.build()?;
@@ -743,6 +747,7 @@ impl App {
             }
         }
         self.check_focus();
+        self.sync_desktop_widgets();
         self.demand();
         // Whatever was painted has filled the buffers of Direct2D again: the clock, a new song, a bar that has come up.
         if !self.waiting(Tick::Trim) {
@@ -1600,6 +1605,7 @@ impl App {
                     self.dirty |= topic::VIEW | topic::ICONS;
                 }
             }
+            Msg::DesktopWidget(ev) => self.handle_desktop_widget(ev),
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -3474,6 +3480,104 @@ impl App {
             self.close(true);
         }
     }
+    /// D: Synchronize desktop widgets (Clock, Weather, Music) — hidden during games or when off.
+    fn sync_desktop_widgets(&mut self) {
+        let cfg = &self.st.cfg.look.widgets;
+        if !cfg.enabled || self.game || self.run.trial || self.run.hands_off {
+            self.desktop_widgets.hide_all();
+            return;
+        }
+        let acc = self.st.pal.accent;
+        let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+        let dark = self.st.pal.dark;
+        let corners = self.st.cfg.look.corners;
+        let mut specs = Vec::with_capacity(3);
+        if cfg.clock.on {
+            let day = smooth_core::date::Date::of(self.st.now);
+            let time = self.st.clock(smooth_core::date::minutes(self.st.now));
+            let date = smooth_core::i18n::long_date(day);
+            specs.push(os::desktop_widgets::WidgetSpec {
+                kind: os::desktop_widgets::WidgetKind::Clock,
+                x: cfg.clock.x.round() as i32,
+                y: cfg.clock.y.round() as i32,
+                w: cfg.clock.w.round() as i32,
+                h: cfg.clock.h.round() as i32,
+                dark,
+                accent,
+                corners,
+                title: time,
+                subtitle: date,
+                detail: String::new(),
+                playing: false,
+            });
+        }
+        if cfg.weather.on {
+            let (title, subtitle, detail) = if let Some(w) = &self.st.weather {
+                let temp = crate::views::bar::degrees(&self.st, w.temp);
+                let town = self.st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str()).to_string();
+                let detail = format!("{} · {}%", crate::views::bar::degrees(&self.st, w.feels), w.humidity);
+                (temp, town, detail)
+            } else {
+                ("--°".into(), tr("Weather").into(), String::new())
+            };
+            specs.push(os::desktop_widgets::WidgetSpec {
+                kind: os::desktop_widgets::WidgetKind::Weather,
+                x: cfg.weather.x.round() as i32,
+                y: cfg.weather.y.round() as i32,
+                w: cfg.weather.w.round() as i32,
+                h: cfg.weather.h.round() as i32,
+                dark,
+                accent,
+                corners,
+                title,
+                subtitle,
+                detail,
+                playing: false,
+            });
+        }
+        if cfg.music.on {
+            let (title, subtitle, playing) = if let Some(t) = &self.st.track { (t.title.clone(), t.artist.clone(), t.playing) } else { (tr("Nothing playing").into(), String::new(), false) };
+            specs.push(os::desktop_widgets::WidgetSpec {
+                kind: os::desktop_widgets::WidgetKind::Music,
+                x: cfg.music.x.round() as i32,
+                y: cfg.music.y.round() as i32,
+                w: cfg.music.w.round() as i32,
+                h: cfg.music.h.round() as i32,
+                dark,
+                accent,
+                corners,
+                title,
+                subtitle,
+                detail: String::new(),
+                playing,
+            });
+        }
+        self.desktop_widgets.sync(&specs);
+    }
+    fn handle_desktop_widget(&mut self, ev: os::desktop_widgets::WidgetEvent) {
+        use os::desktop_widgets::{WidgetEvent, WidgetKind};
+        match ev {
+            WidgetEvent::Moved(kind, x, y, w, h) => {
+                self.set(|c| {
+                    let b = match kind {
+                        WidgetKind::Clock => &mut c.look.widgets.clock,
+                        WidgetKind::Weather => &mut c.look.widgets.weather,
+                        WidgetKind::Music => &mut c.look.widgets.music,
+                    };
+                    (b.x, b.y, b.w, b.h) = (x, y, w, h);
+                });
+            }
+            WidgetEvent::MediaPrev => {
+                let _ = self.to.media.send(media::Cmd::Prev);
+            }
+            WidgetEvent::MediaToggle => {
+                let _ = self.to.media.send(media::Cmd::Toggle);
+            }
+            WidgetEvent::MediaNext => {
+                let _ = self.to.media.send(media::Cmd::Next);
+            }
+        }
+    }
     /// B2/B3: Handle an intercepted desktop right-click or Explorer Ctrl+right-click.
     fn handle_mouse_menu(&mut self, hit: os::shell_menu::MouseHit) {
         if self.game || self.run.trial || self.run.hands_off {
@@ -4634,6 +4738,7 @@ impl App {
         keys::stop();
         os::shell_menu::stop_hook();
         os::preview::audio_stop();
+        self.desktop_widgets.hide_all();
         self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
         if !trial {

@@ -47,6 +47,8 @@ pub enum Msg {
     MouseMenu(os::shell_menu::MouseHit),
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
+    /// D: Desktop widget moved/resized or playback button clicked.
+    DesktopWidget(os::desktop_widgets::WidgetEvent),
     /// These files are opened by these programs.
     /// And what the one file starts, if it can be pinned.
     Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),

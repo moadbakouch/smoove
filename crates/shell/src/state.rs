@@ -1984,6 +1984,8 @@ warn = false
         c.look.match_win.theme = true;
         c.look.match_win.borders = true;
         c.look.match_win.title_bars = true;
+        c.look.widgets.enabled = true;
+        c.look.widgets.clock.x = 120.0;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

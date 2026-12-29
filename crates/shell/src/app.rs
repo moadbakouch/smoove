@@ -141,6 +141,9 @@ pub enum Tick {
     Spaces,
     /// A snoozed notification is due again.
     Snooze,
+    /// Stage Manager: wait briefly (non-blocking, max 64 ms) behind Frame 0 for `ShowWindowAsync(SW_SHOWMINNOACTIVE)`
+    /// to actually hide outgoing windows before launching the GPU 3D flight (zero double-window freeze!).
+    StageLaunch,
     /// Stage Manager: GPU 3D sideways flight reached its target -> restore & activate real incoming windows.
     StageFinish,
     /// Stage Manager: hold `fx_hwnd` solid until restored windows are genuinely presented on screen (zero blink!).
@@ -149,6 +152,23 @@ pub enum Tick {
     StageCleanup,
     /// Stage Manager: smooth strip slide-out animation finished -> hide `strip_bg_hwnd`.
     StageStripHide,
+}
+
+struct PendingStageLaunch {
+    monitor: isize,
+    dur: Duration,
+    tucks: Vec<isize>,
+    started: Instant,
+    sync_strip_on_launch: bool,
+}
+
+struct PendingStageWait {
+    monitor: isize,
+    hwnds: Vec<isize>,
+    places: Vec<(isize, Rect)>,
+    focus: Option<isize>,
+    since: Instant,
+    fading: bool,
 }
 
 struct PendingStageTransition {
@@ -430,10 +450,15 @@ pub struct App {
     stage_dragging: Option<(isize, u64)>,
     stage_flying_out: Vec<isize>,
     stage_just_landed: Vec<isize>,
+    stage_launch: Option<PendingStageLaunch>,
     stage_anim: Option<PendingStageTransition>,
-    stage_wait: Option<(isize, Vec<isize>, Instant, bool)>,
+    stage_wait: Option<PendingStageWait>,
     stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
     stage_in_flight: Vec<isize>,
+    /// Windows currently mid-flight or waking up asynchronously via `restore_silent` (prevents `windows()` from evicting `active[mon]`).
+    stage_pending_restore: Vec<(isize, Instant)>,
+    /// Windows currently minimizing asynchronously via `tuck_silent` (prevents `windows()` from re-promoting them).
+    stage_pending_tuck: Vec<(isize, Instant)>,
     /// Short post-transition window ignoring stale async `EVENT_SYSTEM_FOREGROUND` echoes during rapid clicks.
     stage_focus_guard: Option<Instant>,
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
@@ -633,10 +658,13 @@ impl App {
             stage_dragging: None,
             stage_flying_out: Vec::new(),
             stage_just_landed: Vec::new(),
+            stage_launch: None,
             stage_anim: None,
             stage_wait: None,
             stage_win_drag: None,
             stage_in_flight: Vec::new(),
+            stage_pending_restore: Vec::new(),
+            stage_pending_tuck: Vec::new(),
             stage_focus_guard: None,
             stage_snapshots: HashMap::new(),
             switch_stages_all: Vec::new(),
@@ -1302,6 +1330,7 @@ impl App {
             }
             Tick::Spaces => self.bring(),
             Tick::Snooze => self.fire_snoozed(),
+            Tick::StageLaunch => self.stage_launch_ready(),
             Tick::StageFinish => self.stage_finish_pending(),
             Tick::StageWaitReady => self.stage_wait_ready(),
             Tick::StageCleanup => self.stage_cleanup_fx(),
@@ -2619,9 +2648,12 @@ impl App {
         self.sync_match_dwm();
         if !desk_changed && self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
             let snap = self.stage_snapshot();
-            self.stage_mgr.sync_windows(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping);
+            let (pend_restore, pend_tuck) = self.stage_pending_lists();
+            self.stage_mgr.sync_windows_with_pending(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping, &pend_restore, &pend_tuck);
             wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
-            self.stage_sync_strips();
+            if self.stage_launch.is_none() {
+                self.stage_sync_strips();
+            }
         }
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
@@ -4250,7 +4282,7 @@ impl App {
                                 let layouts = self.stage_strip_layouts(s);
                                 let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
                                 let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.cfg.bar.stage.side == smooth_core::config::StageSide::Right, &poses);
-                                let gid = self.stage_mgr.active_group_id(mon)?;
+                                let gid = self.stage_mgr.revealed_group_id(mon).or_else(|| self.stage_mgr.active_group_id(mon))?;
                                 layouts.into_iter().find(|c| c.group_id == gid).map(|c| (rect(c.rect.x + peek_x, c.rect.y, c.rect.w, c.rect.h), c.tilt_y_deg, c.tilt_x_deg))
                             })
                         } else {
@@ -5683,7 +5715,11 @@ impl App {
             let _ = store::save(&file("stage_sizes.json"), self.stage_mgr.app_stage_memory());
         }
         (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
+        self.cancel(Tick::StageLaunch);
+        self.stage_launch = None;
         self.stage_flying_out.clear();
+        self.stage_pending_restore.clear();
+        self.stage_pending_tuck.clear();
         self.stage_snapshots.clear();
         self.stage_finish_pending();
         self.stage_cleanup_fx();
@@ -5718,7 +5754,8 @@ impl App {
             self.after(Tick::Windows, 0);
             return;
         }
-        if self.stage_anim.is_some()
+        if self.stage_launch.is_some()
+            || self.stage_anim.is_some()
             || self.stage_wait.is_some()
             || self.stage_in_flight.contains(&h)
             || self.stage_focus_guard.is_some_and(|t| t > Instant::now())
@@ -5749,12 +5786,37 @@ impl App {
         self.st.marks.values().any(|(m, _)| m.progress != os::buttons::Progress::None)
     }
 
+    /// Active `(pending_restore, pending_tuck)` window lists for `StageManager::sync_windows_with_pending`.
+    /// Prunes entries once their async Win32 state has genuinely settled (or their deadline elapsed).
+    fn stage_pending_lists(&mut self) -> (Vec<isize>, Vec<isize>) {
+        let now = Instant::now();
+        let anim_restore: Vec<isize> = self.stage_anim.as_ref().map(|p| p.restore.clone()).unwrap_or_default();
+        let launch_tucks: Vec<isize> = self.stage_launch.as_ref().map(|l| l.tucks.clone()).unwrap_or_default();
+        self.stage_pending_restore.retain(|&(h, until)| anim_restore.contains(&h) || (now < until && wins::exists(h) && wins::is_iconic(h)));
+        self.stage_pending_tuck.retain(|&(h, until)| launch_tucks.contains(&h) || (now < until && wins::exists(h) && !wins::is_iconic(h)));
+        let mut r: Vec<isize> = self.stage_pending_restore.iter().map(|&(h, _)| h).collect();
+        for h in anim_restore {
+            if !r.contains(&h) {
+                r.push(h);
+            }
+        }
+        let mut t: Vec<isize> = self.stage_pending_tuck.iter().map(|&(h, _)| h).collect();
+        for h in launch_tucks {
+            if !t.contains(&h) {
+                t.push(h);
+            }
+        }
+        (r, t)
+    }
+
     /// Cleanly interrupt any in-flight StageFlow transition when a new rapid click arrives,
     /// without stalling on stale `BitBlt`/`flush_dwm` captures or bouncing windows that are about to be tucked.
     fn stage_interrupt_pending(&mut self, incoming_tucks: &[isize]) {
+        self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageFinish);
         self.cancel(Tick::StageWaitReady);
         self.cancel(Tick::StageCleanup);
+        self.stage_launch = None;
         self.stage_wait = None;
         self.stage_flying_out.clear();
         self.stage_just_landed.clear();
@@ -5765,6 +5827,7 @@ impl App {
             if p.focus.is_some_and(|f| incoming_tucks.contains(&f)) {
                 p.focus = None;
             }
+            let until = Instant::now() + Duration::from_millis(450);
             for h in p.restore {
                 let geom = self.stage_mgr.remembered_geometry(h);
                 let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
@@ -5772,6 +5835,9 @@ impl App {
                 let insets = geom.map(|g| g.insets);
                 let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
                 let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
+                self.stage_pending_tuck.retain(|&(x, _)| x != h);
+                self.stage_pending_restore.retain(|&(x, _)| x != h);
+                self.stage_pending_restore.push((h, until));
                 self.stage_snapshots.remove(&h);
             }
         }
@@ -5780,17 +5846,30 @@ impl App {
 
     /// Execute a stage switch/merge/split with zero Windows bottom-taskbar zoom and full-monitor GPU 3D sideways flight!
     fn stage_animate_and_execute(&mut self, fx: smooth_core::stage::StageActions, mon_hint: Option<isize>, from_card: Option<(Rect, f32, f32)>) {
-        if self.stage_anim.is_some() || self.stage_wait.is_some() {
+        if self.stage_launch.is_some() || self.stage_anim.is_some() || self.stage_wait.is_some() {
             self.stage_interrupt_pending(&fx.tuck);
         }
         if fx.is_empty() {
             self.stage_sync_strips();
             return;
         }
-        self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(220));
+        let dur = self.stage_flight_duration();
+        let now = Instant::now();
+        self.stage_focus_guard = Some(now + dur + Duration::from_millis(320));
+        let restore_until = now + dur + Duration::from_millis(600);
+        let tuck_until = now + dur + Duration::from_millis(400);
+        for &h in &fx.tuck {
+            self.stage_pending_restore.retain(|&(x, _)| x != h);
+            self.stage_pending_tuck.retain(|&(x, _)| x != h);
+            self.stage_pending_tuck.push((h, tuck_until));
+        }
+        for &h in &fx.restore {
+            self.stage_pending_tuck.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.push((h, restore_until));
+        }
         wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
 
-        let dur = self.stage_flight_duration();
         let target_mon = mon_hint.or_else(|| fx.restore.first().or(fx.tuck.first()).and_then(|&h| self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor)));
 
         // Capture exact visible geometry, DWM border insets, maximized state & an immutable frozen snapshot
@@ -5944,6 +6023,7 @@ impl App {
 
                 // Incoming windows: swing sideways from clicked strip card (±18°) -> exact cached screen rect (0°)!
                 let (src_r, src_ty, src_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
+                let in_from_opacity = if src_r.x < -8.0 || src_r.right() > m.w as f32 + 8.0 { 0.72 } else { 0.96 };
                 for &h in &fx.restore {
                     let cached = self.stage_mgr.remembered_geometry(h);
                     let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|g| g.rect)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
@@ -5966,7 +6046,7 @@ impl App {
                         from_tilt_x: src_tx,
                         to_tilt_x: 0.0,
                         radius,
-                        from_opacity: 0.96,
+                        from_opacity: in_from_opacity,
                         to_opacity: 1.0,
                         dark,
                         accent,
@@ -6005,36 +6085,54 @@ impl App {
         }
         let fx_place = remaining_place;
 
-        // Phase 1: Commit Frame 0 on `fx_hwnd`, sync the strip IMMEDIATELY (removing any incoming card's miniature
-        // in the exact same DWM vblank so the miniature NEVER lingers while the window returns!), and flush once before tucking!
+        // Phase 1: Commit Frame 0 on `fx_hwnd`.
+        // - For switches/restores (`!fx.restore.is_empty()`), sync the strip IMMEDIATELY before `flush_dwm()` so
+        //   the returning miniature vanishes in the exact same DWM vblank that its Frame 0 appears on `fx_hwnd`!
+        // - For desktop-reveal tucks (`fx.restore.is_empty()`), defer the strip bezel-peek slide until `StageLaunch`
+        //   so the existing strip cards and the active window glide to the bezel peek on the exact same vblank!
         let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.stage.side, *bar, &flights));
         if anim_started {
             // Only suppress groups whose windows ACTUALLY have an active outgoing flight visual on `m`.
             self.stage_flying_out = flights.iter().map(|f| f.source_hwnd).filter(|h| fx.tuck.contains(h)).collect();
-            self.stage_sync_strips();
+            if !fx.restore.is_empty() {
+                self.stage_sync_strips();
+            }
             if !fx.tuck.is_empty() {
                 wins::flush_dwm();
             }
         }
 
         // Tuck outgoing windows silently (`DWMWA_TRANSITIONS_FORCEDISABLED` already TRUE -> zero bottom zoom!).
+        let mut waiting_tucks = Vec::new();
         for &h in &fx.tuck {
             if !wins::tuck_silent(h) {
                 // UIPI refused elevated window -> remove from Stage Manager so no phantom strip card appears.
                 self.stage_mgr.mark_unmanaged(h);
                 self.stage_snapshots.remove(&h);
+            } else if wins::exists(h) && !wins::is_iconic(h) {
+                waiting_tucks.push(h);
             }
         }
 
         if anim_started {
             if let Some((m, _)) = animated_mon {
-                // Phase 2: Launch 60–240Hz GPU 3D sideways flight!
-                self.stage_host.launch_transition(m.id, dur);
+                let sync_strip_on_launch = fx.restore.is_empty();
                 self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx_place, unfrozen_land, prev_active_hint: fx.tuck.last().copied() });
                 let ms = dur.as_millis() as u64;
-                self.later(Tick::StageFinish, ms);
-                // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if an app hangs on restore.
-                self.later(Tick::StageCleanup, ms + 360);
+                if !waiting_tucks.is_empty() {
+                    // Hold exact 1:1 Frame 0 over outgoing windows until `ShowWindowAsync(SW_SHOWMINNOACTIVE)` actually
+                    // hides them (typically 8–24 ms, capped at 64 ms) so real windows NEVER stay frozen in center stage!
+                    self.stage_launch = Some(PendingStageLaunch { monitor: m.id, dur, tucks: waiting_tucks, started: Instant::now(), sync_strip_on_launch });
+                    self.later(Tick::StageLaunch, 8);
+                    self.later(Tick::StageCleanup, ms + 440);
+                } else {
+                    if sync_strip_on_launch {
+                        self.stage_sync_strips();
+                    }
+                    self.stage_host.launch_transition(m.id, dur);
+                    self.later(Tick::StageFinish, ms);
+                    self.later(Tick::StageCleanup, ms + 360);
+                }
                 return;
             }
         }
@@ -6065,15 +6163,58 @@ impl App {
         self.stage_sync_strips();
     }
 
-    /// Fires at the exact end of the GPU 3D flight: freezes any remaining live-DWM flight visuals,
-    /// restores real incoming windows behind SOLID `fx_hwnd`, and waits via `Tick::StageWaitReady`
-    /// until Chromium/Electron/Win32 finishes presenting before dissolving `fx_hwnd`!
+    /// Phase 2 launcher: waits non-blockingly behind Frame 0 until outgoing windows actually become iconic
+    /// (typically 1–2 frames, capped at 64 ms), then launches the GPU 3D flight + synchronized strip pose!
+    fn stage_launch_ready(&mut self) {
+        self.cancel(Tick::StageLaunch);
+        let Some(l) = self.stage_launch.take() else { return };
+        let all_tucked = l.tucks.iter().all(|&h| !wins::exists(h) || wins::is_iconic(h));
+        if !all_tucked && l.started.elapsed() < Duration::from_millis(64) {
+            self.stage_launch = Some(l);
+            self.later(Tick::StageLaunch, 8);
+            return;
+        }
+        if l.sync_strip_on_launch {
+            self.stage_sync_strips();
+        }
+        self.stage_host.launch_transition(l.monitor, l.dur);
+        let ms = l.dur.as_millis() as u64;
+        self.later(Tick::StageFinish, ms);
+        self.later(Tick::StageCleanup, ms + 360);
+    }
+
+    /// Fires at the exact end of the GPU 3D flight:
+    /// 1. Hands off outgoing flights -> real 3D strip cards IMMEDIATELY (0 ms linger!).
+    /// 2. Restores real incoming windows asynchronously behind SOLID `fx_hwnd`, and waits via
+    ///    `Tick::StageWaitReady` until Chromium/Electron/Win32 finishes presenting before dissolving `fx_hwnd`!
     fn stage_finish_pending(&mut self) {
+        self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageFinish);
+        self.stage_launch = None;
         let Some(p) = self.stage_anim.take() else { return };
         self.stage_just_landed = std::mem::take(&mut self.stage_flying_out);
 
-        // For any pre-minimized incoming window that had no cached snapshot yet, capture its landed
+        // STEP 1 (ZERO DELAY): Hand off landed outgoing flights straight to the real 3D strip cards FIRST
+        // so outgoing cards NEVER linger on top of the strip while incoming windows wake up!
+        self.stage_sync_strips();
+        self.stage_just_landed.clear();
+        self.stage_host.finish_outgoing_flights(Some(p.monitor));
+
+        for &(h, r) in &p.place {
+            if !p.restore.contains(&h) {
+                let _ = wins::place_visible_rect(h, r, false);
+            }
+        }
+        if p.restore.is_empty() {
+            if let Some(f) = p.focus {
+                wins::activate(f);
+            }
+            self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(220));
+            self.stage_cleanup_fx();
+            return;
+        }
+
+        // STEP 2: For any pre-minimized incoming window that had no cached snapshot yet, capture its landed
         // frame right off `fx_hwnd` BEFORE `restore_silent` runs so DWM invalidation can NEVER flash!
         if !p.unfrozen_land.is_empty() {
             let mut captures = Vec::new();
@@ -6088,18 +6229,15 @@ impl App {
             }
         }
 
-        for &(h, r) in &p.place {
-            if !p.restore.contains(&h) {
-                let _ = wins::place_visible_rect(h, r, false);
-            }
-        }
-        // Restore non-focus windows first and `p.focus` LAST so the focused window lands on top in z-order.
+        // STEP 3: Restore non-focus windows first and `p.focus` LAST using non-blocking `restore_silent`.
         let mut ordered_restore: Vec<isize> = p.restore.iter().copied().filter(|&h| Some(h) != p.focus).collect();
         if let Some(f) = p.focus {
             if p.restore.contains(&f) {
                 ordered_restore.push(f);
             }
         }
+        let now = Instant::now();
+        let restore_until = now + Duration::from_millis(450);
         for h in ordered_restore {
             let geom = self.stage_mgr.remembered_geometry(h);
             let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
@@ -6107,6 +6245,9 @@ impl App {
             let insets = geom.map(|g| g.insets);
             let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
             let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
+            self.stage_pending_tuck.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.push((h, restore_until));
             self.stage_snapshots.remove(&h);
         }
         if let Some(f) = p.focus {
@@ -6114,53 +6255,67 @@ impl App {
                 wins::activate(f);
             }
         }
-        // Sync the real 3D strip RIGHT NOW (with `stage_just_landed` so newly landed cards appear at full opacity
-        // immediately!) and drop outgoing flight nodes from `fx_hwnd` so they NEVER linger 200ms over the strip!
-        self.stage_sync_strips();
-        self.stage_just_landed.clear();
-        if p.restore.is_empty() {
-            self.stage_host.finish_outgoing_flights(Some(p.monitor));
-            self.stage_cleanup_fx();
-        } else {
-            self.stage_host.finish_outgoing_flights(Some(p.monitor));
-            // Hold ONLY the incoming window's frozen handover shield briefly until it presents!
-            self.stage_wait = Some((p.monitor, p.restore, Instant::now(), false));
-            self.later(Tick::StageWaitReady, 16);
-            self.later(Tick::StageCleanup, 320);
-        }
+        self.stage_focus_guard = Some(now + Duration::from_millis(260));
+        // Hold ONLY the incoming window's frozen handover shield briefly until it presents!
+        self.stage_wait = Some(PendingStageWait { monitor: p.monitor, hwnds: p.restore, places: p.place, focus: p.focus, since: now, fading: false });
+        self.later(Tick::StageWaitReady, 16);
+        self.later(Tick::StageCleanup, 320);
     }
 
     /// Zero-blink readiness gate: keeps immutable frozen `fx_hwnd` solid over center stage until all restored
     /// windows report `!IsIconic && IsWindowVisible` PLUS 65 ms compositor paint grace (Chromium/Electron),
-    /// then smoothly crossfades `fx_hwnd` (`45 ms`)!
+    /// nudges any cross-monitor DPI drift once behind the shield, then smoothly crossfades `fx_hwnd` (`45 ms`)!
     fn stage_wait_ready(&mut self) {
         self.cancel(Tick::StageWaitReady);
-        let Some((mon, hwnds, since, fading)) = self.stage_wait.clone() else { return };
-        if fading {
+        let Some(mut w) = self.stage_wait.take() else { return };
+        if w.fading {
             self.stage_cleanup_fx();
             return;
         }
-        let elapsed = since.elapsed();
-        let all_ready = hwnds.iter().all(|&h| wins::is_window_presented(h));
+        let elapsed = w.since.elapsed();
+        let all_ready = w.hwnds.iter().all(|&h| wins::is_window_presented(h));
+        if all_ready {
+            if !w.places.is_empty() {
+                // If an explicit stage/cross-monitor rect drifted due to per-monitor DPI scaling on restore,
+                // align it ONCE while `fx_hwnd` is still covering it!
+                for (h, target) in w.places.drain(..) {
+                    if let Some((cur, max)) = wins::frame_info(h) {
+                        let drift = (cur.x - target.x).abs().max((cur.y - target.y).abs()).max((cur.w - target.w).abs()).max((cur.h - target.h).abs());
+                        if max || drift > 6.0 {
+                            let _ = wins::place_visible_rect(h, target, false);
+                        }
+                    }
+                }
+            }
+            if let Some(f) = w.focus.take() {
+                if wins::foreground() != f && wins::exists(f) && !wins::is_iconic(f) {
+                    wins::front(f);
+                }
+            }
+        }
         let timed_out = elapsed >= Duration::from_millis(200);
         if (!all_ready || elapsed < Duration::from_millis(65)) && !timed_out {
+            self.stage_wait = Some(w);
             self.later(Tick::StageWaitReady, 16);
             return;
         }
         let fade_ms = if self.motion.panel().is_none() { 12 } else { 45 };
         if fade_ms > 16 {
-            self.stage_host.fade_out_fx(Some(mon), Duration::from_millis(fade_ms));
+            self.stage_host.fade_out_fx(Some(w.monitor), Duration::from_millis(fade_ms));
         }
-        self.stage_wait = Some((mon, hwnds, since, true));
+        w.fading = true;
+        self.stage_wait = Some(w);
         self.later(Tick::StageCleanup, fade_ms + 16);
     }
 
     /// Abort any in-flight Stage Manager transition WITHOUT restoring or activating desktop windows
     /// (used when entering a game or switching Virtual Desktops so Smoove never steals focus!).
     fn stage_abort_pending(&mut self) {
+        self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageFinish);
         self.cancel(Tick::StageWaitReady);
         self.cancel(Tick::StageCleanup);
+        self.stage_launch = None;
         if let Some(p) = self.stage_anim.take() {
             // Re-track un-restored windows in `tucked_by_us` and revert `active[monitor]` so nothing is orphaned minimized!
             self.stage_mgr.revert_aborted_restore(p.monitor, &p.restore, p.prev_active_hint);
@@ -6170,6 +6325,8 @@ impl App {
         self.stage_hover = None;
         self.stage_flying_out.clear();
         self.stage_in_flight.clear();
+        self.stage_pending_restore.clear();
+        self.stage_pending_tuck.clear();
         self.stage_host.cancel_drag_capture();
         self.stage_host.finish_fx(None);
     }
@@ -6177,8 +6334,10 @@ impl App {
     /// Clear landed flight visuals and `SW_HIDE` `fx_hwnd` (only if no card drag or drop zone is active!)
     /// so DirectFlip/MPO/VRR are 100% restored at rest without interrupting a newly started card drag.
     fn stage_cleanup_fx(&mut self) {
+        self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageCleanup);
         self.cancel(Tick::StageWaitReady);
+        self.stage_launch = None;
         self.stage_wait = None;
         if self.stage_anim.is_some() {
             self.stage_finish_pending();
@@ -6188,6 +6347,7 @@ impl App {
         self.stage_flying_out.clear();
         self.stage_host.finish_flights(None);
         self.stage_in_flight.clear();
+        self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(180));
     }
 
     pub fn stage_merge(&mut self, monitor: isize, group_id: u64) {
@@ -6612,6 +6772,7 @@ impl App {
         let radius = 12.0 * self.st.cfg.look.corners;
         let reduce_motion = self.motion.panel().is_none();
         let anim_dur = self.stage_hover_duration();
+        let pose_dur = self.stage_flight_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
             let blocked = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
@@ -6657,6 +6818,7 @@ impl App {
                 keep_shown_if_empty,
                 hovered,
                 anim_dur,
+                pose_dur,
                 cards,
             });
         }

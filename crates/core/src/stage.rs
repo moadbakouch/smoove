@@ -364,6 +364,10 @@ impl StageManager {
         self.desk().is_some_and(|d| d.desktop_revealed.contains_key(&monitor))
     }
 
+    pub fn revealed_group_id(&self, monitor: isize) -> Option<u64> {
+        self.desk()?.desktop_revealed.get(&monitor).copied().flatten()
+    }
+
     pub fn remember_geometry(&mut self, hwnd: isize, visible_rect: Rect, insets: (i32, i32, i32, i32), maximized: bool) {
         if visible_rect.w > 40.0 && visible_rect.h > 40.0 {
             self.last_geometry.insert(hwnd, WindowGeometry { rect: visible_rect, insets, maximized });
@@ -598,6 +602,16 @@ impl StageManager {
     /// Other virtual desktops' remembered groups & bundles are left completely untouched, except
     /// migrating any window that moved from another desktop onto this one.
     pub fn sync_windows(&mut self, wins: &[StageWindow], excluded: &[String], grouping: StageGrouping) {
+        self.sync_windows_with_pending(wins, excluded, grouping, &[], &[]);
+    }
+
+    /// Synchronize tracked groups while protecting in-flight StageFlow transitions:
+    /// - Active stages whose windows are in `pending_restore` (mid-flight or waking up asynchronously)
+    ///   are NEVER evicted from `active[mon]`, so returning miniatures NEVER flash back onto the strip
+    ///   and rapid desktop/card clicks NEVER lose track of the active stage!
+    /// - Groups whose windows are all in `pending_tuck` (asynchronously minimizing via `ShowWindowAsync`)
+    ///   are NEVER re-promoted as `active[mon]` mid-tuck!
+    pub fn sync_windows_with_pending(&mut self, wins: &[StageWindow], excluded: &[String], grouping: StageGrouping, pending_restore: &[isize], pending_tuck: &[isize]) {
         for w in wins {
             if !w.minimized && !w.is_game && w.rect.w > 40.0 && w.rect.h > 40.0 {
                 self.aspects.insert(w.hwnd, (w.rect.w / w.rect.h).clamp(0.5, 2.5));
@@ -679,11 +693,16 @@ impl StageManager {
 
         // 3. If a parked-to-bar group has a window restored externally, unpark it back into StageFlow;
         //    and if every window in a monitor's active group was manually minimized by the user (not via
-        //    desktop reveal), clear `active[mon]` so the app immediately appears as a card on the side strip!
+        //    desktop reveal AND not currently pending restore in a StageFlow transition!), clear `active[mon]`
+        //    so the app immediately appears as a card on the side strip!
         {
             let d = self.desk_mut();
-            let unpark: Vec<u64> =
-                d.parked_to_bar.iter().copied().filter(|gid| d.groups.iter().find(|g| g.id == *gid).is_some_and(|g| g.windows.iter().any(|h| live.get(h).is_some_and(|w| !w.minimized)))).collect();
+            let unpark: Vec<u64> = d
+                .parked_to_bar
+                .iter()
+                .copied()
+                .filter(|gid| d.groups.iter().find(|g| g.id == *gid).is_some_and(|g| g.windows.iter().any(|h| !pending_tuck.contains(h) && live.get(h).is_some_and(|w| !w.minimized))))
+                .collect();
             for gid in unpark {
                 d.parked_to_bar.remove(&gid);
             }
@@ -692,7 +711,10 @@ impl StageManager {
                 .iter()
                 .filter(|&(&mon, &gid)| {
                     !d.desktop_revealed.contains_key(&mon)
-                        && d.groups.iter().find(|g| g.id == gid).is_some_and(|g| !g.windows.is_empty() && g.windows.iter().all(|h| live.get(h).is_some_and(|w| w.minimized)))
+                        && d.groups
+                            .iter()
+                            .find(|g| g.id == gid)
+                            .is_some_and(|g| !g.windows.is_empty() && !g.windows.iter().any(|h| pending_restore.contains(h)) && g.windows.iter().all(|h| live.get(h).is_some_and(|w| w.minimized)))
                 })
                 .map(|(&mon, _)| mon)
                 .collect();
@@ -701,12 +723,19 @@ impl StageManager {
             }
         }
 
-        // 4. If a monitor's active group closed, promote the most recent remaining visible group (if any).
+        // 4. If a monitor's active group closed, promote the most recent remaining visible group (if any),
+        //    never re-promoting windows that are currently mid-tuck!
         let d = self.desk_mut();
         let mons: Vec<isize> = d.groups.iter().map(|g| g.monitor).collect();
         for mon in mons {
             if !d.active.contains_key(&mon) && !d.desktop_revealed.contains_key(&mon) {
-                if let Some(best) = d.groups.iter().filter(|g| g.monitor == mon && g.windows.iter().any(|h| live.get(h).is_some_and(|w| !w.minimized))).max_by_key(|g| g.last_used).map(|g| g.id) {
+                if let Some(best) = d
+                    .groups
+                    .iter()
+                    .filter(|g| g.monitor == mon && g.windows.iter().any(|h| !pending_tuck.contains(h) && live.get(h).is_some_and(|w| !w.minimized)))
+                    .max_by_key(|g| g.last_used)
+                    .map(|g| g.id)
+                {
                     d.active.insert(mon, best);
                 }
             }
@@ -2044,5 +2073,66 @@ mod tests {
         assert_eq!(mgr.active_group_id(2), Some(g2));
         let dst_r = fx.place.iter().find(|(h, _)| *h == 2).unwrap().1;
         assert!(dst_r.x >= 1920.0 && dst_r.right() <= 3000.0, "moved window must land on monitor 2: {dst_r:?}");
+    }
+
+    #[test]
+    fn mid_flight_sync_never_evicts_pending_restore_or_resurrects_returning_miniature() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins_init = vec![win(1, "brave", 1, false), win(2, "code", 1, false), win(3, "notes", 1, false)];
+        mgr.engage(&wins_init, 1, &c, &work);
+        let (_, g1) = mgr.group_for_hwnd(1).unwrap();
+        let (_, g2) = mgr.group_for_hwnd(2).unwrap();
+
+        // Switch from 1 -> 2: 1 is tucking, 2 is STILL minimized during the 280 ms flight!
+        let fx = mgr.switch_to(1, g2, &wins_init, &c, &work);
+        assert_eq!(fx.tuck, vec![1]);
+        assert_eq!(fx.restore, vec![2]);
+        assert_eq!(mgr.active_group_id(1), Some(g2));
+
+        // Mid-flight Windows Change::List arrives while 2 is STILL minimized and 1 just finished minimizing!
+        let wins_mid = vec![win(1, "brave", 1, true), win(2, "code", 1, true), win(3, "notes", 1, true)];
+        mgr.sync_windows_with_pending(&wins_mid, &c.excluded, c.grouping, &[2], &[1]);
+        assert_eq!(mgr.active_group_id(1), Some(g2), "pending_restore must protect active[mon] from eviction!");
+        assert!(!mgr.strip_groups(1).iter().any(|g| g.id == g2), "returning window miniature must NEVER pop back onto the strip mid-flight!");
+
+        // Even if 1 has NOT finished minimizing yet, pending_tuck must prevent 1 from being re-promoted!
+        let wins_lag = vec![win(1, "brave", 1, false), win(2, "code", 1, true), win(3, "notes", 1, true)];
+        mgr.sync_windows_with_pending(&wins_lag, &c.excluded, c.grouping, &[2], &[1]);
+        assert_eq!(mgr.active_group_id(1), Some(g2));
+        assert!(mgr.strip_groups(1).iter().any(|g| g.id == g1));
+    }
+
+    #[test]
+    fn rapid_desktop_reveal_toggles_with_interleaved_syncs_never_corrupt_state() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins_open = vec![win(1, "brave", 1, false), win(2, "code", 1, true)];
+        let wins_all_min = vec![win(1, "brave", 1, true), win(2, "code", 1, true)];
+        mgr.engage(&wins_open, 1, &c, &work);
+        let (_, g1) = mgr.group_for_hwnd(1).unwrap();
+
+        // Simulate 6 rapid clicks back and forth on empty desktop with interleaved Windows Change::List syncs!
+        for _ in 0..3 {
+            // Click A: Reveal desktop -> tucks 1
+            let fx_hide = mgr.toggle_desktop_reveal(1);
+            assert_eq!(fx_hide.tuck, vec![1]);
+            assert!(mgr.is_desktop_revealed(1));
+            assert_eq!(mgr.revealed_group_id(1), Some(g1));
+            mgr.sync_windows_with_pending(&wins_all_min, &c.excluded, c.grouping, &[], &[1]);
+            assert_eq!(mgr.revealed_group_id(1), Some(g1));
+
+            // Click B (rapid, mid-flight!): Restore 1 while 1 is STILL minimized in Windows!
+            let fx_show = mgr.toggle_desktop_reveal(1);
+            assert_eq!(fx_show.restore, vec![1]);
+            assert!(!mgr.is_desktop_revealed(1));
+            assert_eq!(mgr.active_group_id(1), Some(g1));
+            // Interleaved Change::List arrives while 1 is STILL minimized!
+            mgr.sync_windows_with_pending(&wins_all_min, &c.excluded, c.grouping, &[1], &[]);
+            assert_eq!(mgr.active_group_id(1), Some(g1), "active[mon] must survive rapid desktop restore before restore completes");
+            assert!(!mgr.strip_groups(1).iter().any(|g| g.id == g1));
+        }
     }
 }

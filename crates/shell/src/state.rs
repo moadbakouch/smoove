@@ -2191,7 +2191,7 @@ units = "fahrenheit"
 town = { name = "Rabat", region = "", lat = 34.0, lon = -6.8 }
 show_on_bar = false
 [search]
-style = "pill"
+style = "panel"
 from = "pill"
 engine = "bing"
 files = false

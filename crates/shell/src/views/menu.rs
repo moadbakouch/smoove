@@ -19,6 +19,8 @@ struct Item {
     bad: bool,
     /// It cannot be done right now, and is only there so that the others keep their places.
     off: bool,
+    /// Optional compact inline action buttons on the right of the row: `(glyph, label, act, accent)`.
+    extra: Vec<(char, &'static str, Act, bool)>,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -64,28 +66,43 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     v
 }
 fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
-    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false, off: false });
-    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false, off: false });
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, off: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, off: false });
+    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false, off: false, extra: vec![] });
+    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false, off: false, extra: vec![] });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, off: false, extra: vec![] });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, off: false, extra: vec![] });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let open = t.is_some_and(|t| !t.windows.is_empty());
             let game = id.starts_with("steam:");
             let mut v = vec![];
-            if let Some((_, jl)) = st.jump_list.as_ref().filter(|(aid, _)| aid == id) {
+            let jl = st.jump_list.as_ref().filter(|(aid, _)| aid == id).map(|(_, jl)| jl);
+            if let Some(jl) = jl {
                 for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
                     v.push(i(g::PLAY, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
                 }
                 if !jl.tasks.is_empty() {
                     v.push(None);
                 }
-                for file in jl.files.iter().take(smooth_core::jump::MAX_FILES) {
-                    let glyph = if std::path::Path::new(&file.path).is_dir() { g::FOLDER } else { g::FILE };
-                    v.push(i(glyph, &file.name, Act::OpenWith(id.clone(), file.path.clone())));
+            }
+            if st.cfg.bar.app_recent {
+                let raw: Vec<(String, String)> = jl.map(|jl| jl.files.iter().map(|f| (f.name.clone(), f.path.clone())).collect()).unwrap_or_default();
+                let pins = st.cfg.bar.app_recent_pins.get(id).map(Vec::as_slice).unwrap_or(&[]);
+                let hidden = st.cfg.bar.app_recent_hidden.get(id).map(Vec::as_slice).unwrap_or(&[]);
+                let files = smooth_core::jump::merge_recent(&raw, pins, hidden, smooth_core::jump::MAX_FILES);
+                for (name, path, pinned) in &files {
+                    let glyph = if std::path::Path::new(path).is_dir() { g::FOLDER } else { g::FILE };
+                    let (pin_gl, pin_lbl) = if *pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Pin")) };
+                    v.push(Some(Item {
+                        glyph,
+                        label: name.clone(),
+                        act: Act::OpenWith(id.clone(), path.clone()),
+                        bad: false,
+                        off: false,
+                        extra: vec![(pin_gl, pin_lbl, Act::AppRecentPin(id.clone(), path.clone()), *pinned), (g::CLOSE, tr("Remove"), Act::AppRecentRemove(id.clone(), path.clone()), false)],
+                    }));
                 }
-                if !jl.files.is_empty() {
+                if !files.is_empty() {
                     v.push(None);
                 }
             }
@@ -122,7 +139,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let of: Vec<Allows> = all.iter().map(|h| allows(*h)).collect();
             let row = |glyph, label: &str, c: Command, may: fn(&Allows) -> bool| {
                 let v: Vec<isize> = all.iter().zip(&of).filter(|(_, a)| may(a)).map(|(h, _)| *h).collect();
-                Some(Item { glyph, label: label.into(), off: v.is_empty(), act: if v.is_empty() { Act::None } else { Act::Command(v, c) }, bad: false })
+                Some(Item { glyph, label: label.into(), off: v.is_empty(), act: if v.is_empty() { Act::None } else { Act::Command(v, c) }, bad: false, extra: vec![] })
             };
             if all.len() > 1 {
                 let mut v = vec![row(g::WINDOW, tr("Restore all windows"), Command::Restore, |a| a.restore), row(g::MINIMIZE, tr("Minimise all windows"), Command::Minimize, |a| a.minimize), None];
@@ -174,11 +191,22 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, off: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, off: false, extra: vec![] };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+        }
+        Menu::RecentFile(path) => {
+            let pinned = smooth_core::jump::is_pinned(&st.cfg.search.recent_pins, path);
+            vec![
+                i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+                i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
+                None,
+                i(if pinned { g::UNPIN } else { g::PIN }, if pinned { tr("Unpin") } else { tr("Pin to recent") }, Act::RecentPin(path.clone())),
+                bad(g::DELETE, tr("Remove from recent"), Act::RecentRemove(path.clone())),
+            ]
         }
         Menu::Pill(id) => {
             let tasks = || i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into()));
@@ -468,20 +496,30 @@ fn notes(st: &State) -> Vec<Option<Item>> {
     let quiet = st.cfg.alerts.do_not_disturb;
     let mut v = vec![];
     if st.unread() > 0 {
-        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false, off: false }));
+        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false, off: false, extra: vec![] }));
     }
-    v.push(Some(Item { glyph: if quiet { g::CHECK } else { g::MOON }, label: tr("Do not disturb").into(), act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)), bad: false, off: false }));
+    v.push(Some(Item {
+        glyph: if quiet { g::CHECK } else { g::MOON },
+        label: tr("Do not disturb").into(),
+        act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)),
+        bad: false,
+        off: false,
+        extra: vec![],
+    }));
     v
 }
 fn mute(st: &State) -> Option<Item> {
     let (glyph, label) = if st.sound.muted { (g::VOLUME[3], tr("Unmute")) } else { (g::MUTE, tr("Mute")) };
-    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false, off: false })
+    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false, off: false, extra: vec![] })
 }
 
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
     let v = items(st, m);
-    let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
+    let w = v.iter().flatten().map(|i| {
+        sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 }
+            + if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 }
+    });
+    let w = w.fold(120.0, f32::max).min(340.0);
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
 
@@ -503,6 +541,14 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.spot(r, &i.label, 11.0, i.act);
         }
         let mut q = r.inset(11.0, 0.0);
+        if !i.extra.is_empty() {
+            for (gl, label, act, accent) in i.extra.into_iter().rev() {
+                let b = q.cut_right(26.0).center(24.0, 24.0);
+                ui.p.icon(gl, b, 12.0, if accent { c.accent } else { c.dim });
+                ui.spot(b, label, 12.0, act).tip = Some(label.into());
+            }
+            q.cut_right(4.0);
+        }
         let col = if i.off {
             c.faint
         } else if i.bad {
@@ -597,5 +643,18 @@ mod tests {
         // Different app gets none of Chrome's list.
         let other = words(&st, &Menu::App("Other".into()));
         assert_eq!(other[0], "Open");
+
+        // Pinned recent files come first; hidden recent files are skipped.
+        st.cfg.bar.app_recent_pins.insert("Chrome".into(), vec!["C:\\file9.txt".into()]);
+        st.cfg.bar.app_recent_hidden.insert("Chrome".into(), vec!["C:\\file0.txt".into()]);
+        let w = words(&st, &Menu::App("Chrome".into()));
+        assert_eq!(w[6], "file9.txt");
+        assert!(!w.iter().any(|x| x == "file0.txt"));
+        assert_eq!(w[7], "file1.txt");
+
+        // RecentFile menu exposes pin and remove.
+        let rf = words(&st, &Menu::RecentFile("C:\\file1.txt".into()));
+        assert!(rf.iter().any(|x| x == "Pin to recent"));
+        assert!(rf.iter().any(|x| x == "Remove from recent"));
     }
 }

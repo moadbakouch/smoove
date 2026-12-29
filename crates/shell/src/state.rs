@@ -106,6 +106,8 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    /// A recent file shown in Start (can also be pinned or removed from recent).
+    RecentFile(String),
     /// What fits this pill, and its own settings.
     Pill(Island),
     /// The button of a folded bar.
@@ -197,6 +199,7 @@ impl Page {
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
                 (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs) =
                     (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs);
+                (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -391,6 +394,14 @@ pub enum Act {
     OpenWith(String, String),
     /// Run a Jump List task shortcut (target, args, dir).
     JumpTask(String, String, String),
+    /// Pin or unpin a file in Start's recent list.
+    RecentPin(String),
+    /// Remove a file from Start's recent list.
+    RecentRemove(String),
+    /// Pin or unpin a recent file in an app's right-click menu.
+    AppRecentPin(String, String),
+    /// Remove a recent file from an app's right-click menu.
+    AppRecentRemove(String, String),
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -1732,6 +1743,10 @@ pill = 0.5
 a = 0.5
 [bar.icons]
 a = "x.png"
+[bar.app_recent_pins]
+a = ["C:/pinned.txt"]
+[bar.app_recent_hidden]
+a = ["C:/hidden.txt"]
 [home]
 blocks = ["calendar", "music", "timer", "apps", "clipboard", "lists"]
 apps = true
@@ -1761,6 +1776,8 @@ from = "pill"
 engine = "bing"
 files = false
 recent = false
+recent_pins = ["C:/pinned.txt"]
+recent_hidden = ["C:/hidden.txt"]
 all_apps = false
 ai = "claude"
 big = false

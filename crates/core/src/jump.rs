@@ -207,6 +207,95 @@ fn read_u32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// Normalize a Windows path for case-insensitive comparison.
+fn path_key(path: &str) -> String {
+    path.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Display name of a file path (its filename or folder name).
+pub fn file_label(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    if base.is_empty() {
+        path.to_string()
+    } else {
+        base.to_string()
+    }
+}
+
+/// Whether `path` is currently pinned (case-insensitive Windows path match).
+pub fn is_pinned(pins: &[String], path: &str) -> bool {
+    let key = path_key(path);
+    pins.iter().any(|p| path_key(p) == key)
+}
+
+/// Merge pinned recent files (first) with live recent files, skipping hidden ones and deduplicating.
+/// Returns `(display_name, path, pinned)` up to `max` entries.
+pub fn merge_recent(recent: &[(String, String)], pins: &[String], hidden: &[String], max: usize) -> Vec<(String, String, bool)> {
+    let hidden_keys: Vec<String> = hidden.iter().map(|p| path_key(p)).collect();
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+
+    for pin in pins {
+        if out.len() >= max {
+            break;
+        }
+        let key = path_key(pin);
+        if key.is_empty() || hidden_keys.contains(&key) || seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        let name = recent.iter().find(|(_, p)| path_key(p) == key).map(|(n, _)| n.clone()).unwrap_or_else(|| file_label(pin));
+        out.push((name, pin.clone(), true));
+    }
+
+    for (name, path) in recent {
+        if out.len() >= max {
+            break;
+        }
+        let key = path_key(path);
+        if key.is_empty() || hidden_keys.contains(&key) || seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push((name.clone(), path.clone(), false));
+    }
+
+    out
+}
+
+/// Toggle whether a recent file path is pinned. Pinning removes it from `hidden`. Returns new pinned state.
+pub fn toggle_pin(pins: &mut Vec<String>, hidden: &mut Vec<String>, path: &str) -> bool {
+    let key = path_key(path);
+    if key.is_empty() {
+        return false;
+    }
+    if let Some(pos) = pins.iter().position(|p| path_key(p) == key) {
+        pins.remove(pos);
+        false
+    } else {
+        hidden.retain(|p| path_key(p) != key);
+        pins.push(path.to_string());
+        true
+    }
+}
+
+/// Hide a recent file path from the list (and unpin it if pinned). Caps `hidden` at 200 entries.
+pub fn hide_recent(pins: &mut Vec<String>, hidden: &mut Vec<String>, path: &str) {
+    let key = path_key(path);
+    if key.is_empty() {
+        return;
+    }
+    pins.retain(|p| path_key(p) != key);
+    if !hidden.iter().any(|p| path_key(p) == key) {
+        hidden.push(path.to_string());
+        if hidden.len() > 200 {
+            let excess = hidden.len() - 200;
+            hidden.drain(0..excess);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +391,47 @@ mod tests {
             }
             assert!(parse_custom_destinations(&buf).len() <= MAX_TASKS);
         }
+    }
+
+    #[test]
+    fn merge_pin_and_hide_recent_files() {
+        let recent = vec![("notes.txt".into(), r"C:\Docs\notes.txt".into()), ("shot.png".into(), r"C:\Pics\shot.png".into()), ("budget.xlsx".into(), r"C:\Docs\budget.xlsx".into())];
+        let mut pins = vec![];
+        let mut hidden = vec![];
+
+        // Pinning puts budget.xlsx first and deduplicates case-insensitively.
+        assert!(toggle_pin(&mut pins, &mut hidden, r"c:\docs\BUDGET.XLSX"));
+        assert!(is_pinned(&pins, r"C:\Docs\budget.xlsx"));
+        let merged = merge_recent(&recent, &pins, &hidden, 6);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0], ("budget.xlsx".into(), r"c:\docs\BUDGET.XLSX".into(), true));
+        assert_eq!(merged[1].0, "notes.txt");
+        assert!(!merged[1].2);
+
+        // Hiding removes shot.png from the list, and hiding a pinned item also unpins it.
+        hide_recent(&mut pins, &mut hidden, r"C:\Pics\shot.png");
+        let merged = merge_recent(&recent, &pins, &hidden, 6);
+        assert_eq!(merged.len(), 2);
+        assert!(!merged.iter().any(|(_, p, _)| p.contains("shot.png")));
+
+        hide_recent(&mut pins, &mut hidden, r"C:\Docs\budget.xlsx");
+        assert!(!is_pinned(&pins, r"C:\Docs\budget.xlsx"));
+        let merged = merge_recent(&recent, &pins, &hidden, 6);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, "notes.txt");
+
+        // Re-pinning a previously hidden file un-hides it.
+        assert!(toggle_pin(&mut pins, &mut hidden, r"C:\Docs\budget.xlsx"));
+        let merged = merge_recent(&recent, &pins, &hidden, 6);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].0, "budget.xlsx");
+        assert!(merged[0].2);
+
+        // Unpinning removes it from pins.
+        assert!(!toggle_pin(&mut pins, &mut hidden, r"C:\Docs\budget.xlsx"));
+        assert!(pins.is_empty());
+
+        // Respects max limit.
+        assert_eq!(merge_recent(&recent, &pins, &[], 2).len(), 2);
     }
 }

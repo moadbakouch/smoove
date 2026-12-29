@@ -36,12 +36,14 @@ fn listed(st: &State) -> &[smooth_platform::apps::App] {
         &[]
     }
 }
-fn recent(st: &State) -> usize {
-    if st.cfg.search.recent {
-        st.recent.len().min(6)
-    } else {
-        0
+fn recent_list(st: &State) -> Vec<(String, String, bool)> {
+    if !st.cfg.search.recent {
+        return vec![];
     }
+    smooth_core::jump::merge_recent(&st.recent, &st.cfg.search.recent_pins, &st.cfg.search.recent_hidden, 6)
+}
+fn recent(st: &State) -> usize {
+    recent_list(st).len()
 }
 /// The last questions, for the page that comes first.
 fn asked(st: &State) -> usize {
@@ -244,16 +246,25 @@ pub fn body(ui: &mut Ui) {
             tile(ui, r, id);
         }
     }
-    if recent(st) > 0 {
+    let recents = recent_list(st);
+    if !recents.is_empty() {
         ui.text(tr("Recent"), a.cut_top(34.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-        for row in st.recent[..recent(st)].chunks(2) {
-            for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
+        for row in recents.chunks(2) {
+            for ((name, path, pinned), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
                 let s = ui.spot(r, name, 12.0, Act::Url(path.clone()));
-                (s.alt, s.take) = (Act::Open(What::Menu(Menu::File(path.clone()))), Some(Take::File(path.clone())));
+                (s.alt, s.take) = (Act::Open(What::Menu(Menu::RecentFile(path.clone()))), Some(Take::File(path.clone())));
                 r.cut_left(8.0);
                 ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
                 r.cut_left(10.0);
+                let del_r = r.cut_right(26.0).center(24.0, 24.0);
+                ui.p.icon(g::CLOSE, del_r, 12.0, c.faint);
+                ui.spot(del_r, tr("Remove from recent"), 12.0, Act::RecentRemove(path.clone())).tip = Some(tr("Remove from recent").into());
+                let pin_r = r.cut_right(26.0).center(24.0, 24.0);
+                let (pin_gl, pin_lbl, pin_col) = if *pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Pin to recent"), c.faint) };
+                ui.p.icon(pin_gl, pin_r, 12.0, pin_col);
+                ui.spot(pin_r, pin_lbl, 12.0, Act::RecentPin(path.clone())).tip = Some(pin_lbl.into());
+                r.cut_right(4.0);
                 ui.text(name, r, 12.5, 400, c.text);
             }
         }

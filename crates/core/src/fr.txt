@@ -1205,3 +1205,5 @@ Bottom right = En bas à droite
 Bottom middle = En bas au milieu
 Clicking the clock = Clic sur l’horloge
 With weather, without opening the pill = Avec la météo, sans ouvrir la pilule
+Pin to recent = Épingler aux récents
+Remove from recent = Retirer des récents

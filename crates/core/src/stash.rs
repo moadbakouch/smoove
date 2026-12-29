@@ -290,6 +290,12 @@ impl Stash {
         v.sort_by_key(|i| !i.pinned);
         v.iter().map(|i| i.id).collect()
     }
+    /// Every item in display order: pinned first, then newest.
+    pub fn ordered(&self) -> Vec<&StashItem> {
+        let mut v: Vec<&StashItem> = self.items.iter().collect();
+        v.sort_by_key(|i| !i.pinned);
+        v
+    }
 }
 
 fn images(v: &[StashItem]) -> Vec<String> {
@@ -397,6 +403,8 @@ mod tests {
         s.items[4].pinned = true;
         let all: Vec<u64> = s.find("", Sort::All);
         assert_eq!(all, [1, 5, 4, 3, 2], "pinned first, then the newest");
+        let ord: Vec<u64> = s.ordered().into_iter().map(|i| i.id).collect();
+        assert_eq!(ord, [1, 5, 4, 3, 2], "ordered() matches pinned-first order");
         assert_eq!(s.find("gesla ZAZ", Sort::All), [1]);
         assert_eq!(s.find("screenshot", Sort::All), [2]);
         assert_eq!(s.find("picture", Sort::All), [4, 3, 2]);

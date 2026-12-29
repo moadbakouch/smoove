@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::*;
@@ -174,9 +174,11 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
                     if let Some((dx0, dy0, t0)) = LEFT_DOWN.take() {
                         let moved = (info.pt.x - dx0).abs() <= 6 && (info.pt.y - dy0).abs() <= 6;
                         let quick = info.time.wrapping_sub(t0) <= 450;
-                        let dbl = info.time.wrapping_sub(LAST_LEFT_UP.get()) <= GetDoubleClickTime();
-                        LAST_LEFT_UP.set(info.time);
-                        if moved && quick && !dbl {
+                        // Only filter sub-120ms hardware bounce; never drop intentional fast back-and-forth desktop clicks
+                        // (clicks on icons are already filtered by `desktop_point_has_icon`), and never reset timer on dropped clicks!
+                        let bounce = info.time.wrapping_sub(LAST_LEFT_UP.get()) <= 120;
+                        if moved && quick && !bounce {
+                            LAST_LEFT_UP.set(info.time);
                             POST.with_borrow(|p| {
                                 if let Some(p) = p {
                                     p(MouseHit::DesktopLeft(info.pt.x, info.pt.y));
@@ -271,14 +273,33 @@ unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Opt
 }
 
 /// Check whether screen point `(x, y)` hits a desktop icon (via `IFolderView2::GetItemPosition`, zero Explorer injection).
+/// Caches icon rectangles for 1.5 s so rapid back-and-forth desktop clicks never stall the UI thread with repeated COM RPCs.
 pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
-    unsafe {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    struct IconRectCache {
+        at: Instant,
+        rects: Vec<(i32, i32, i32, i32)>,
+    }
+    static CACHE: OnceLock<Mutex<Option<IconRectCache>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+
+    if let Ok(guard) = cell.lock() {
+        if let Some(c) = guard.as_ref() {
+            if c.at.elapsed() < Duration::from_millis(1500) {
+                return c.rects.iter().any(|&(l, t, r, b)| x >= l && x <= r && y >= t && y <= b);
+            }
+        }
+    }
+
+    let rects: Vec<(i32, i32, i32, i32)> = unsafe {
         with_desktop_view(|view, fv2| {
             // If "Show desktop icons" is off, icons are hidden and must not intercept clicks.
             if (fv2.GetCurrentFolderFlags().unwrap_or(0) & FWF_NOICONS.0 as u32) != 0 {
-                return Some(false);
+                return Some(Vec::new());
             }
-            // Resolve the actual desktop SysListView32 / SHELLDLL_DefView handle so ScreenToClient
+            // Resolve the actual desktop SysListView32 / SHELLDLL_DefView handle so ClientToScreen
             // stays exact across multi-monitor negative coordinates and overlapping popups.
             let target = view
                 .GetWindow()
@@ -286,37 +307,43 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
                 .map(|def| FindWindowExW(Some(def), None, w!("SysListView32"), None).ok().filter(|h| !h.is_invalid()).unwrap_or(def))
                 .unwrap_or_else(|| WindowFromPoint(POINT { x, y }));
             if target.is_invalid() {
-                return Some(false);
+                return Some(Vec::new());
             }
-            let mut client = POINT { x, y };
-            let _ = ScreenToClient(target, &mut client);
+            let mut origin = POINT { x: 0, y: 0 };
+            let _ = ClientToScreen(target, &mut origin);
             let count = fv2.ItemCount(SVGIO_ALLVIEW).ok()?;
             let mut mode = FOLDERVIEWMODE::default();
             let mut size = 48i32;
             let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
-            // `GetViewModeAndIconSize` returns 96-DPI logical pixels while `GetItemPosition`/`ScreenToClient` are physical!
+            // `GetViewModeAndIconSize` returns 96-DPI logical pixels while `GetItemPosition` is physical!
             let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(target);
             let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
             let cell_w = (((size + 36).max(68)) as f32 * scale).round() as i32;
             let cell_h = (((size + 46).max(76)) as f32 * scale).round() as i32;
             let pad_x = (12.0 * scale).round() as i32;
             let pad_y = (8.0 * scale).round() as i32;
+            let mut out = Vec::with_capacity((count as usize).min(400));
             for idx in 0..count.min(400) {
                 if let Ok(pidl) = fv2.Item(idx) {
                     let pt = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok();
                     CoTaskMemFree(Some(pidl as *const _));
                     if let Some(pt) = pt {
-                        // GetItemPosition returns the upper-left corner of the icon cell.
-                        if client.x >= pt.x - pad_x && client.x <= pt.x + cell_w && client.y >= pt.y - pad_y && client.y <= pt.y + cell_h {
-                            return Some(true);
-                        }
+                        let sx = origin.x + pt.x;
+                        let sy = origin.y + pt.y;
+                        out.push((sx - pad_x, sy - pad_y, sx + cell_w, sy + cell_h));
                     }
                 }
             }
-            Some(false)
+            Some(out)
         })
-        .unwrap_or(false)
+        .unwrap_or_default()
+    };
+
+    let hit = rects.iter().any(|&(l, t, r, b)| x >= l && x <= r && y >= t && y <= b);
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some(IconRectCache { at: Instant::now(), rects });
     }
+    hit
 }
 
 /// Read current desktop view state (icon size, auto-arrange, show icons).

@@ -429,6 +429,7 @@ pub struct App {
     stage_dwell: Option<(isize, Instant)>,
     stage_dragging: Option<(isize, u64)>,
     stage_flying_out: Vec<isize>,
+    stage_just_landed: Vec<isize>,
     stage_anim: Option<PendingStageTransition>,
     stage_wait: Option<(isize, Vec<isize>, Instant, bool)>,
     stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
@@ -629,6 +630,7 @@ impl App {
             stage_dwell: None,
             stage_dragging: None,
             stage_flying_out: Vec::new(),
+            stage_just_landed: Vec::new(),
             stage_anim: None,
             stage_wait: None,
             stage_win_drag: None,
@@ -5508,7 +5510,9 @@ impl App {
         self.st
             .wins
             .iter()
-            .filter(|w| w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd))
+            // Always exclude our own windows AND explicitly pinned Always-on-Top (`WS_EX_TOPMOST`) floating windows
+            // (PiP video, Task Manager, PowerToys Always On Top, etc.) so they float cleanly across all stages!
+            .filter(|w| w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd) && !wins::is_topmost(w.hwnd))
             .map(|w| {
                 let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
                 let (rect, maximized) = if w.minimized {
@@ -5772,8 +5776,24 @@ impl App {
             }
         });
         let work_areas = self.stage_work_areas();
+        // Collect visible always-on-top windows so we never bake a floating PiP/topmost tool into a tucked snapshot!
+        let topmost_rects: Vec<Rect> = self
+            .st
+            .wins
+            .iter()
+            .filter(|w| !w.minimized && w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd) && wins::is_topmost(w.hwnd))
+            .filter_map(|w| wins::frame_info(w.hwnd).map(|(r, _)| r))
+            .collect();
         for &h in &fx.tuck {
+            // CRITICAL: On rapid back-and-forth clicks, a window whose previous restore was cancelled mid-flight
+            // is STILL `IsIconic(h)` — NEVER overwrite its remembered geometry with `(-32000, -32000)` or BitBlt it!
+            if wins::is_iconic(h) {
+                continue;
+            }
             if let Some((vis_r, maximized)) = wins::frame_info(h) {
+                if vis_r.w < 40.0 || vis_r.h < 40.0 || vis_r.x < -16000.0 || vis_r.y < -16000.0 {
+                    continue;
+                }
                 let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
                 self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
                 if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == h) {
@@ -5783,10 +5803,11 @@ impl App {
                     }
                 }
                 let overlaps_strip = strip_band.is_some_and(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
+                let overlaps_topmost = topmost_rects.iter().any(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
                 let revealed_tuck = target_mon.is_some_and(|mid| self.stage_mgr.is_desktop_revealed(mid));
                 // Note: clicking empty desktop focuses Explorer before `DesktopLeft` fires, so `self.st.active` may
                 // have already shifted away from the tucked window; during desktop reveal it is still unobstructed!
-                let unobstructed = fx.tuck.len() == 1 && !overlaps_strip && (h == self.st.active || revealed_tuck);
+                let unobstructed = fx.tuck.len() == 1 && !overlaps_strip && !overlaps_topmost && (h == self.st.active || revealed_tuck);
                 if unobstructed {
                     if let Some(px) = wins::capture_screen_rect(vis_r, 1600) {
                         self.stage_snapshots.insert(h, Bitmap::new(px.w, px.h, px.bgra));
@@ -5843,17 +5864,22 @@ impl App {
                 let (out_base, out_ty, out_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 let out_slot = (rect(out_base.x + peek_shift, out_base.y, out_base.w, out_base.h), out_ty, out_tx);
                 let out_to_opacity = if revealed_now { 0.72 } else { 0.96 };
+                let strip_pivot = match cfg.side {
+                    smooth_core::config::StageSide::Left => 0.0,
+                    smooth_core::config::StageSide::Right => 1.0,
+                };
+                let strip_persp = 920.0 * s.scale.max(1.0);
 
                 // Outgoing windows: fly sideways from real screen rect (0°) -> target strip card slot (±18°)!
                 // Match `stage3d.rs` layer ordering: take the last 3 windows back-to-front so frontmost lands on top layer!
-                let out_tucks: Vec<isize> = fx.tuck.iter().copied().filter(|&h| !self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor != m.id)).collect();
+                let out_tucks: Vec<isize> = fx.tuck.iter().copied().filter(|&h| !wins::is_iconic(h) && !self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor != m.id)).collect();
                 let show_tucks: Vec<isize> = out_tucks.iter().rev().take(3).rev().copied().collect();
                 let layers = show_tucks.len();
                 let fan_x = if layers > 1 { 20.0 * s.scale } else { 0.0 };
                 let fan_y = if layers > 1 { 14.0 * s.scale } else { 0.0 };
                 for (li, &h) in show_tucks.iter().enumerate() {
                     let Some((vis_r, _)) = wins::frame_info(h) else { continue };
-                    if vis_r.w < 40.0 || vis_r.h < 40.0 {
+                    if vis_r.w < 40.0 || vis_r.h < 40.0 || vis_r.x < -16000.0 || vis_r.y < -16000.0 {
                         continue;
                     }
                     let (base_dst, dst_ty, dst_tx) = out_slot;
@@ -5869,6 +5895,9 @@ impl App {
                         source_hwnd: h,
                         crop,
                         snapshot: self.stage_snapshots.get(&h).cloned(),
+                        is_outgoing: true,
+                        pivot_x: strip_pivot,
+                        persp_d: strip_persp,
                         from_rect: to_local(vis_r),
                         to_rect: dst_r,
                         from_tilt_y: 0.0,
@@ -5898,6 +5927,9 @@ impl App {
                         source_hwnd: h,
                         crop,
                         snapshot: snap,
+                        is_outgoing: false,
+                        pivot_x: strip_pivot,
+                        persp_d: strip_persp,
                         from_rect: src_r,
                         to_rect: to_local(dst_screen),
                         from_tilt_y: src_ty,
@@ -6008,7 +6040,7 @@ impl App {
     fn stage_finish_pending(&mut self) {
         self.cancel(Tick::StageFinish);
         let Some(p) = self.stage_anim.take() else { return };
-        self.stage_flying_out.clear();
+        self.stage_just_landed = std::mem::take(&mut self.stage_flying_out);
 
         // For any pre-minimized incoming window that had no cached snapshot yet, capture its landed
         // frame right off `fx_hwnd` BEFORE `restore_silent` runs so DWM invalidation can NEVER flash!
@@ -6051,25 +6083,25 @@ impl App {
                 wins::activate(f);
             }
         }
+        // Sync the real 3D strip RIGHT NOW (with `stage_just_landed` so newly landed cards appear at full opacity
+        // immediately!) and drop outgoing flight nodes from `fx_hwnd` so they NEVER linger 200ms over the strip!
+        self.stage_sync_strips();
+        self.stage_just_landed.clear();
         if p.restore.is_empty() {
-            self.stage_sync_strips();
-            // Pure tuck/park (no incoming window to wait for): dissolve smoothly right away!
-            let fade_ms = if self.motion.panel().is_none() { 16 } else { 55 };
-            if fade_ms > 20 {
-                self.stage_host.fade_out_fx(Some(p.monitor), Duration::from_millis(fade_ms));
-            }
-            self.later(Tick::StageCleanup, fade_ms + 16);
+            self.stage_host.finish_outgoing_flights(Some(p.monitor));
+            self.stage_cleanup_fx();
         } else {
-            // Hold immutable frozen `fx_hwnd` SOLID (opacity = 1.0) until Chromium/Electron/Win32 finishes waking & presenting!
+            self.stage_host.finish_outgoing_flights(Some(p.monitor));
+            // Hold ONLY the incoming window's frozen handover shield briefly until it presents!
             self.stage_wait = Some((p.monitor, p.restore, Instant::now(), false));
             self.later(Tick::StageWaitReady, 16);
-            self.later(Tick::StageCleanup, 420);
+            self.later(Tick::StageCleanup, 320);
         }
     }
 
     /// Zero-blink readiness gate: keeps immutable frozen `fx_hwnd` solid over center stage until all restored
-    /// windows report `!IsIconic && IsWindowVisible` PLUS 130 ms compositor paint grace (Chromium/Electron),
-    /// then crossfades `fx_hwnd` smoothly (`70 ms`) and syncs the strip!
+    /// windows report `!IsIconic && IsWindowVisible` PLUS 65 ms compositor paint grace (Chromium/Electron),
+    /// then smoothly crossfades `fx_hwnd` (`45 ms`)!
     fn stage_wait_ready(&mut self) {
         self.cancel(Tick::StageWaitReady);
         let Some((mon, hwnds, since, fading)) = self.stage_wait.clone() else { return };
@@ -6079,14 +6111,12 @@ impl App {
         }
         let elapsed = since.elapsed();
         let all_ready = hwnds.iter().all(|&h| wins::is_window_presented(h));
-        let timed_out = elapsed >= Duration::from_millis(280);
-        // Require BOTH window readiness AND >= 130ms compositor paint settle so Chromium/Electron never blinks!
-        if (!all_ready || elapsed < Duration::from_millis(130)) && !timed_out {
+        let timed_out = elapsed >= Duration::from_millis(200);
+        if (!all_ready || elapsed < Duration::from_millis(65)) && !timed_out {
             self.later(Tick::StageWaitReady, 16);
             return;
         }
-        self.stage_sync_strips();
-        let fade_ms = if self.motion.panel().is_none() { 12 } else { 70 };
+        let fade_ms = if self.motion.panel().is_none() { 12 } else { 45 };
         if fade_ms > 16 {
             self.stage_host.fade_out_fx(Some(mon), Duration::from_millis(fade_ms));
         }
@@ -6578,7 +6608,8 @@ impl App {
                     let icons = self.stage_icons_for_group(&g.windows);
                     let windows = g.windows.iter().map(|&h| (h, self.stage_mgr.remembered_geometry(h).map(|gm| gm.insets))).collect();
                     let dimmed = self.stage_dragging == Some((s.m.id, g.id));
-                    crate::stage::StripCard { layout, windows, count: g.windows.len(), dimmed, icons }
+                    let landed = !self.stage_just_landed.is_empty() && g.windows.iter().any(|h| self.stage_just_landed.contains(h));
+                    crate::stage::StripCard { layout, windows, count: g.windows.len(), dimmed, landed, icons }
                 })
                 .collect();
             let hovered = if edge_peek { None } else { self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid)) };

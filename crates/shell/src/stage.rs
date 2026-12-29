@@ -51,6 +51,7 @@ pub struct StripCard {
     pub windows: Vec<smooth_compose::stage3d::WindowThumb>,
     pub count: usize,
     pub dimmed: bool,
+    pub landed: bool,
     /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last).
     pub icons: Vec<Rc<Bitmap>>,
 }
@@ -345,6 +346,7 @@ impl StageStripHost {
                     hover_scale: c.layout.scale,
                     hovered: spec.hovered == Some(c.layout.group_id),
                     dimmed: c.dimmed,
+                    landed: c.landed,
                     count: c.count,
                     radius: (spec.radius * scale).clamp(8.0, 16.0),
                     scale,
@@ -508,6 +510,22 @@ impl StageStripHost {
     pub fn clear_drop_zone(&mut self) {
         for host in self.strips.values_mut() {
             host.fx_scene.clear_drop_zone();
+            if host.fx_visible && !host.fx_scene.is_busy() {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
+        }
+    }
+
+    /// Immediately remove landed outgoing flight visuals (so real 3D strip cards appear with zero 200ms ghost linger!).
+    pub fn finish_outgoing_flights(&mut self, monitor_id: Option<isize>) {
+        for (&mid, host) in &mut self.strips {
+            if monitor_id.is_some_and(|want| want != mid) {
+                continue;
+            }
+            host.fx_scene.clear_outgoing_flights();
             if host.fx_visible && !host.fx_scene.is_busy() {
                 unsafe {
                     let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);

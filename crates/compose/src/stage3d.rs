@@ -69,6 +69,8 @@ pub struct StageCardSpec {
     pub hovered: bool,
     /// Dimmed while this card is being actively dragged out of the strip (no ghost duplicate!).
     pub dimmed: bool,
+    /// Just landed from an outgoing 3D flight: appear immediately at full opacity & scale with zero fade-in dip!
+    pub landed: bool,
     pub count: usize,
     pub radius: f32,
     pub scale: f32,
@@ -85,6 +87,11 @@ pub struct TransitionFlight {
     pub crop: Option<SourceCrop>,
     /// Optional immutable frozen snapshot captured before tucking (prevents DWM live-thumbnail blink on restore!).
     pub snapshot: Option<Rc<Bitmap>>,
+    /// True for outgoing windows flying to the strip (removed immediately at flight end to hand off to real 3D strip cards!).
+    pub is_outgoing: bool,
+    /// Horizontal 3D hinge pivot (`0.0` Left / `1.0` Right) & perspective distance matching `StageStripScene`.
+    pub pivot_x: f32,
+    pub persp_d: f32,
     pub from_rect: Rect,
     pub to_rect: Rect,
     pub from_tilt_y: f32,
@@ -947,6 +954,10 @@ impl StageStripScene {
         let to_anchor = anchor_pos(spec.rect, spec.pivot_x);
         let (from_pos, from_ty, from_tx, from_sc, dur) = match prev_pose {
             Some((pr, pty, ptx, psc)) => (anchor_pos(pr, spec.pivot_x), pty, ptx, psc, anim_dur),
+            None if spec.landed => {
+                tree.set_visual_opacity(&root, target_op, target_op, Duration::ZERO);
+                (to_anchor, spec.tilt_y_deg, spec.tilt_x_deg, spec.hover_scale, Duration::ZERO)
+            }
             None => {
                 tree.set_visual_opacity(&root, 0.0, target_op, anim_dur);
                 (to_anchor, spec.tilt_y_deg, spec.tilt_x_deg, 0.92, anim_dur)
@@ -1096,18 +1107,8 @@ impl StageTransitionScene {
             let base_h = f.from_rect.h.max(f.to_rect.h).max(48.0);
             let Ok(root) = (unsafe { tree.dev.CreateVisual() }) else { continue };
 
-            if tree.has_d2d {
-                let pad = 22.0;
-                if let (Ok(sv), Ok(ss)) = (unsafe { tree.dev.CreateVisual() }, make_shadow_surface(tree, base_w, base_h, f.radius, pad, false)) {
-                    unsafe {
-                        let _ = sv.SetContent(&ss);
-                        let _ = sv.SetOffsetX2(-pad);
-                        let _ = sv.SetOffsetY2(-pad);
-                        let _ = root.AddVisual(&sv, false, None);
-                    }
-                }
-            }
             // Prefer immutable frozen snapshot (immune to DWM iconic->live surface invalidation blink!).
+            // Skip creating a full-window D2D shadow surface on every switch (eliminates frame-0 allocation hitch!).
             let mut thumb = None;
             let mut content_vis = None;
             if let (Some(bmp), true) = (f.snapshot.as_deref(), tree.has_d2d) {
@@ -1138,14 +1139,14 @@ impl StageTransitionScene {
 
             let sx0 = f.from_rect.w / base_w;
             let sy0 = f.from_rect.h / base_h;
-            let persp_d = base_w.max(base_h).max(600.0) * 2.4;
+            let from_anchor = anchor_pos(f.from_rect, f.pivot_x);
             if let Ok(t3d) = build_3d_transform(
                 tree,
                 (base_w, base_h),
-                0.5,
-                persp_d,
-                (f.from_rect.cx(), f.from_rect.cy()),
-                (f.from_rect.cx(), f.from_rect.cy()),
+                f.pivot_x,
+                f.persp_d,
+                from_anchor,
+                from_anchor,
                 (sx0, sy0),
                 (sx0, sy0),
                 f.from_tilt_y,
@@ -1178,22 +1179,10 @@ impl StageTransitionScene {
             let sy0 = f.from_rect.h / bh;
             let sx1 = f.to_rect.w / bw;
             let sy1 = f.to_rect.h / bh;
-            let persp_d = bw.max(bh).max(600.0) * 2.4;
-            if let Ok(t3d) = build_3d_transform(
-                tree,
-                (bw, bh),
-                0.5,
-                persp_d,
-                (f.from_rect.cx(), f.from_rect.cy()),
-                (f.to_rect.cx(), f.to_rect.cy()),
-                (sx0, sy0),
-                (sx1, sy1),
-                f.from_tilt_y,
-                f.to_tilt_y,
-                f.from_tilt_x,
-                f.to_tilt_x,
-                duration,
-            ) {
+            let from_anchor = anchor_pos(f.from_rect, f.pivot_x);
+            let to_anchor = anchor_pos(f.to_rect, f.pivot_x);
+            if let Ok(t3d) = build_3d_transform(tree, (bw, bh), f.pivot_x, f.persp_d, from_anchor, to_anchor, (sx0, sy0), (sx1, sy1), f.from_tilt_y, f.to_tilt_y, f.from_tilt_x, f.to_tilt_x, duration)
+            {
                 unsafe {
                     let _ = node.root.SetEffect(&t3d);
                     tree.set_visual_opacity(&node.root, f.from_opacity, f.to_opacity, duration);
@@ -1202,6 +1191,35 @@ impl StageTransitionScene {
         }
         unsafe {
             let _ = tree.dev.Commit();
+        }
+    }
+
+    /// Immediately remove landed outgoing flight visuals (so the real 3D strip card takes over at `t = dur`
+    /// with ZERO 200ms frozen ghost overlap while incoming windows finish waking up in center stage!).
+    pub fn clear_outgoing_flights(&mut self) {
+        if !self.flights.iter().any(|n| n.flight.is_outgoing) {
+            return;
+        }
+        let mut keep = Vec::with_capacity(self.flights.len());
+        for node in std::mem::take(&mut self.flights) {
+            if node.flight.is_outgoing {
+                unsafe {
+                    if let Some(t) = &node.thumb {
+                        let _ = node.root.RemoveVisual(&t.vis);
+                    }
+                    if let Some(tree) = &self.tree {
+                        let _ = tree.root.RemoveVisual(&node.root);
+                    }
+                }
+            } else {
+                keep.push(node);
+            }
+        }
+        self.flights = keep;
+        if let Some(tree) = &self.tree {
+            unsafe {
+                let _ = tree.dev.Commit();
+            }
         }
     }
 

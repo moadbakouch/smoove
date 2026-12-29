@@ -872,6 +872,28 @@ pub fn target_restore_rect(h: isize, mon_work: Rect) -> (Rect, bool) {
     }
 }
 
+/// True when `h` is currently minimized (`IsIconic`).
+pub fn is_iconic(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        IsWindow(Some(w)).as_bool() && IsIconic(w).as_bool()
+    }
+}
+
+/// True when `h` is explicitly pinned Always-on-Top (`WS_EX_TOPMOST`), e.g. PiP video, Task Manager, or floating tool.
+pub fn is_topmost(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        IsWindow(Some(w)).as_bool() && (GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0
+    }
+}
+
 /// True when `h` is an owned dialog/modal popup rather than a primary top-level stage window.
 pub fn is_owned_dialog(h: isize) -> bool {
     if h == 0 {

@@ -48,6 +48,7 @@ pub struct StripCard {
     /// Up to 3 window handles in this stage (frontmost last) paired with optional visible source insets.
     pub windows: Vec<smooth_compose::stage3d::WindowThumb>,
     pub count: usize,
+    pub dimmed: bool,
     pub icon: Option<Rc<Bitmap>>,
 }
 
@@ -173,6 +174,8 @@ struct MonitorStage {
     fx_hwnd: isize,
     strip_scene: StageStripScene,
     fx_scene: StageTransitionScene,
+    strip_shown: bool,
+    hide_after: Option<Instant>,
     fx_visible: bool,
     drop_registered: bool,
     last_mon: (i32, i32, i32, i32),
@@ -205,7 +208,8 @@ impl StageStripHost {
         entry
     }
 
-    pub fn sync(&mut self, gfx: &Gfx, specs: &[MonitorStripSpec]) {
+    /// Sync all monitor strips; returns `true` when any strip started a slide-out animation needing `complete_hides()`.
+    pub fn sync(&mut self, gfx: &Gfx, specs: &[MonitorStripSpec]) -> bool {
         let keep_mons: Vec<isize> = specs.iter().map(|s| s.monitor.id).collect();
         let gone: Vec<isize> = self.strips.keys().copied().filter(|id| !keep_mons.contains(id)).collect();
         for mid in gone {
@@ -214,14 +218,20 @@ impl StageStripHost {
             }
         }
 
+        let mut pending_hide = false;
         for spec in specs {
             let m = &spec.monitor;
+            let scale = m.scale.max(1.0);
+            let slide_px = match spec.side {
+                StageSide::Left => -(110.0 * scale),
+                StageSide::Right => 110.0 * scale,
+            };
+
             if !spec.visible || spec.cards.is_empty() {
                 if let Some(st) = self.strips.get_mut(&m.id) {
-                    st.strip_scene.clear();
+                    // Disable click interception immediately so desktop/apps behind are clickable right away!
                     unsafe {
                         let _ = ShowWindow(hwnd(st.strip_hit_hwnd), SW_HIDE);
-                        let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
                     }
                     STRIPS.with_borrow_mut(|map| {
                         if let Some(h) = map.get_mut(&st.strip_hit_hwnd) {
@@ -229,11 +239,28 @@ impl StageStripHost {
                             h.last_hover = None;
                         }
                     });
+                    if st.strip_shown {
+                        st.strip_shown = false;
+                        let hide_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(170) };
+                        if hide_dur.is_zero() {
+                            st.hide_after = None;
+                            st.strip_scene.clear();
+                            unsafe {
+                                let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
+                            }
+                        } else {
+                            // Smooth GPU slide & fade out before hiding the HWND!
+                            st.strip_scene.animate_visibility(false, slide_px, hide_dur);
+                            st.hide_after = Some(Instant::now() + hide_dur + Duration::from_millis(16));
+                            pending_hide = true;
+                        }
+                    } else if st.hide_after.is_some() {
+                        pending_hide = true;
+                    }
                 }
                 continue;
             }
 
-            let scale = m.scale.max(1.0);
             // Compute tight strip bounding window in screen coords with generous padding for 3D shadow + hover Z-lift!
             let pad = (44.0 * scale).round() as i32;
             let min_x = spec.cards.iter().map(|c| c.layout.rect.x).fold(f32::INFINITY, f32::min).floor() as i32;
@@ -248,6 +275,10 @@ impl StageStripHost {
             let wh = (wy2 - wy).max(64);
 
             let host = self.ensure_monitor(m, spec.side, spec.bar_hwnd);
+            let was_shown = host.strip_shown;
+            host.strip_shown = true;
+            host.hide_after = None;
+
             let below = z_below(spec.bar_hwnd);
             unsafe {
                 let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -270,6 +301,7 @@ impl StageStripHost {
                     tilt_x_deg: c.layout.tilt_x_deg,
                     hover_scale: c.layout.scale,
                     hovered: spec.hovered == Some(c.layout.group_id),
+                    dimmed: c.dimmed,
                     count: c.count,
                     radius: (spec.radius * scale).clamp(8.0, 16.0),
                     scale,
@@ -281,6 +313,10 @@ impl StageStripHost {
 
             let dur = if spec.reduce_motion { Duration::ZERO } else { spec.anim_dur };
             host.strip_scene.sync(gfx, &card_specs, dur);
+            if !was_shown {
+                let show_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
+                host.strip_scene.animate_visibility(true, slide_px, show_dur);
+            }
             paint_hit_mask(hwnd(host.strip_hit_hwnd), (wx, wy, ww, wh), &hits);
 
             STRIPS.with_borrow_mut(|map| {
@@ -291,6 +327,33 @@ impl StageStripHost {
                     st.hits = hits;
                 }
             });
+        }
+        pending_hide
+    }
+
+    /// Hide any strip `bg_hwnd` whose smooth slide-out animation has completed.
+    pub fn complete_hides(&mut self) {
+        let now = Instant::now();
+        for st in self.strips.values_mut() {
+            if !st.strip_shown && st.hide_after.is_some_and(|t| now >= t) {
+                st.hide_after = None;
+                st.strip_scene.clear();
+                unsafe {
+                    let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
+                }
+            }
+        }
+    }
+
+    /// Smoothly crossfade landed transition visuals (`1.0 -> 0.0`) right after the real window appears!
+    pub fn fade_out_fx(&mut self, monitor_id: Option<isize>, dur: Duration) {
+        for (&mid, host) in &mut self.strips {
+            if monitor_id.is_some_and(|want| want != mid) {
+                continue;
+            }
+            if host.fx_visible {
+                host.fx_scene.fade_out_flights(dur);
+            }
         }
     }
 
@@ -444,6 +507,8 @@ fn create_monitor_stage(monitor_id: isize, side: StageSide, mon_box: (i32, i32, 
             fx_hwnd: fx_id,
             strip_scene: StageStripScene::new(bg_id),
             fx_scene: StageTransitionScene::new(fx_id),
+            strip_shown: false,
+            hide_after: None,
             fx_visible: false,
             drop_registered,
             last_mon: mon_box,

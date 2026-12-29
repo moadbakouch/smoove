@@ -1135,6 +1135,33 @@ pub fn process_exe_for_window(h: isize) -> Option<String> {
     }
 }
 
+/// Update a minimized window's `WINDOWPLACEMENT.rcNormalPosition` onto another monitor WITHOUT un-minimizing
+/// or flashing it (used when dragging a StageFlow card directly from one screen's side strip to another screen's strip!).
+pub fn set_minimized_placement(h: isize, vis: Rect, insets: Option<(i32, i32, i32, i32)>) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let (dl, dt, dr, db) = insets.map_or((7.0, 0.0, 7.0, 7.0), |(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32));
+        let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
+        let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+        let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(w, &mut p).is_err() {
+            return false;
+        }
+        p.length = size_of::<WINDOWPLACEMENT>() as u32;
+        // Updating `rcNormalPosition` on an already-minimized window does not show or paint it;
+        // applying synchronously (unless hung) ensures `GetWindowPlacement` / `Lister::list()` immediately
+        // reports the destination monitor on the very next frame with zero snap-back race!
+        p.flags = if IsHungAppWindow(w).as_bool() { WPF_ASYNCWINDOWPLACEMENT } else { WINDOWPLACEMENT_FLAGS(0) };
+        p.showCmd = SW_SHOWMINIMIZED.0 as u32;
+        p.rcNormalPosition = RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 };
+        SetWindowPlacement(w, &p).is_ok()
+    }
+}
+
 /// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect`
 /// using its exact cached invisible DWM border `insets` (or restoring maximized directly when `restore_maximized`).
 /// Always uses asynchronous Win32 calls (`WPF_ASYNCWINDOWPLACEMENT` / `ShowWindowAsync`) so Smoove's UI thread

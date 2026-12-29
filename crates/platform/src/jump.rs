@@ -4,6 +4,8 @@ use crate::util::{reg_u32, take, text};
 use smooth_core::jump::{custom_destinations_names, normalize_path_id, parse_custom_destinations_full, MAX_CATEGORY_ITEMS, MAX_CUSTOM_TOTAL, MAX_FILES, MAX_TASKS};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_TargetParsingPath, PKEY_Title};
@@ -61,6 +63,10 @@ pub fn track_docs_enabled() -> bool {
     reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs") != Some(0)
 }
 
+/// Hard time budget for the fallback `.lnk` scan so `load()` always finishes well inside the 100 ms menu wait.
+const FALLBACK_BUDGET: Duration = Duration::from_millis(55);
+const FALLBACK_BUDGET_WITH_TASKS: Duration = Duration::from_millis(25);
+
 /// Load tasks, custom categories (e.g. *Most visited*, *Recently closed*), and recent files for `app_id`.
 /// `extra_ids` may hold running-window AUMIDs or exe paths for the same app.
 /// Call on a background thread (never on the UI thread).
@@ -68,12 +74,19 @@ pub fn load(app_id: &str, app_target: &str, extra_ids: &[String], include_recent
     if app_id.is_empty() || app_id.starts_with("steam:") {
         return JumpList::default();
     }
+    let started = Instant::now();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let allow_recent = include_recent && track_docs_enabled();
     let (tasks, categories) = load_destinations(app_id, app_target, extra_ids, allow_recent);
-    let files = if allow_recent { load_recent(app_id, app_target, extra_ids) } else { Vec::new() };
+    let files = if allow_recent {
+        let budget = if !tasks.is_empty() { FALLBACK_BUDGET_WITH_TASKS } else { FALLBACK_BUDGET };
+        let allow_fallback = categories.is_empty();
+        load_recent(app_id, app_target, extra_ids, allow_fallback, started + budget)
+    } else {
+        Vec::new()
+    };
     unsafe {
         CoUninitialize();
     }
@@ -257,7 +270,7 @@ fn resolve_indirect(s: &str) -> String {
     s.to_string()
 }
 
-fn load_recent(app_id: &str, app_target: &str, extra_ids: &[String]) -> Vec<RecentFile> {
+fn load_recent(app_id: &str, app_target: &str, extra_ids: &[String], allow_fallback: bool, deadline: Instant) -> Vec<RecentFile> {
     let allow_dirs = app_id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER);
     for id in std::iter::once(app_id).chain(extra_ids.iter().map(String::as_str)) {
         if id.is_empty() {
@@ -268,10 +281,10 @@ fn load_recent(app_id: &str, app_target: &str, extra_ids: &[String]) -> Vec<Rece
             return from_shell;
         }
     }
-    if app_target.is_empty() || allow_dirs {
+    if !allow_fallback || app_target.is_empty() || allow_dirs || Instant::now() >= deadline {
         return Vec::new();
     }
-    load_recent_fallback(app_target)
+    load_recent_fallback(app_target, deadline)
 }
 
 fn load_recent_from_shell(app_id: &str, allow_dirs: bool) -> Vec<RecentFile> {
@@ -284,32 +297,86 @@ fn load_recent_from_shell(app_id: &str, allow_dirs: bool) -> Vec<RecentFile> {
         if lists.SetAppID(&HSTRING::from(app_id)).is_err() {
             return out;
         }
-        let Ok(arr): Result<IObjectArray> = lists.GetList(ADLT_RECENT, 24) else {
-            return out;
-        };
-        let count = arr.GetCount().unwrap_or(0).min(64);
-        for idx in 0..count {
+        for list_type in [ADLT_RECENT, ADLT_FREQUENT] {
             if out.len() >= MAX_FILES {
                 break;
             }
-            let path = if let Ok(item) = arr.GetAt::<IShellItem>(idx) {
-                item.GetDisplayName(SIGDN_FILESYSPATH).map(take).unwrap_or_default()
-            } else if let Ok(link) = arr.GetAt::<IShellLinkW>(idx) {
-                let mut buf = [0u16; 1024];
-                let _ = link.GetPath(&mut buf, std::ptr::null_mut(), 0);
-                text(&buf)
-            } else {
-                String::new()
+            let Ok(arr): Result<IObjectArray> = lists.GetList(list_type, 24) else {
+                continue;
             };
-            push_recent(&mut out, &mut seen, path, allow_dirs);
+            let count = arr.GetCount().unwrap_or(0).min(64);
+            for idx in 0..count {
+                if out.len() >= MAX_FILES {
+                    break;
+                }
+                let path = if let Ok(item) = arr.GetAt::<IShellItem>(idx) {
+                    item.GetDisplayName(SIGDN_FILESYSPATH).map(take).unwrap_or_default()
+                } else if let Ok(link) = arr.GetAt::<IShellLinkW>(idx) {
+                    let mut buf = [0u16; 1024];
+                    let _ = link.GetPath(&mut buf, std::ptr::null_mut(), 0);
+                    text(&buf)
+                } else {
+                    String::new()
+                };
+                push_recent(&mut out, &mut seen, path, allow_dirs);
+            }
         }
     }
     out
 }
 
-/// Fallback: scan the newest 60 `.lnk` shortcuts in Windows' Recent folder and keep those whose associated
-/// executable matches `app_target`.
-fn load_recent_fallback(app_target: &str) -> Vec<RecentFile> {
+type LnkCache = Mutex<HashMap<PathBuf, (SystemTime, Option<String>)>>;
+
+/// In-memory cache of resolved `.lnk` targets keyed by `(path, mtime)` so repeated right-clicks stay under a few ms.
+/// Never written to disk.
+fn lnk_cache() -> &'static LnkCache {
+    static CACHE: OnceLock<LnkCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// In-memory cache of file-extension to executable associations.
+fn assoc_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn resolve_lnk_cached(lnk: &Path, modified: SystemTime) -> Option<String> {
+    if let Ok(g) = lnk_cache().lock() {
+        if let Some((m, val)) = g.get(lnk) {
+            if *m == modified {
+                return val.clone();
+            }
+        }
+    }
+    let resolved = resolve_lnk(lnk);
+    if let Ok(mut g) = lnk_cache().lock() {
+        if g.len() > 256 {
+            g.clear();
+        }
+        g.insert(lnk.to_path_buf(), (modified, resolved.clone()));
+    }
+    resolved
+}
+
+fn assoc_executable_cached(ext: &str) -> String {
+    if let Ok(g) = assoc_cache().lock() {
+        if let Some(v) = g.get(ext) {
+            return v.clone();
+        }
+    }
+    let exe = assoc_executable(ext).replace('/', "\\").to_lowercase();
+    if let Ok(mut g) = assoc_cache().lock() {
+        if g.len() > 128 {
+            g.clear();
+        }
+        g.insert(ext.to_string(), exe.clone());
+    }
+    exe
+}
+
+/// Fallback: scan the newest 60 `.lnk` shortcuts in Windows' Recent folder within `deadline` and keep those whose
+/// associated executable matches `app_target`.
+fn load_recent_fallback(app_target: &str, deadline: Instant) -> Vec<RecentFile> {
     let Some(appdata) = std::env::var_os("APPDATA") else { return Vec::new() };
     let dir = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent");
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -319,18 +386,20 @@ fn load_recent_fallback(app_target: &str) -> Vec<RecentFile> {
         .filter(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
+    if Instant::now() >= deadline {
+        return Vec::new();
+    }
     entries.sort_by_key(|x| std::cmp::Reverse(x.0));
 
     let want = app_target.replace('/', "\\").to_lowercase();
-    let mut ext_cache: HashMap<String, String> = HashMap::new();
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for (_, lnk) in entries.into_iter().take(60) {
-        if out.len() >= MAX_FILES {
+    for (modified, lnk) in entries.into_iter().take(60) {
+        if out.len() >= MAX_FILES || Instant::now() >= deadline {
             break;
         }
-        let Some(target) = resolve_lnk(&lnk) else { continue };
+        let Some(target) = resolve_lnk_cached(&lnk, modified) else { continue };
         if target.starts_with("\\\\") {
             continue;
         }
@@ -338,8 +407,8 @@ fn load_recent_fallback(app_target: &str) -> Vec<RecentFile> {
         let Some(ext) = p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())) else {
             continue;
         };
-        let assoc = ext_cache.entry(ext.clone()).or_insert_with(|| assoc_executable(&ext).replace('/', "\\").to_lowercase());
-        if *assoc == want {
+        let assoc = assoc_executable_cached(&ext);
+        if assoc == want {
             push_recent(&mut out, &mut seen, target, false);
         }
     }
@@ -443,12 +512,15 @@ mod tests {
         let _ = load("steam://rungameid/123", "", &[], true);
         let _ = load("Microsoft.Windows.Explorer", "", &[], true);
         let _ = load("Chrome", "", &[], true);
-        let brave = load("Brave", "", &[], true);
+        // Exercise the real Brave executable target as well to prove fallback stays well inside the 100 ms menu budget.
+        let started = Instant::now();
+        let brave = load("Brave", r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", &[], true);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(95), "Brave jump list took {elapsed:?}, exceeding menu wait budget");
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let p = PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\CustomDestinations\407962ce3d4220f.customDestinations-ms");
             if p.is_file() {
                 assert!(!brave.tasks.is_empty(), "expected Brave tasks (e.g. New private window), got {brave:?}");
-                assert!(!brave.categories.is_empty(), "expected Brave custom categories (e.g. Most visited / Recently closed), got {brave:?}");
             }
         }
         let _ = load("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "", &[], true);

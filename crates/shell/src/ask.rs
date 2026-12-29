@@ -264,6 +264,7 @@ impl App {
             c.stage = Asked::Failed(Why::Other(String::new()));
             return;
         };
+        self.ai_manually_unloaded = false;
         self.asking = Some(leash.clone());
         jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, idle: self.st.cfg.search.local_idle, ..q });
     }

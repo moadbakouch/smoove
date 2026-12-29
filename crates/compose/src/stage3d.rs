@@ -790,7 +790,7 @@ impl StageStripScene {
                             node.hovered = spec.hovered;
                         }
                         if node.dimmed != spec.dimmed {
-                            tree.set_visual_opacity(&node.root, if node.dimmed { 0.22 } else { 1.0 }, if spec.dimmed { 0.22 } else { 1.0 }, Duration::from_millis(120));
+                            tree.set_visual_opacity(&node.root, if node.dimmed { 0.42 } else { 1.0 }, if spec.dimmed { 0.42 } else { 1.0 }, Duration::from_millis(120));
                             node.dimmed = spec.dimmed;
                         }
                     }
@@ -902,7 +902,7 @@ impl StageStripScene {
         }
 
         // 4. GPU 3D perspective transform hinged cleanly on outer edge (`pivot_x = 0.0` Left / `1.0` Right).
-        let target_op = if spec.dimmed { 0.22 } else { 1.0 };
+        let target_op = if spec.dimmed { 0.42 } else { 1.0 };
         let to_anchor = anchor_pos(spec.rect, spec.pivot_x);
         let (from_pos, from_ty, from_tx, from_sc, dur) = match prev_pose {
             Some((pr, pty, ptx, psc)) => (anchor_pos(pr, spec.pivot_x), pty, ptx, psc, anim_dur),

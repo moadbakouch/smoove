@@ -74,9 +74,10 @@ pub struct NetTopTracker {
 
 impl NetTopTracker {
     /// Feed one 1-second sample: the NIC's true total `(down + up)` and the best non-noise candidate `(exe, rate_bps)`.
-    /// Returns `Some((exe, rate_bps))` only when a non-noise app is sustainably using `>= 1 MB/s`.
+    /// Returns `Some((exe, rate_bps))` only when sustained NIC traffic is `>= 1 MB/s` and a non-noise app clearly dominates it.
     pub fn update(&mut self, nic_total_bps: f64, candidate: Option<(String, f64)>) -> Option<(String, f64)> {
-        let valid = candidate.filter(|(exe, rate)| !is_network_noise(exe) && nic_total_bps >= NET_TOP_THRESHOLD_BPS && *rate >= NET_TOP_THRESHOLD_BPS);
+        let min_app_bps = NET_TOP_THRESHOLD_BPS * 0.65;
+        let valid = candidate.filter(|(exe, rate)| !is_network_noise(exe) && nic_total_bps >= NET_TOP_THRESHOLD_BPS && *rate >= min_app_bps);
         match valid {
             Some((exe, rate)) => {
                 let capped = rate.min(nic_total_bps);
@@ -88,7 +89,7 @@ impl NetTopTracker {
                     self.candidate_streak = 1;
                     self.smoothed_bps = capped;
                 }
-                if self.candidate_streak >= 2 && self.smoothed_bps >= NET_TOP_THRESHOLD_BPS {
+                if self.candidate_streak >= 2 && self.smoothed_bps >= min_app_bps {
                     self.shown = Some((self.candidate_exe.clone(), self.smoothed_bps));
                     self.hold_left = 2;
                 } else if let Some((_, prev_rate)) = &mut self.shown {

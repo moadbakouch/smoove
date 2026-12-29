@@ -260,8 +260,12 @@ struct DesktopStageState {
     groups: Vec<StageGroup>,
     /// Currently active stage group id per monitor on this virtual desktop.
     active: HashMap<isize, u64>,
-    /// Monitor -> group id temporarily tucked by clicking empty desktop ("Reveal Desktop").
-    desktop_revealed: HashMap<isize, u64>,
+    /// Monitor -> optional group id temporarily tucked by clicking empty desktop ("Reveal Desktop").
+    /// `Some(gid)` restores that stage on the next click; `None` hides only the side strip and restores it on the next click.
+    desktop_revealed: HashMap<isize, Option<u64>>,
+    /// Groups explicitly minimized to the menu bar ("Minimize to bar") so they stay off the 5-card side strip
+    /// until opened/focused again from the bar or Alt+Tab.
+    parked_to_bar: HashSet<u64>,
     /// True once this virtual desktop has been engaged during the current active Stage Manager session.
     engaged: bool,
 }
@@ -410,7 +414,8 @@ impl StageManager {
             }
             d.groups.retain(|g| !g.windows.is_empty());
             d.active.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
-            d.desktop_revealed.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+            d.desktop_revealed.retain(|&mon, opt| opt.is_none_or(|gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon)));
+            d.parked_to_bar.retain(|gid| d.groups.iter().any(|g| g.id == *gid));
         }
         self.tucked_by_us.retain(|&h| h != hwnd);
         self.saved_rects.remove(&hwnd);
@@ -450,6 +455,7 @@ impl StageManager {
         d.groups.clear();
         d.active.clear();
         d.desktop_revealed.clear();
+        d.parked_to_bar.clear();
         let mut fx = self.engage(wins, prev_focus, cfg, work_areas);
         // Also restore any minimized sibling windows that now belong to an active group (e.g. SingleWindow -> ByApp).
         let active_wins: Vec<isize> =
@@ -498,12 +504,14 @@ impl StageManager {
         self.user_positioned.insert(hwnd);
     }
 
-    /// Up to `MAX_STRIP_GROUPS` (5) most-recently-used inactive groups on `monitor` of the current virtual desktop.
+    /// Up to `MAX_STRIP_GROUPS` (5) most-recently-used inactive groups on `monitor` of the current virtual desktop,
+    /// excluding any groups explicitly minimized to the bar (`parked_to_bar`).
     pub fn strip_groups(&self, monitor: isize) -> Vec<&StageGroup> {
         let Some(d) = self.desk() else { return Vec::new() };
         let active_id = d.active.get(&monitor).copied();
         let revealed = d.desktop_revealed.contains_key(&monitor);
-        let mut list: Vec<&StageGroup> = d.groups.iter().filter(|g| g.monitor == monitor && (revealed || Some(g.id) != active_id) && !g.windows.is_empty()).collect();
+        let mut list: Vec<&StageGroup> =
+            d.groups.iter().filter(|g| g.monitor == monitor && !d.parked_to_bar.contains(&g.id) && (revealed || Some(g.id) != active_id) && !g.windows.is_empty()).collect();
         list.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
         list.truncate(MAX_STRIP_GROUPS);
         list
@@ -556,7 +564,8 @@ impl StageManager {
             }
             d.groups.retain(|g| !g.windows.is_empty());
             d.active.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
-            d.desktop_revealed.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+            d.desktop_revealed.retain(|&mon, opt| opt.is_none_or(|gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon)));
+            d.parked_to_bar.retain(|gid| d.groups.iter().any(|g| g.id == *gid));
         }
         self.tucked_by_us.retain(|&h| is_alive(h));
         self.saved_rects.retain(|&h, _| is_alive(h));
@@ -610,7 +619,8 @@ impl StageManager {
             }
             d.groups.retain(|g| !g.windows.is_empty());
             d.active.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
-            d.desktop_revealed.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+            d.desktop_revealed.retain(|&mon, opt| opt.is_none_or(|gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon)));
+            d.parked_to_bar.retain(|gid| d.groups.iter().any(|g| g.id == *gid));
         }
 
         // 1. Prune closed, excluded, game, or monitor-migrated windows on the current desktop.
@@ -624,7 +634,8 @@ impl StageManager {
             }
             d.groups.retain(|g| !g.windows.is_empty());
             d.active.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
-            d.desktop_revealed.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+            d.desktop_revealed.retain(|&mon, opt| opt.is_none_or(|gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon)));
+            d.parked_to_bar.retain(|gid| d.groups.iter().any(|g| g.id == *gid));
         }
 
         // 2. Register any newly seen or monitor-migrated window on the current desktop.
@@ -666,10 +677,16 @@ impl StageManager {
             }
         }
 
-        // 3. If every window in a monitor's active group was manually minimized by the user (not via
-        // desktop reveal), clear `active[mon]` so the app immediately appears as a card on the side strip!
+        // 3. If a parked-to-bar group has a window restored externally, unpark it back into StageFlow;
+        //    and if every window in a monitor's active group was manually minimized by the user (not via
+        //    desktop reveal), clear `active[mon]` so the app immediately appears as a card on the side strip!
         {
             let d = self.desk_mut();
+            let unpark: Vec<u64> =
+                d.parked_to_bar.iter().copied().filter(|gid| d.groups.iter().find(|g| g.id == *gid).is_some_and(|g| g.windows.iter().any(|h| live.get(h).is_some_and(|w| !w.minimized)))).collect();
+            for gid in unpark {
+                d.parked_to_bar.remove(&gid);
+            }
             let minimized_active: Vec<isize> = d
                 .active
                 .iter()
@@ -931,6 +948,7 @@ impl StageManager {
         // Activate target group and restore all windows bundled in it (back-to-front so `focus` is last/on top).
         let ts = self.tick();
         let d = self.desk_mut();
+        d.parked_to_bar.remove(&group_id);
         let g = &mut d.groups[target_idx];
         if let Some(pf) = prefer_focus {
             if g.windows.contains(&pf) {
@@ -959,8 +977,8 @@ impl StageManager {
             return self.switch_to(monitor, group_id, wins, cfg, work_areas);
         };
         if active_id == group_id {
-            if revealed == Some(group_id) {
-                self.desk_mut().desktop_revealed.insert(monitor, group_id);
+            if revealed == Some(Some(group_id)) {
+                self.desk_mut().desktop_revealed.insert(monitor, Some(group_id));
                 return self.switch_to(monitor, group_id, wins, cfg, work_areas);
             }
             return fx;
@@ -970,6 +988,8 @@ impl StageManager {
         };
         let ts = self.tick();
         let d = self.desk_mut();
+        d.parked_to_bar.remove(&group_id);
+        d.parked_to_bar.remove(&active_id);
         let src = d.groups.remove(src_pos);
         let Some(dst) = d.groups.iter_mut().find(|g| g.id == active_id && g.monitor == monitor) else {
             d.groups.push(src);
@@ -1044,31 +1064,176 @@ impl StageManager {
         StageActions { tuck: vec![hwnd], ..Default::default() }
     }
 
-    /// Click empty desktop wallpaper: tuck the active stage sideways to reveal desktop icons,
-    /// or restore it on the next click.
-    pub fn toggle_desktop_reveal(&mut self, monitor: isize) -> StageActions {
+    /// Minimize a stage group out of the side strip priority queue and leave it quietly in the menu bar
+    /// until the user opens or clicks it again.
+    pub fn minimize_to_bar(&mut self, group_id: u64) -> StageActions {
         let mut fx = StageActions::default();
-        let prev = self.desk_mut().desktop_revealed.remove(&monitor);
-        if let Some(prev_gid) = prev {
-            if let Some(g) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == prev_gid && g.monitor == monitor)).cloned() {
-                fx.restore = g.windows.clone();
-                fx.focus = (g.last_active != 0).then_some(g.last_active).or_else(|| g.windows.first().copied());
-                self.tucked_by_us.retain(|h| !fx.restore.contains(h));
-                self.desk_mut().active.insert(monitor, prev_gid);
-            }
-            return fx;
-        }
-        let Some(active_id) = self.desk().and_then(|d| d.active.get(&monitor).copied()) else {
+        let Some(g) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == group_id)).cloned() else {
             return fx;
         };
-        if let Some(g) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == active_id && g.monitor == monitor)).cloned() {
+        let was_active = {
+            let d = self.desk_mut();
+            d.parked_to_bar.insert(group_id);
+            if d.desktop_revealed.get(&g.monitor).copied() == Some(Some(group_id)) {
+                d.desktop_revealed.insert(g.monitor, None);
+            }
+            if d.active.get(&g.monitor).copied() == Some(group_id) {
+                d.active.remove(&g.monitor);
+                true
+            } else {
+                false
+            }
+        };
+        if was_active {
             for h in g.windows {
                 fx.tuck.push(h);
                 if !self.tucked_by_us.contains(&h) {
                     self.tucked_by_us.push(h);
                 }
             }
-            self.desk_mut().desktop_revealed.insert(monitor, active_id);
+        }
+        fx
+    }
+
+    /// Move a stage group onto `dest_monitor` (used when dragging a card from one screen's side strip
+    /// onto another monitor!).
+    /// - `park_only = true`: parks the group directly onto `dest_monitor`'s side strip (updating its target placement).
+    /// - `merge_into_dest = true`: merges the group into `dest_monitor`'s current active stage (when Shift is held).
+    /// - Otherwise: brings the group to `dest_monitor`'s center stage, tucking `dest_monitor`'s previous stage to its strip.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_group_to_monitor(
+        &mut self,
+        group_id: u64,
+        dest_monitor: isize,
+        park_only: bool,
+        merge_into_dest: bool,
+        wins: &[StageWindow],
+        cfg: &StageConfig,
+        work_areas: &HashMap<isize, (Rect, f32)>,
+    ) -> StageActions {
+        let Some((src_mon, g_wins, g_focus)) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == group_id).map(|g| (g.monitor, g.windows.clone(), g.last_active))) else {
+            return StageActions::default();
+        };
+        if src_mon == dest_monitor {
+            return if park_only { StageActions::default() } else { self.merge_into_active(dest_monitor, group_id, wins, cfg, work_areas) };
+        }
+
+        // Compute a clean visible target rect on `dest_monitor` for each moved window BEFORE mutating `self`,
+        // so `restore_silent` moves them cleanly onto the destination screen!
+        let places: Vec<_> = g_wins
+            .iter()
+            .filter_map(|&h| {
+                let (work, scale) = work_areas.get(&dest_monitor).copied()?;
+                let w = wins.iter().find(|x| x.hwnd == h);
+                let geom = self.remembered_geometry(h);
+                let cur_r = geom.map(|g| g.rect).or_else(|| w.map(|x| x.rect)).unwrap_or_default();
+                let insets = geom.map_or((7, 0, 7, 7), |g| g.insets);
+                let resizable = w.is_none_or(|x| x.resizable);
+                let sw = strip_width(work.w, work.h, scale);
+                let dst_r = if resizable { compute_stage_rect(work, cfg.side, sw, scale, cur_r, true, true, true, cfg.nudge_clear) } else { None }.unwrap_or_else(|| {
+                    let pad = (18.0 * scale.max(1.0)).round();
+                    let strip_band = sw + (20.0 * scale.max(1.0)).round();
+                    let avail_w = (work.w - strip_band - pad).max(240.0);
+                    let avail_h = (work.h - pad * 2.0).max(180.0);
+                    let target_w = if cur_r.w > 80.0 { cur_r.w.min(avail_w) } else { (avail_w * 0.80).round() };
+                    let target_h = if cur_r.h > 80.0 { cur_r.h.min(avail_h) } else { (avail_h * 0.80).round() };
+                    let stage_x = match cfg.side {
+                        StageSide::Left => work.x + strip_band,
+                        StageSide::Right => work.x + pad,
+                    };
+                    let cx = (stage_x + (avail_w - target_w) * 0.5).clamp(work.x, (work.right() - target_w).max(work.x)).round();
+                    let cy = (work.y + pad + (avail_h - target_h) * 0.5).clamp(work.y, (work.bottom() - target_h).max(work.y)).round();
+                    rect(cx, cy, target_w.round(), target_h.round())
+                });
+                Some((h, dst_r, insets))
+            })
+            .collect();
+
+        let ts = self.tick();
+        {
+            let d = self.desk_mut();
+            d.parked_to_bar.remove(&group_id);
+            if d.active.get(&src_mon).copied() == Some(group_id) {
+                d.active.remove(&src_mon);
+            }
+            if d.desktop_revealed.get(&src_mon).copied() == Some(Some(group_id)) {
+                d.desktop_revealed.insert(src_mon, None);
+            }
+            if let Some(g) = d.groups.iter_mut().find(|g| g.id == group_id) {
+                g.monitor = dest_monitor;
+                g.last_used = ts;
+            }
+        }
+
+        // Update remembered geometry & mark framed for the destination screen.
+        for &(h, dst_r, insets) in &places {
+            self.remember_geometry(h, dst_r, insets, false);
+        }
+        for &h in &g_wins {
+            self.session_framed.insert(h);
+        }
+
+        if park_only {
+            let mut fx = StageActions::default();
+            for &h in &g_wins {
+                if wins.iter().any(|w| w.hwnd == h && !w.minimized && !w.fullscreen && !w.is_game) {
+                    fx.tuck.push(h);
+                    if !self.tucked_by_us.contains(&h) {
+                        self.tucked_by_us.push(h);
+                    }
+                }
+            }
+            return fx;
+        }
+
+        let mut fx = if merge_into_dest && self.active_group_id(dest_monitor).is_some() {
+            self.merge_into_active(dest_monitor, group_id, wins, cfg, work_areas)
+        } else {
+            self.switch_to_inner(dest_monitor, group_id, (g_focus != 0).then_some(g_focus), false, wins, cfg, work_areas)
+        };
+        // Ensure every moved window lands explicitly on `dest_monitor`!
+        for (h, dst_r, _) in places {
+            if let Some(slot) = fx.place.iter_mut().find(|(ph, _)| *ph == h) {
+                slot.1 = dst_r;
+            } else {
+                fx.place.push((h, dst_r));
+            }
+        }
+        fx
+    }
+
+    /// Click empty desktop wallpaper: tuck the active stage sideways AND hide the side strip to reveal
+    /// desktop icons, or restore both on the next click on free desktop space.
+    pub fn toggle_desktop_reveal(&mut self, monitor: isize) -> StageActions {
+        let mut fx = StageActions::default();
+        if let Some(prev_opt) = self.desk_mut().desktop_revealed.remove(&monitor) {
+            if let Some(prev_gid) = prev_opt {
+                if let Some(g) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == prev_gid && g.monitor == monitor)).cloned() {
+                    fx.restore = g.windows.clone();
+                    fx.focus = (g.last_active != 0).then_some(g.last_active).or_else(|| g.windows.first().copied());
+                    self.tucked_by_us.retain(|h| !fx.restore.contains(h));
+                    self.desk_mut().active.insert(monitor, prev_gid);
+                    self.desk_mut().parked_to_bar.remove(&prev_gid);
+                }
+            }
+            return fx;
+        }
+        if let Some(active_id) = self.desk().and_then(|d| d.active.get(&monitor).copied()) {
+            if let Some(g) = self.desk().and_then(|d| d.groups.iter().find(|g| g.id == active_id && g.monitor == monitor)).cloned() {
+                for h in g.windows {
+                    fx.tuck.push(h);
+                    if !self.tucked_by_us.contains(&h) {
+                        self.tucked_by_us.push(h);
+                    }
+                }
+                self.desk_mut().desktop_revealed.insert(monitor, Some(active_id));
+                return fx;
+            }
+        }
+        // Even if no active window is currently open on this monitor, clicking empty desktop still slides
+        // the side strip out of the way so files underneath the strip are freely clickable!
+        if !self.strip_groups(monitor).is_empty() {
+            self.desk_mut().desktop_revealed.insert(monitor, None);
         }
         fx
     }
@@ -1085,6 +1250,7 @@ impl StageManager {
         for d in self.desktops.values_mut() {
             d.engaged = false;
             d.desktop_revealed.clear();
+            d.parked_to_bar.clear();
         }
         self.session_framed.clear();
         if !remember_sizes {
@@ -1809,5 +1975,74 @@ mod tests {
         let strip_after = mgr.strip_groups(1);
         assert_eq!(strip_after.len(), MAX_STRIP_GROUPS);
         assert_eq!(strip_after[0].id, g1, "previous stage must appear at top of the 5-card strip, never vanish off it");
+    }
+
+    #[test]
+    fn minimize_to_bar_parks_off_strip_and_restores_on_reopen() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins = vec![win(1, "brave", 1, false), win(2, "code", 1, false), win(3, "notes", 1, false)];
+        mgr.engage(&wins, 1, &c, &work);
+        let (_, g2) = mgr.group_for_hwnd(2).unwrap();
+        assert!(mgr.strip_groups(1).iter().any(|g| g.id == g2));
+
+        // Minimize to bar: leaves side strip immediately!
+        let _ = mgr.minimize_to_bar(g2);
+        assert!(!mgr.strip_groups(1).iter().any(|g| g.id == g2), "minimized-to-bar app must leave side strip");
+
+        // Opening it again from the bar restores it to center stage and clears parked state.
+        let fx = mgr.switch_to(1, g2, &wins, &c, &work);
+        assert_eq!(fx.restore, vec![2]);
+        assert_eq!(mgr.active_group_id(1), Some(g2));
+
+        // Switching back to 1 puts 2 back on the side strip normally.
+        let (_, g1) = mgr.group_for_hwnd(1).unwrap();
+        let _ = mgr.switch_to(1, g1, &wins, &c, &work);
+        assert!(mgr.strip_groups(1).iter().any(|g| g.id == g2), "reopened app returns to strip priority normally");
+    }
+
+    #[test]
+    fn desktop_reveal_hides_strip_even_without_active_stage_and_toggles_back() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins = vec![win(1, "brave", 1, false), win(2, "code", 1, false)];
+        mgr.engage(&wins, 1, &c, &work);
+        // Park active window 1 -> no active stage, only strip cards remain.
+        let _ = mgr.park_window(1);
+        assert_eq!(mgr.active_group_id(1), None);
+        assert!(!mgr.is_desktop_revealed(1));
+
+        // Clicking empty desktop hides the side strip so desktop icons underneath are clickable.
+        let fx1 = mgr.toggle_desktop_reveal(1);
+        assert!(fx1.is_empty());
+        assert!(mgr.is_desktop_revealed(1));
+
+        // Clicking empty desktop again restores the strip cleanly.
+        let fx2 = mgr.toggle_desktop_reveal(1);
+        assert!(fx2.is_empty());
+        assert!(!mgr.is_desktop_revealed(1));
+    }
+
+    #[test]
+    fn move_group_to_monitor_transfers_across_screens() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let mut work = HashMap::new();
+        work.insert(1, (rect(0.0, 0.0, 1920.0, 1040.0), 1.0));
+        work.insert(2, (rect(1920.0, 0.0, 1080.0, 1880.0), 1.0));
+        let wins = vec![win(1, "brave", 1, false), win(2, "code", 1, false), win(3, "discord", 2, false)];
+        mgr.engage(&wins, 1, &c, &work);
+        let (_, g2) = mgr.group_for_hwnd(2).unwrap();
+
+        // Dragging code (g2) from monitor 1's strip onto monitor 2 activates it on monitor 2,
+        // tucks discord onto monitor 2's strip, and places code inside monitor 2's work area!
+        let fx = mgr.move_group_to_monitor(g2, 2, false, false, &wins, &c, &work);
+        assert_eq!(fx.restore, vec![2]);
+        assert_eq!(fx.tuck, vec![3]);
+        assert_eq!(mgr.active_group_id(2), Some(g2));
+        let dst_r = fx.place.iter().find(|(h, _)| *h == 2).unwrap().1;
+        assert!(dst_r.x >= 1920.0 && dst_r.right() <= 3000.0, "moved window must land on monitor 2: {dst_r:?}");
     }
 }

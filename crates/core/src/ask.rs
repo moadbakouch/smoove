@@ -474,9 +474,9 @@ pub fn unload_request(model: &str) -> String {
     json!({ "model": model, "messages": [], "keep_alive": 0, "stream": false }).to_string()
 }
 
-/// Request body updating `keep_alive` on an already-loaded Ollama model without generating tokens.
+/// Request body updating `keep_alive` on an Ollama model (or pre-warming it into VRAM) without generating tokens.
 pub fn keep_alive_request(model: &str, idle: crate::config::LocalIdle) -> String {
-    json!({ "model": model, "keep_alive": idle.ollama_keep_alive(), "stream": false }).to_string()
+    json!({ "model": model, "prompt": "", "keep_alive": idle.ollama_keep_alive(), "stream": false }).to_string()
 }
 
 /// Request body telling LM Studio (`/api/v1/models/unload`) to immediately unload a loaded model instance.

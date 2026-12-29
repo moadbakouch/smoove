@@ -434,6 +434,8 @@ pub struct App {
     stage_wait: Option<(isize, Vec<isize>, Instant, bool)>,
     stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
     stage_in_flight: Vec<isize>,
+    /// Short post-transition window ignoring stale async `EVENT_SYSTEM_FOREGROUND` echoes during rapid clicks.
+    stage_focus_guard: Option<Instant>,
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
     stage_snapshots: HashMap<isize, Rc<Bitmap>>,
     /// Unfiltered StageFlow stages captured when Alt+Tab opened in StageFlow mode.
@@ -635,6 +637,7 @@ impl App {
             stage_wait: None,
             stage_win_drag: None,
             stage_in_flight: Vec::new(),
+            stage_focus_guard: None,
             stage_snapshots: HashMap::new(),
             switch_stages_all: Vec::new(),
             stage_off_for_workspace: false,
@@ -5715,7 +5718,13 @@ impl App {
             self.after(Tick::Windows, 0);
             return;
         }
-        if self.stage_anim.is_some() || self.stage_wait.is_some() || self.stage_in_flight.contains(&h) || h == self.st.desk || self.stage_host.is_own_window(h) {
+        if self.stage_anim.is_some()
+            || self.stage_wait.is_some()
+            || self.stage_in_flight.contains(&h)
+            || self.stage_focus_guard.is_some_and(|t| t > Instant::now())
+            || h == self.st.desk
+            || self.stage_host.is_own_window(h)
+        {
             return;
         }
         // Keep modal/owned dialogs attached to their parent stage and ignore transient non-taskbar popups.
@@ -5740,25 +5749,45 @@ impl App {
         self.st.marks.values().any(|(m, _)| m.progress != os::buttons::Progress::None)
     }
 
-    /// Execute a stage switch/merge/split with zero Windows bottom-taskbar zoom and full-monitor GPU 3D sideways flight!
-    fn stage_animate_and_execute(&mut self, fx: smooth_core::stage::StageActions, mon_hint: Option<isize>, from_card: Option<(Rect, f32, f32)>) {
-        // If another transition was mid-flight (rapid click!), cancel any pending restore of windows we are
-        // about to tuck right back so an already-iconic window never pops back up over the newly clicked stage!
-        if let Some(p) = &mut self.stage_anim {
-            p.restore.retain(|h| !fx.tuck.contains(h));
-            p.place.retain(|(h, _)| !fx.tuck.contains(h));
-            if p.focus.is_some_and(|f| fx.tuck.contains(&f)) {
+    /// Cleanly interrupt any in-flight StageFlow transition when a new rapid click arrives,
+    /// without stalling on stale `BitBlt`/`flush_dwm` captures or bouncing windows that are about to be tucked.
+    fn stage_interrupt_pending(&mut self, incoming_tucks: &[isize]) {
+        self.cancel(Tick::StageFinish);
+        self.cancel(Tick::StageWaitReady);
+        self.cancel(Tick::StageCleanup);
+        self.stage_wait = None;
+        self.stage_flying_out.clear();
+        self.stage_just_landed.clear();
+        self.stage_host.finish_flights(None);
+        if let Some(mut p) = self.stage_anim.take() {
+            p.restore.retain(|h| !incoming_tucks.contains(h));
+            p.place.retain(|(h, _)| !incoming_tucks.contains(h));
+            if p.focus.is_some_and(|f| incoming_tucks.contains(&f)) {
                 p.focus = None;
             }
+            for h in p.restore {
+                let geom = self.stage_mgr.remembered_geometry(h);
+                let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+                let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
+                let insets = geom.map(|g| g.insets);
+                let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
+                let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
+                self.stage_snapshots.remove(&h);
+            }
         }
+        self.stage_in_flight.clear();
+    }
+
+    /// Execute a stage switch/merge/split with zero Windows bottom-taskbar zoom and full-monitor GPU 3D sideways flight!
+    fn stage_animate_and_execute(&mut self, fx: smooth_core::stage::StageActions, mon_hint: Option<isize>, from_card: Option<(Rect, f32, f32)>) {
         if self.stage_anim.is_some() || self.stage_wait.is_some() {
-            self.stage_finish_pending();
-            self.stage_cleanup_fx();
+            self.stage_interrupt_pending(&fx.tuck);
         }
         if fx.is_empty() {
             self.stage_sync_strips();
             return;
         }
+        self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(220));
         wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
 
         let dur = self.stage_flight_duration();
@@ -5976,10 +6005,16 @@ impl App {
         }
         let fx_place = remaining_place;
 
-        // Phase 1: Commit Frame 0 on `fx_hwnd` and wait 1 single DWM vblank BEFORE tucking so outgoing windows never flash!
+        // Phase 1: Commit Frame 0 on `fx_hwnd`, sync the strip IMMEDIATELY (removing any incoming card's miniature
+        // in the exact same DWM vblank so the miniature NEVER lingers while the window returns!), and flush once before tucking!
         let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.stage.side, *bar, &flights));
-        if anim_started && !fx.tuck.is_empty() {
-            wins::flush_dwm();
+        if anim_started {
+            // Only suppress groups whose windows ACTUALLY have an active outgoing flight visual on `m`.
+            self.stage_flying_out = flights.iter().map(|f| f.source_hwnd).filter(|h| fx.tuck.contains(h)).collect();
+            self.stage_sync_strips();
+            if !fx.tuck.is_empty() {
+                wins::flush_dwm();
+            }
         }
 
         // Tuck outgoing windows silently (`DWMWA_TRANSITIONS_FORCEDISABLED` already TRUE -> zero bottom zoom!).
@@ -5993,17 +6028,13 @@ impl App {
 
         if anim_started {
             if let Some((m, _)) = animated_mon {
-                // Only suppress groups whose windows ACTUALLY have an active outgoing flight visual on `m`
-                // (never hide cards on secondary monitors or rapid-clicked minimized windows without flights!).
-                self.stage_flying_out = flights.iter().map(|f| f.source_hwnd).filter(|h| fx.tuck.contains(h)).collect();
                 // Phase 2: Launch 60–240Hz GPU 3D sideways flight!
                 self.stage_host.launch_transition(m.id, dur);
                 self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx_place, unfrozen_land, prev_active_hint: fx.tuck.last().copied() });
                 let ms = dur.as_millis() as u64;
                 self.later(Tick::StageFinish, ms);
                 // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if an app hangs on restore.
-                self.later(Tick::StageCleanup, ms + 420);
-                self.stage_sync_strips();
+                self.later(Tick::StageCleanup, ms + 360);
                 return;
             }
         }
@@ -6254,7 +6285,6 @@ impl App {
         self.stage_reveal_left = None;
         self.stage_dwell = None;
         self.stage_dragging = None;
-        self.stage_host.finish_fx(Some(monitor));
         let from_card = self.stage_card_pose(monitor, group_id);
         let snap = self.stage_snapshot();
         let work = self.stage_work_areas();

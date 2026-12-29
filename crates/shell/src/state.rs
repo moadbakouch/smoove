@@ -1488,6 +1488,10 @@ impl State {
             picker_hsl: [None, None],
         }
     }
+    /// Whether Smoove animations are enabled (independent of Windows "Adjust for best performance").
+    pub fn animations(&self) -> bool {
+        !self.cfg.look.reduce_motion
+    }
     /// How Start looks now. Out of the open pill it is always the full one.
     pub fn start_style(&self) -> smooth_core::config::StartStyle {
         if self.here {
@@ -2249,6 +2253,7 @@ warn = false
         c.look.match_win.title_bars = true;
         c.look.widgets.enabled = true;
         c.look.widgets.clock.x = 120.0;
+        c.look.reduce_motion = true;
         c.search.local_idle = LocalIdle::Long;
         c.general.switcher_style = SwitcherStyle::Icons;
         c.bar.stage.remember_sizes = true;

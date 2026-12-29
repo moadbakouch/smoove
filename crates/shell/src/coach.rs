@@ -182,14 +182,14 @@ impl App {
                 self.memory.seen.push(f.id.into());
                 self.remember();
             }
-            if self.st.look.animations {
+            if self.st.animations() {
                 self.later(Tick::Scene, tour::beat(&self.st).as_millis() as u64);
             }
         }
     }
     /// The next step of the picture, for as long as somebody can see it.
     pub fn next_beat(&mut self) {
-        if !matches!(self.panel(), Some(What::Tour(1..))) || !self.st.look.animations {
+        if !matches!(self.panel(), Some(What::Tour(1..))) || !self.st.animations() {
             return;
         }
         if self.game || !self.run.hands_off && util::idle_seconds() >= 90 {

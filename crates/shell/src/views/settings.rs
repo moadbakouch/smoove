@@ -1121,9 +1121,8 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy),
                 );
-                if !st.look.animations {
-                    l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
-                }
+                l.tags("reduce motion animations off instant disable performance")
+                    .toggle(tr("Reduce motion"), tr("Show panels and transitions without animation"), cfg.look.reduce_motion, |c| c.look.reduce_motion ^= true);
             });
         }
         Page::Bar => {

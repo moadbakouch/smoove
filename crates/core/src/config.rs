@@ -459,6 +459,8 @@ pub struct Look {
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    /// When true, Smoove skips animations; defaults to false so Windows "Adjust for best performance" never kills Smoove animations.
+    pub reduce_motion: bool,
     pub marquee: bool,
     pub album_colour: bool,
     /// 0 (square) – 1 (as round as it gets).
@@ -765,6 +767,7 @@ impl Default for Look {
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            reduce_motion: false,
             marquee: true,
             album_colour: true,
             corners: 1.0,

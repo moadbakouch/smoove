@@ -788,7 +788,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
                 f.add(w, |ui, r| {
                     let full = ui.p.measure(&t.title, 12.5, 600);
                     let style = Ui::style(12.5, 600, c.text, Align::Left);
-                    if full > r.w && st.cfg.look.marquee && st.look.animations {
+                    if full > r.w && st.cfg.look.marquee && st.animations() {
                         ui.out.marquee = Some((r, t.title.clone(), style));
                     } else {
                         ui.p.text(&t.title, r, style);
@@ -1023,7 +1023,7 @@ fn face(f: &mut Flow, st: &State) {
                 let top = r.cy() - (th + sh) / 2.0;
                 let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, top, r.w, th), Some(rect(r.x, top + th, r.w, sh))) };
                 let style = Ui::style(13.0 * s, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
+                if full > r.w && st.cfg.look.marquee && st.animations() {
                     ui.out.marquee = Some((title, t.title.clone(), style));
                 } else {
                     ui.p.text(&t.title, title, style);

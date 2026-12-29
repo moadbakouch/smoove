@@ -430,7 +430,7 @@ impl Stage<'_, '_, '_> {
 }
 
 fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
-    let still = !ui.st.look.animations;
+    let still = !ui.st.animations();
     let beat = if still { BEATS - 1 } else { ui.st.beat % BEATS };
     let c = ui.c;
     let mut s_ = Stage { ui, r, beat, still };

@@ -797,17 +797,18 @@ struct PersistentDragNode {
     ready: bool,
 }
 
-/// Full-monitor GPU 3D sideways transition & zero-flicker live 3D drag preview compositor (`fx_hwnd`).
+/// Full-monitor GPU 3D sideways transition, zero-flicker drag preview & drop-zone compositor (`fx_hwnd`).
 pub struct StageTransitionScene {
     win: HWND,
     tree: Option<DCompTree>,
     flights: Vec<FlightNode>,
     drag: Option<PersistentDragNode>,
+    drop_zone: Option<(IDCompositionVisual2, Rect)>,
 }
 
 impl StageTransitionScene {
     pub fn new(win_id: isize) -> Self {
-        Self { win: HWND(win_id as _), tree: None, flights: Vec::new(), drag: None }
+        Self { win: HWND(win_id as _), tree: None, flights: Vec::new(), drag: None, drop_zone: None }
     }
 
     fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
@@ -1080,8 +1081,62 @@ impl StageTransitionScene {
         }
     }
 
+    /// Show a sleek persistent frosted-glass glowing drop zone along the Stage Strip while dragging
+    /// any active window toward the edge to park it in Stage Manager (reused in place -> zero flicker!).
+    pub fn show_drop_zone(&mut self, gfx: &Gfx, zone: Rect, radius: f32, scale: f32, accent: (u8, u8, u8), dark: bool) {
+        if !self.ensure_tree(gfx) || zone.w < 40.0 || zone.h < 60.0 {
+            return;
+        }
+        if self.drop_zone.as_ref().is_some_and(|(_, r)| (r.x - zone.x).abs() < 2.0 && (r.y - zone.y).abs() < 2.0 && (r.w - zone.w).abs() < 2.0 && (r.h - zone.h).abs() < 2.0) {
+            return;
+        }
+        self.clear_drop_zone();
+        let Some(tree) = self.tree.as_ref() else { return };
+        if !tree.has_d2d {
+            return;
+        }
+        let Ok(vis) = (unsafe { tree.dev.CreateVisual() }) else { return };
+        let (zw, zh) = (zone.w.ceil().max(1.0), zone.h.ceil().max(1.0));
+        let surf = tree.create_surface(zw as u32, zh as u32, |dc| unsafe {
+            let fill = if dark { d2d_color(accent.0, accent.1, accent.2, 0.16) } else { d2d_color(accent.0, accent.1, accent.2, 0.14) };
+            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 2.0, top: 2.0, right: zw - 2.0, bottom: zh - 2.0 }, radiusX: radius, radiusY: radius };
+            if let Ok(fb) = dc.CreateSolidColorBrush(&fill, None) {
+                dc.FillRoundedRectangle(&rr, &fb);
+            }
+            if let Ok(glow) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.34), None) {
+                dc.DrawRoundedRectangle(&rr, &glow, (5.0 * scale).max(4.0), None);
+            }
+            if let Ok(rim) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.92), None) {
+                dc.DrawRoundedRectangle(&rr, &rim, (2.2 * scale).max(2.0), None);
+            }
+        });
+        if let Ok(s) = surf {
+            unsafe {
+                let _ = vis.SetContent(&s);
+                let _ = vis.SetOffsetX2(zone.x);
+                let _ = vis.SetOffsetY2(zone.y);
+                tree.set_visual_opacity(&vis, 0.0, 1.0, Duration::from_millis(120));
+                let _ = tree.root.AddVisual(&vis, false, None);
+                let _ = tree.dev.Commit();
+            }
+            self.drop_zone = Some((vis, zone));
+        }
+    }
+
+    pub fn clear_drop_zone(&mut self) {
+        if let Some((vis, _)) = self.drop_zone.take() {
+            unsafe {
+                if let Some(tree) = &self.tree {
+                    let _ = tree.root.RemoveVisual(&vis);
+                    let _ = tree.dev.Commit();
+                }
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.clear_drag();
+        self.clear_drop_zone();
         for node in std::mem::take(&mut self.flights) {
             unsafe {
                 if let Some(t) = node.thumb {

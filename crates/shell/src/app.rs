@@ -143,7 +143,9 @@ pub enum Tick {
     Snooze,
     /// Stage Manager: GPU 3D sideways flight reached its target -> restore & activate real incoming windows.
     StageFinish,
-    /// Stage Manager: 1 DWM frame after restore (or hard watchdog) -> hide `fx_hwnd` to restore DirectFlip/MPO.
+    /// Stage Manager: hold `fx_hwnd` solid until restored windows are genuinely presented on screen (zero blink!).
+    StageWaitReady,
+    /// Stage Manager: dissolve complete (or hard watchdog) -> hide `fx_hwnd` to restore DirectFlip/MPO.
     StageCleanup,
     /// Stage Manager: smooth strip slide-out animation finished -> hide `strip_bg_hwnd`.
     StageStripHide,
@@ -420,6 +422,8 @@ pub struct App {
     stage_dragging: Option<(isize, u64)>,
     stage_flying_out: Vec<isize>,
     stage_anim: Option<PendingStageTransition>,
+    stage_wait: Option<(isize, Vec<isize>, Instant, bool)>,
+    stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
     stage_in_flight: Vec<isize>,
 }
 
@@ -604,6 +608,8 @@ impl App {
             stage_dragging: None,
             stage_flying_out: Vec::new(),
             stage_anim: None,
+            stage_wait: None,
+            stage_win_drag: None,
             stage_in_flight: Vec::new(),
             tour_due: false,
             privacy_due: false,
@@ -1221,6 +1227,7 @@ impl App {
             Tick::Spaces => self.bring(),
             Tick::Snooze => self.fire_snoozed(),
             Tick::StageFinish => self.stage_finish_pending(),
+            Tick::StageWaitReady => self.stage_wait_ready(),
             Tick::StageCleanup => self.stage_cleanup_fx(),
             Tick::StageStripHide => self.stage_host.complete_hides(),
             Tick::Leave => {
@@ -2462,6 +2469,8 @@ impl App {
             (self.revealed, self.revealed_left) = (None, None);
             (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
             self.stage_flying_out.clear();
+            self.stage_wait = None;
+            self.stage_win_drag = None;
             self.stage_finish_pending();
             self.stage_cleanup_fx();
             self.stage_host.hide_all();
@@ -3426,13 +3435,22 @@ impl App {
         self.unicode_paste = Some((text, to, since, there));
         self.after(Tick::Paste, 12);
     }
-    /// C6: Begin tracking an external window drag (only shows glass zones while Shift is held).
+    /// C6 & Stage Manager: Begin tracking an external window drag (zones when Shift held; drag-back to Stage strip when Stage Manager ON).
     fn zone_drag_start(&mut self, h: isize) {
-        if self.game || !self.st.cfg.bar.zones || self.run.trial || self.run.hands_off || h == 0 {
+        if self.game || self.run.trial || self.run.hands_off || h == 0 {
+            return;
+        }
+        let want_zones = self.st.cfg.bar.zones;
+        let want_stage = self.st.cfg.bar.stage.enabled && h != self.st.desk && !self.stage_host.is_own_window(h);
+        if !want_zones && !want_stage {
             return;
         }
         self.zone_drag = Some(h);
         self.zone_target = None;
+        if want_stage {
+            let pre_geom = wins::frame_info(h).map(|(r, _)| (r, wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7))));
+            self.stage_win_drag = Some((h, pre_geom, None));
+        }
         self.later(Tick::Zones, 16);
     }
     fn step_zones(&mut self) {
@@ -3440,18 +3458,20 @@ impl App {
             self.end_zones();
             return;
         };
-        if self.game || !self.st.cfg.bar.zones || !wins::exists(h) {
+        let want_zones = self.st.cfg.bar.zones;
+        let want_stage = self.st.cfg.bar.stage.enabled && self.stage_win_drag.is_some();
+        if self.game || (!want_zones && !want_stage) || !wins::exists(h) {
             self.end_zones();
             return;
         }
         if !win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) {
-            // Mouse was released before EVENT_SYSTEM_MOVESIZEEND arrived: commit the hovered snap cleanly!
+            // Mouse was released before EVENT_SYSTEM_MOVESIZEEND arrived: commit cleanly!
             self.zone_drag_end(h);
             return;
         }
+        let (cx, cy) = self.pointer();
         let shift = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT);
-        if shift {
-            let (cx, cy) = self.pointer();
+        if want_zones && shift {
             if let Some(s) = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h) {
                 if let Some(work) = wins::work_area(s.m.id) {
                     let gap = (8.0 * s.scale).round();
@@ -3467,22 +3487,65 @@ impl App {
             self.zone_target = None;
             self.zone_overlay.hide();
         }
+        // Stage Manager live drag-back-to-strip feedback (auto-reveals occluded strip + glowing drop zone!).
+        if want_stage && !shift {
+            let side = self.st.cfg.bar.stage.side;
+            let hit = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h).and_then(|s| {
+                let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
+                let dist = match side {
+                    smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
+                    smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
+                };
+                (dist <= sw).then(|| (s.m.clone(), s.input, sw, s.scale))
+            });
+            if let Some((m, bar_hwnd, sw, scale)) = hit {
+                let pad_x = (14.0 * scale).round();
+                let pad_y = (64.0 * scale).round();
+                let zx = match side {
+                    smooth_core::config::StageSide::Left => pad_x,
+                    smooth_core::config::StageSide::Right => (m.w as f32) - sw - pad_x,
+                };
+                let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
+                let acc = self.st.pal.accent;
+                let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+                let rad = (14.0 * self.st.cfg.look.corners * scale).clamp(10.0, 18.0);
+                if self.stage_reveal != Some(m.id) {
+                    self.stage_reveal = Some(m.id);
+                    self.stage_sync_strips();
+                }
+                self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
+                if let Some((_, _, ref mut hov_m)) = self.stage_win_drag {
+                    *hov_m = Some(m.id);
+                }
+            } else if self.stage_win_drag.as_ref().is_some_and(|(_, _, m)| m.is_some()) {
+                self.stage_host.clear_drop_zone();
+                if let Some((_, _, ref mut hov_m)) = self.stage_win_drag {
+                    *hov_m = None;
+                }
+            }
+        }
         self.later(Tick::Zones, 16);
     }
     fn zone_drag_end(&mut self, h: isize) {
         let dragged = self.zone_drag.take();
         let target = self.zone_target.take();
+        let stage_drag = self.stage_win_drag.take();
         self.zone_overlay.hide();
         self.cancel(Tick::Zones);
+        if stage_drag.as_ref().is_some_and(|(_, _, m)| m.is_some()) {
+            self.stage_host.clear_drop_zone();
+        }
+        let mut snapped = false;
         if let (Some(dh), Some(rect)) = (dragged, target) {
             if !self.game && self.st.cfg.bar.zones && (dh == h || h == 0) {
                 os::snap_zones::snap_window(dh, rect);
                 self.after(Tick::Windows, 50);
+                snapped = true;
             }
         }
-        // Stage Manager: dragging an active bundled window back to the strip splits it out;
-        // dragging/resizing normally marks it user-positioned so Stage Manager respects its placement.
-        if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off && h != 0 {
+        // Stage Manager: dragging ANY active window (single or bundled) onto the Stage Manager strip parks it there!
+        let wh = if h != 0 { h } else { dragged.unwrap_or(0) };
+        if !snapped && self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off && wh != 0 {
             let (cx, cy) = self.pointer();
             let dropped_on_strip = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h).is_some_and(|s| {
                 let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
@@ -3492,11 +3555,15 @@ impl App {
                 };
                 dist <= sw
             });
-            let multi_active = self.screens.iter().any(|s| self.stage_mgr.active_group(s.m.id).is_some_and(|g| g.windows.len() > 1 && g.windows.contains(&h)));
-            if dropped_on_strip && multi_active {
-                self.stage_split(h);
+            let is_active_win = self.screens.iter().any(|s| self.stage_mgr.active_group(s.m.id).is_some_and(|g| g.windows.contains(&wh)));
+            if dropped_on_strip && is_active_win {
+                self.stage_park(wh);
+                // Preserve clean pre-drag size AFTER fly-out starts so Aero Snap at x=0 never corrupts restored size!
+                if let Some((_, Some((pre_r, pre_insets)), _)) = stage_drag {
+                    self.stage_mgr.remember_geometry(wh, pre_r, pre_insets);
+                }
             } else {
-                self.stage_mgr.mark_user_positioned(h);
+                self.stage_mgr.mark_user_positioned(wh);
                 self.after(Tick::Windows, 60);
             }
         }
@@ -3504,6 +3571,9 @@ impl App {
     fn end_zones(&mut self) {
         self.zone_drag = None;
         self.zone_target = None;
+        if self.stage_win_drag.take().is_some_and(|(_, _, m)| m.is_some()) {
+            self.stage_host.clear_drop_zone();
+        }
         self.zone_overlay.hide();
         self.cancel(Tick::Zones);
     }
@@ -5091,7 +5161,7 @@ impl App {
     /// Execute a stage switch/merge/split with zero Windows bottom-taskbar zoom and full-monitor GPU 3D sideways flight!
     fn stage_animate_and_execute(&mut self, fx: smooth_core::stage::StageActions, mon_hint: Option<isize>, from_card: Option<(Rect, f32, f32)>) {
         // If another transition was mid-flight (rapid click!), immediately settle its real windows first — zero dropped clicks!
-        if self.stage_anim.is_some() {
+        if self.stage_anim.is_some() || self.stage_wait.is_some() {
             self.stage_finish_pending();
             self.stage_cleanup_fx();
         }
@@ -5103,6 +5173,15 @@ impl App {
 
         let dur = self.stage_flight_duration();
         let target_mon = mon_hint.or_else(|| fx.restore.first().or(fx.tuck.first()).and_then(|&h| self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor)));
+
+        // Capture exact visible geometry & DWM border insets BEFORE tucking any outgoing window
+        // so when it later swings back to center stage it lands to the exact pixel with zero blink!
+        for &h in &fx.tuck {
+            if let Some((vis_r, _)) = wins::frame_info(h) {
+                let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
+                self.stage_mgr.remember_geometry(h, vis_r, insets);
+            }
+        }
 
         let mut flights: Vec<smooth_compose::TransitionFlight> = Vec::new();
         let mut animated_mon: Option<(util::Monitor, isize)> = None;
@@ -5135,7 +5214,11 @@ impl App {
                 let radius = (12.0 * self.st.cfg.look.corners * s.scale).clamp(8.0, 16.0);
                 let to_local = |r: Rect| rect(r.x - m.x as f32, r.y - m.y as f32, r.w, r.h);
 
-                // Outgoing windows: fly sideways from real screen rect (0°) -> side strip card slot (±24°)!
+                // Direct slot-for-slot swap: when switching with a clicked card (`from_card`),
+                // outgoing windows fly directly INTO that exact vacated slot!
+                let out_slot = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 3.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
+
+                // Outgoing windows: fly sideways from real screen rect (0°) -> target strip card slot (±24°)!
                 for &h in &fx.tuck {
                     if self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor != m.id) {
                         continue;
@@ -5144,7 +5227,7 @@ impl App {
                     if vis_r.w < 40.0 || vis_r.h < 40.0 {
                         continue;
                     }
-                    let (dst_r, dst_ty, dst_tx) = top_card.map_or((fallback_card_r, default_tilt_y, 3.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg));
+                    let (dst_r, dst_ty, dst_tx) = out_slot;
                     let crop = wins::visible_source_insets(h);
                     flights.push(smooth_compose::TransitionFlight {
                         source_hwnd: h,
@@ -5157,20 +5240,22 @@ impl App {
                         to_tilt_x: dst_tx,
                         radius,
                         from_opacity: 1.0,
-                        to_opacity: 0.94,
+                        to_opacity: 0.96,
                         dark,
                         accent,
                         icon: self.stage_icon_for(h),
                     });
                 }
 
-                // Incoming windows: swing sideways from clicked strip card (±24°) -> exact target screen rect (0°)!
+                // Incoming windows: swing sideways from clicked strip card (±24°) -> exact cached screen rect (0°)!
                 let (src_r, src_ty, src_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 for &h in &fx.restore {
-                    let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
+                    let cached = self.stage_mgr.remembered_geometry(h);
+                    let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|(r, _)| r)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
+                    let crop = cached.map(|(_, ins)| ins).or(Some((7, 0, 7, 7)));
                     flights.push(smooth_compose::TransitionFlight {
                         source_hwnd: h,
-                        crop: None,
+                        crop,
                         from_rect: src_r,
                         to_rect: to_local(dst_screen),
                         from_tilt_y: src_ty,
@@ -5178,7 +5263,7 @@ impl App {
                         from_tilt_x: src_tx,
                         to_tilt_x: 0.0,
                         radius,
-                        from_opacity: 0.94,
+                        from_opacity: 0.96,
                         to_opacity: 1.0,
                         dark,
                         accent,
@@ -5220,8 +5305,8 @@ impl App {
                 self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx.place });
                 let ms = dur.as_millis() as u64;
                 self.later(Tick::StageFinish, ms);
-                // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if anything delays.
-                self.later(Tick::StageCleanup, ms + 220);
+                // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if an app hangs on restore.
+                self.later(Tick::StageCleanup, ms + 340);
                 self.stage_sync_strips();
                 return;
             }
@@ -5234,7 +5319,7 @@ impl App {
             }
         }
         for &h in &fx.restore {
-            let target = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let target = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| self.stage_mgr.remembered_geometry(h).map(|(r, _)| r));
             let _ = wins::restore_silent(h, Some(h) == fx.focus, target);
         }
         if let Some(f) = fx.focus {
@@ -5246,7 +5331,8 @@ impl App {
         self.stage_sync_strips();
     }
 
-    /// Fires at the exact end of the GPU 3D flight: restores & activates the real incoming window(s) seamlessly behind `fx_hwnd`.
+    /// Fires at the exact end of the GPU 3D flight: restores real incoming windows behind SOLID `fx_hwnd`
+    /// and waits via `Tick::StageWaitReady` until they are genuinely presented before dissolving `fx_hwnd`!
     fn stage_finish_pending(&mut self) {
         self.cancel(Tick::StageFinish);
         let Some(p) = self.stage_anim.take() else { return };
@@ -5257,7 +5343,7 @@ impl App {
             }
         }
         for &h in &p.restore {
-            let target = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let target = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| self.stage_mgr.remembered_geometry(h).map(|(r, _)| r));
             let _ = wins::restore_silent(h, Some(h) == p.focus, target);
         }
         if let Some(f) = p.focus {
@@ -5266,19 +5352,55 @@ impl App {
             }
         }
         self.stage_sync_strips();
-        // Smoothly crossfade the landed transition visuals into the real window underneath (zero hard cut!).
-        let fade_ms = if self.motion.panel().is_none() { 16 } else { 70 };
-        if fade_ms > 20 {
-            self.stage_host.fade_out_fx(Some(p.monitor), Duration::from_millis(fade_ms));
+        if p.restore.is_empty() {
+            // Pure tuck/park (no incoming window to wait for): dissolve smoothly right away!
+            let fade_ms = if self.motion.panel().is_none() { 16 } else { 45 };
+            if fade_ms > 20 {
+                self.stage_host.fade_out_fx(Some(p.monitor), Duration::from_millis(fade_ms));
+            }
+            self.later(Tick::StageCleanup, fade_ms + 16);
+        } else {
+            // Hold `fx_hwnd` SOLID (opacity = 1.0) until Chromium/Electron/Win32 finishes waking up & presenting!
+            self.stage_wait = Some((p.monitor, p.restore, Instant::now(), false));
+            self.later(Tick::StageWaitReady, 16);
+            self.later(Tick::StageCleanup, 320);
         }
+    }
+
+    /// Zero-blink readiness gate: keeps `fx_hwnd` solid over center stage until all restored windows
+    /// report `!IsIconic && IsWindowVisible` (+ compositor frame grace), then dissolves `fx_hwnd` smoothly!
+    fn stage_wait_ready(&mut self) {
+        self.cancel(Tick::StageWaitReady);
+        let Some((mon, hwnds, since, fading)) = self.stage_wait.clone() else { return };
+        if fading {
+            self.stage_cleanup_fx();
+            return;
+        }
+        let elapsed = since.elapsed();
+        let all_ready = hwnds.iter().all(|&h| wins::is_window_presented(h));
+        let timed_out = elapsed >= Duration::from_millis(220);
+        // Require BOTH window readiness AND >= 40ms compositor paint grace so Electron/Chromium never blinks!
+        if (!all_ready || elapsed < Duration::from_millis(40)) && !timed_out {
+            self.later(Tick::StageWaitReady, 16);
+            return;
+        }
+        let fade_ms = if self.motion.panel().is_none() { 12 } else { 48 };
+        if fade_ms > 16 {
+            self.stage_host.fade_out_fx(Some(mon), Duration::from_millis(fade_ms));
+        }
+        self.stage_wait = Some((mon, hwnds, since, true));
         self.later(Tick::StageCleanup, fade_ms + 16);
     }
 
     /// Clear `fx_scene` and `SW_HIDE` `fx_hwnd` so DirectFlip/MPO/VRR are 100% restored at rest.
     fn stage_cleanup_fx(&mut self) {
         self.cancel(Tick::StageCleanup);
+        self.cancel(Tick::StageWaitReady);
+        self.stage_wait = None;
         if self.stage_anim.is_some() {
             self.stage_finish_pending();
+            self.stage_wait = None;
+            self.cancel(Tick::StageWaitReady);
         }
         self.stage_flying_out.clear();
         self.stage_host.finish_fx(None);
@@ -5297,13 +5419,17 @@ impl App {
         self.stage_animate_and_execute(fx, Some(monitor), from_card);
     }
 
-    pub fn stage_split(&mut self, hwnd: isize) {
+    pub fn stage_park(&mut self, hwnd: isize) {
         if !self.st.cfg.bar.stage.enabled {
             return;
         }
         let mon = self.st.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.monitor);
-        let fx = self.stage_mgr.split_window(hwnd);
+        let fx = self.stage_mgr.park_window(hwnd);
         self.stage_animate_and_execute(fx, mon, None);
+    }
+
+    pub fn stage_split(&mut self, hwnd: isize) {
+        self.stage_park(hwnd);
     }
 
     pub fn stage_close_group(&mut self, group_id: u64) {

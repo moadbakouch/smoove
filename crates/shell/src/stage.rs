@@ -391,6 +391,33 @@ impl StageStripHost {
         }
     }
 
+    /// Show live glowing drop zone along the Stage Strip while dragging any active window toward the edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_drop_zone(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, zone: Rect, radius: f32, accent: (u8, u8, u8), dark: bool) {
+        let host = self.ensure_monitor(m, side, bar_hwnd);
+        host.fx_scene.show_drop_zone(gfx, zone, radius, m.scale.max(1.0), accent, dark);
+        if !host.fx_visible {
+            let below = z_below(bar_hwnd);
+            unsafe {
+                let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            host.fx_visible = true;
+        }
+    }
+
+    /// Clear drop zone highlight and `SW_HIDE` `fx_hwnd` if no flight/drag is running.
+    pub fn clear_drop_zone(&mut self) {
+        for host in self.strips.values_mut() {
+            host.fx_scene.clear_drop_zone();
+            if host.fx_visible {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
+        }
+    }
+
     /// Clear transition/drag visuals and explicitly `SW_HIDE` `fx_hwnd` so DirectFlip/MPO/VRR are 100% restored at rest!
     pub fn finish_fx(&mut self, monitor_id: Option<isize>) {
         for (&mid, host) in &mut self.strips {

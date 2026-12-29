@@ -66,6 +66,7 @@ pub static STAGE_DESKTOP_CLICK: AtomicBool = AtomicBool::new(false);
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static STARTING: AtomicBool = AtomicBool::new(false);
+static WANTED: AtomicBool = AtomicBool::new(false);
 static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
 
 const OURS: usize = 0x534d_4f4f;
@@ -187,6 +188,7 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
 
 /// Start the low-level mouse hook thread if not already running.
 pub fn start_hook(post: Post<MouseHit>) {
+    WANTED.store(true, Relaxed);
     if THREAD.load(Relaxed) != 0 || STARTING.swap(true, Relaxed) {
         return;
     }
@@ -197,17 +199,20 @@ pub fn start_hook(post: Post<MouseHit>) {
         let _ = windows::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, None, 0, 0, windows::Win32::UI::WindowsAndMessaging::PM_NOREMOVE);
         let tid = GetCurrentThreadId();
         POST.set(Some(post));
-        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
-        THREAD.store(tid, Relaxed);
+        let hook = if WANTED.load(Relaxed) { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok() } else { None };
+        let keep = hook.is_some() && WANTED.load(Relaxed);
+        if keep {
+            THREAD.store(tid, Relaxed);
+        }
         STARTING.store(false, Relaxed);
-        if hook.is_some() {
+        if keep {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if let Some(h) = hook {
-                let _ = UnhookWindowsHookEx(h);
-            }
+        }
+        if let Some(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
         }
         POST.set(None);
         SWALLOW_UP.store(false, Relaxed);
@@ -217,6 +222,7 @@ pub fn start_hook(post: Post<MouseHit>) {
 
 /// Stop the low-level mouse hook thread completely (zero hook overhead when off or during games).
 pub fn stop_hook() {
+    WANTED.store(false, Relaxed);
     let mut waited = 0u32;
     while STARTING.load(Relaxed) && waited < 40 {
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -245,8 +251,8 @@ pub fn send_windows_right_click(x: i32, y: i32) {
 
 /// Acquire Explorer's desktop `IFolderView2` and `IShellView` through documented `IShellWindows`.
 unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Option<T>) -> Option<T> {
+    let _com = crate::util::ComGuard::sta();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let sw: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         let mut hwnd_out = 0i32;
         let empty = VARIANT::default();
@@ -262,13 +268,19 @@ unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Opt
 /// Check whether screen point `(x, y)` hits a desktop icon (via `IFolderView2::GetItemPosition`, zero Explorer injection).
 pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
     unsafe {
-        let h = WindowFromPoint(POINT { x, y });
-        if h.is_invalid() {
-            return false;
-        }
-        let mut client = POINT { x, y };
-        let _ = ScreenToClient(h, &mut client);
-        with_desktop_view(|_, fv2| {
+        with_desktop_view(|view, fv2| {
+            // Resolve the actual desktop SysListView32 / SHELLDLL_DefView handle so ScreenToClient
+            // stays exact across multi-monitor negative coordinates and overlapping popups.
+            let target = view
+                .GetWindow()
+                .ok()
+                .map(|def| FindWindowExW(Some(def), None, w!("SysListView32"), None).ok().filter(|h| !h.is_invalid()).unwrap_or(def))
+                .unwrap_or_else(|| WindowFromPoint(POINT { x, y }));
+            if target.is_invalid() {
+                return Some(false);
+            }
+            let mut client = POINT { x, y };
+            let _ = ScreenToClient(target, &mut client);
             let count = fv2.ItemCount(SVGIO_ALLVIEW).ok()?;
             let mut mode = FOLDERVIEWMODE::default();
             let mut size = 48i32;
@@ -434,8 +446,8 @@ fn double_null(items: &[String]) -> Vec<u16> {
 /// Read selected file paths from an Explorer window (`target_hwnd`) or the Desktop (`target_hwnd == 0` / `Progman` / `WorkerW`).
 /// Shared by B3 (Explorer file menu) and C4 (Smoove Preview).
 pub fn selected_files(target_hwnd: isize) -> Vec<String> {
+    let _com = crate::util::ComGuard::sta();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let Ok(sw): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) else { return Vec::new() };
 
         // Check if target is Desktop (`Progman`/`WorkerW`).

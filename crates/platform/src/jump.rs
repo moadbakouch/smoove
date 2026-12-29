@@ -33,6 +33,7 @@ pub struct TaskEntry {
 pub struct RecentFile {
     pub name: String,
     pub path: String,
+    pub is_dir: bool,
 }
 
 /// One custom category from an app's Jump List (e.g. *Most visited* or *Recently closed*).
@@ -83,9 +84,7 @@ pub fn load(app_id: &str, app_target: &str, extra_ids: &[String], include_recent
         return JumpList::default();
     }
     let started = Instant::now();
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    let _com = crate::util::ComGuard::sta();
     let allow_recent = include_recent && track_docs_enabled();
     let (tasks, categories) = load_destinations(app_id, app_target, extra_ids, allow_recent);
     let files = if allow_recent {
@@ -95,9 +94,6 @@ pub fn load(app_id: &str, app_target: &str, extra_ids: &[String], include_recent
     } else {
         Vec::new()
     };
-    unsafe {
-        CoUninitialize();
-    }
     JumpList { tasks, categories, files }
 }
 
@@ -461,7 +457,8 @@ fn push_recent(out: &mut Vec<RecentFile>, seen: &mut HashSet<String>, path: Stri
         return;
     }
     let p = Path::new(&path);
-    let exists = if allow_dirs { p.is_file() || p.is_dir() } else { p.is_file() };
+    let is_dir = p.is_dir();
+    let exists = if allow_dirs { p.is_file() || is_dir } else { p.is_file() };
     if !exists {
         return;
     }
@@ -471,7 +468,7 @@ fn push_recent(out: &mut Vec<RecentFile>, seen: &mut HashSet<String>, path: Stri
     }
     let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if !name.is_empty() {
-        out.push(RecentFile { name, path });
+        out.push(RecentFile { name, path, is_dir });
     }
 }
 

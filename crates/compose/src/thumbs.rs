@@ -327,7 +327,7 @@ impl Pic {
             (self.k, self.fills) = fit(at, self.size);
             self.at = at;
             if let Some((_, clip)) = &self.page {
-                let _ = round(clip, radius / self.k);
+                let _ = round(clip, radius / self.k.max(0.01));
             }
             self.put();
         }
@@ -423,7 +423,7 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetTop2(0.0)?;
         clip.SetRight2(size.0)?;
         clip.SetBottom2(size.1)?;
-        round(&clip, radius / k)?;
+        round(&clip, radius / k.max(0.01))?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: at.x, M32: at.y })?;
         page.SetClip(&clip)?;

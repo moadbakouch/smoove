@@ -120,12 +120,13 @@ pub fn draw(ui: &mut Ui) {
                 ui.p.icon(g::FILE, inner, 36.0, c.faint);
             }
         }
-        PreviewContent::Text { text, .. } => {
-            let lines = text.lines().count().max(1);
-            ui.out.body = Some((inner, lines as f32 * 20.0 + 16.0));
+        PreviewContent::Text { text, truncated, .. } => {
+            let lines = text.lines().count().clamp(1, 1500);
+            let extra = if *truncated { 22.0 } else { 0.0 };
+            ui.out.body = Some((inner, lines as f32 * 20.0 + 16.0 + extra));
         }
         PreviewContent::Markdown { text, .. } => {
-            let lines = text.lines().count().max(1);
+            let lines = text.lines().count().clamp(1, 1200);
             ui.out.body = Some((inner, lines as f32 * 24.0 + 16.0));
         }
         PreviewContent::Entries { items, total_count, total_bytes } => {

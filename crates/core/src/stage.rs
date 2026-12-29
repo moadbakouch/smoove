@@ -244,6 +244,14 @@ pub struct StageManager {
     clock: u64,
 }
 
+fn promote_last(g: &mut StageGroup, h: isize) {
+    if let Some(pos) = g.windows.iter().position(|&x| x == h) {
+        g.windows.remove(pos);
+        g.windows.push(h);
+    }
+    g.last_active = h;
+}
+
 impl StageManager {
     pub fn new() -> Self {
         Self::default()
@@ -315,7 +323,7 @@ impl StageManager {
             for g in &mut d.groups {
                 g.windows.retain(|&h| h != hwnd);
                 if g.last_active == hwnd {
-                    g.last_active = g.windows.first().copied().unwrap_or(0);
+                    g.last_active = g.windows.last().copied().unwrap_or(0);
                 }
             }
             d.groups.retain(|g| !g.windows.is_empty());
@@ -324,6 +332,50 @@ impl StageManager {
         }
         self.tucked_by_us.retain(|&h| h != hwnd);
         self.saved_rects.remove(&hwnd);
+    }
+
+    pub fn is_current_desktop_engaged(&self) -> bool {
+        self.desk().is_some_and(|d| d.engaged)
+    }
+
+    /// Re-track windows whose in-flight restore was aborted (e.g. entering a game or switching virtual desktops
+    /// mid-transition) so they remain known as tucked and are never orphaned minimized.
+    pub fn revert_aborted_restore(&mut self, monitor: isize, hwnds: &[isize], prev_active_hint: Option<isize>) {
+        for &h in hwnds {
+            if !self.tucked_by_us.contains(&h) {
+                self.tucked_by_us.push(h);
+            }
+        }
+        if let Some(prev_h) = prev_active_hint {
+            let prev_gid = self.desk().and_then(|d| d.groups.iter().find(|g| g.monitor == monitor && g.windows.contains(&prev_h)).map(|g| g.id));
+            if let Some(gid) = prev_gid {
+                self.desk_mut().active.insert(monitor, gid);
+            }
+        }
+    }
+
+    /// Rebuild groups on the current desktop (e.g. after switching `StageGrouping` between `ByApp` and `SingleWindow`).
+    pub fn regroup_current_desktop(&mut self, wins: &[StageWindow], excluded: &[String], grouping: StageGrouping) {
+        let d = self.desk_mut();
+        d.groups.clear();
+        d.active.clear();
+        d.desktop_revealed.clear();
+        self.sync_windows(wins, excluded, grouping);
+    }
+
+    /// Release any tucked windows belonging to a newly excluded `app_id` so the caller can restore them immediately.
+    pub fn release_excluded(&mut self, app_id: &str, wins: &[StageWindow]) -> Vec<isize> {
+        let mut restore = Vec::new();
+        for w in wins {
+            if !w.app_id.is_empty() && w.app_id.eq_ignore_ascii_case(app_id) {
+                if self.tucked_by_us.contains(&w.hwnd) || w.minimized {
+                    restore.push(w.hwnd);
+                }
+                self.tucked_by_us.retain(|&h| h != w.hwnd);
+                self.saved_rects.remove(&w.hwnd);
+            }
+        }
+        restore
     }
 
     /// Remember that the user manually moved or resized `hwnd` during Stage Manager so we don't fight them.
@@ -358,7 +410,7 @@ impl StageManager {
             for g in &mut d.groups {
                 g.windows.retain(|&h| is_alive(h));
                 if !g.windows.contains(&g.last_active) {
-                    g.last_active = g.windows.first().copied().unwrap_or(0);
+                    g.last_active = g.windows.last().copied().unwrap_or(0);
                 }
             }
             d.groups.retain(|g| !g.windows.is_empty());
@@ -410,7 +462,7 @@ impl StageManager {
             for g in &mut d.groups {
                 g.windows.retain(|h| !live.contains_key(h));
                 if !g.windows.contains(&g.last_active) {
-                    g.last_active = g.windows.first().copied().unwrap_or(0);
+                    g.last_active = g.windows.last().copied().unwrap_or(0);
                 }
             }
             d.groups.retain(|g| !g.windows.is_empty());
@@ -424,7 +476,7 @@ impl StageManager {
             for g in &mut d.groups {
                 g.windows.retain(|&h| live.get(&h).is_some_and(|w| w.monitor == g.monitor));
                 if !g.windows.contains(&g.last_active) {
-                    g.last_active = g.windows.first().copied().unwrap_or(0);
+                    g.last_active = g.windows.last().copied().unwrap_or(0);
                 }
             }
             d.groups.retain(|g| !g.windows.is_empty());
@@ -433,7 +485,9 @@ impl StageManager {
         }
 
         // 2. Register any newly seen or monitor-migrated window on the current desktop.
-        for w in wins {
+        // Iterate `wins` in reverse (back-to-front, since `wins` is front-to-back) so `g.windows.last()`
+        // and `g.last_active` always correspond to the frontmost window!
+        for w in wins.iter().rev() {
             if !live.contains_key(&w.hwnd) {
                 continue;
             }
@@ -459,7 +513,8 @@ impl StageManager {
             let ts = self.tick();
             let d = self.desk_mut();
             d.groups.push(StageGroup { id, monitor: w.monitor, windows: vec![w.hwnd], last_active: w.hwnd, last_used: ts });
-            if !w.minimized && !d.active.contains_key(&w.monitor) && !d.desktop_revealed.contains_key(&w.monitor) {
+            if !w.minimized && !d.desktop_revealed.contains_key(&w.monitor) {
+                // Since we walk back-to-front, the frontmost non-minimized window wins `active` if none was set yet.
                 d.active.insert(w.monitor, id);
             }
         }
@@ -523,7 +578,7 @@ impl StageManager {
             let d = self.desk_mut();
             let (gid, mon) = (d.groups[idx].id, d.groups[idx].monitor);
             if !protected_mons.contains(&mon) {
-                d.groups[idx].last_active = focused;
+                promote_last(&mut d.groups[idx], focused);
                 d.groups[idx].last_used = ts;
                 d.active.insert(mon, gid);
             }
@@ -577,7 +632,7 @@ impl StageManager {
         if self.desk().and_then(|d| d.active.get(&mon).copied()) == Some(gid) {
             let ts = self.tick();
             let g = &mut self.desk_mut().groups[idx];
-            g.last_active = hwnd;
+            promote_last(g, hwnd);
             g.last_used = ts;
             return StageActions::default();
         }
@@ -589,7 +644,6 @@ impl StageManager {
 
     /// 1-click switch to `group_id` on `monitor`: tucks previous active stage sideways and restores every window in `group_id`.
     pub fn switch_to(&mut self, monitor: isize, group_id: u64, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
-        self.desk_mut().desktop_revealed.remove(&monitor);
         self.switch_to_inner(monitor, group_id, None, wins, cfg, work_areas)
     }
 
@@ -599,7 +653,7 @@ impl StageManager {
             return fx;
         };
         let prev_id = self.desk().and_then(|d| d.active.get(&monitor).copied());
-        let revealed = self.desk().is_some_and(|d| d.desktop_revealed.contains_key(&monitor));
+        let revealed = self.desk_mut().desktop_revealed.remove(&monitor).is_some();
         if prev_id == Some(group_id) && !revealed {
             let focus = prefer_focus.unwrap_or_else(|| self.desk().map_or(0, |d| d.groups[target_idx].last_active));
             fx.focus = (focus != 0).then_some(focus);
@@ -632,17 +686,20 @@ impl StageManager {
             }
         }
 
-        // Activate target group and restore all windows bundled in it.
+        // Activate target group and restore all windows bundled in it (back-to-front so `focus` is last/on top).
         let ts = self.tick();
         let d = self.desk_mut();
         let g = &mut d.groups[target_idx];
         if let Some(pf) = prefer_focus {
             if g.windows.contains(&pf) {
-                g.last_active = pf;
+                promote_last(g, pf);
             }
+        } else if g.last_active != 0 && g.windows.contains(&g.last_active) {
+            let la = g.last_active;
+            promote_last(g, la);
         }
         g.last_used = ts;
-        let focus = if g.last_active != 0 { g.last_active } else { g.windows.first().copied().unwrap_or(0) };
+        let focus = if g.last_active != 0 { g.last_active } else { g.windows.last().copied().unwrap_or(0) };
         fx.restore = g.windows.clone();
         fx.focus = (focus != 0).then_some(focus);
         d.active.insert(monitor, group_id);
@@ -655,11 +712,15 @@ impl StageManager {
     /// into the currently active stage on `monitor` so they stay bundled together!
     pub fn merge_into_active(&mut self, monitor: isize, group_id: u64, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
         let mut fx = StageActions::default();
-        self.desk_mut().desktop_revealed.remove(&monitor);
+        let revealed = self.desk_mut().desktop_revealed.remove(&monitor);
         let Some(active_id) = self.desk().and_then(|d| d.active.get(&monitor).copied()) else {
             return self.switch_to(monitor, group_id, wins, cfg, work_areas);
         };
         if active_id == group_id {
+            if revealed == Some(group_id) {
+                self.desk_mut().desktop_revealed.insert(monitor, group_id);
+                return self.switch_to(monitor, group_id, wins, cfg, work_areas);
+            }
             return fx;
         }
         let Some(src_pos) = self.desk().and_then(|d| d.groups.iter().position(|g| g.id == group_id && g.monitor == monitor)) else {
@@ -672,17 +733,21 @@ impl StageManager {
             d.groups.push(src);
             return fx;
         };
-        let focus = if src.last_active != 0 { src.last_active } else { src.windows.first().copied().unwrap_or(0) };
+        let mut restore = if revealed.is_some() { dst.windows.clone() } else { Vec::new() };
+        let focus = if src.last_active != 0 { src.last_active } else { src.windows.last().copied().unwrap_or(0) };
         for h in &src.windows {
             if !dst.windows.contains(h) {
                 dst.windows.push(*h);
             }
+            if !restore.contains(h) {
+                restore.push(*h);
+            }
         }
         if focus != 0 {
-            dst.last_active = focus;
+            promote_last(dst, focus);
         }
         dst.last_used = ts;
-        fx.restore = src.windows;
+        fx.restore = restore;
         fx.focus = (focus != 0).then_some(focus);
         self.tucked_by_us.retain(|h| !fx.restore.contains(h));
         fx
@@ -703,7 +768,7 @@ impl StageManager {
         let mon = d.groups[pos].monitor;
         d.groups[pos].windows.retain(|&h| h != hwnd);
         if d.groups[pos].last_active == hwnd {
-            d.groups[pos].last_active = d.groups[pos].windows.first().copied().unwrap_or(0);
+            d.groups[pos].last_active = d.groups[pos].windows.last().copied().unwrap_or(0);
         }
         d.groups.push(StageGroup { id: new_id, monitor: mon, windows: vec![hwnd], last_active: hwnd, last_used: ts });
         fx.tuck.push(hwnd);
@@ -899,7 +964,7 @@ mod tests {
         let work = HashMap::new();
         let wins = vec![win(1, "vscode", 1, false), win(2, "brave", 1, false), win(3, "discord", 1, false)];
         let fx = sm.engage(&wins, 1, &c, &work);
-        assert_eq!(fx.tuck, vec![2, 3]);
+        assert_eq!(fx.tuck, vec![3, 2]);
         assert_eq!(sm.strip_groups(1).len(), 2);
 
         let brave_gid = sm.strip_groups(1).iter().find(|g| g.windows.contains(&2)).unwrap().id;
@@ -1038,13 +1103,13 @@ mod tests {
         let (restored, _) = sm.disengage();
         assert!(restored.contains(&103) && restored.contains(&203) && restored.contains(&302));
 
-        // Global ON -> Desktop 1 STILL remembers [101, 102] bundle, and switching to Desktop 2 STILL remembers [201, 202]!
+        // Global ON -> Desktop 1 STILL remembers [101, 102] bundle (focused 101 promoted last), and Desktop 2 STILL remembers [201, 202]!
         let re1 = sm.engage(&w_d1, 101, &c, &work);
-        assert_eq!(sm.active_group(1).unwrap().windows, vec![101, 102]);
+        assert_eq!(sm.active_group(1).unwrap().windows, vec![102, 101]);
         assert_eq!(re1.tuck, vec![103]);
 
         let re2 = sm.set_desktop(d2, &w_d2, 201, &c, &work, true);
-        assert_eq!(sm.active_group(1).unwrap().windows, vec![201, 202]);
+        assert_eq!(sm.active_group(1).unwrap().windows, vec![202, 201]);
         assert_eq!(re2.tuck, vec![203]);
     }
 
@@ -1266,5 +1331,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn desktop_reveal_switch_and_merge_restore_all_windows() {
+        let mut mgr = StageManager::default();
+        let cfg = StageConfig { enabled: true, ..Default::default() };
+        let work = HashMap::from([(1, (rect(0.0, 0.0, 1920.0, 1080.0), 1.0))]);
+        let w1 =
+            StageWindow { hwnd: 10, app_id: "code".into(), monitor: 1, minimized: false, maximized: false, fullscreen: false, is_game: false, resizable: true, rect: rect(200.0, 100.0, 800.0, 600.0) };
+        let w2 =
+            StageWindow { hwnd: 11, app_id: "code".into(), monitor: 1, minimized: false, maximized: false, fullscreen: false, is_game: false, resizable: true, rect: rect(240.0, 120.0, 800.0, 600.0) };
+        let w3 = StageWindow {
+            hwnd: 20,
+            app_id: "brave".into(),
+            monitor: 1,
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+            is_game: false,
+            resizable: true,
+            rect: rect(260.0, 120.0, 800.0, 600.0),
+        };
+        let wins = vec![w1.clone(), w2.clone(), w3.clone()];
+
+        mgr.engage(&wins, 10, &cfg, &work);
+        let g_code = mgr.active_group_id(1).unwrap();
+        // Frontmost `w1` (10) sits last in `windows` (back-to-front invariant!).
+        assert_eq!(mgr.group(g_code).unwrap().windows, vec![11, 10]);
+        assert_eq!(mgr.group(g_code).unwrap().last_active, 10);
+
+        // Reveal desktop tucks both code windows.
+        let rev = mgr.toggle_desktop_reveal(1);
+        assert_eq!(rev.tuck, vec![11, 10]);
+        assert!(mgr.is_desktop_revealed(1));
+
+        // Clicking the desktop-revealed card `g_code` must restore BOTH windows!
+        let back = mgr.switch_to(1, g_code, &wins, &cfg, &work);
+        assert_eq!(back.restore, vec![11, 10]);
+        assert_eq!(back.focus, Some(10));
+        assert!(!mgr.is_desktop_revealed(1));
+
+        // Reveal desktop again, then merge `brave` into `g_code` -> restores BOTH `g_code` AND `brave`!
+        let _ = mgr.toggle_desktop_reveal(1);
+        let g_brave = mgr.strip_groups(1).into_iter().find(|g| g.windows.contains(&20)).unwrap().id;
+        let merged = mgr.merge_into_active(1, g_brave, &wins, &cfg, &work);
+        assert!(merged.restore.contains(&10) && merged.restore.contains(&11) && merged.restore.contains(&20));
+    }
+
+    #[test]
+    fn on_focus_keeps_focused_window_last_and_regroup_rebuilds() {
+        let mut mgr = StageManager::default();
+        let cfg = StageConfig { enabled: true, grouping: StageGrouping::ByApp, ..Default::default() };
+        let work = HashMap::from([(1, (rect(0.0, 0.0, 1920.0, 1080.0), 1.0))]);
+        let w1 =
+            StageWindow { hwnd: 10, app_id: "code".into(), monitor: 1, minimized: false, maximized: false, fullscreen: false, is_game: false, resizable: true, rect: rect(200.0, 100.0, 800.0, 600.0) };
+        let w2 =
+            StageWindow { hwnd: 11, app_id: "code".into(), monitor: 1, minimized: false, maximized: false, fullscreen: false, is_game: false, resizable: true, rect: rect(240.0, 120.0, 800.0, 600.0) };
+        let wins = vec![w1, w2];
+
+        mgr.engage(&wins, 10, &cfg, &work);
+        let gid = mgr.active_group_id(1).unwrap();
+        assert_eq!(mgr.group(gid).unwrap().windows, vec![11, 10]);
+
+        // Focusing sibling 11 promotes 11 to the end so stacked previews/icons put it on top!
+        let _ = mgr.on_focus(11, &wins, &cfg, &work);
+        assert_eq!(mgr.group(gid).unwrap().windows, vec![10, 11]);
+        assert_eq!(mgr.group(gid).unwrap().last_active, 11);
+
+        // Switching grouping to SingleWindow rebuilds into 2 separate groups immediately.
+        mgr.regroup_current_desktop(&wins, &[], StageGrouping::SingleWindow);
+        let total_groups = mgr.strip_groups(1).len() + usize::from(mgr.active_group(1).is_some());
+        assert_eq!(total_groups, 2);
     }
 }

@@ -304,30 +304,41 @@ pub fn frame_info(h: isize) -> Option<(Rect, bool)> {
 
 /// Restore two paired windows to their remembered visible frames and focus `focus`.
 pub fn restore_pair(a: isize, rect_a: Rect, b: isize, rect_b: Rect, focus: isize) {
-    let place = |h: isize, vis: Rect| unsafe {
+    let place = |h: isize, vis: Rect, activate_now: bool| unsafe {
         let w = hwnd(h);
         if !IsWindow(Some(w)).as_bool() {
             return;
         }
         if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            // Iconic windows report `(-32000, -32000)` in `GetWindowRect` and restore asynchronously;
+            // apply the target rect via `SetWindowPlacement` instead of racing `ShowWindowAsync` + `SetWindowPos`.
+            let (dl, dt, dr, db) = (7.0, 0.0, 7.0, 7.0);
+            let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
+            let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+            let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
+            let p = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                flags: WPF_ASYNCWINDOWPLACEMENT,
+                showCmd: if activate_now { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 },
+                rcNormalPosition: RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 },
+                ..Default::default()
+            };
+            if SetWindowPlacement(w, &p).is_ok() {
+                return;
+            }
             let _ = ShowWindowAsync(w, SW_RESTORE);
         }
-        let (mut wr, mut vf) = (RECT::default(), RECT::default());
-        let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
-            ((vf.left - wr.left).max(0), (vf.top - wr.top).max(0), (wr.right - vf.right).max(0), (wr.bottom - vf.bottom).max(0))
-        } else {
-            (0, 0, 0, 0)
-        };
-        let x = vis.x.round() as i32 - dl;
-        let y = vis.y.round() as i32 - dt;
-        let width = (vis.w.round() as i32 + dl + dr).max(100);
-        let height = (vis.h.round() as i32 + dt + db).max(80);
-        let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        let (dl, dt, dr, db) = dwm_borders(w);
+        let x = (vis.x - dl).round() as i32;
+        let y = (vis.y - dt).round() as i32;
+        let width = (vis.w + dl + dr).round() as i32;
+        let height = (vis.h + dt + db).round() as i32;
+        let _ = SetWindowPos(w, None, x, y, width.max(100), height.max(80), SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     };
     let (back, back_r, front, front_r) = if focus == b { (a, rect_a, b, rect_b) } else { (b, rect_b, a, rect_a) };
-    place(back, back_r);
+    place(back, back_r, false);
     activate(back);
-    place(front, front_r);
+    place(front, front_r, true);
     activate(front);
 }
 pub fn activate(h: isize) {
@@ -436,10 +447,11 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
         let work_r = smooth_core::spaces::work_rect_from_screen(r, work_offset_for_monitor(target_mon));
         let was_iconic = IsIconic(w).as_bool();
         if was_iconic || IsZoomed(w).as_bool() {
+            let restore_max = was_iconic && l.maximized;
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
-                flags: WPF_ASYNCWINDOWPLACEMENT,
-                showCmd: SW_SHOWNOACTIVATE.0 as u32,
+                flags: if restore_max { WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED } else { WPF_ASYNCWINDOWPLACEMENT },
+                showCmd: if restore_max { SW_SHOWMAXIMIZED.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 },
                 rcNormalPosition: RECT { left: work_r.x as i32, top: work_r.y as i32, right: work_r.right() as i32, bottom: work_r.bottom() as i32 },
                 ..Default::default()
             };
@@ -501,9 +513,12 @@ pub fn visible_frame(h: isize) -> Option<Rect> {
 /// Invisible DWM border widths `(left, top, right, bottom)` around `w`.
 fn dwm_borders(w: HWND) -> (f32, f32, f32, f32) {
     unsafe {
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
         let (mut wr, mut vf) = (RECT::default(), RECT::default());
         if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
-            ((vf.left - wr.left).max(0) as f32, (vf.top - wr.top).max(0) as f32, (wr.right - vf.right).max(0) as f32, (wr.bottom - vf.bottom).max(0) as f32)
+            ((vf.left - wr.left).clamp(0, 24) as f32, (vf.top - wr.top).clamp(0, 24) as f32, (wr.right - vf.right).clamp(0, 24) as f32, (wr.bottom - vf.bottom).clamp(0, 24) as f32)
         } else {
             (0.0, 0.0, 0.0, 0.0)
         }
@@ -726,9 +741,9 @@ pub fn sync_stage_transitions(hwnds: &[isize], active: bool) {
     }
 }
 
-/// Reset `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` on every tracked window and all top-level windows.
-/// Also called by `match_win::reset_all_dwm()` on clean quit and by `guard.rs` after a crash.
-pub fn reset_all_stage_transitions() {
+/// Reset `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` ONLY on windows Smoove explicitly touched.
+/// Safe to call at runtime (e.g. when entering a game or turning Stage Manager off) without touching games/anti-cheats.
+pub fn reset_tracked_stage_transitions() {
     let tracked: Vec<isize> = stage_transitions().lock().map(|mut s| s.drain().collect()).unwrap_or_default();
     for h in tracked {
         unsafe {
@@ -739,6 +754,12 @@ pub fn reset_all_stage_transitions() {
             }
         }
     }
+}
+
+/// Reset `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` on every tracked window and all top-level windows.
+/// Called on clean quit, `--restore`, `--uninstall`, and by `guard.rs` after a crash.
+pub fn reset_all_stage_transitions() {
+    reset_tracked_stage_transitions();
     unsafe extern "system" fn clear_each(h: HWND, _: LPARAM) -> BOOL {
         unsafe {
             let off = 0u32;
@@ -841,12 +862,33 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
         }
         if maximize {
             if !IsZoomed(w).as_bool() {
-                let _ = ShowWindowAsync(w, SW_SHOWMAXIMIZED);
+                // Avoid activating cloaked windows on inactive Virtual Desktops (which would yank focus across desktops).
+                if cloaked(w) {
+                    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    if GetWindowPlacement(w, &mut p).is_ok() {
+                        p.flags = WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED;
+                        p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                        let _ = SetWindowPlacement(w, &p);
+                    }
+                } else {
+                    let _ = ShowWindowAsync(w, SW_SHOWMAXIMIZED);
+                }
             }
             return true;
         }
         if IsZoomed(w).as_bool() || IsIconic(w).as_bool() {
-            let _ = ShowWindowAsync(w, SW_RESTORE);
+            let (dl, dt, dr, db) = (7.0, 0.0, 7.0, 7.0);
+            let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
+            let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+            let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
+            let p = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                flags: WPF_ASYNCWINDOWPLACEMENT,
+                showCmd: SW_SHOWNOACTIVATE.0 as u32,
+                rcNormalPosition: RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 },
+                ..Default::default()
+            };
+            return SetWindowPlacement(w, &p).is_ok();
         }
         let (mut wr, mut vf) = (RECT::default(), RECT::default());
         let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
@@ -1061,16 +1103,25 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>,
             }
         } else if IsIconic(w).as_bool() {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            let want_max = restore_maximized || (GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED));
-            let cmd = if want_max {
-                SW_SHOWMAXIMIZED
-            } else if activate_focus {
-                SW_RESTORE
+            let has_p = GetWindowPlacement(w, &mut p).is_ok();
+            let want_max = restore_maximized || (has_p && p.flags.contains(WPF_RESTORETOMAXIMIZED));
+            if !activate_focus && cloaked(w) && has_p {
+                // Window sits on an inactive Virtual Desktop: never send `SW_SHOWMAXIMIZED`/`SW_RESTORE`
+                // which would yank Windows focus back to that desktop.
+                p.flags = if want_max { WPF_ASYNCWINDOWPLACEMENT | WPF_RESTORETOMAXIMIZED } else { WPF_ASYNCWINDOWPLACEMENT };
+                p.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                let _ = SetWindowPlacement(w, &p);
             } else {
-                SW_SHOWNOACTIVATE
-            };
-            if !ShowWindowAsync(w, cmd).as_bool() {
-                let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+                let cmd = if want_max {
+                    SW_SHOWMAXIMIZED
+                } else if activate_focus {
+                    SW_RESTORE
+                } else {
+                    SW_SHOWNOACTIVATE
+                };
+                if !ShowWindowAsync(w, cmd).as_bool() {
+                    let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+                }
             }
         }
         if activate_focus {
@@ -1242,13 +1293,43 @@ fn read_vd_reg_binary(value_name: PCWSTR) -> Option<Vec<u8>> {
     }
 }
 
-/// Active Windows 11 Virtual Desktop GUID (`< 0.05 ms`, zero polling, 100% documented/anti-cheat safe).
+fn read_vd_reg_binary_at(sub: &HSTRING, value_name: PCWSTR) -> Option<Vec<u8>> {
+    unsafe {
+        let mut sz = 0u32;
+        if RegGetValueW(HKEY_CURRENT_USER, sub, value_name, RRF_RT_REG_BINARY, None, None, Some(&mut sz)).is_err() || sz == 0 || sz > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u8; sz as usize];
+        if RegGetValueW(HKEY_CURRENT_USER, sub, value_name, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as _), Some(&mut sz)).is_err() {
+            return None;
+        }
+        buf.truncate(sz as usize);
+        Some(buf)
+    }
+}
+
+/// Active Windows 10/11 Virtual Desktop GUID (`< 0.05 ms`, zero polling, 100% documented/anti-cheat safe).
 pub fn current_desktop_id() -> DesktopId {
     if let Some(bytes) = read_vd_reg_binary(w!("CurrentVirtualDesktop")) {
         if bytes.len() >= 16 {
             let mut id = [0u8; 16];
             id.copy_from_slice(&bytes[..16]);
             return id;
+        }
+    }
+    // Windows 10 and Windows 11 21H2 store `CurrentVirtualDesktop` under `SessionInfo\<SessionId>\VirtualDesktops`.
+    unsafe extern "system" {
+        fn ProcessIdToSessionId(dwProcessId: u32, pSessionId: *mut u32) -> i32;
+    }
+    let mut sid = 0u32;
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) != 0 } {
+        let sub = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}\VirtualDesktops"));
+        if let Some(bytes) = read_vd_reg_binary_at(&sub, w!("CurrentVirtualDesktop")) {
+            if bytes.len() >= 16 {
+                let mut id = [0u8; 16];
+                id.copy_from_slice(&bytes[..16]);
+                return id;
+            }
         }
     }
     if let Some(bytes) = read_vd_reg_binary(w!("VirtualDesktopIDs")) {
@@ -1272,7 +1353,8 @@ pub fn all_desktop_ids() -> Vec<DesktopId> {
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT, work: RECT) -> bool {
     if matches!(
         class,
-        "Progman"
+        "#32769"
+            | "Progman"
             | "WorkerW"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
@@ -1593,18 +1675,19 @@ pub fn describe(exe: &str) -> String {
         if n == 0 {
             return None;
         }
-        let mut b = vec![0u8; n as usize];
+        let mut b = vec![0u32; (n as usize).div_ceil(4)];
         GetFileVersionInfoW(&p, None, n, b.as_mut_ptr() as _).ok()?;
         let (mut q, mut len) = (std::ptr::null_mut(), 0u32);
-        if !VerQueryValueW(b.as_ptr() as _, w!(r"\VarFileInfo\Translation"), &mut q, &mut len).as_bool() || len < 4 {
+        if !VerQueryValueW(b.as_ptr() as _, w!(r"\VarFileInfo\Translation"), &mut q, &mut len).as_bool() || q.is_null() || len < 4 {
             return None;
         }
-        let t = std::slice::from_raw_parts(q as *const u16, 2);
+        let t = std::ptr::read_unaligned(q as *const [u16; 2]);
         let key = HSTRING::from(format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", t[0], t[1]));
-        if !VerQueryValueW(b.as_ptr() as _, &key, &mut q, &mut len).as_bool() || len < 2 {
+        if !VerQueryValueW(b.as_ptr() as _, &key, &mut q, &mut len).as_bool() || q.is_null() || len < 2 {
             return None;
         }
-        let s = text(std::slice::from_raw_parts(q as *const u16, len as usize));
+        let words: Vec<u16> = (0..len as usize).map(|i| std::ptr::read_unaligned((q as *const u16).add(i))).collect();
+        let s = text(&words);
         (!s.trim().is_empty()).then(|| s.trim().to_string())
     };
     read().unwrap_or_else(|| file_stem(exe))

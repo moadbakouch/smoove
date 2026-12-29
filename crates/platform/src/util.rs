@@ -353,9 +353,34 @@ pub fn earn_foreground() {
     }
 }
 
+/// RAII guard for balanced `CoInitializeEx` / `CoUninitialize`.
+/// Only calls `CoUninitialize` when `CoInitializeEx` succeeded (`S_OK` or `S_FALSE`),
+/// never when it returned `RPC_E_CHANGED_MODE`.
+pub struct ComGuard(bool);
+
+impl ComGuard {
+    pub fn sta() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() })
+    }
+
+    pub fn mta() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
-    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || {
+        let _com = ComGuard::mta();
         f();
     });
     if let Err(e) = r {

@@ -411,6 +411,8 @@ pub struct ModelMeta {
     pub quant: String,
     /// True if LM Studio reported active `loaded_instances`.
     pub loaded: bool,
+    /// Active LM Studio instance IDs (used to unload via `POST /api/v1/models/unload`).
+    pub loaded_instances: Vec<String>,
 }
 
 /// Live measured memory of a currently loaded Ollama model (from `/api/ps`).
@@ -472,6 +474,16 @@ pub fn unload_request(model: &str) -> String {
     json!({ "model": model, "messages": [], "keep_alive": 0, "stream": false }).to_string()
 }
 
+/// Request body updating `keep_alive` on an already-loaded Ollama model without generating tokens.
+pub fn keep_alive_request(model: &str, idle: crate::config::LocalIdle) -> String {
+    json!({ "model": model, "keep_alive": idle.ollama_keep_alive(), "stream": false }).to_string()
+}
+
+/// Request body telling LM Studio (`/api/v1/models/unload`) to immediately unload a loaded model instance.
+pub fn lm_studio_unload_request(instance_id: &str) -> String {
+    json!({ "instance_id": instance_id }).to_string()
+}
+
 /// Parse rich model metadata (`name`, on-disk `size_bytes`, parameter size, quant, loaded flag)
 /// from Ollama `/api/tags` or LM Studio `/api/v1/models`.
 pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
@@ -488,7 +500,7 @@ pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
                 if name.is_empty() || name.to_lowercase().contains("embed") || name.ends_with("cloud") {
                     return None;
                 }
-                Some(ModelMeta { name, size_bytes: u(&m, "/size"), param_size: s(&m, "/details/parameter_size"), quant: s(&m, "/details/quantization_level"), loaded: false })
+                Some(ModelMeta { name, size_bytes: u(&m, "/size"), param_size: s(&m, "/details/parameter_size"), quant: s(&m, "/details/quantization_level"), loaded: false, loaded_instances: vec![] })
             })
             .collect(),
         Tool::LmStudio => {
@@ -501,8 +513,13 @@ pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
                         return None;
                     }
                     let size_bytes = u(&m, "/size_bytes").max(u(&m, "/size"));
-                    let loaded = m.get("loaded_instances").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
-                    Some(ModelMeta { name, size_bytes, param_size: s(&m, "/params_string"), quant: s(&m, "/quantization/name"), loaded })
+                    let loaded_instances: Vec<String> = m
+                        .get("loaded_instances")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(|inst| inst.get("id").or_else(|| inst.get("instance_id")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)).collect())
+                        .unwrap_or_default();
+                    let loaded = !loaded_instances.is_empty() || m.get("loaded_instances").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
+                    Some(ModelMeta { name, size_bytes, param_size: s(&m, "/params_string"), quant: s(&m, "/quantization/name"), loaded, loaded_instances })
                 })
                 .collect();
             if out.is_empty() {
@@ -513,7 +530,7 @@ pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
                         if name.is_empty() || name.to_lowercase().contains("embed") {
                             return None;
                         }
-                        Some(ModelMeta { name, size_bytes: u(&m, "/size_bytes"), param_size: String::new(), quant: String::new(), loaded: false })
+                        Some(ModelMeta { name, size_bytes: u(&m, "/size_bytes"), param_size: String::new(), quant: String::new(), loaded: false, loaded_instances: vec![] })
                     })
                     .collect();
             }
@@ -546,12 +563,20 @@ pub fn parse_ollama_ps(said: &str) -> Vec<LiveModelUsage> {
 pub fn estimate_bytes_from_name(model_name: &str, param_hint: &str, quant_hint: &str) -> Option<u64> {
     let lower = format!("{} {}", model_name, param_hint).to_ascii_lowercase();
     let quant_src = format!("{} {}", model_name, quant_hint).to_ascii_lowercase();
-    // Extract `<number>b` token (e.g., `8b`, `3.8b`, `0.5b`, `70b`, `e4b`).
+    // Extract `<number>b` or MoE `<n>x<m>b` token (e.g., `8b`, `3.8b`, `0.5b`, `70b`, `e4b`, `8x7b`, `8x22b`).
     let mut params_b: Option<f64> = None;
     for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
         let t = tok.trim_start_matches('e');
         if let Some(num) = t.strip_suffix('b') {
-            if let Ok(v) = num.parse::<f64>() {
+            if let Some((n_s, m_s)) = num.split_once('x') {
+                if let (Ok(n), Ok(m)) = (n_s.parse::<f64>(), m_s.parse::<f64>()) {
+                    let est = n * m * 0.85; // Shared attention/embedding layers reduce raw N*M slightly (e.g. 8x7B ≈ 47B).
+                    if (0.5..=2000.0).contains(&est) {
+                        params_b = Some(est);
+                        break;
+                    }
+                }
+            } else if let Ok(v) = num.parse::<f64>() {
                 if (0.1..=1000.0).contains(&v) {
                     params_b = Some(v);
                     break;
@@ -621,7 +646,7 @@ pub fn format_idle_usage(est: &IdleEstimate, french: bool) -> String {
     };
     if let (Some(vram), Some(ram)) = (est.exact_vram, est.exact_ram) {
         let tag = if french { "En mémoire :" } else { "Warm now:" };
-        let idle = if french { "~0 % CPU/GPU au repos" } else { "~0% idle compute" };
+        let idle = if french { "~0 % calcul au repos" } else { "~0% idle compute" };
         if vram > 0 && ram > 256 * 1024 * 1024 {
             return format!("{tag} {} VRAM + {} RAM · {idle}", gb(vram), gb(ram));
         } else if vram > 0 {
@@ -1491,5 +1516,19 @@ mod tests {
         // Unload payload zeroes keep_alive.
         let unl: Value = serde_json::from_str(&unload_request("qwen3:8b")).unwrap();
         assert_eq!(unl["keep_alive"], json!(0));
+
+        // MoE `NxMB` model names estimate total parameters cleanly (`mixtral:8x7b` ≈ 47B @ Q4 -> ~32–40 GB).
+        let moe = estimate_idle_usage(None, "mixtral:8x7b", None, 16 * GB).unwrap();
+        assert!(moe.min_bytes > 28 * GB && moe.max_bytes < 48 * GB);
+        assert_eq!(moe.placement, IdlePlacement::Split);
+
+        // LM Studio loaded_instances & unload request parsing.
+        let lms_json = r#"{"models":[{"type":"llm","key":"qwen3-8b","size_bytes":5000000000,"loaded_instances":[{"id":"inst-123"}]}]}"#;
+        let lms_meta = parse_model_meta(Tool::LmStudio, lms_json);
+        assert_eq!(lms_meta.len(), 1);
+        assert!(lms_meta[0].loaded);
+        assert_eq!(lms_meta[0].loaded_instances, vec!["inst-123"]);
+        let lms_unl: Value = serde_json::from_str(&lm_studio_unload_request("inst-123")).unwrap();
+        assert_eq!(lms_unl["instance_id"], json!("inst-123"));
     }
 }

@@ -86,6 +86,8 @@ pub enum Msg {
     AiModels(BTreeMap<Tool, Vec<String>>),
     /// Metadata + live VRAM/RAM residency for local AI models + GPU VRAM capacity.
     AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Vec<smooth_core::ask::LiveModelUsage>, u64),
+    /// Serialized Match Windows worker updated the themed folder count.
+    MatchFolders(usize),
     /// What has come of the question with this number.
     Asked(u64, Heard),
     Weather(Option<Weather>),
@@ -531,7 +533,8 @@ fn var(name: &str) -> Option<PathBuf> {
 /// Where the user has shown them to be.
 static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
 /// Where they were found by asking Windows, which takes longer than looking into a folder.
-static FOUND: Mutex<BTreeMap<Tool, PathBuf>> = Mutex::new(BTreeMap::new());
+/// Caches negative lookups (`None`) with a timestamp so non-installed tools don't re-scan the registry on every game focus.
+static FOUND: Mutex<BTreeMap<Tool, (Option<PathBuf>, Instant)>> = Mutex::new(BTreeMap::new());
 pub fn ai_program(t: Tool) -> Option<PathBuf> {
     // What the user says counts, for as long as it is true.
     let shown = SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| p.is_file());
@@ -544,8 +547,15 @@ pub fn ai_program(t: Tool) -> Option<PathBuf> {
 }
 /// Wherever it was put: Windows knows where programs were installed and which ones run.
 fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
-    if let Some(p) = FOUND.lock().unwrap().get(&t).filter(|p| p.is_file()) {
-        return Some(p.clone());
+    {
+        let found = FOUND.lock().unwrap();
+        if let Some((cached, at)) = found.get(&t) {
+            match cached {
+                Some(p) if p.is_file() => return Some(p.clone()),
+                None if at.elapsed() < Duration::from_secs(300) => return None,
+                _ => {}
+            }
+        }
     }
     let name = match t {
         Tool::Codex => "codex",
@@ -558,9 +568,9 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = os::apps::folders_of(name).into_iter().flat_map(|d| [d.join("bin"), d]).collect();
     // Only of these two is nobody else's program called the same: the app of Claude has a claude.exe too.
     let runs = || os::child::running(&format!("{}.exe", t.program())).filter(|_| t.local());
-    let p = os::child::find(t.program(), &dirs).or_else(runs)?;
-    FOUND.lock().unwrap().insert(t, p.clone());
-    Some(p)
+    let p = os::child::find(t.program(), &dirs).or_else(runs);
+    FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
+    p
 }
 /// Let the user show where one is.
 pub fn ai_show(link: &Link) {
@@ -672,21 +682,64 @@ pub fn ai_models(link: &Link) {
         link.send(Msg::AiModelInfo(metas, live, vram));
     });
 }
-/// Immediately unload all loaded local models from GPU VRAM / RAM (e.g., when a game starts or user clicks "Unload now").
+/// Immediately unload all loaded local models (Ollama AND LM Studio) from GPU VRAM / RAM
+/// (e.g., when a game starts or user clicks "Unload now").
+/// Fast-paths cleanly with zero registry/process/DXGI work when no local server is running.
 pub fn unload_local_models(link: &Link) {
     let link = link.clone();
     thread("ai unload", move || {
+        let ollama_up = os::local::answers(port(Tool::Ollama));
+        let lms_up = os::local::answers(port(Tool::LmStudio));
+        let served = SERVED.lock().unwrap().0.is_some();
+        if !ollama_up && !lms_up && !served {
+            return;
+        }
         let Some(leash) = os::child::Leash::new() else { return };
-        if ai_program(Tool::Ollama).is_some() && os::local::answers(port(Tool::Ollama)) {
+        if ollama_up {
             let loaded = ollama_ps(&leash);
             for m in loaded {
                 let body = smooth_core::ask::unload_request(&m.name);
                 let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
             }
         }
+        let mut metas = BTreeMap::new();
+        if lms_up {
+            if let Ok((_, ms)) = models_and_meta(&leash, Tool::LmStudio) {
+                for m in &ms {
+                    for inst_id in &m.loaded_instances {
+                        let body = smooth_core::ask::lm_studio_unload_request(inst_id);
+                        let _ = os::local::talk(&leash, port(Tool::LmStudio), "/api/v1/models/unload", Some(&body), Duration::from_secs(5), |_| true);
+                    }
+                }
+                if let Ok((_, refreshed)) = models_and_meta(&leash, Tool::LmStudio) {
+                    metas.insert(Tool::LmStudio, refreshed);
+                }
+            }
+        }
         // Also stop our self-spawned Ollama server if we started it.
         serve_no_more();
-        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { Vec::new() };
+        let live = if os::local::answers(port(Tool::Ollama)) { ollama_ps(&leash) } else { Vec::new() };
+        let vram = os::stats::gpu_vram_bytes();
+        link.send(Msg::AiModelInfo(metas, live, vram));
+    });
+}
+
+/// Apply a newly chosen `LocalIdle` timeout immediately to any currently warm Ollama models and
+/// reschedule self-spawned `ollama serve` shutdown (so downgrading from `Always` to `2 minutes` takes effect!).
+pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle) {
+    schedule_serve_idle(idle, Some(link.clone()));
+    let link = link.clone();
+    thread("ai idle", move || {
+        if !os::local::answers(port(Tool::Ollama)) {
+            return;
+        }
+        let Some(leash) = os::child::Leash::new() else { return };
+        let loaded = ollama_ps(&leash);
+        for m in &loaded {
+            let body = smooth_core::ask::keep_alive_request(&m.name, idle);
+            let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+        }
+        let live = ollama_ps(&leash);
         let vram = os::stats::gpu_vram_bytes();
         link.send(Msg::AiModelInfo(BTreeMap::new(), live, vram));
     });
@@ -794,33 +847,77 @@ fn serve(exe: &Path) -> std::io::Result<()> {
     s.0 = Some(l);
     Ok(())
 }
+type ServeIdleReq = (u64, Option<Duration>, Option<Link>);
+/// Single cancelable idle watcher for self-spawned `ollama serve` (zero thread leak across questions).
+static SERVE_IDLE_TX: std::sync::OnceLock<Sender<ServeIdleReq>> = std::sync::OnceLock::new();
+
+fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>) {
+    let (now, there) = {
+        let mut s = SERVED.lock().unwrap();
+        s.1 = s.1.wrapping_add(1);
+        (s.1, s.0.is_some())
+    };
+    if !there {
+        return;
+    }
+    let tx = SERVE_IDLE_TX.get_or_init(|| {
+        let (tx, rx) = channel::<(u64, Option<Duration>, Option<Link>)>();
+        thread("ollama idle", move || {
+            let mut armed: Option<(u64, Instant, Option<Link>)> = None;
+            loop {
+                let msg = match &armed {
+                    None => match rx.recv() {
+                        Ok(m) => Some(m),
+                        Err(_) => break,
+                    },
+                    Some((_, deadline, _)) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        if wait.is_zero() {
+                            None
+                        } else {
+                            match rx.recv_timeout(wait) {
+                                Ok(m) => Some(m),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                    }
+                };
+                if let Some((gen, dur, lnk)) = msg {
+                    armed = dur.map(|d| (gen, Instant::now() + d, lnk));
+                } else if let Some((gen, _, lnk)) = armed.take() {
+                    let cut = {
+                        let mut s = SERVED.lock().unwrap();
+                        if s.1 == gen {
+                            s.0.take().map(|l| l.cut()).is_some()
+                        } else {
+                            false
+                        }
+                    };
+                    if cut {
+                        if let Some(l) = lnk {
+                            l.send(Msg::AiModelInfo(BTreeMap::new(), Vec::new(), 0));
+                        }
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send((now, idle.serve_idle_secs().map(Duration::from_secs), link));
+}
+
 /// Held while a question is asked. The last one to go sees to it that the server ends after `idle` elapses (or stays alive when `Always`).
-struct Needed(smooth_core::config::LocalIdle);
+struct Needed(smooth_core::config::LocalIdle, Link);
 impl Needed {
-    fn new(idle: smooth_core::config::LocalIdle) -> Needed {
+    fn new(idle: smooth_core::config::LocalIdle, link: Link) -> Needed {
         SERVED.lock().unwrap().1 += 1;
-        Needed(idle)
+        Needed(idle, link)
     }
 }
 impl Drop for Needed {
     fn drop(&mut self) {
-        let mut s = SERVED.lock().unwrap();
-        s.1 += 1;
-        let (now, there) = (s.1, s.0.is_some());
-        drop(s);
-        if let Some(secs) = self.0.serve_idle_secs() {
-            if there {
-                thread("ollama rests", move || {
-                    std::thread::sleep(Duration::from_secs(secs));
-                    let mut s = SERVED.lock().unwrap();
-                    if s.1 == now {
-                        if let Some(l) = s.0.take() {
-                            l.cut();
-                        }
-                    }
-                });
-            }
-        }
+        schedule_serve_idle(self.0, Some(self.1.clone()));
     }
 }
 /// Somebody on this computer. Ollama is started when it does not run, and ends after `q.idle` elapses.
@@ -828,7 +925,7 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     // Without a fast graphics card the first word takes its time.
     const PATIENCE: Duration = Duration::from_secs(300);
     let at = port(q.tool);
-    let _needed = (q.tool == Tool::Ollama).then(|| Needed::new(q.idle));
+    let _needed = (q.tool == Tool::Ollama).then(|| Needed::new(q.idle, link.clone()));
     if !os::local::answers(at) {
         if q.tool == Tool::Ollama {
             h.stage = smooth_core::ask::Stage::Starting;
@@ -1103,18 +1200,22 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
         link.send(Msg::Limits(all, found));
     });
 }
-/// A page, asked for at most every five minutes unless `force` is set.
+/// A page, asked for at most every five minutes unless `force` is set (never holds mutex across blocking HTTP I/O,
+/// and uses a short 15 s retry TTL for transient offline errors).
 fn fetched(url: &str, force: bool) -> String {
-    static KEPT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(vec![]);
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    static KEPT: Mutex<Vec<(String, Instant, String, bool)>> = Mutex::new(vec![]);
     if !force {
-        if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < 290) {
+        let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kept.iter().find(|k| k.0 == url && k.1.elapsed().as_secs() < if k.3 { 290 } else { 15 }) {
             return k.2.clone();
         }
     }
-    let text = os::web::get(url).unwrap_or_default();
+    let res = os::web::get(url);
+    let ok = res.is_ok();
+    let text = res.unwrap_or_default();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|k| k.0 != url);
-    kept.push((url.into(), Instant::now(), text.clone()));
+    kept.push((url.into(), Instant::now(), text.clone(), ok));
     text
 }
 
@@ -1144,7 +1245,8 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     }
     if !force {
         if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if at.elapsed().as_secs() < 120 {
+            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
+            if at.elapsed().as_secs() < ttl {
                 return (plan, st);
             }
         }
@@ -1185,7 +1287,8 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let account_id = v.pointer("/tokens/account_id").and_then(|x| x.as_str()).unwrap_or("");
     if !force {
         if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if at.elapsed().as_secs() < 120 {
+            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
+            if at.elapsed().as_secs() < ttl {
                 return (plan, st);
             }
         }
@@ -1215,7 +1318,8 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
     };
     if !force {
         if let Some((at, plan, st)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            if at.elapsed().as_secs() < 120 {
+            let ttl = if st == AuthState::Unknown { 15 } else { 120 };
+            if at.elapsed().as_secs() < ttl {
                 return (plan, st);
             }
         }
@@ -1226,9 +1330,13 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
     let mut out = String::new();
     let args = ["usage".to_string(), "--json".to_string()];
     let end = os::child::talk(&leash, &exe, &args, &ask_dir(), "", Duration::from_secs(12), |l| {
-        out.push_str(l);
-        out.push('\n');
-        true
+        if out.len() + l.len() < (512 << 10) {
+            out.push_str(l);
+            out.push('\n');
+            true
+        } else {
+            false
+        }
     });
     let now_s = os::util::now();
     let plan = out.lines().rev().find_map(|l| usage::antigravity(l, now_s)).or_else(|| usage::antigravity(&out, now_s));
@@ -1333,6 +1441,99 @@ pub fn activate_note(link: &Link, req: os::notify::ActivateReq, fallback_app: St
         let res = os::notify::activate(req);
         link.send(Msg::NoteActivated(fallback_app, win_id, res));
     });
+}
+
+/// Serialized Match Windows request — executed strictly in order on a single background worker
+/// that coalesces burst updates so rapid toggles or accent changes never race apply vs. undo
+/// and never block the UI thread on `ledger_lock()`.
+#[derive(Clone, Debug)]
+pub enum MatchJob {
+    AccentOnly(u32),
+    Sync { mw: smooth_core::config::MatchWindows, rgb: u32, dark: bool, apply_accent_now: bool },
+    UndoFolders,
+}
+
+static MATCH_TX: std::sync::OnceLock<Sender<(MatchJob, Link)>> = std::sync::OnceLock::new();
+
+pub fn send_match_job(link: &Link, job: MatchJob) {
+    let tx = MATCH_TX.get_or_init(|| {
+        let (tx, rx) = channel::<(MatchJob, Link)>();
+        thread("match-windows", move || {
+            let mut last_applied: Option<(smooth_core::config::MatchWindows, u32, bool)> = None;
+            while let Ok((mut job, mut lnk)) = rx.recv() {
+                // Drain burst updates to coalesce onto the latest desired state (keeping UndoFolders if requested).
+                let mut had_undo_folders = matches!(job, MatchJob::UndoFolders);
+                while let Ok((next_job, next_lnk)) = rx.try_recv() {
+                    if matches!(next_job, MatchJob::UndoFolders) {
+                        had_undo_folders = true;
+                    } else {
+                        job = next_job;
+                        lnk = next_lnk;
+                    }
+                }
+                if had_undo_folders {
+                    let _ = os::match_win::undo_folder_icons();
+                }
+                match job {
+                    MatchJob::AccentOnly(rgb) => {
+                        let _ = os::match_win::apply_accent(rgb);
+                    }
+                    MatchJob::Sync { mw, rgb, dark, apply_accent_now } => {
+                        let prev = last_applied.as_ref();
+                        // A1 Accent
+                        if mw.enabled && mw.accent {
+                            if apply_accent_now && prev.is_none_or(|(pmw, prgb, _)| !(pmw.enabled && pmw.accent) || *prgb != rgb) {
+                                let _ = os::match_win::apply_accent(rgb);
+                            }
+                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Accent) {
+                            let _ = os::match_win::undo_accent();
+                        }
+                        // A2 Theme
+                        if mw.enabled && mw.theme {
+                            if prev.is_none_or(|(pmw, _, pdark)| !(pmw.enabled && pmw.theme) || *pdark != dark) {
+                                let _ = os::match_win::apply_theme(dark);
+                            }
+                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Theme) {
+                            let _ = os::match_win::undo_theme();
+                        }
+                        // A5 Mouse pointers
+                        if mw.enabled && mw.pointers {
+                            if prev.is_none_or(|(pmw, prgb, pdark)| !(pmw.enabled && pmw.pointers) || *prgb != rgb || *pdark != dark) {
+                                let _ = os::match_win::apply_pointers(rgb, dark);
+                            }
+                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Pointers) {
+                            let _ = os::match_win::undo_pointers();
+                        }
+                        // A6 System sounds
+                        if mw.enabled && mw.sounds {
+                            if prev.is_none_or(|(pmw, _, _)| !(pmw.enabled && pmw.sounds)) {
+                                let _ = os::match_win::apply_sounds();
+                            }
+                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Sounds) {
+                            let _ = os::match_win::undo_sounds();
+                        }
+                        // A7 Lock screen
+                        if mw.enabled && mw.lock_screen {
+                            if prev.is_none_or(|(pmw, prgb, pdark)| !(pmw.enabled && pmw.lock_screen) || *prgb != rgb || *pdark != dark) {
+                                let _ = os::match_win::apply_lock_screen(rgb, dark);
+                            }
+                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::LockScreen) {
+                            let _ = os::match_win::undo_lock_screen();
+                        }
+                        // A8 Folder icons
+                        if !(mw.enabled && mw.folders) && os::match_win::is_part_active(smooth_core::match_win::Part::Folders) {
+                            let _ = os::match_win::undo_folder_icons();
+                        }
+                        last_applied = Some((mw, rgb, dark));
+                    }
+                    MatchJob::UndoFolders => {}
+                }
+                lnk.send(Msg::MatchFolders(os::match_win::themed_folders_count()));
+            }
+        });
+        tx
+    });
+    let _ = tx.send((job, link.clone()));
 }
 
 #[cfg(test)]

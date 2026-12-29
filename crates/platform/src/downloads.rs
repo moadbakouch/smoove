@@ -51,7 +51,7 @@ impl DownloadScanner {
         let mut live_keys = Vec::new();
 
         let Ok(entries) = std::fs::read_dir(dir) else { return out };
-        for entry in entries.flatten().take(512) {
+        for entry in entries.flatten().take(16_384) {
             let fname = entry.file_name();
             let Some(fname_str) = fname.to_str() else { continue };
             let Some((clean_name, hint)) = parse_partial_filename(fname_str) else { continue };
@@ -59,7 +59,12 @@ impl DownloadScanner {
             if !meta.is_file() {
                 continue;
             }
-            let age = meta.modified().ok().and_then(|m| sys_now.duration_since(m).ok()).unwrap_or(Duration::from_secs(999));
+            // If the browser wrote a chunk after `sys_now` was sampled (or NTP stepped back), `duration_since`
+            // returns `Err` — that file is actively being written right now (`age == 0`), never stale!
+            let age = match meta.modified() {
+                Ok(m) => sys_now.duration_since(m).unwrap_or(Duration::ZERO),
+                Err(_) => Duration::from_secs(999),
+            };
             // Ignore stale abandoned partial files older than 45 seconds.
             if age > Duration::from_secs(45) {
                 continue;
@@ -90,6 +95,9 @@ impl DownloadScanner {
             };
 
             out.push(ActiveFileDownload { clean_name, path: path_str, hint, bytes_done, speed_bps, growing });
+            if out.len() >= 32 {
+                break;
+            }
         }
 
         self.prev.retain(|k, _| live_keys.iter().any(|lk| lk == k));

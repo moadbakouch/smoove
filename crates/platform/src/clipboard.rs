@@ -138,6 +138,34 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     }
 }
 
+/// True when the clipboard currently holds a password-manager / excluded format that must never be clobbered.
+pub fn has_excluded_format() -> bool {
+    unsafe {
+        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
+        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
+            if has(RegisterClipboardFormatW(name)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// True when the clipboard currently contains zero formats.
+pub fn is_empty() -> bool {
+    unsafe { CountClipboardFormats() == 0 }
+}
+
+/// Empty the clipboard (used only to restore an originally-empty clipboard after a 3rd-party preview probe).
+pub fn clear(owner: isize) {
+    unsafe {
+        if OpenClipboard(Some(crate::util::hwnd(owner))).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
 fn read_open() -> Option<Clip> {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
@@ -219,8 +247,9 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         let dc = GetDC(None);
         let bmp = CreateDIBitmap(dc, Some(&h), CBM_INIT as u32, Some(b.as_ptr().add(start) as _), Some(b.as_ptr() as *const BITMAPINFO), DIB_RGB_COLORS);
         ReleaseDC(None, dc);
-        let mut p = crate::image::from_hbitmap(bmp)?;
+        let p = crate::image::from_hbitmap(bmp);
         let _ = DeleteObject(bmp.into());
+        let mut p = p?;
         p.bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|q| q[3] = 255);
         Some(p)
     }

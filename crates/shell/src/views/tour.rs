@@ -215,7 +215,7 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
         Pick::No => {}
         Pick::Hide => {
             let now = cfg.bar.hide;
-            let v = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
+            let v = [(tr("Never"), Hide::Never), (tr("Covered"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
             ui.segments(r, &v.map(|(l, h)| (l.to_string(), now == h, set(move |c| c.bar.hide = h))));
         }
         Pick::Motion => {

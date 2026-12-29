@@ -977,6 +977,9 @@ impl App {
             }
             Slide::PreviewVolume => {
                 self.st.preview_media_vol = v;
+                if self.st.preview_media_muted && v > 0.0 {
+                    self.st.preview_media_muted = false;
+                }
                 self.preview_media_send(smooth_platform::preview_media::MediaCmd::SetVolume(v));
                 self.dirty |= topic::VIEW;
             }
@@ -1028,6 +1031,10 @@ impl App {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+        }
+        // Flush Match Windows once after an accent/glass slider drag ends (never at 30 Hz during drag!).
+        if matches!(s, Slide::ColorHue(_) | Slide::ColorSat(_) | Slide::ColorLit(_)) && self.st.cfg.look.match_win.enabled {
+            self.sync_match_windows(true);
         }
     }
 

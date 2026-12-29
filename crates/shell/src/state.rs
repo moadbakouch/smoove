@@ -1595,7 +1595,9 @@ impl State {
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let id = n.aumid.trim();
         let name = n.app.trim();
-        let under = |a: &str| !a.is_empty() && id.len() > a.len() && id[..a.len()].eq_ignore_ascii_case(a) && matches!(id.as_bytes().get(a.len()), Some(b'.' | b'!'));
+        let under = |a: &str| {
+            !a.is_empty() && id.len() > a.len() && id.as_bytes().get(..a.len()).is_some_and(|p| p.eq_ignore_ascii_case(a.as_bytes())) && matches!(id.as_bytes().get(a.len()), Some(b'.' | b'!'))
+        };
         if !id.is_empty() {
             if let Some(a) = self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len())) {
                 return a.id.clone();

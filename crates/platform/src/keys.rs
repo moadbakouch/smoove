@@ -86,6 +86,7 @@ pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 pub static STAYING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static STARTING: AtomicBool = AtomicBool::new(false);
+static WANTED: AtomicBool = AtomicBool::new(false);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -223,6 +224,7 @@ impl Machine {
                 let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
                 if on.win_lock_key && ctrl && self.alt && !self.shift {
                     self.win = false;
+                    self.alt_kept = true;
                     return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::WinLock(!on.win_locked)) };
                 }
                 if on.win_locked {
@@ -252,14 +254,14 @@ impl Machine {
                     }
                     out.mask = std::mem::take(&mut self.alt_kept);
                 }
-                self.alt = down;
+                self.alt = self.down[VK_LMENU.0 as usize] || self.down[VK_RMENU.0 as usize] || self.down[VK_MENU.0 as usize];
                 if self.win {
                     self.used = true;
                 }
                 return out;
             }
             VK_LSHIFT | VK_RSHIFT | VK_SHIFT => {
-                self.shift = down;
+                self.shift = self.down[VK_LSHIFT.0 as usize] || self.down[VK_RSHIFT.0 as usize] || self.down[VK_SHIFT.0 as usize];
                 return out;
             }
             VK_LCONTROL | VK_RCONTROL | VK_CONTROL => {
@@ -437,6 +439,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let injected = k.flags.contains(LLKHF_INJECTED);
+                if !injected && VIRTUAL_KEY(k.vkCode as u16) == VK_SPACE && !down && !PREVIEW.load(Relaxed) {
+                    PREVIEW_EATEN.store(false, Relaxed);
+                }
                 if PREVIEW.load(Relaxed) && !injected {
                     let vk = VIRTUAL_KEY(k.vkCode as u16);
                     let mods = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
@@ -546,28 +551,37 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 /// Install the hook asynchronously without blocking startup. Does nothing if already running or starting.
 pub fn start(post: Post<Key>) {
+    WANTED.store(true, Relaxed);
     if THREAD.load(Relaxed) != 0 || STARTING.swap(true, Relaxed) {
         return;
     }
     crate::util::thread("keys", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
-        let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0);
-        // From here on it can be told to end.
         let mut m = MSG::default();
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
-        THREAD.store(GetCurrentThreadId(), Relaxed);
+        let h = if WANTED.load(Relaxed) { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0).ok() } else { None };
+        let tid = GetCurrentThreadId();
+        let keep = h.is_some() && WANTED.load(Relaxed);
+        if keep {
+            THREAD.store(tid, Relaxed);
+        }
         STARTING.store(false, Relaxed);
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
-        if let Ok(h) = h {
+        if keep {
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        }
+        if let Some(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
+        STATE.set((Machine::default(), None));
         // Unless there is a new one by now.
-        let _ = THREAD.compare_exchange(GetCurrentThreadId(), 0, Relaxed, Relaxed);
+        let _ = THREAD.compare_exchange(tid, 0, Relaxed, Relaxed);
     });
 }
 /// Remove the hook entirely, for example while a game runs.
 pub fn stop() {
+    WANTED.store(false, Relaxed);
+    PREVIEW_EATEN.store(false, Relaxed);
     for _ in 0..50 {
         if !STARTING.load(Relaxed) {
             break;

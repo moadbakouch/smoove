@@ -13,7 +13,6 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
-use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -21,26 +20,26 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Packed `(hwnd_id << 1) | (is_fm as u64)` so cache reads/writes are 100% tear-free across threads.
-static CACHED_3P_PACKED: AtomicU64 = AtomicU64::new(0);
+/// Packed `(hwnd_id << 1) | (is_fm as u64)` updated strictly by the UI thread from `st.wins`
+/// (zero `OpenProcess` inside `WH_KEYBOARD_LL`, zero anti-cheat handles, zero stale HWND cache).
+static FG_3P_PACKED: AtomicU64 = AtomicU64::new(0);
 
-/// True when `fg` belongs to a supported third-party file explorer (e.g. RustyFiles, Files, OneCommander).
-/// Cached by HWND so keyboard-hook checks stay under 1 µs.
+/// Publish whether the current foreground HWND is a known third-party file manager (e.g. RustyFiles).
+/// Called from the Shell UI thread whenever foreground or window list updates.
+pub fn set_foreground_third_party_fm(hwnd_id: isize, is_fm: bool) {
+    let key = ((hwnd_id as u64) << 1) | (is_fm as u64);
+    FG_3P_PACKED.store(key, Relaxed);
+}
+
+/// True when `fg` is currently published by the UI thread as a supported third-party file explorer.
+/// Pure atomic load (<10 ns), never calls `OpenProcess` from `WH_KEYBOARD_LL`.
 pub fn is_third_party_file_manager_hwnd(fg: HWND) -> bool {
     let hid = crate::util::id(fg) as u64;
     if hid == 0 {
         return false;
     }
-    let key = hid << 1;
-    let cached = CACHED_3P_PACKED.load(Relaxed);
-    if (cached & !1) == key {
-        return (cached & 1) != 0;
-    }
-    let pid = crate::wins::pid(fg);
-    let yes =
-        pid != 0 && crate::util::process_path(pid).and_then(|p| Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|stem| preview::is_third_party_file_manager(&stem));
-    CACHED_3P_PACKED.store(key | (yes as u64), Relaxed);
-    yes
+    let cached = FG_3P_PACKED.load(Relaxed);
+    (cached & !1) == (hid << 1) && (cached & 1) != 0
 }
 
 /// Check whether the foreground window is Explorer/Desktop OR a supported third-party file explorer
@@ -111,8 +110,17 @@ pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
 }
 
 fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
+    // Never clobber password-manager / excluded clipboard contents.
+    if crate::clipboard::has_excluded_format() {
+        return Vec::new();
+    }
+    let was_empty = crate::clipboard::is_empty();
     crate::clipboard::suppress_for(700);
     let saved = crate::clipboard::read_direct(owner_hwnd);
+    // If clipboard wasn't empty and holds an unsupported/rich format we can't restore, don't overwrite it.
+    if !was_empty && saved.is_none() {
+        return Vec::new();
+    }
     let seq0 = crate::clipboard::sequence_number();
     crate::keys::send_ctrl_c();
 
@@ -140,6 +148,8 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
         crate::clipboard::suppress_for(500);
         if let Some(prev) = saved {
             let _ = crate::clipboard::write(owner_hwnd, &prev);
+        } else if was_empty {
+            crate::clipboard::clear(owner_hwnd);
         }
     }
     found
@@ -394,8 +404,8 @@ fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
 }
 
 fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
+    let _com = crate::util::ComGuard::sta();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
         let hbmp = item.GetImage(SIZE { cx: max_px, cy: max_px }, SIIGBF_BIGGERSIZEOK).ok()?;
         let px = crate::image::from_hbitmap(hbmp);
@@ -529,29 +539,61 @@ pub fn inspect_isolated(worker: &mut Option<PreviewWorker>, path: &str) -> Previ
 }
 
 pub fn inspect_isolated_page(worker: &mut Option<PreviewWorker>, path: &str, page: u32) -> PreviewPayload {
+    let mut spawned_any = false;
     for _ in 0..2 {
         if worker.is_none() {
             *worker = PreviewWorker::spawn();
         }
         if let Some(w) = worker.as_mut() {
+            spawned_any = true;
             if let Some(p) = w.request_page(path, page) {
                 return p;
             }
         }
         *worker = None;
     }
-    // Fallback if worker cannot spawn (e.g. unit test environment).
+    // If a worker spawned and then crashed/OOM'd/timed out on this file, NEVER re-execute the
+    // hostile/corrupt file uncapped inside `smoove.exe` — return a safe metadata-only fallback!
+    if spawned_any {
+        let p = Path::new(path);
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
+        let meta = std::fs::metadata(p).ok();
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let size = meta.as_ref().map_or(0, |m| m.len());
+        let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let kind = preview::classify_path(p, is_dir);
+        let kind_label = match kind {
+            PreviewKind::Image => "Image",
+            PreviewKind::Code => "Text",
+            PreviewKind::Markdown => "Markdown",
+            PreviewKind::Pdf => "PDF",
+            PreviewKind::Audio => "Audio",
+            PreviewKind::Video => "Video",
+            PreviewKind::Archive => "Archive",
+            PreviewKind::Folder => "Folder",
+            PreviewKind::Font => "Font",
+            PreviewKind::Office => "Document",
+            PreviewKind::Other => "File",
+        }
+        .to_string();
+        return PreviewPayload { path: path.to_string(), name, kind, kind_label, size, modified, content: PreviewContent::Thumb { thumb_b64: None } };
+    }
+    // Only fall back to in-process parsing if the subprocess binary itself could not spawn (e.g. unit test).
     inspect_file_page(path, page)
 }
 
 /// Lightweight MCI audio preview playback via `winmm.dll::mciSendStringW` (zero extra crate features).
 fn mci(cmd: &str) {
     type MciFn = unsafe extern "system" fn(PCWSTR, PWSTR, u32, HWND) -> u32;
-    unsafe {
-        let Ok(lib) = LoadLibraryW(w!("winmm.dll")) else { return };
-        if let Some(proc) = GetProcAddress(lib, s!("mciSendStringW")) {
-            let f: MciFn = std::mem::transmute(proc);
-            let h = HSTRING::from(cmd);
+    static MCI_FN: std::sync::OnceLock<Option<MciFn>> = std::sync::OnceLock::new();
+    let f = *MCI_FN.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(w!("winmm.dll")).ok()?;
+        let proc = GetProcAddress(lib, s!("mciSendStringW"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, MciFn>(proc))
+    });
+    if let Some(f) = f {
+        let h = HSTRING::from(cmd);
+        unsafe {
             let _ = f(PCWSTR(h.as_ptr()), PWSTR::null(), 0, HWND::default());
         }
     }

@@ -3391,7 +3391,20 @@ impl App {
             return self.later(Tick::Tour, TOUR_AFTER_GAME);
         }
         // First what has to be known, then what is new.
-        self.open(if self.privacy_due { What::Privacy(false) } else { What::Tour(0) }, None, None);
+        if self.privacy_due {
+            self.open(What::Privacy(false), None, None);
+        } else if self.st.tour_new {
+            let pages = crate::views::tour::round(&self.st, Round::New);
+            if !pages.is_empty() {
+                self.st.tour = pages;
+                self.st.tour_whole = true;
+                self.open(What::Tour(1), None, None);
+            } else {
+                self.open(What::Tour(0), None, None);
+            }
+        } else {
+            self.open(What::Tour(0), None, None);
+        }
     }
     /// The changes of a big version, once: not in a game, and not on top of something that is open.
     fn show_notes(&mut self) {

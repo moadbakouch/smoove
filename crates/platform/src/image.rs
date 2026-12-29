@@ -99,11 +99,10 @@ impl Pixels {
     }
 }
 
-/// Keeps COM initialized for the entire lifetime of `IWICImagingFactory`.
-/// Field order matters: Rust drops `f` BEFORE `_com` calls `CoUninitialize()`.
+/// Keeps COM initialized for the calling thread's lifetime (avoiding `CoUninitialize` tearing down
+/// `windowscodecs.dll` between consecutive WIC calls on threads without an outer COM apartment).
 pub(crate) struct Wic {
     f: IWICImagingFactory,
-    _com: crate::util::ComGuard,
 }
 impl std::ops::Deref for Wic {
     type Target = IWICImagingFactory;
@@ -112,9 +111,12 @@ impl std::ops::Deref for Wic {
     }
 }
 pub(crate) fn wic() -> Result<Wic> {
-    let _com = crate::util::ComGuard::sta();
+    thread_local! {
+        static THREAD_COM: crate::util::ComGuard = crate::util::ComGuard::sta();
+    }
+    THREAD_COM.with(|_| {});
     let f = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
-    Ok(Wic { f, _com })
+    Ok(Wic { f })
 }
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {

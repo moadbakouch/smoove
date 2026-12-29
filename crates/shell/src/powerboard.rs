@@ -413,6 +413,11 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     let dy = py as i32 - st.drag_start.1;
                     if dx * dx + dy * dy > 64 {
                         st.dragging = true;
+                        unsafe {
+                            if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
+                                SetCursor(Some(cur));
+                            }
+                        }
                     }
                     return;
                 }

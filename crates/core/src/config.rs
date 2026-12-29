@@ -365,6 +365,41 @@ impl MatchWindows {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct DesktopWidgetBox {
+    pub on: bool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Default for DesktopWidgetBox {
+    fn default() -> Self {
+        Self { on: false, x: 40.0, y: 40.0, w: 260.0, h: 112.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopWidgets {
+    /// Master switch for desktop widgets (off by default).
+    pub enabled: bool,
+    pub clock: DesktopWidgetBox,
+    pub weather: DesktopWidgetBox,
+    pub music: DesktopWidgetBox,
+}
+impl Default for DesktopWidgets {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            clock: DesktopWidgetBox { on: true, x: 48.0, y: 48.0, w: 260.0, h: 110.0 },
+            weather: DesktopWidgetBox { on: true, x: 48.0, y: 174.0, w: 260.0, h: 110.0 },
+            music: DesktopWidgetBox { on: true, x: 48.0, y: 300.0, w: 280.0, h: 118.0 },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
@@ -383,6 +418,8 @@ pub struct Look {
     pub corners: f32,
     /// Match Windows colours, theme, borders, and more to Smoove (all off by default).
     pub match_win: MatchWindows,
+    /// D: Desktop widgets (Clock, Weather, Music) anchored below all windows (off by default).
+    pub widgets: DesktopWidgets,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -631,6 +668,7 @@ impl Default for Look {
             album_colour: true,
             corners: 1.0,
             match_win: MatchWindows::default(),
+            widgets: DesktopWidgets::default(),
         }
     }
 }

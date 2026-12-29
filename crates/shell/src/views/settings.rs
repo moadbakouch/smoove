@@ -1034,6 +1034,21 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
             });
+            l.group(tr("Desktop widgets"), |l| {
+                l.tags("desktop widgets clock weather music wallpaper overlay").toggle(
+                    tr("Show desktop widgets"),
+                    tr("Clock, weather and music on the desktop, below all windows; drag to move or resize"),
+                    cfg.look.widgets.enabled,
+                    |c| c.look.widgets.enabled ^= true,
+                );
+                if cfg.look.widgets.enabled {
+                    l.tags("desktop widget clock time date").toggle(tr("Clock widget"), tr("Current time and date on the desktop"), cfg.look.widgets.clock.on, |c| c.look.widgets.clock.on ^= true);
+                    l.tags("desktop widget weather temperature city")
+                        .toggle(tr("Weather widget"), tr("Current temperature and city on the desktop"), cfg.look.widgets.weather.on, |c| c.look.widgets.weather.on ^= true);
+                    l.tags("desktop widget music media player controls")
+                        .toggle(tr("Music widget"), tr("Now playing with playback controls on the desktop"), cfg.look.widgets.music.on, |c| c.look.widgets.music.on ^= true);
+                }
+            });
             l.group(tr("Text"), |l| {
                 l.tags("font typeface text family segoe inter").field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
                 l.tags("marquee scroll song title track overflow").toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);

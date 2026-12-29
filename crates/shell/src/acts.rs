@@ -860,6 +860,7 @@ impl App {
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),
             Act::AskPlace => jobs::ai_show(&self.link),
+            Act::AskUnload => jobs::unload_local_models(&self.link),
             Act::Fold => {
                 self.fold();
                 self.long(Habit::Fold);

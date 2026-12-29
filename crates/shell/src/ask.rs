@@ -19,7 +19,7 @@ impl Chat {
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
         self.stage = Asked::Busy(Stage::Starting);
-        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true }
+        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true, idle: smooth_core::config::LocalIdle::Short }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
@@ -263,13 +263,17 @@ impl App {
             return;
         };
         self.asking = Some(leash.clone());
-        jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, ..q });
+        jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, idle: self.st.cfg.search.local_idle, ..q });
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;
         let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage.busy()) else { return };
         if let Some(said) = c.hear(h) {
+            let was_local = c.tool.local();
             self.asking = None;
+            if was_local {
+                jobs::ai_models(&self.link);
+            }
             if c.stage == Asked::Ready && self.st.cfg.search.talks {
                 c.id = self.st.talks.keep(c.id, &c.who(), util::now(), &c.turns);
                 self.talks_changed();

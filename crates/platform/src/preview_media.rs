@@ -153,7 +153,14 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                         Err(_) => break,
                     },
                     Some(s) => {
-                        let wait = if s.is_video { Duration::from_millis(33) } else { Duration::from_millis(160) };
+                        let playing = s.player.PlaybackSession().ok().and_then(|ps| ps.PlaybackState().ok()) == Some(MediaPlaybackState::Playing);
+                        let wait = if !playing && !s.force_grab {
+                            Duration::from_millis(250)
+                        } else if s.is_video {
+                            Duration::from_millis(33)
+                        } else {
+                            Duration::from_millis(160)
+                        };
                         match rx.recv_timeout(wait) {
                             Ok(c) => Some(c),
                             Err(RecvTimeoutError::Timeout) => None,

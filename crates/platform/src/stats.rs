@@ -1,7 +1,9 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -258,16 +260,18 @@ impl Sampler {
             }
 
             let downloading = nic_down >= nic_up;
-            // Primary signal: disk transfer matching direction (exact 1:1 for file/game downloads & uploads).
-            let primary_sum: f64 = by_exe.values().map(|v| if downloading { v.1 } else { v.2 }).sum();
+            // Primary signal: disk transfer matching direction on processes that ALSO show live socket/control I/O (`do_ops > 0`),
+            // preventing pure local disk writers that happen to hold an idle socket from stealing attribution.
+            let primary_sum: f64 = by_exe.values().filter(|v| v.3 > 0.0).map(|v| if downloading { v.1 } else { v.2 }).sum();
             let best = if primary_sum >= smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.45 {
                 by_exe
                     .into_values()
+                    .filter(|v| v.3 > 0.0)
                     .map(|(exe, dw, dr, _)| {
                         let own = if downloading { dw } else { dr };
                         let share = (own / primary_sum.max(1.0)).clamp(0.0, 1.0);
-                        let est = (nic_total * share).min(own.max(nic_total * share));
-                        (exe, est.min(nic_total))
+                        let est = (nic_total * share).min(own).min(nic_total);
+                        (exe, est)
                     })
                     .max_by(|a, b| a.1.total_cmp(&b.1))
             } else {
@@ -296,75 +300,100 @@ impl Sampler {
     }
 }
 
-/// Collect PIDs that currently hold at least one live non-loopback TCP (`ESTABLISHED`) or UDP socket.
+/// Collect PIDs that currently hold at least one live non-loopback TCP (`ESTABLISHED`) or UDP socket (IPv4 & IPv6).
 /// Uses `GetExtendedTcpTable` & `GetExtendedUdpTable` (100% documented, works without administrator rights).
 fn active_external_socket_pids() -> std::collections::HashSet<u32> {
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
     const MIB_TCP_STATE_ESTAB: u32 = 5;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+    fn fetch_table(mut call: impl FnMut(Option<*mut std::ffi::c_void>, &mut u32) -> u32, min_sz: usize) -> Option<Vec<u8>> {
+        let mut sz = 0u32;
+        let _ = call(None, &mut sz);
+        if (sz as usize) < min_sz {
+            return None;
+        }
+        for _ in 0..3 {
+            let cap = (sz as usize).saturating_add(4096);
+            let mut buf = vec![0u8; cap];
+            sz = cap as u32;
+            let rc = call(Some(buf.as_mut_ptr() as _), &mut sz);
+            if rc == 0 {
+                buf.truncate((sz as usize).min(buf.len()));
+                return Some(buf);
+            }
+            if rc != ERROR_INSUFFICIENT_BUFFER {
+                break;
+            }
+        }
+        None
+    }
+
     let mut pids = std::collections::HashSet::new();
     unsafe {
         // 1. IPv4 TCP ESTABLISHED (non-loopback remote: remote_addr != 127.x.x.x && != 0).
-        let mut sz = 0u32;
-        let _ = GetExtendedTcpTable(None, &mut sz, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        if sz >= size_of::<MIB_TCPTABLE_OWNER_PID>() as u32 {
-            let mut buf = vec![0u8; sz as usize];
-            if GetExtendedTcpTable(Some(buf.as_mut_ptr() as _), &mut sz, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0 {
-                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
-                let row_sz = size_of::<MIB_TCPROW_OWNER_PID>();
-                for i in 0..n {
-                    let off = 4 + i * row_sz;
-                    if off + row_sz > buf.len() {
-                        break;
-                    }
-                    let row = &*(buf.as_ptr().add(off) as *const MIB_TCPROW_OWNER_PID);
-                    let remote_b0 = (row.dwRemoteAddr & 0xFF) as u8;
-                    if row.dwState == MIB_TCP_STATE_ESTAB && row.dwRemoteAddr != 0 && remote_b0 != 127 && row.dwOwningPid > 4 {
-                        pids.insert(row.dwOwningPid);
-                    }
+        if let Some(buf) = fetch_table(|p, s| GetExtendedTcpTable(p, s, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0), size_of::<MIB_TCPTABLE_OWNER_PID>()) {
+            let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+            let row_sz = size_of::<MIB_TCPROW_OWNER_PID>();
+            for i in 0..n {
+                let off = 4 + i * row_sz;
+                if off + row_sz > buf.len() {
+                    break;
+                }
+                let row = std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MIB_TCPROW_OWNER_PID);
+                let remote_b0 = (row.dwRemoteAddr & 0xFF) as u8;
+                if row.dwState == MIB_TCP_STATE_ESTAB && row.dwRemoteAddr != 0 && remote_b0 != 127 && row.dwOwningPid > 4 {
+                    pids.insert(row.dwOwningPid);
                 }
             }
         }
         // 2. IPv6 TCP ESTABLISHED (exclude :: and ::1 loopback).
-        let mut sz6 = 0u32;
-        let _ = GetExtendedTcpTable(None, &mut sz6, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-        if sz6 >= size_of::<MIB_TCP6TABLE_OWNER_PID>() as u32 {
-            let mut buf = vec![0u8; sz6 as usize];
-            if GetExtendedTcpTable(Some(buf.as_mut_ptr() as _), &mut sz6, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == 0 {
-                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
-                let row_sz = size_of::<MIB_TCP6ROW_OWNER_PID>();
-                for i in 0..n {
-                    let off = 4 + i * row_sz;
-                    if off + row_sz > buf.len() {
-                        break;
-                    }
-                    let row = &*(buf.as_ptr().add(off) as *const MIB_TCP6ROW_OWNER_PID);
-                    let is_zero = row.ucRemoteAddr == [0u8; 16];
-                    let is_loop = row.ucRemoteAddr[..15] == [0u8; 15] && row.ucRemoteAddr[15] == 1;
-                    if row.dwState == MIB_TCP_STATE_ESTAB && !is_zero && !is_loop && row.dwOwningPid > 4 {
-                        pids.insert(row.dwOwningPid);
-                    }
+        if let Some(buf) = fetch_table(|p, s| GetExtendedTcpTable(p, s, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0), size_of::<MIB_TCP6TABLE_OWNER_PID>()) {
+            let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+            let row_sz = size_of::<MIB_TCP6ROW_OWNER_PID>();
+            for i in 0..n {
+                let off = 4 + i * row_sz;
+                if off + row_sz > buf.len() {
+                    break;
+                }
+                let row = std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MIB_TCP6ROW_OWNER_PID);
+                let is_zero = row.ucRemoteAddr == [0u8; 16];
+                let is_loop = row.ucRemoteAddr[..15] == [0u8; 15] && row.ucRemoteAddr[15] == 1;
+                if row.dwState == MIB_TCP_STATE_ESTAB && !is_zero && !is_loop && row.dwOwningPid > 4 {
+                    pids.insert(row.dwOwningPid);
                 }
             }
         }
         // 3. IPv4 UDP (captures QUIC/HTTP3 browsers, games, Discord voice/video, torrents).
-        let mut usz = 0u32;
-        let _ = GetExtendedUdpTable(None, &mut usz, false, AF_INET, UDP_TABLE_OWNER_PID, 0);
-        if usz >= size_of::<MIB_UDPTABLE_OWNER_PID>() as u32 {
-            let mut buf = vec![0u8; usz as usize];
-            if GetExtendedUdpTable(Some(buf.as_mut_ptr() as _), &mut usz, false, AF_INET, UDP_TABLE_OWNER_PID, 0) == 0 {
-                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
-                let row_sz = size_of::<MIB_UDPROW_OWNER_PID>();
-                for i in 0..n {
-                    let off = 4 + i * row_sz;
-                    if off + row_sz > buf.len() {
-                        break;
-                    }
-                    let row = &*(buf.as_ptr().add(off) as *const MIB_UDPROW_OWNER_PID);
-                    let local_b0 = (row.dwLocalAddr & 0xFF) as u8;
-                    if local_b0 != 127 && row.dwOwningPid > 4 {
-                        pids.insert(row.dwOwningPid);
-                    }
+        if let Some(buf) = fetch_table(|p, s| GetExtendedUdpTable(p, s, false, AF_INET, UDP_TABLE_OWNER_PID, 0), size_of::<MIB_UDPTABLE_OWNER_PID>()) {
+            let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+            let row_sz = size_of::<MIB_UDPROW_OWNER_PID>();
+            for i in 0..n {
+                let off = 4 + i * row_sz;
+                if off + row_sz > buf.len() {
+                    break;
+                }
+                let row = std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MIB_UDPROW_OWNER_PID);
+                let local_b0 = (row.dwLocalAddr & 0xFF) as u8;
+                if local_b0 != 127 && row.dwOwningPid > 4 {
+                    pids.insert(row.dwOwningPid);
+                }
+            }
+        }
+        // 4. IPv6 UDP (captures QUIC/HTTP3 over IPv6 on modern ISPs).
+        if let Some(buf) = fetch_table(|p, s| GetExtendedUdpTable(p, s, false, AF_INET6, UDP_TABLE_OWNER_PID, 0), size_of::<MIB_UDP6TABLE_OWNER_PID>()) {
+            let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap_or([0; 4])) as usize;
+            let row_sz = size_of::<MIB_UDP6ROW_OWNER_PID>();
+            for i in 0..n {
+                let off = 4 + i * row_sz;
+                if off + row_sz > buf.len() {
+                    break;
+                }
+                let row = std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MIB_UDP6ROW_OWNER_PID);
+                let is_loop = row.ucLocalAddr[..15] == [0u8; 15] && row.ucLocalAddr[15] == 1;
+                if !is_loop && row.dwOwningPid > 4 {
+                    pids.insert(row.dwOwningPid);
                 }
             }
         }
@@ -406,6 +435,24 @@ pub fn disks() -> Vec<Disk> {
             (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total })
         })
         .collect()
+}
+
+/// Largest dedicated GPU VRAM on this PC in bytes (cached one-shot via DXGI, 100% non-admin).
+/// Returns `0` if only software/integrated adapters with no dedicated VRAM are present.
+pub fn gpu_vram_bytes() -> u64 {
+    static VRAM: OnceLock<u64> = OnceLock::new();
+    *VRAM.get_or_init(|| unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return 0 };
+        let mut best = 0u64;
+        let mut idx = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters(idx) {
+            if let Ok(desc) = adapter.GetDesc() {
+                best = best.max(desc.DedicatedVideoMemory as u64);
+            }
+            idx += 1;
+        }
+        best
+    })
 }
 
 #[cfg(test)]

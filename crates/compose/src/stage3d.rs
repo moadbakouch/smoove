@@ -74,7 +74,8 @@ pub struct StageCardSpec {
     pub scale: f32,
     pub dark: bool,
     pub accent: (u8, u8, u8),
-    pub icon: Option<Rc<Bitmap>>,
+    /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
+    pub icons: Vec<Rc<Bitmap>>,
 }
 
 /// Specification for one window flying sideways in 3D across the full-monitor transition overlay.
@@ -95,7 +96,8 @@ pub struct TransitionFlight {
     pub to_opacity: f32,
     pub dark: bool,
     pub accent: (u8, u8, u8),
-    pub icon: Option<Rc<Bitmap>>,
+    /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
+    pub icons: Vec<Rc<Bitmap>>,
 }
 
 /// Specification for a live 3D card being dragged out of the strip toward center stage.
@@ -110,7 +112,8 @@ pub struct DragPreviewSpec {
     pub scale: f32,
     pub dark: bool,
     pub accent: (u8, u8, u8),
-    pub icon: Option<Rc<Bitmap>>,
+    /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
+    pub icons: Vec<Rc<Bitmap>>,
 }
 
 struct DCompTree {
@@ -335,9 +338,29 @@ fn make_shadow_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, pad: f32, s
     })
 }
 
-/// Paint base 3D card chrome (subtle glass rim, floating high-DPI App Icon badge at bottom-outer corner,
-/// multi-window count pill, and optional frosted-glass fallback if DWM had no live thumbnail).
-/// Never repainted on hover; updated in-place if an icon finishes loading asynchronously!
+/// Paint subtle separation shadow + glass border around one individual layer in a multi-window stack
+/// so dark-on-dark bundled apps (e.g. VS Code + Terminal) never blur together.
+fn make_layer_frame_surface(tree: &DCompTree, lw: f32, lh: f32, rad: f32, scale: f32, dark: bool) -> Result<IDCompositionSurface> {
+    let pad = (10.0 * scale).round();
+    let sw = (lw + pad * 2.0).ceil() as u32;
+    let sh = (lh + pad * 2.0).ceil() as u32;
+    tree.create_surface(sw, sh, |dc| unsafe {
+        if let Ok(sh_b) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.44), None) {
+            let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: pad - 3.0, top: pad - 1.0, right: pad + lw + 3.0, bottom: pad + lh + 5.0 }, radiusX: rad + 2.0, radiusY: rad + 2.0 };
+            dc.FillRoundedRectangle(&srr, &sh_b);
+        }
+        let stroke_col = if dark { d2d_color(255, 255, 255, 0.28) } else { d2d_color(0, 0, 0, 0.20) };
+        let stroke_w = (1.25 * scale).max(1.0);
+        if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
+            let inset = stroke_w * 0.5;
+            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: pad + inset, top: pad + inset, right: pad + lw - inset, bottom: pad + lh - inset }, radiusX: rad, radiusY: rad };
+            dc.DrawRoundedRectangle(&rr, &brush, stroke_w, None);
+        }
+    })
+}
+
+/// Paint base 3D card chrome (subtle glass rim, stacked floating high-DPI App Icon badges for every
+/// distinct app in the stage at the bottom-outer corner, multi-window count pill, and frosted-glass fallback).
 #[allow(clippy::too_many_arguments)]
 fn make_base_chrome_surface(
     tree: &DCompTree,
@@ -348,8 +371,9 @@ fn make_base_chrome_surface(
     dark: bool,
     accent: (u8, u8, u8),
     count: usize,
-    icon: Option<&Bitmap>,
+    icons: &[Rc<Bitmap>],
     icon_on_right: bool,
+    stacked_layers: usize,
     fallback_fill: bool,
 ) -> Result<IDCompositionSurface> {
     let overhang = (10.0 * scale).round();
@@ -363,34 +387,49 @@ fn make_base_chrome_surface(
                 let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox, top: oy, right: ox + cw, bottom: oy + ch }, radiusX: rad, radiusY: rad };
                 dc.FillRoundedRectangle(&rr, &b);
             }
-            if let Some(bmp) = icon {
+            if let Some(bmp) = icons.last() {
                 let isz = (52.0 * scale).min(cw * 0.4).min(ch * 0.45);
                 let (cx, cy) = (ox + cw * 0.5, oy + ch * 0.5);
                 draw_bitmap_on(dc, bmp, D2D_RECT_F { left: cx - isz * 0.5, top: cy - isz * 0.5, right: cx + isz * 0.5, bottom: cy + isz * 0.5 });
             }
         }
 
-        let stroke_col = if dark { d2d_color(255, 255, 255, 0.24) } else { d2d_color(0, 0, 0, 0.16) };
-        let stroke_w = (1.25 * scale).max(1.0);
-        if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
-            let inset = stroke_w * 0.5;
-            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + inset, top: oy + inset, right: ox + cw - inset, bottom: oy + ch - inset }, radiusX: rad, radiusY: rad };
-            dc.DrawRoundedRectangle(&rr, &brush, stroke_w, None);
+        // For single-window cards draw the full outer glass rim; multi-window stacks draw per-layer rims!
+        if stacked_layers <= 1 || fallback_fill {
+            let stroke_col = if dark { d2d_color(255, 255, 255, 0.24) } else { d2d_color(0, 0, 0, 0.16) };
+            let stroke_w = (1.25 * scale).max(1.0);
+            if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
+                let inset = stroke_w * 0.5;
+                let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + inset, top: oy + inset, right: ox + cw - inset, bottom: oy + ch - inset }, radiusX: rad, radiusY: rad };
+                dc.DrawRoundedRectangle(&rr, &brush, stroke_w, None);
+            }
         }
 
-        if !fallback_fill {
-            if let Some(bmp) = icon {
-                let isz = (36.0 * scale).clamp(30.0, (ch * 0.34).max(30.0));
-                let ix = if icon_on_right { ox + cw - isz - (8.0 * scale) } else { ox + (8.0 * scale) };
-                let iy = oy + ch - isz + (4.0 * scale);
-                if let Ok(sh_b) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.38), None) {
-                    let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 2.0, top: iy, right: ix + isz + 2.0, bottom: iy + isz + 4.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
+        if !fallback_fill && !icons.is_empty() {
+            let show_n = icons.len().min(3);
+            let multi_apps = show_n > 1;
+            let isz = if multi_apps { (31.0 * scale).clamp(26.0, (ch * 0.30).max(26.0)) } else { (36.0 * scale).clamp(30.0, (ch * 0.34).max(30.0)) };
+            let step = (isz * 0.78).round();
+            let base_y = oy + ch - isz + (4.0 * scale);
+            // Draw back apps first, frontmost app last so it sits cleanly on top!
+            let slice = &icons[icons.len() - show_n..];
+            for (idx, bmp) in slice.iter().enumerate() {
+                let slot = (show_n - 1 - idx) as f32;
+                let ix = if icon_on_right { ox + cw - isz - (8.0 * scale) - slot * step } else { ox + (8.0 * scale) + slot * step };
+                let iy = base_y - if multi_apps { slot * (1.5 * scale) } else { 0.0 };
+                if let Ok(sh_b) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.44), None) {
+                    let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 2.5, top: iy, right: ix + isz + 2.5, bottom: iy + isz + 4.5 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
                     dc.FillRoundedRectangle(&srr, &sh_b);
                 }
-                let plate = if dark { d2d_color(24, 24, 30, 0.86) } else { d2d_color(250, 250, 253, 0.90) };
+                let plate = if dark { d2d_color(24, 24, 30, 0.90) } else { d2d_color(250, 250, 253, 0.94) };
                 if let Ok(pb) = dc.CreateSolidColorBrush(&plate, None) {
                     let prr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 3.0, top: iy - 3.0, right: ix + isz + 3.0, bottom: iy + isz + 3.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
                     dc.FillRoundedRectangle(&prr, &pb);
+                }
+                let rim = if dark { d2d_color(255, 255, 255, 0.22) } else { d2d_color(0, 0, 0, 0.14) };
+                if let Ok(rb) = dc.CreateSolidColorBrush(&rim, None) {
+                    let prr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 3.0, top: iy - 3.0, right: ix + isz + 3.0, bottom: iy + isz + 3.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
+                    dc.DrawRoundedRectangle(&prr, &rb, (1.0 * scale).max(1.0), None);
                 }
                 draw_bitmap_on(dc, bmp, D2D_RECT_F { left: ix, top: iy, right: ix + isz, bottom: iy + isz });
             }
@@ -398,7 +437,7 @@ fn make_base_chrome_surface(
 
         if count > 1 {
             let bsz = (22.0 * scale).round();
-            let bx = ox + cw - bsz - (6.0 * scale);
+            let bx = if icon_on_right { ox + (6.0 * scale) } else { ox + cw - bsz - (6.0 * scale) };
             let by = oy + (6.0 * scale);
             if let Ok(ab) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.95), None) {
                 let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: bx, top: by, right: bx + bsz, bottom: by + bsz }, radiusX: bsz * 0.5, radiusY: bsz * 0.5 };
@@ -424,7 +463,7 @@ fn make_snapshot_surface(tree: &DCompTree, w: f32, h: f32, rad: f32, bmp: &Bitma
         let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }, radiusX: rad, radiusY: rad };
         if let Ok(factory) = dc.GetFactory() {
             if let Ok(geo) = factory.CreateRoundedRectangleGeometry(&rr) {
-                let layer_params = D2D1_LAYER_PARAMETERS1 {
+                let mut layer_params = D2D1_LAYER_PARAMETERS1 {
                     contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
                     geometricMask: std::mem::ManuallyDrop::new(Some(geo.into())),
                     maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -435,6 +474,7 @@ fn make_snapshot_surface(tree: &DCompTree, w: f32, h: f32, rad: f32, bmp: &Bitma
                 dc.PushLayer(&layer_params, None);
                 draw_bitmap_on(dc, bmp, D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h });
                 dc.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
                 return;
             }
         }
@@ -478,6 +518,17 @@ fn round_clip(clip: &IDCompositionRectangleClip, q: f32) -> Result<()> {
 struct RegisteredThumb {
     id: isize,
     vis: IDCompositionVisual2,
+}
+
+impl Drop for RegisteredThumb {
+    fn drop(&mut self) {
+        if self.id != 0 {
+            unsafe {
+                let _ = DwmUnregisterThumbnail(self.id);
+            }
+            self.id = 0;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -542,8 +593,9 @@ struct StripCardNode {
     chrome_vis: Option<IDCompositionVisual2>,
     hover_rim: Option<IDCompositionVisual2>,
     thumbs: Vec<RegisteredThumb>,
+    stacked_layers: usize,
     fallback_fill: bool,
-    icon_ptr: usize,
+    icon_ptrs: Vec<usize>,
     rect: Rect,
     pivot_x: f32,
     tilt_y: f32,
@@ -560,8 +612,8 @@ fn anchor_pos(r: Rect, pivot_x: f32) -> (f32, f32) {
     (r.x + r.w * pivot_x.clamp(0.0, 1.0), r.cy())
 }
 
-fn icon_ptr_of(icon: &Option<Rc<Bitmap>>) -> usize {
-    icon.as_ref().map_or(0, |b| Rc::as_ptr(b) as usize)
+fn icon_ptrs_of(icons: &[Rc<Bitmap>]) -> Vec<usize> {
+    icons.iter().map(|b| Rc::as_ptr(b) as usize).collect()
 }
 
 /// Persistent GPU 3D Stage Strip scene attached to one monitor's `strip_bg_hwnd`.
@@ -669,9 +721,9 @@ impl StageStripScene {
                             node.tilt_x = spec.tilt_x_deg;
                             node.scale = spec.hover_scale;
                         }
-                        // If the app icon finished loading asynchronously, repaint ONLY the chrome surface in-place (ZERO thumbnail blink!).
-                        let new_icon_ptr = icon_ptr_of(&spec.icon);
-                        if node.icon_ptr != new_icon_ptr && tree.has_d2d {
+                        // If any app icon in this stage finished loading asynchronously, repaint ONLY the chrome surface in-place!
+                        let new_icon_ptrs = icon_ptrs_of(&spec.icons);
+                        if node.icon_ptrs != new_icon_ptrs && tree.has_d2d {
                             if let Some(cv) = &node.chrome_vis {
                                 if let Ok(cs) = make_base_chrome_surface(
                                     tree,
@@ -682,14 +734,15 @@ impl StageStripScene {
                                     spec.dark,
                                     spec.accent,
                                     spec.count,
-                                    spec.icon.as_deref(),
+                                    &spec.icons,
                                     spec.pivot_x > 0.5,
+                                    node.stacked_layers,
                                     node.fallback_fill,
                                 ) {
                                     unsafe {
                                         let _ = cv.SetContent(&cs);
                                     }
-                                    node.icon_ptr = new_icon_ptr;
+                                    node.icon_ptrs = new_icon_ptrs;
                                 }
                             }
                         }
@@ -747,24 +800,35 @@ impl StageStripScene {
             }
         }
 
-        // 2. Live DWM shared thumbnails (fanned in a 3D stack for multi-window bundles).
+        // 2. Live DWM shared thumbnails (clearly staggered 3D stack with per-layer separation shadows & rims!).
         let show_wins: Vec<WindowThumb> = spec.windows.iter().rev().take(3).rev().copied().collect();
         let layers = show_wins.len();
-        let fan_x = if layers > 1 { 12.0 * spec.scale } else { 0.0 };
-        let fan_y = if layers > 1 { 8.0 * spec.scale } else { 0.0 };
-        let w_each = (cw - fan_x * (layers.saturating_sub(1) as f32)).max(40.0);
-        let h_each = (ch - fan_y * (layers.saturating_sub(1) as f32)).max(32.0);
+        let fan_x = if layers > 1 { 20.0 * spec.scale } else { 0.0 };
+        let fan_y = if layers > 1 { 14.0 * spec.scale } else { 0.0 };
+        let w_each = (cw - fan_x * (layers.saturating_sub(1) as f32)).max(64.0);
+        let h_each = (ch - fan_y * (layers.saturating_sub(1) as f32)).max(48.0);
         let mut thumbs = Vec::new();
         for (li, &(wh, crop)) in show_wins.iter().enumerate() {
             let fx = (li as f32) * fan_x;
             let fy = ((layers - 1 - li) as f32) * fan_y;
-            let op = if li + 1 == layers { 1.0 } else { 0.86 };
+            let op = if li + 1 == layers { 1.0 } else { 0.90 };
+            if layers > 1 && tree.has_d2d {
+                let pad = (10.0 * spec.scale).round();
+                if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, w_each, h_each, spec.radius, spec.scale, spec.dark)) {
+                    unsafe {
+                        let _ = lv.SetContent(&ls);
+                        let _ = lv.SetOffsetX2(fx - pad);
+                        let _ = lv.SetOffsetY2(fy - pad);
+                        let _ = root.AddVisual(&lv, false, None);
+                    }
+                }
+            }
             if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, rect(fx, fy, w_each, h_each), spec.radius, op) {
                 thumbs.push(t);
             }
         }
 
-        // 3. Base 3D-aligned glass rim, high-DPI floating App Icon badge & fallback fill.
+        // 3. Base 3D-aligned glass rim, stacked floating high-DPI App Icon badges & fallback fill.
         let fallback_fill = thumbs.is_empty();
         let mut chrome_vis = None;
         let mut hover_rim = None;
@@ -772,7 +836,7 @@ impl StageStripScene {
             let overhang = (10.0 * spec.scale).round();
             if let (Ok(ch_vis), Ok(ch_surf)) = (
                 unsafe { tree.dev.CreateVisual() },
-                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count, spec.icon.as_deref(), spec.pivot_x > 0.5, fallback_fill),
+                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count, &spec.icons, spec.pivot_x > 0.5, layers, fallback_fill),
             ) {
                 unsafe {
                     let _ = ch_vis.SetContent(&ch_surf);
@@ -838,8 +902,9 @@ impl StageStripScene {
             chrome_vis,
             hover_rim,
             thumbs,
+            stacked_layers: layers,
             fallback_fill,
-            icon_ptr: icon_ptr_of(&spec.icon),
+            icon_ptrs: icon_ptrs_of(&spec.icons),
             rect: spec.rect,
             pivot_x: spec.pivot_x,
             tilt_y: spec.tilt_y_deg,
@@ -855,8 +920,7 @@ impl StageStripScene {
 
     fn drop_node(&self, node: StripCardNode) {
         unsafe {
-            for t in node.thumbs {
-                let _ = DwmUnregisterThumbnail(t.id);
+            for t in &node.thumbs {
                 let _ = node.root.RemoveVisual(&t.vis);
             }
             if let Some(tree) = &self.tree {
@@ -918,6 +982,10 @@ impl StageTransitionScene {
         Self { win: HWND(win_id as _), tree: None, flights: Vec::new(), drag: None, drop_zone: None }
     }
 
+    pub fn is_busy(&self) -> bool {
+        !self.flights.is_empty() || self.drag.is_some()
+    }
+
     fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
         if self.tree.as_ref().is_some_and(|t| t.generation == gfx.generation()) {
             return true;
@@ -967,7 +1035,9 @@ impl StageTransitionScene {
             if content_vis.is_none() {
                 thumb = attach_cropped_thumb(self.win, tree, &root, f.source_hwnd, f.crop, rect(0.0, 0.0, base_w, base_h), f.radius, 1.0);
                 if thumb.is_none() && tree.has_d2d {
-                    if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, 1, f.icon.as_deref(), false, true)) {
+                    if let (Ok(cv), Ok(cs)) =
+                        (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, f.icons.len().max(1), &f.icons, false, 1, true))
+                    {
                         unsafe {
                             let _ = cv.SetContent(&cs);
                             let _ = cv.SetOffsetX2(-10.0);
@@ -1067,7 +1137,6 @@ impl StageTransitionScene {
                     let _ = cv.SetContent(&cs);
                     let _ = node.root.AddVisual(&cv, false, None);
                     if let Some(old_t) = node.thumb.take() {
-                        let _ = DwmUnregisterThumbnail(old_t.id);
                         let _ = node.root.RemoveVisual(&old_t.vis);
                     }
                     if let Some(old_c) = node.content_vis.replace(cv) {
@@ -1155,9 +1224,10 @@ impl StageTransitionScene {
         let mut ready_rim = None;
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
-            if let (Ok(cv), Ok(cs)) =
-                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, 1, spec.icon.as_deref(), false, thumb.is_none()))
-            {
+            if let (Ok(cv), Ok(cs)) = (
+                unsafe { tree.dev.CreateVisual() },
+                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.icons.len().max(1), &spec.icons, false, 1, thumb.is_none()),
+            ) {
                 unsafe {
                     let _ = cv.SetContent(&cs);
                     let _ = cv.SetOffsetX2(-overhang);
@@ -1233,8 +1303,7 @@ impl StageTransitionScene {
     pub fn clear_drag(&mut self) {
         if let Some(d) = self.drag.take() {
             unsafe {
-                if let Some(t) = d.thumb {
-                    let _ = DwmUnregisterThumbnail(t.id);
+                if let Some(t) = &d.thumb {
                     let _ = d.root.RemoveVisual(&t.vis);
                 }
                 if let Some(tree) = &self.tree {
@@ -1303,8 +1372,7 @@ impl StageTransitionScene {
         self.clear_drop_zone();
         for node in std::mem::take(&mut self.flights) {
             unsafe {
-                if let Some(t) = node.thumb {
-                    let _ = DwmUnregisterThumbnail(t.id);
+                if let Some(t) = &node.thumb {
                     let _ = node.root.RemoveVisual(&t.vis);
                 }
                 if let Some(tree) = &self.tree {

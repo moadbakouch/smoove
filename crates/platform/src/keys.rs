@@ -442,30 +442,28 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let mods = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
                     if down && !mods && (matches!(k.vkCode, 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xDF) || vk == VK_BACK) {
                         LAST_TYPING.store(GetTickCount64(), Relaxed);
-                    } else if vk == VK_SPACE && !mods && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 {
-                        if down {
-                            let open = PREVIEW_OPEN.load(Relaxed);
-                            let in_explorer = crate::preview::is_explorer_file_list_focused();
-                            let typed_recently = GetTickCount64().saturating_sub(LAST_TYPING.load(Relaxed)) < smooth_core::preview::TYPING_GRACE_MS;
-                            // When Preview is open (including pinned), only intercept Space if Smoove or Explorer's file list is focused!
-                            // Never steal Space from Notepad/Discord/browsers while a preview is pinned on the side.
-                            if (open && (crate::wins::is_own_foreground() || in_explorer)) || (!open && !typed_recently && in_explorer) {
-                                let repeat = PREVIEW_EATEN.swap(true, Relaxed);
-                                if !repeat {
-                                    STATE.with_borrow(|(_, post)| {
-                                        if let Some(p) = post {
-                                            p(Key::PreviewDown);
-                                        }
-                                    });
-                                }
-                                return LRESULT(1);
+                    } else if vk == VK_SPACE && !down && PREVIEW_EATEN.swap(false, Relaxed) {
+                        STATE.with_borrow(|(_, post)| {
+                            if let Some(p) = post {
+                                p(Key::PreviewUp);
                             }
-                        } else if PREVIEW_EATEN.swap(false, Relaxed) {
-                            STATE.with_borrow(|(_, post)| {
-                                if let Some(p) = post {
-                                    p(Key::PreviewUp);
-                                }
-                            });
+                        });
+                        return LRESULT(1);
+                    } else if vk == VK_SPACE && down && !mods && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 {
+                        let open = PREVIEW_OPEN.load(Relaxed);
+                        let in_explorer = crate::preview::is_explorer_file_list_focused();
+                        let typed_recently = GetTickCount64().saturating_sub(LAST_TYPING.load(Relaxed)) < smooth_core::preview::TYPING_GRACE_MS;
+                        // When Preview is open (including pinned), only intercept Space if Smoove or Explorer's file list is focused!
+                        // Never steal Space from Notepad/Discord/browsers while a preview is pinned on the side.
+                        if (open && (crate::wins::is_own_foreground() || in_explorer)) || (!open && !typed_recently && in_explorer) {
+                            let repeat = PREVIEW_EATEN.swap(true, Relaxed);
+                            if !repeat {
+                                STATE.with_borrow(|(_, post)| {
+                                    if let Some(p) = post {
+                                        p(Key::PreviewDown);
+                                    }
+                                });
+                            }
                             return LRESULT(1);
                         }
                     }

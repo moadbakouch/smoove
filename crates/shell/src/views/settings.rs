@@ -784,7 +784,12 @@ fn assistants(l: &mut List) {
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli, Tool::Ollama, Tool::LmStudio] {
             for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
                 let sub = if !w.model.is_empty() {
-                    format!("{} · {} · {}", how(t), t.name(), st.command_of(w))
+                    let base = format!("{} · {} · {}", how(t), t.name(), st.command_of(w));
+                    if let Some(est) = st.model_idle_estimate(t, &w.model) {
+                        format!("{base} · {}", smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french()))
+                    } else {
+                        base
+                    }
                 } else if t.local() {
                     tr("Its models appear here once it is running").into()
                 } else {
@@ -816,7 +821,43 @@ fn assistants(l: &mut List) {
             );
         }
         if st.ai.iter().any(|t| t.local()) {
-            l.note(tr("Ollama is started for a question if it has to be. It ends two minutes after the last answer, or as soon as a game starts."));
+            use smooth_core::config::LocalIdle;
+            // Dynamic idle resource readout for whichever local model is selected (or first installed local model).
+            let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
+            let idle_sub = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
+                Some((mname, est)) => {
+                    let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
+                    let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
+                    format!("{mname}: {usage}{gpu_note}")
+                }
+                None => tr("Keeps your local model warm in memory for faster replies. Always unloads when a game starts.").into(),
+            };
+            l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
+                tr("Keep local model ready"),
+                &idle_sub,
+                picks!(
+                    st.cfg.search.local_idle,
+                    search.local_idle;
+                    tr("2 minutes") => LocalIdle::Short,
+                    tr("10 minutes") => LocalIdle::Medium,
+                    tr("30 minutes") => LocalIdle::Long,
+                    tr("Always (pauses in games)") => LocalIdle::Always
+                ),
+            );
+            if !st.model_live.is_empty() {
+                let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
+                let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
+                let names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
+                let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
+                    format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
+                } else if total_vram > 0 {
+                    format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
+                } else {
+                    format!("{} · {} RAM", names.join(", "), bytes(total_ram))
+                };
+                l.tags("ai ollama unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
+            }
+            l.note(tr("Local models always unload automatically as soon as a game starts so your graphics card stays free."));
         }
     });
     l.group(tr("How to ask"), |l| {

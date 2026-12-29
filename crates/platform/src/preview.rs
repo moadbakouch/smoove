@@ -7,7 +7,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows::core::*;
@@ -21,24 +21,25 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-static CACHED_3P_HWND: AtomicIsize = AtomicIsize::new(0);
-static CACHED_3P_IS_FM: AtomicBool = AtomicBool::new(false);
+/// Packed `(hwnd_id << 1) | (is_fm as u64)` so cache reads/writes are 100% tear-free across threads.
+static CACHED_3P_PACKED: AtomicU64 = AtomicU64::new(0);
 
 /// True when `fg` belongs to a supported third-party file explorer (e.g. RustyFiles, Files, OneCommander).
 /// Cached by HWND so keyboard-hook checks stay under 1 µs.
 pub fn is_third_party_file_manager_hwnd(fg: HWND) -> bool {
-    let hid = crate::util::id(fg);
+    let hid = crate::util::id(fg) as u64;
     if hid == 0 {
         return false;
     }
-    if CACHED_3P_HWND.load(Relaxed) == hid {
-        return CACHED_3P_IS_FM.load(Relaxed);
+    let key = hid << 1;
+    let cached = CACHED_3P_PACKED.load(Relaxed);
+    if (cached & !1) == key {
+        return (cached & 1) != 0;
     }
     let pid = crate::wins::pid(fg);
     let yes =
         pid != 0 && crate::util::process_path(pid).and_then(|p| Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|stem| preview::is_third_party_file_manager(&stem));
-    CACHED_3P_HWND.store(hid, Relaxed);
-    CACHED_3P_IS_FM.store(yes, Relaxed);
+    CACHED_3P_PACKED.store(key | (yes as u64), Relaxed);
     yes
 }
 

@@ -401,8 +401,50 @@ pub fn prompt(before: &[Turn], question: &str) -> String {
     let said = if kept.is_empty() { String::new() } else { format!("\n\nThe conversation so far:\n{}", kept.concat()) };
     format!("{HOW}{said}\n\nThe question:\n{question}\n")
 }
-/// The same for a model on this computer. Those have less room, and one that rests gives its memory back soon.
-pub fn request(tool: Tool, model: &str, before: &[Turn], question: &str) -> String {
+/// Metadata reported by Ollama (`/api/tags`) or LM Studio (`/api/v1/models`) for any installed local model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelMeta {
+    pub name: String,
+    /// On-disk weight size in bytes (0 if omitted by the server).
+    pub size_bytes: u64,
+    pub param_size: String,
+    pub quant: String,
+    /// True if LM Studio reported active `loaded_instances`.
+    pub loaded: bool,
+}
+
+/// Live measured memory of a currently loaded Ollama model (from `/api/ps`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveModelUsage {
+    pub name: String,
+    /// Total resident memory in bytes (VRAM + RAM).
+    pub size_bytes: u64,
+    /// Resident GPU VRAM in bytes.
+    pub vram_bytes: u64,
+}
+
+/// Where a local model's idle memory footprint lives on this PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdlePlacement {
+    Vram,
+    Split,
+    Ram,
+}
+
+/// Dynamic idle resource estimate (or exact live measurement when warm) for ANY local model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdleEstimate {
+    pub min_bytes: u64,
+    pub max_bytes: u64,
+    pub placement: IdlePlacement,
+    /// Populated with exact live `/api/ps` VRAM + RAM when the model is currently loaded.
+    pub exact_vram: Option<u64>,
+    pub exact_ram: Option<u64>,
+    pub warm: bool,
+}
+
+/// The same for a model on this computer. Respects `idle` (`LocalIdle`) so the user can keep models warm for fast replies.
+pub fn request(tool: Tool, model: &str, before: &[Turn], question: &str, idle: crate::config::LocalIdle) -> String {
     let mut said = vec![json!({ "role": "system", "content": HOW })];
     for t in recall(before, MEMORY / 2).iter().filter(|t| !t.answer.is_empty()) {
         said.push(json!({ "role": "user", "content": t.question }));
@@ -412,13 +454,198 @@ pub fn request(tool: Tool, model: &str, before: &[Turn], question: &str) -> Stri
     let mut all = json!({ "model": model, "messages": said, "stream": true });
     match tool {
         Tool::Ollama => {
-            all["keep_alive"] = json!("2m");
+            all["keep_alive"] = idle.ollama_keep_alive();
             // Many models think at length first, and nobody sees that: a short question took a minute. Those that cannot think do not mind.
             all["think"] = json!(false);
         }
-        _ => all["ttl"] = json!(120),
+        _ => {
+            if let Some(ttl) = idle.lm_studio_ttl() {
+                all["ttl"] = json!(ttl);
+            }
+        }
     }
     all.to_string()
+}
+
+/// Request body telling Ollama to immediately unload `model` from VRAM/RAM (`keep_alive: 0`).
+pub fn unload_request(model: &str) -> String {
+    json!({ "model": model, "messages": [], "keep_alive": 0, "stream": false }).to_string()
+}
+
+/// Parse rich model metadata (`name`, on-disk `size_bytes`, parameter size, quant, loaded flag)
+/// from Ollama `/api/tags` or LM Studio `/api/v1/models`.
+pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
+    let Ok(v) = serde_json::from_str::<Value>(said) else { return vec![] };
+    let list = |k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let s = |m: &Value, p: &str| m.pointer(p).and_then(Value::as_str).unwrap_or("").to_string();
+    let u = |m: &Value, p: &str| m.pointer(p).and_then(Value::as_u64).unwrap_or(0);
+    match tool {
+        Tool::Ollama => list("models")
+            .into_iter()
+            .filter(|m| m.get("remote_host").is_none() && m.get("remote_model").is_none())
+            .filter_map(|m| {
+                let name = m.get("name").and_then(Value::as_str)?.to_string();
+                if name.is_empty() || name.to_lowercase().contains("embed") || name.ends_with("cloud") {
+                    return None;
+                }
+                Some(ModelMeta { name, size_bytes: u(&m, "/size"), param_size: s(&m, "/details/parameter_size"), quant: s(&m, "/details/quantization_level"), loaded: false })
+            })
+            .collect(),
+        Tool::LmStudio => {
+            let mut out: Vec<ModelMeta> = list("models")
+                .into_iter()
+                .filter(|m| m.get("type").and_then(Value::as_str) == Some("llm"))
+                .filter_map(|m| {
+                    let name = m.get("key").and_then(Value::as_str)?.to_string();
+                    if name.is_empty() || name.to_lowercase().contains("embed") {
+                        return None;
+                    }
+                    let size_bytes = u(&m, "/size_bytes").max(u(&m, "/size"));
+                    let loaded = m.get("loaded_instances").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
+                    Some(ModelMeta { name, size_bytes, param_size: s(&m, "/params_string"), quant: s(&m, "/quantization/name"), loaded })
+                })
+                .collect();
+            if out.is_empty() {
+                out = list("data")
+                    .into_iter()
+                    .filter_map(|m| {
+                        let name = m.get("id").and_then(Value::as_str)?.to_string();
+                        if name.is_empty() || name.to_lowercase().contains("embed") {
+                            return None;
+                        }
+                        Some(ModelMeta { name, size_bytes: u(&m, "/size_bytes"), param_size: String::new(), quant: String::new(), loaded: false })
+                    })
+                    .collect();
+            }
+            out
+        }
+        _ => vec![],
+    }
+}
+
+/// Parse Ollama's live `/api/ps` response for exact resident VRAM and RAM of currently loaded models.
+pub fn parse_ollama_ps(said: &str) -> Vec<LiveModelUsage> {
+    let Ok(v) = serde_json::from_str::<Value>(said) else { return vec![] };
+    v.get("models")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let name = m.get("name").or_else(|| m.get("model")).and_then(Value::as_str)?.to_string();
+                    let size_bytes = m.get("size").and_then(Value::as_u64).unwrap_or(0);
+                    let vram_bytes = m.get("size_vram").and_then(Value::as_u64).unwrap_or(0);
+                    (!name.is_empty() && size_bytes > 0).then_some(LiveModelUsage { name, size_bytes, vram_bytes })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Fallback dynamic weight-size estimator from any model name/tag (e.g. `qwen3:8b`, `llama3.2:3b-q8_0`,
+/// `deepseek-r1:14b`, `gemma-2-27b-it-Q4_K_M`, `phi-3.5-mini-3.8b`) when `size_bytes` is unavailable.
+pub fn estimate_bytes_from_name(model_name: &str, param_hint: &str, quant_hint: &str) -> Option<u64> {
+    let lower = format!("{} {}", model_name, param_hint).to_ascii_lowercase();
+    let quant_src = format!("{} {}", model_name, quant_hint).to_ascii_lowercase();
+    // Extract `<number>b` token (e.g., `8b`, `3.8b`, `0.5b`, `70b`, `e4b`).
+    let mut params_b: Option<f64> = None;
+    for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        let t = tok.trim_start_matches('e');
+        if let Some(num) = t.strip_suffix('b') {
+            if let Ok(v) = num.parse::<f64>() {
+                if (0.1..=1000.0).contains(&v) {
+                    params_b = Some(v);
+                    break;
+                }
+            }
+        }
+    }
+    let b = params_b?;
+    // Bytes per parameter from quantization hint (defaults to standard 4-bit ~0.60 B/param).
+    let bpp = if quant_src.contains("fp16") || quant_src.contains("f16") || quant_src.contains("bf16") {
+        2.0
+    } else if quant_src.contains("q8") || quant_src.contains("int8") {
+        1.08
+    } else if quant_src.contains("q6") {
+        0.84
+    } else if quant_src.contains("q5") {
+        0.72
+    } else if quant_src.contains("q3") {
+        0.48
+    } else if quant_src.contains("q2") {
+        0.38
+    } else {
+        0.62
+    };
+    Some((b * 1_000_000_000.0 * bpp).round() as u64)
+}
+
+/// Compute exact live usage (if currently warm in `/api/ps`) or an accurate dynamic idle memory interval
+/// `[weights×1.12 + 250 MB .. weights×1.35 + 600 MB]` classified against the PC's real GPU VRAM.
+pub fn estimate_idle_usage(meta: Option<&ModelMeta>, model_name: &str, live: Option<&LiveModelUsage>, gpu_vram_bytes: u64) -> Option<IdleEstimate> {
+    if let Some(l) = live {
+        let vram = l.vram_bytes;
+        let ram = l.size_bytes.saturating_sub(l.vram_bytes);
+        let placement = if vram == 0 {
+            IdlePlacement::Ram
+        } else if ram > 256 * 1024 * 1024 {
+            IdlePlacement::Split
+        } else {
+            IdlePlacement::Vram
+        };
+        return Some(IdleEstimate { min_bytes: l.size_bytes, max_bytes: l.size_bytes, placement, exact_vram: Some(vram), exact_ram: Some(ram), warm: true });
+    }
+    let disk = meta.map(|m| m.size_bytes).filter(|&b| b > 0).or_else(|| estimate_bytes_from_name(model_name, meta.map_or("", |m| m.param_size.as_str()), meta.map_or("", |m| m.quant.as_str())))?;
+    const MB: f64 = 1024.0 * 1024.0;
+    let min_bytes = ((disk as f64) * 1.12 + 250.0 * MB).round() as u64;
+    let max_bytes = ((disk as f64) * 1.35 + 600.0 * MB).round() as u64;
+    let placement = if gpu_vram_bytes < 1024 * 1024 * 1024 {
+        IdlePlacement::Ram
+    } else if (max_bytes as f64) <= (gpu_vram_bytes as f64) * 0.88 {
+        IdlePlacement::Vram
+    } else {
+        IdlePlacement::Split
+    };
+    Some(IdleEstimate { min_bytes, max_bytes, placement, exact_vram: None, exact_ram: None, warm: meta.is_some_and(|m| m.loaded) })
+}
+
+/// Format an `IdleEstimate` into a crisp, honest human-readable readout (English or French).
+pub fn format_idle_usage(est: &IdleEstimate, french: bool) -> String {
+    let gb = |b: u64| {
+        let g = b as f64 / (1024.0 * 1024.0 * 1024.0);
+        let s = if g >= 10.0 { format!("{g:.0}") } else { format!("{g:.1}") };
+        if french {
+            format!("{} Go", s.replace('.', ","))
+        } else {
+            format!("{s} GB")
+        }
+    };
+    if let (Some(vram), Some(ram)) = (est.exact_vram, est.exact_ram) {
+        let tag = if french { "En mémoire :" } else { "Warm now:" };
+        let idle = if french { "~0 % CPU/GPU au repos" } else { "~0% idle compute" };
+        if vram > 0 && ram > 256 * 1024 * 1024 {
+            return format!("{tag} {} VRAM + {} RAM · {idle}", gb(vram), gb(ram));
+        } else if vram > 0 {
+            return format!("{tag} {} VRAM · {idle}", gb(vram));
+        } else {
+            return format!("{tag} {} RAM · {idle}", gb(ram));
+        }
+    }
+    let where_txt = match est.placement {
+        IdlePlacement::Vram => "VRAM",
+        IdlePlacement::Split => "VRAM + RAM",
+        IdlePlacement::Ram => "RAM",
+    };
+    let idle = if french { "~0 % calcul au repos" } else { "~0% idle compute" };
+    let prefix = if est.warm {
+        if french {
+            "En mémoire · "
+        } else {
+            "Warm · "
+        }
+    } else {
+        ""
+    };
+    format!("{prefix}~{}–{} {where_txt} · {idle}", gb(est.min_bytes), gb(est.max_bytes))
 }
 
 /// Where Ollama listens, from the variable that can change it. Never another computer.
@@ -1151,8 +1378,11 @@ mod tests {
         assert_eq!(plain("<think>\nhm</think>\n\n**Rabat**"), "Rabat");
         assert_eq!(plain("<think>still"), "");
         let t = [Turn { question: "a".into(), answer: "b".into() }, Turn { question: "lost".into(), answer: String::new() }];
-        let r: Value = serde_json::from_str(&request(Ollama, "m", &t, "c")).unwrap();
+        let r: Value = serde_json::from_str(&request(Ollama, "m", &t, "c", crate::config::LocalIdle::Short)).unwrap();
         assert_eq!(r["think"], json!(false));
+        assert_eq!(r["keep_alive"], json!("2m"));
+        let r_always: Value = serde_json::from_str(&request(Ollama, "m", &t, "c", crate::config::LocalIdle::Always)).unwrap();
+        assert_eq!(r_always["keep_alive"], json!(-1));
         assert_eq!(r["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
     }
     #[test]
@@ -1218,5 +1448,48 @@ mod tests {
         // Unpinning works cleanly.
         assert!(!k.pin(first));
         assert!(!k.get(first).unwrap().pinned);
+    }
+
+    #[test]
+    fn dynamic_local_model_idle_estimator_covers_any_model_and_live_ps() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        // 1. Parse Ollama /api/tags metadata + /api/ps live usage.
+        let tags = r#"{"models":[{"name":"qwen3:8b","size":5368709120,"details":{"parameter_size":"8.2B","quantization_level":"Q4_K_M"}}]}"#;
+        let meta = parse_model_meta(Ollama, tags);
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta[0].size_bytes, 5 * GB);
+
+        // Cold estimate on a 12 GB GPU -> fits in VRAM, dynamic interval ~5.8-7.3 GB!
+        let est = estimate_idle_usage(Some(&meta[0]), "qwen3:8b", None, 12 * GB).unwrap();
+        assert_eq!(est.placement, IdlePlacement::Vram);
+        assert!(!est.warm);
+        assert!(est.min_bytes >= 5 * GB && est.max_bytes > est.min_bytes && est.max_bytes <= 8 * GB);
+        assert!(format_idle_usage(&est, false).contains("VRAM"));
+
+        // Same model on a 6 GB GPU -> Split VRAM + RAM!
+        let split = estimate_idle_usage(Some(&meta[0]), "qwen3:8b", None, 6 * GB).unwrap();
+        assert_eq!(split.placement, IdlePlacement::Split);
+
+        // Same model with no dedicated GPU -> RAM only!
+        let cpu = estimate_idle_usage(Some(&meta[0]), "qwen3:8b", None, 0).unwrap();
+        assert_eq!(cpu.placement, IdlePlacement::Ram);
+
+        // Live /api/ps measurement overrides estimate with exact resident VRAM + RAM!
+        let ps = r#"{"models":[{"name":"qwen3:8b","size":6657199308,"size_vram":6227702579}]}"#;
+        let live = parse_ollama_ps(ps);
+        assert_eq!(live.len(), 1);
+        let warm = estimate_idle_usage(Some(&meta[0]), "qwen3:8b", Some(&live[0]), 12 * GB).unwrap();
+        assert!(warm.warm);
+        assert_eq!(warm.exact_vram, Some(6227702579));
+        assert!(format_idle_usage(&warm, false).starts_with("Warm now:"));
+
+        // Fallback estimator from arbitrary unseen model name (no size_bytes).
+        let big = estimate_idle_usage(None, "deepseek-r1:32b-q4_K_M", None, 24 * GB).unwrap();
+        assert!(big.min_bytes > 20 * GB && big.max_bytes < 30 * GB);
+        assert_eq!(big.placement, IdlePlacement::Split);
+
+        // Unload payload zeroes keep_alive.
+        let unl: Value = serde_json::from_str(&unload_request("qwen3:8b")).unwrap();
+        assert_eq!(unl["keep_alive"], json!(0));
     }
 }

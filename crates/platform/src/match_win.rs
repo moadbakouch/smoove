@@ -13,7 +13,7 @@ use windows::core::*;
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TRANSITIONS_FORCEDISABLED};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW};
@@ -428,15 +428,18 @@ pub fn apply_folder_icon(folder: &Path, rgb: u32, dark: bool) -> bool {
     let file = ledger_path();
     let mut ledger = load_ledger(&file);
     let mut backup = ledger.get(Part::Folders).cloned().unwrap_or_default();
+    let prev_backup = backup.clone();
+    let had_entry = ledger.get(Part::Folders).is_some();
     backup.done = false;
+    let folder_key_path = ini_path.parent().unwrap_or(folder);
+    let folder_str = folder_key_path.to_string_lossy().into_owned();
     if let Some(existing) = backup.files.iter_mut().find(|f| f.path.eq_ignore_ascii_case(&ini_str)) {
         existing.now = new_ini.clone();
     } else {
         let target = FileTarget { path: ini_str.clone(), now: new_ini.clone() };
         let planned = PartBackup::plan(&[], &[target], |_, _| None, |p| std::fs::read(p).ok());
         backup.files.extend(planned.files);
-        let folder_str = folder.to_string_lossy().into_owned();
-        let attrs = unsafe { GetFileAttributesW(&HSTRING::from(folder.as_os_str())) };
+        let attrs = unsafe { GetFileAttributesW(&HSTRING::from(folder_key_path.as_os_str())) };
         let had_ro = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY.0) != 0;
         backup.meta.insert(format!("ro:{folder_str}"), if had_ro { "1" } else { "0" }.into());
     }
@@ -446,13 +449,27 @@ pub fn apply_folder_icon(folder: &Path, rgb: u32, dark: bool) -> bool {
     }
 
     // Clear hidden/system temporarily if overwriting an existing desktop.ini.
-    if ini_path.exists() {
+    let prev_ini_attrs = if ini_path.exists() {
         unsafe {
-            let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), FILE_ATTRIBUTE_READONLY);
+            let a = GetFileAttributesW(&HSTRING::from(ini_path.as_os_str()));
             let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL);
+            (a != INVALID_FILE_ATTRIBUTES).then_some(a)
         }
-    }
+    } else {
+        None
+    };
     if std::fs::write(&ini_path, &new_ini).is_err() {
+        if let Some(a) = prev_ini_attrs {
+            unsafe {
+                let _ = SetFileAttributesW(&HSTRING::from(ini_path.as_os_str()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(a));
+            }
+        }
+        if had_entry {
+            ledger.insert(Part::Folders, prev_backup);
+        } else {
+            ledger.remove(Part::Folders);
+        }
+        let _ = save_ledger(&file, &ledger);
         return false;
     }
     unsafe {
@@ -546,9 +563,9 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
     }
 
     let own_pid = std::process::id();
-    let live: HashSet<isize> = hwnds.iter().copied().collect();
-    // Drop closed windows from our tracking set.
-    set.retain(|h| live.contains(h));
+    // Prune only genuinely destroyed windows — keep cloaked windows on other Virtual Desktops so
+    // turning A3/A4 off or entering a game resets them too.
+    set.retain(|&h| unsafe { IsWindow(Some(util::hwnd(h))).as_bool() });
 
     for &h in hwnds {
         let mut pid = 0u32;
@@ -589,8 +606,6 @@ pub fn reset_all_dwm() {
     }
     unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
         unsafe {
-            let off = 0u32;
-            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const u32 as _, 4);
             if IsWindowVisible(h).as_bool() {
                 let def = DWMWA_COLOR_DEFAULT;
                 let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &def as *const u32 as _, 4);

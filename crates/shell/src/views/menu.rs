@@ -122,7 +122,11 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 let hidden = st.cfg.bar.app_recent_hidden.get(id).map(Vec::as_slice).unwrap_or(&[]);
                 let files = smooth_core::jump::merge_recent(&raw, pins, hidden, smooth_core::jump::MAX_FILES);
                 for (name, path, pinned) in &files {
-                    let glyph = if std::path::Path::new(path).is_dir() { g::FOLDER } else { g::FILE };
+                    // Use background-computed `is_dir` from `JumpList` (never call blocking `Path::is_dir()` on UI thread for network shares!).
+                    let is_dir = jl
+                        .and_then(|j| j.files.iter().find(|f| f.path.eq_ignore_ascii_case(path)).map(|f| f.is_dir))
+                        .unwrap_or_else(|| !path.starts_with("\\\\") && std::path::Path::new(path).extension().is_none() && path.ends_with('\\'));
+                    let glyph = if is_dir { g::FOLDER } else { g::FILE };
                     let (pin_gl, pin_lbl) = if *pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Pin")) };
                     v.push(Some(Item {
                         glyph,
@@ -626,7 +630,15 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             if !n.aumid.is_empty() {
                 let muted = st.cfg.alerts.muted.contains(&n.aumid);
-                v.push(i(if muted { g::BELL } else { g::MUTE }, if muted { tr("Unmute app") } else { tr("Mute app") }, Act::MuteApp(n.aumid.clone(), !muted)));
+                let aumid = n.aumid.clone();
+                let act = Act::Set(Rc::new(move |c| {
+                    if muted {
+                        c.alerts.muted.retain(|x| x != &aumid);
+                    } else if !c.alerts.muted.contains(&aumid) {
+                        c.alerts.muted.push(aumid.clone());
+                    }
+                }));
+                v.push(i(if muted { g::BELL } else { g::MUTE }, if muted { tr("Unmute app") } else { tr("Mute app") }, act));
                 v.push(i(g::DELETE, tr("Clear all from this app"), Act::NotesClearApp(n.app_key())));
                 v.push(None);
             }
@@ -829,7 +841,7 @@ mod tests {
                 dir: String::new(),
             }],
         }];
-        let files = (0..12).map(|n| RecentFile { name: format!("file{n}.txt"), path: format!("C:\\file{n}.txt") }).collect();
+        let files = (0..12).map(|n| RecentFile { name: format!("file{n}.txt"), path: format!("C:\\file{n}.txt"), is_dir: false }).collect();
         st.jump_list = Some(("Chrome".into(), JumpList { tasks, categories, files }));
         let w = words(&st, &Menu::App("Chrome".into()));
         assert_eq!(w[0], "Most visited");

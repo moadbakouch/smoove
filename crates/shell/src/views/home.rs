@@ -648,7 +648,9 @@ fn calendar_inner(ui: &mut Ui, mut a: Rect, most: usize, full_month: bool, stand
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
-        ui.button(head.cut_right(68.0).inset(2.0, 3.0), None, tr("Today"), Kind::Normal, Act::Day(today));
+        let lbl = tr("Today");
+        let w = (ui.p.measure(lbl, 13.0, 500) + 24.0).max(68.0);
+        ui.button(head.cut_right(w).inset(2.0, 3.0), None, lbl, Kind::Normal, Act::Day(today));
     }
     let title = format!("{} {}", month(st.day.m), st.day.y);
     if standalone {
@@ -705,7 +707,8 @@ fn calendar_inner(ui: &mut Ui, mut a: Rect, most: usize, full_month: bool, stand
         ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
         r.cut_left(18.0);
         let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
-        ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
+        let when_w = (ui.p.measure(&when, 12.5, 600) + 12.0).clamp(62.0, 130.0);
+        ui.text(&when, r.cut_left(when_w), 12.5, 600, c.dim);
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }

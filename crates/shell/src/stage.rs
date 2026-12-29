@@ -63,6 +63,7 @@ pub struct MonitorStripSpec {
     pub accent: (u8, u8, u8),
     pub radius: f32,
     pub reduce_motion: bool,
+    pub keep_shown_if_empty: bool,
     pub hovered: Option<u64>,
     pub anim_dur: Duration,
     pub cards: Vec<StripCard>,
@@ -180,6 +181,7 @@ struct MonitorStage {
     fx_visible: bool,
     drop_registered: bool,
     last_mon: (i32, i32, i32, i32),
+    last_origin: Option<(i32, i32)>,
 }
 
 /// Manages all per-monitor floating GPU 3D Stage Manager strips & full-monitor sideways transition overlays.
@@ -240,8 +242,15 @@ impl StageStripHost {
                             h.last_hover = None;
                         }
                     });
+                    // During a 2-app switch flight, `spec.cards` is transiently empty while the outgoing card
+                    // flies into the strip: keep `strip_shown = true` so the landing card doesn't double-slide!
+                    if spec.visible && spec.keep_shown_if_empty {
+                        st.strip_scene.sync(gfx, &[], (0.0, 0.0), Duration::ZERO);
+                        continue;
+                    }
                     if st.strip_shown {
                         st.strip_shown = false;
+                        st.last_origin = None;
                         let hide_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(170) };
                         if hide_dur.is_zero() {
                             st.hide_after = None;
@@ -276,7 +285,12 @@ impl StageStripHost {
             let wh = (wy2 - wy).max(64);
 
             let host = self.ensure_monitor(m, spec.side, spec.bar_hwnd);
-            let was_shown = host.strip_shown;
+            let was_shown = host.strip_shown && host.strip_scene.is_shown();
+            let window_shift = match host.last_origin {
+                Some((px, py)) if was_shown => ((wx - px) as f32, (wy - py) as f32),
+                _ => (0.0, 0.0),
+            };
+            host.last_origin = Some((wx, wy));
             host.strip_shown = true;
             host.hide_after = None;
 
@@ -318,8 +332,9 @@ impl StageStripHost {
             }
 
             let dur = if spec.reduce_motion { Duration::ZERO } else { spec.anim_dur };
-            host.strip_scene.sync(gfx, &card_specs, dur);
-            if !was_shown {
+            host.strip_scene.sync(gfx, &card_specs, window_shift, dur);
+            // Re-check `is_shown()` in case `ensure_tree()` rebuilt the DComp tree on GPU recovery!
+            if !was_shown || !host.strip_scene.is_shown() {
                 let show_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
                 host.strip_scene.animate_visibility(true, slide_px, show_dur);
             }
@@ -432,6 +447,22 @@ impl StageStripHost {
     pub fn clear_drop_zone(&mut self) {
         for host in self.strips.values_mut() {
             host.fx_scene.clear_drop_zone();
+            if host.fx_visible && !host.fx_scene.is_busy() {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
+        }
+    }
+
+    /// Clear ONLY finished transition flights without interrupting an active card drag or drop zone!
+    pub fn finish_flights(&mut self, monitor_id: Option<isize>) {
+        for (&mid, host) in &mut self.strips {
+            if monitor_id.is_some_and(|want| want != mid) {
+                continue;
+            }
+            host.fx_scene.clear_flights();
             if host.fx_visible && !host.fx_scene.is_busy() {
                 unsafe {
                     let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
@@ -562,6 +593,7 @@ fn create_monitor_stage(monitor_id: isize, side: StageSide, mon_box: (i32, i32, 
             fx_visible: false,
             drop_registered,
             last_mon: mon_box,
+            last_origin: None,
         }
     }
 }

@@ -548,6 +548,12 @@ impl App {
                 let norm = key.trim().to_ascii_lowercase();
                 self.st.toasts.retain(|t| t.note.app_key() != norm);
                 self.st.sync_notes_view();
+                let live_uids: std::collections::HashSet<u64> = self.st.notes.iter().map(|n| n.uid).collect();
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(u, _) if !live_uids.contains(u)));
+                self.st.note_picks.retain(|(u, _), _| live_uids.contains(u));
+                if matches!(self.st.field, Some(Field::NoteReply(u, _)) if !live_uids.contains(&u)) {
+                    self.set_field(None);
+                }
                 self.notes_changed();
                 self.save();
             }

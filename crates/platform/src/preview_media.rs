@@ -18,7 +18,6 @@ use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TY
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11SurfaceFromDXGISurface;
 
 /// Maximum inline preview video dimensions (GPU scales cleanly before staging readback).
@@ -64,6 +63,7 @@ struct ActiveSession {
     volume: f32,
     muted: bool,
     force_grab: bool,
+    opened_at: Instant,
     last_sent: Instant,
 }
 
@@ -81,7 +81,8 @@ impl ActiveSession {
         player.SetSource(&source).ok()?;
         let _ = player.Play();
         let d3d = if is_video { create_d3d11() } else { None };
-        Some(Self { seq, is_video, player, d3d, surfaces: None, volume, muted, force_grab: true, last_sent: Instant::now() - Duration::from_secs(1) })
+        let now = Instant::now();
+        Some(Self { seq, is_video, player, d3d, surfaces: None, volume, muted, force_grab: true, opened_at: now, last_sent: now - Duration::from_secs(1) })
     }
 
     fn ensure_surfaces(&mut self) -> bool {
@@ -110,16 +111,29 @@ impl ActiveSession {
         let dur_ms = (sess.NaturalDuration().map(|t| t.Duration).unwrap_or(0).max(0) / 10_000) as u64;
 
         let mut frame = None;
-        if self.is_video && (playing || self.force_grab) && self.ensure_surfaces() {
-            if let (Some((_, ctx)), Some(s)) = (&self.d3d, &self.surfaces) {
-                if self.player.CopyFrameToVideoSurface(&s.surface).is_ok() {
-                    frame = readback_bgra(ctx, &s.gpu_tex, &s.staging, s.w, s.h);
-                    self.force_grab = false;
+        if self.is_video && (playing || self.force_grab) {
+            if self.ensure_surfaces() {
+                if let (Some((_, ctx)), Some(s)) = (&self.d3d, &self.surfaces) {
+                    if self.player.CopyFrameToVideoSurface(&s.surface).is_ok() {
+                        frame = readback_bgra(ctx, &s.gpu_tex, &s.staging, s.w, s.h);
+                        self.force_grab = false;
+                    }
                 }
+            } else if self.force_grab && self.opened_at.elapsed() >= Duration::from_secs(4) {
+                // Bounded startup grace so broken/audio-only/unsupported videos never spin at 30 Hz forever.
+                self.force_grab = false;
+            }
+        } else if !self.is_video {
+            // Audio never needs repeated video frame grabs.
+            if self.force_grab {
+                self.force_grab = false;
+                self.last_sent = Instant::now();
+                post(MediaUpdate { seq: self.seq, frame: None, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
+                return;
             }
         }
 
-        if frame.is_some() || self.force_grab || self.last_sent.elapsed() >= Duration::from_millis(180) {
+        if frame.is_some() || self.force_grab || (playing && self.last_sent.elapsed() >= Duration::from_millis(180)) {
             self.last_sent = Instant::now();
             post(MediaUpdate { seq: self.seq, frame, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
         }
@@ -134,15 +148,13 @@ impl ActiveSession {
 }
 
 /// Spawn the lazy inline media player controller thread.
-/// Completely idle (blocking on `rx.recv()`) when no video/audio is previewed -> 0% idle CPU.
+/// Completely idle (blocking on `rx.recv()`) when no video/audio is previewed or when paused -> 0% idle CPU.
 pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
     let (tx, rx) = mpsc::channel::<MediaCmd>();
     std::thread::Builder::new()
         .name("preview-media".into())
         .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
+            let _com = crate::util::ComGuard::mta();
             let mut active: Option<ActiveSession> = None;
             let mut volume = 0.85f32;
             let mut muted = false;
@@ -153,18 +165,21 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                         Err(_) => break,
                     },
                     Some(s) => {
-                        let playing = s.player.PlaybackSession().ok().and_then(|ps| ps.PlaybackState().ok()) == Some(MediaPlaybackState::Playing);
-                        let wait = if !playing && !s.force_grab {
-                            Duration::from_millis(250)
-                        } else if s.is_video {
-                            Duration::from_millis(33)
+                        let st = s.player.PlaybackSession().ok().and_then(|ps| ps.PlaybackState().ok()).unwrap_or(MediaPlaybackState::None);
+                        let active_play = matches!(st, MediaPlaybackState::Playing | MediaPlaybackState::Opening | MediaPlaybackState::Buffering);
+                        if !active_play && !s.force_grab {
+                            // 0% idle CPU while paused or ended!
+                            match rx.recv() {
+                                Ok(c) => Some(c),
+                                Err(_) => break,
+                            }
                         } else {
-                            Duration::from_millis(160)
-                        };
-                        match rx.recv_timeout(wait) {
-                            Ok(c) => Some(c),
-                            Err(RecvTimeoutError::Timeout) => None,
-                            Err(RecvTimeoutError::Disconnected) => break,
+                            let wait = if s.is_video { Duration::from_millis(33) } else { Duration::from_millis(160) };
+                            match rx.recv_timeout(wait) {
+                                Ok(c) => Some(c),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
                         }
                     }
                 };

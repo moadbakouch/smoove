@@ -824,40 +824,48 @@ fn assistants(l: &mut List) {
             use smooth_core::config::LocalIdle;
             // Dynamic idle resource readout for whichever local model is selected (or first installed local model).
             let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
-            let idle_sub = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
+            let idle_note = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
                 Some((mname, est)) => {
                     let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
                     let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
-                    format!("{mname}: {usage}{gpu_note}")
+                    format!("{mname}: {usage}{gpu_note}. {}", tr("Always unloads automatically when a game starts."))
                 }
-                None => tr("Keeps your local model warm in memory for faster replies. Always unloads when a game starts.").into(),
+                None => tr("Local models always unload automatically as soon as a game starts so your graphics card stays free.").into(),
             };
             l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
                 tr("Keep local model ready"),
-                &idle_sub,
+                tr("Faster replies; unloads in games"),
                 picks!(
                     st.cfg.search.local_idle,
                     search.local_idle;
-                    tr("2 minutes") => LocalIdle::Short,
-                    tr("10 minutes") => LocalIdle::Medium,
-                    tr("30 minutes") => LocalIdle::Long,
-                    tr("Always (pauses in games)") => LocalIdle::Always
+                    tr("2 min") => LocalIdle::Short,
+                    tr("10 min") => LocalIdle::Medium,
+                    tr("30 min") => LocalIdle::Long,
+                    tr("Always") => LocalIdle::Always
                 ),
             );
-            if !st.model_live.is_empty() {
+            let lms_loaded: Vec<&str> = st.model_meta.get(&Tool::LmStudio).into_iter().flatten().filter(|m| m.loaded).map(|m| m.name.as_str()).collect();
+            if !st.model_live.is_empty() || !lms_loaded.is_empty() {
                 let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
                 let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
-                let names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
+                let mut names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
+                for n in &lms_loaded {
+                    if !names.contains(n) {
+                        names.push(*n);
+                    }
+                }
                 let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
                     format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
                 } else if total_vram > 0 {
                     format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
-                } else {
+                } else if total_ram > 0 {
                     format!("{} · {} RAM", names.join(", "), bytes(total_ram))
+                } else {
+                    format!("{} · LM Studio", names.join(", "))
                 };
-                l.tags("ai ollama unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
+                l.tags("ai ollama lm studio unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
             }
-            l.note(tr("Local models always unload automatically as soon as a game starts so your graphics card stays free."));
+            l.note(&idle_note);
         }
     });
     l.group(tr("How to ask"), |l| {
@@ -1146,7 +1154,7 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("autohide auto hide vanish edge reveal").pick(
                     tr("Hide by itself"),
                     if matches!(cfg.bar.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
-                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
+                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("Covered") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
                 );
                 match cfg.bar.hide {
                     Hide::Never => l
@@ -1361,8 +1369,8 @@ fn rows(l: &mut List, p: Page) {
                         tr("Pinned apps stay everywhere"),
                         picks!(cfg.bar.apps_on, bar.apps_on;
                             tr("Everywhere") => AppsOn::Everywhere,
-                            tr("Where the window is") => AppsOn::Own,
-                            tr("Everything on the main screen, elsewhere only its own") => AppsOn::MainAndOwn
+                            tr("Own screen") => AppsOn::Own,
+                            tr("Main + own") => AppsOn::MainAndOwn
                         ),
                     );
                 }
@@ -1442,9 +1450,9 @@ fn rows(l: &mut List, p: Page) {
                     tr("Recent strip"),
                     tr("Hides automatically when a window reaches the edge"),
                     picks!(cfg.bar.stage.hide, bar.stage.hide;
-                        tr("Auto-hide when covered") => StageHide::Auto,
-                        tr("Always show") => StageHide::Always,
-                        tr("Only at screen edge") => StageHide::EdgeOnly
+                        tr("Auto-hide") => StageHide::Auto,
+                        tr("Always") => StageHide::Always,
+                        tr("Edge only") => StageHide::EdgeOnly
                     ),
                 );
                 l.tags("stage manager side left right").pick(

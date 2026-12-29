@@ -668,7 +668,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         // Each has the only button that closes it. All windows at once are in the menu of the app.
         // What belongs to the whole app stands beside the one at the top right.
-        let more = if n + 1 == cols { std::mem::take(&mut controls) } else { vec![] };
+        let more = if n + 1 == cols.min(list.len()) { std::mem::take(&mut controls) } else { vec![] };
         preview(ui, w, r, true, more);
         let own: Vec<_> = own_buttons(st, w.hwnd).collect();
         let row = rect(r.x, r.bottom(), r.w, below).center(own.len() as f32 * 32.0, 28.0);

@@ -108,6 +108,7 @@ pub struct DragPreviewSpec {
     pub rect: Rect,
     pub tilt_y_deg: f32,
     pub ready_to_merge: bool,
+    pub count: usize,
     pub radius: f32,
     pub scale: f32,
     pub dark: bool,
@@ -563,6 +564,18 @@ fn attach_cropped_thumb(win: HWND, tree: &DCompTree, parent: &IDCompositionVisua
         if f(win, source, 2, &props, tree.dev.as_raw(), &mut raw_v, &mut tid).is_err() || raw_v.is_null() {
             return None;
         }
+        // Guard `tid` immediately so any `?` failure below never leaks a DWM thumbnail handle.
+        struct TidGuard(isize);
+        impl Drop for TidGuard {
+            fn drop(&mut self) {
+                if self.0 != 0 {
+                    unsafe {
+                        let _ = DwmUnregisterThumbnail(self.0);
+                    }
+                }
+            }
+        }
+        let mut tid_guard = TidGuard(tid);
         let thumb_vis: IDCompositionVisual2 = IUnknown::from_raw(raw_v).cast().ok()?;
         let sx = local_rect.w / sw;
         let sy = local_rect.h / sh;
@@ -582,7 +595,9 @@ fn attach_cropped_thumb(win: HWND, tree: &DCompTree, parent: &IDCompositionVisua
         }
         wrap.AddVisual(&thumb_vis, false, None).ok()?;
         parent.AddVisual(&wrap, false, None).ok()?;
-        Some(RegisteredThumb { id: tid, vis: wrap })
+        let id = tid_guard.0;
+        tid_guard.0 = 0;
+        Some(RegisteredThumb { id, vis: wrap })
     }
 }
 
@@ -595,8 +610,10 @@ struct StripCardNode {
     thumbs: Vec<RegisteredThumb>,
     stacked_layers: usize,
     fallback_fill: bool,
-    icon_ptrs: Vec<usize>,
+    fallback_retries: u8,
+    icons: Vec<Rc<Bitmap>>,
     rect: Rect,
+    radius: f32,
     pivot_x: f32,
     tilt_y: f32,
     tilt_x: f32,
@@ -612,8 +629,8 @@ fn anchor_pos(r: Rect, pivot_x: f32) -> (f32, f32) {
     (r.x + r.w * pivot_x.clamp(0.0, 1.0), r.cy())
 }
 
-fn icon_ptrs_of(icons: &[Rc<Bitmap>]) -> Vec<usize> {
-    icons.iter().map(|b| Rc::as_ptr(b) as usize).collect()
+fn same_icons(a: &[Rc<Bitmap>], b: &[Rc<Bitmap>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y))
 }
 
 /// Persistent GPU 3D Stage Strip scene attached to one monitor's `strip_bg_hwnd`.
@@ -663,22 +680,38 @@ impl StageStripScene {
         }
     }
 
-    pub fn sync(&mut self, gfx: &Gfx, specs: &[StageCardSpec], anim_dur: Duration) {
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    pub fn sync(&mut self, gfx: &Gfx, specs: &[StageCardSpec], window_shift: (f32, f32), anim_dur: Duration) {
         if !self.ensure_tree(gfx) {
             return;
         }
+        let (dx, dy) = window_shift;
         let mut old = std::mem::take(&mut self.nodes);
+        // Shift remembered rects into the new strip-window-local coordinate system so cards never jump
+        // when the strip window grows/shrinks/repositions on card add/remove!
+        if dx.abs() > 0.5 || dy.abs() > 0.5 {
+            for n in &mut old {
+                n.rect.x -= dx;
+                n.rect.y -= dy;
+            }
+        }
         let mut next_nodes = Vec::with_capacity(specs.len());
 
         for spec in specs {
             let wkey: Vec<isize> = spec.windows.iter().map(|w| w.0).collect();
             let existing = old.iter().position(|n| n.group_id == spec.group_id).map(|i| old.remove(i));
             // Hover & dim NEVER rebuild the card or re-register DWM thumbnails -> zero blink!
+            // Retry fallback_fill cards up to 4 times so newly-opened UWP windows recover live DWM thumbs.
             let same_content = existing.as_ref().is_some_and(|n| {
                 n.windows_key == wkey
                     && (n.rect.w - spec.rect.w).abs() < 2.0
                     && (n.rect.h - spec.rect.h).abs() < 2.0
+                    && (n.radius - spec.radius).abs() < 0.5
                     && (n.pivot_x - spec.pivot_x).abs() < 0.05
+                    && (!n.fallback_fill || n.fallback_retries >= 4)
                     && n.count == spec.count
                     && n.dark == spec.dark
                     && n.accent == spec.accent
@@ -722,8 +755,7 @@ impl StageStripScene {
                             node.scale = spec.hover_scale;
                         }
                         // If any app icon in this stage finished loading asynchronously, repaint ONLY the chrome surface in-place!
-                        let new_icon_ptrs = icon_ptrs_of(&spec.icons);
-                        if node.icon_ptrs != new_icon_ptrs && tree.has_d2d {
+                        if !same_icons(&node.icons, &spec.icons) && tree.has_d2d {
                             if let Some(cv) = &node.chrome_vis {
                                 if let Ok(cs) = make_base_chrome_surface(
                                     tree,
@@ -742,7 +774,7 @@ impl StageStripScene {
                                     unsafe {
                                         let _ = cv.SetContent(&cs);
                                     }
-                                    node.icon_ptrs = new_icon_ptrs;
+                                    node.icons = spec.icons.clone();
                                 }
                             }
                         }
@@ -761,10 +793,14 @@ impl StageStripScene {
                 }
                 (existing, _) => {
                     let prev_pose = existing.as_ref().map(|n| (n.rect, n.tilt_y, n.tilt_x, n.scale));
+                    let prev_retries = existing.as_ref().map_or(0, |n| if n.fallback_fill { n.fallback_retries.saturating_add(1) } else { 0 });
                     if let Some(stale) = existing {
                         self.drop_node(stale);
                     }
-                    if let Some(node) = self.build_card_node(spec, prev_pose, anim_dur) {
+                    if let Some(mut node) = self.build_card_node(spec, prev_pose, anim_dur) {
+                        if node.fallback_fill {
+                            node.fallback_retries = prev_retries;
+                        }
                         next_nodes.push(node);
                     }
                 }
@@ -904,8 +940,10 @@ impl StageStripScene {
             thumbs,
             stacked_layers: layers,
             fallback_fill,
-            icon_ptrs: icon_ptrs_of(&spec.icons),
+            fallback_retries: 0,
+            icons: spec.icons.clone(),
             rect: spec.rect,
+            radius: spec.radius,
             pivot_x: spec.pivot_x,
             tilt_y: spec.tilt_y_deg,
             tilt_x: spec.tilt_x_deg,
@@ -983,7 +1021,7 @@ impl StageTransitionScene {
     }
 
     pub fn is_busy(&self) -> bool {
-        !self.flights.is_empty() || self.drag.is_some()
+        !self.flights.is_empty() || self.drag.is_some() || self.drop_zone.is_some()
     }
 
     fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
@@ -1224,10 +1262,9 @@ impl StageTransitionScene {
         let mut ready_rim = None;
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
-            if let (Ok(cv), Ok(cs)) = (
-                unsafe { tree.dev.CreateVisual() },
-                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.icons.len().max(1), &spec.icons, false, 1, thumb.is_none()),
-            ) {
+            if let (Ok(cv), Ok(cs)) =
+                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count.max(1), &spec.icons, false, 1, thumb.is_none()))
+            {
                 unsafe {
                     let _ = cv.SetContent(&cs);
                     let _ = cv.SetOffsetX2(-overhang);
@@ -1367,9 +1404,11 @@ impl StageTransitionScene {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.clear_drag();
-        self.clear_drop_zone();
+    /// Clear ONLY landed flight visuals without disturbing an active card drag or drop-zone highlight.
+    pub fn clear_flights(&mut self) {
+        if self.flights.is_empty() {
+            return;
+        }
         for node in std::mem::take(&mut self.flights) {
             unsafe {
                 if let Some(t) = &node.thumb {
@@ -1385,6 +1424,12 @@ impl StageTransitionScene {
                 let _ = tree.dev.Commit();
             }
         }
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_drag();
+        self.clear_drop_zone();
+        self.clear_flights();
     }
 }
 

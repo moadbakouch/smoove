@@ -9,6 +9,7 @@ pub mod captures;
 pub mod child;
 pub mod clipboard;
 pub mod desktop_widgets;
+pub mod downloads;
 pub mod files;
 pub mod icon;
 pub mod image;

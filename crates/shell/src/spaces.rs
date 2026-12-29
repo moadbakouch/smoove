@@ -73,6 +73,9 @@ impl App {
         self.dirty |= topic::VIEW | topic::LISTS;
     }
     pub fn space_save(&mut self, name: &str) {
+        if self.st.cfg.bar.stage.enabled {
+            return self.say(tr("Stage Manager is on"), tr("Turn off Stage Manager to save a workspace"));
+        }
         self.windows();
         let windows = self.open_now();
         if windows.is_empty() {
@@ -86,6 +89,9 @@ impl App {
         self.spaces_changed();
     }
     pub fn space_update(&mut self, id: u64) {
+        if self.st.cfg.bar.stage.enabled {
+            return self.say(tr("Stage Manager is on"), tr("Turn off Stage Manager to save a workspace"));
+        }
         self.windows();
         let windows = self.open_now();
         if windows.is_empty() {
@@ -156,6 +162,10 @@ impl App {
         self.way("spaces");
         if space.windows.is_empty() {
             return self.say(&space.name, tr("This workspace has no saved windows"));
+        }
+        // Workspaces and Stage Manager manage window layout differently — cleanly turn off Stage Manager first.
+        if self.st.cfg.bar.stage.enabled {
+            self.set(|c| c.bar.stage.enabled = false);
         }
         self.close(false);
         self.windows();

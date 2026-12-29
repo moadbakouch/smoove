@@ -156,6 +156,8 @@ struct PendingStageTransition {
     restore: Vec<isize>,
     focus: Option<isize>,
     place: Vec<(isize, Rect)>,
+    /// Screen-space landing rects for incoming windows without a pre-captured snapshot (frozen before `restore_silent`).
+    unfrozen_land: Vec<(isize, Rect)>,
 }
 
 struct TrayMenu {
@@ -216,7 +218,7 @@ pub struct Services {
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
-    pub stats: Sender<Option<bool>>,
+    pub stats: Sender<crate::jobs::StatsReq>,
     pub clips: Sender<()>,
     pub preview: Sender<(u64, String, u32)>,
     pub preview_media: Option<Sender<os::preview_media::MediaCmd>>,
@@ -425,6 +427,8 @@ pub struct App {
     stage_wait: Option<(isize, Vec<isize>, Instant, bool)>,
     stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
     stage_in_flight: Vec<isize>,
+    /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
+    stage_snapshots: HashMap<isize, Rc<Bitmap>>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -611,6 +615,7 @@ impl App {
             stage_wait: None,
             stage_win_drag: None,
             stage_in_flight: Vec::new(),
+            stage_snapshots: HashMap::new(),
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -812,15 +817,19 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let hovering_dl = matches!(self.panel(), Some(What::Windows(id)) if self.st.download_info(id).is_some());
+        let any_marks = self.st.cfg.bar.marks && !self.st.marks.is_empty();
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured) || hovering_dl || any_marks;
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: processor load and top-CPU need two fresh looks.
             self.after(
                 Tick::Stats,
                 if self.stats_warming || !self.st.stats.ready {
                     250
-                } else if widget.is_some() {
+                } else if widget.is_some() || hovering_dl {
                     1000
+                } else if any_marks {
+                    1500
                 } else {
                     2000
                 },
@@ -907,12 +916,16 @@ impl App {
             }
             Tick::Shutdown => self.shutdown_comes(),
             Tick::Stats => {
+                use crate::jobs::{StatsReq, StatsTop};
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
-                    _ => None,
+                    Some(What::Widget(Island::Memory)) => StatsTop::Memory,
+                    Some(What::Widget(Island::Cpu)) => StatsTop::Cpu,
+                    Some(What::Widget(Island::Network)) => StatsTop::Network,
+                    _ => StatsTop::None,
                 };
-                let _ = self.to.stats.send(top);
+                let hovering_win = matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Windows(_)));
+                let scan_downloads = self.st.cfg.bar.marks && (hovering_win || !self.st.marks.is_empty() || self.st.stats.down >= smooth_core::stats::NET_TOP_THRESHOLD_BPS);
+                let _ = self.to.stats.send(StatsReq { top, scan_downloads });
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -1073,10 +1086,22 @@ impl App {
             }
             Tick::News => self.tell_news(),
             Tick::Marks => {
+                let now_ms = self.drawn_by.1.elapsed().as_millis() as u64;
                 for (h, k) in std::mem::take(&mut self.marks_new) {
                     if k == Default::default() {
                         self.st.marks.remove(&h);
+                        self.st.mark_exes.remove(&h);
                         continue;
+                    }
+                    if !self.st.mark_exes.contains_key(&h) {
+                        if let Some(exe) = self.st.wins.iter().find(|w| w.hwnd == h && !w.exe.is_empty()).map(|w| w.exe.clone()).or_else(|| wins::process_exe_for_window(h)) {
+                            self.st.mark_exes.insert(h, exe);
+                        }
+                    }
+                    if let Some(frac) = k.progress.part() {
+                        if let Some(app_id) = self.st.owner.get(&h).cloned().or_else(|| self.st.mark_exes.get(&h).cloned()) {
+                            self.st.progress_vel.entry(app_id).or_default().update(frac, now_ms);
+                        }
                     }
                     let old = self.st.marks.get(&h).filter(|o| o.0.badge == k.badge).and_then(|o| o.1.clone());
                     let b = old.or_else(|| k.badge.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone())));
@@ -1084,6 +1109,9 @@ impl App {
                 }
                 if self.st.cfg.bar.marks {
                     self.dirty |= topic::APPS;
+                    if matches!(self.panel(), Some(What::Windows(_))) {
+                        self.dirty |= topic::VIEW;
+                    }
                 }
             }
             Tick::Carry => self.carry_rested(),
@@ -1623,7 +1651,7 @@ impl App {
                     self.after(Tick::Cover, 150);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, net_top, dl_files) => {
                 let ready = s.ready;
                 if ready {
                     st.cpu.push_back(s.cpu);
@@ -1644,6 +1672,23 @@ impl App {
                 self.stats_warming = !ready || matches!(top, Top::Warming);
                 if let Top::Ready(t) = top {
                     st.top = t;
+                }
+                let net_changed = st.net_top != net_top;
+                st.net_top = net_top;
+                if let Some(files) = dl_files {
+                    if st.active_downloads != files {
+                        st.active_downloads = files;
+                        self.dirty |= topic::APPS;
+                        if matches!(self.panel(), Some(What::Windows(_))) {
+                            self.dirty |= topic::VIEW;
+                        }
+                    }
+                } else if !st.active_downloads.is_empty() && st.marks.is_empty() {
+                    st.active_downloads.clear();
+                    self.dirty |= topic::APPS;
+                }
+                if net_changed && self.panel() == Some(&What::Widget(Island::Network)) {
+                    self.dirty |= topic::VIEW;
                 }
                 self.dirty |= topic::STATS;
             }
@@ -1690,12 +1735,17 @@ impl App {
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
-                // Whatever is still in use will be asked for again.
+                // Keep tray, button, and currently open window icons so Stage Manager strip icons never vanish.
                 if st.icons.borrow().len() > 500 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:"));
+                    let keep_open: std::collections::HashSet<&str> = st.owner.values().map(String::as_str).collect();
+                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:") || k.starts_with("winicon:") || keep_open.contains(k.as_str()));
                 }
+                let got = p.is_some();
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
+                if got && self.st.cfg.bar.stage.enabled && !self.game {
+                    self.stage_sync_strips();
+                }
             }
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -2370,6 +2420,10 @@ impl App {
         // A window may send its buttons before it is on the list.
         st.app_buttons.retain(|h, _| wins::exists(*h));
         st.marks.retain(|h, _| wins::exists(*h));
+        st.mark_exes.retain(|h, _| st.marks.contains_key(h));
+        let active_prog_ids: std::collections::HashSet<String> = st.tasks.iter().filter(|t| st.mark(t).0 != os::buttons::Progress::None).map(|t| t.id.clone()).collect();
+        st.progress_vel.retain(|id, _| active_prog_ids.contains(id));
+        self.stage_snapshots.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
         st.icons.borrow_mut().retain(|k, _| k.strip_prefix("button:").is_none_or(|k| k.split(':').next().and_then(|h| h.parse().ok()).is_some_and(|h: isize| st.app_buttons.contains_key(&h))));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
@@ -2471,6 +2525,7 @@ impl App {
             self.stage_flying_out.clear();
             self.stage_wait = None;
             self.stage_win_drag = None;
+            self.stage_snapshots.clear();
             self.stage_finish_pending();
             self.stage_cleanup_fx();
             self.stage_host.hide_all();
@@ -3018,6 +3073,9 @@ impl App {
                 }
             }
         }
+        if self.st.cfg.bar.stage.enabled {
+            self.stage_sync_strips();
+        }
     }
     /// The open pill turns into the search, with this already typed.
     pub fn search_here(&mut self, text: &str) {
@@ -3091,6 +3149,9 @@ impl App {
         }
         self.opened(&what);
         prepare_open_soft(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, what, monitor, from);
+        if self.st.cfg.bar.stage.enabled {
+            self.stage_sync_strips();
+        }
     }
     fn sync_folder_menu(&mut self, what: &What) {
         sync_folder_menu_state(&mut self.st, what);
@@ -3257,6 +3318,9 @@ impl App {
             }
         }
         self.before = 0;
+        if self.st.cfg.bar.stage.enabled {
+            self.stage_sync_strips();
+        }
     }
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
@@ -3268,6 +3332,9 @@ impl App {
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
+            if self.st.cfg.bar.stage.enabled {
+                self.stage_sync_strips();
+            }
         }
     }
     pub fn prefetch_app_menu(&mut self, id: &str) {
@@ -3378,6 +3445,9 @@ impl App {
                 }
             }
         }
+        if self.st.cfg.bar.stage.enabled {
+            self.stage_sync_strips();
+        }
     }
     /// Open a context menu anchored near the Start button (or bottom-left of the screen) for `Win + X`.
     pub fn open_menu_at_start(&mut self, menu: Menu, monitor: isize) {
@@ -3449,7 +3519,7 @@ impl App {
         self.zone_drag = Some(h);
         self.zone_target = None;
         if want_stage {
-            let pre_geom = wins::frame_info(h).map(|(r, _)| (r, wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7))));
+            let pre_geom = wins::frame_info(h).map(|(r, maximized)| smooth_core::stage::WindowGeometry { rect: r, insets: wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7)), maximized });
             self.stage_win_drag = Some((h, pre_geom, None));
         }
         self.later(Tick::Zones, 16);
@@ -3560,8 +3630,8 @@ impl App {
             if dropped_on_strip && is_active_win {
                 self.stage_park(wh);
                 // Preserve clean pre-drag size AFTER fly-out starts so Aero Snap at x=0 never corrupts restored size!
-                if let Some((_, Some((pre_r, pre_insets)), _)) = stage_drag {
-                    self.stage_mgr.remember_geometry(wh, pre_r, pre_insets);
+                if let Some((_, Some(pre), _)) = stage_drag {
+                    self.stage_mgr.remember_geometry(wh, pre.rect, pre.insets, pre.maximized);
                 }
             } else {
                 self.stage_mgr.mark_user_positioned(wh);
@@ -4019,8 +4089,11 @@ impl App {
     }
 
     fn clear_tray_menu(&mut self) {
-        self.tray_menu = None;
+        let had = self.tray_menu.take().is_some();
         self.cancel(Tick::TrayMenu);
+        if had && self.st.cfg.bar.stage.enabled {
+            self.stage_sync_strips();
+        }
     }
 
     fn tray_foreground(&mut self, settled: bool) {
@@ -5036,6 +5109,9 @@ impl App {
 
     pub fn stage_toggle(&mut self) {
         let on = !self.st.cfg.bar.stage.enabled;
+        if on && self.bringing.is_some() {
+            self.space_cancel();
+        }
         self.set(|c| c.bar.stage.enabled = on);
     }
 
@@ -5086,9 +5162,40 @@ impl App {
         }
     }
 
+    /// Resolve a high-DPI App Icon for `hwnd`, triggering async loading if not cached yet and falling
+    /// back cleanly through custom icon -> owner id -> AUMID -> exe -> live `WM_GETICON` (`winicon:<hwnd>`).
     fn stage_icon_for(&self, hwnd: isize) -> Option<Rc<Bitmap>> {
-        let app_id = self.st.owner.get(&hwnd)?;
-        self.st.icons.borrow().get(app_id).and_then(|o| o.clone())
+        if let Some(app_id) = self.st.owner.get(&hwnd) {
+            let key = self.st.cfg.bar.icons.get(app_id).unwrap_or(app_id);
+            if let Some(bmp) = self.st.icon(key) {
+                return Some(bmp);
+            }
+            // If `key` is still loading (`None` not yet settled), don't skip fallback if it already settled as `Some(None)`.
+            let settled_none = self.st.icons.borrow().get(key).is_some_and(|v| v.is_none());
+            if !settled_none {
+                return None;
+            }
+        }
+        if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == hwnd) {
+            for cand in [&w.aumid, &w.exe] {
+                if !cand.is_empty() {
+                    if let Some(bmp) = self.st.icon(cand) {
+                        return Some(bmp);
+                    }
+                }
+            }
+        }
+        let win_key = format!("winicon:{hwnd}");
+        self.st.icon(&win_key)
+    }
+
+    /// True when Smoove's bar has a popup, hover preview (`What::Windows`), flyout, tray menu,
+    /// or non-Stage-Manager right-click menu open on `monitor` so the Stage Strip steps smoothly aside!
+    fn stage_yielded_on(&self, monitor: isize) -> bool {
+        let panel_here = self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor);
+        let bar_menu_here = self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor && !matches!(p.what, What::Menu(Menu::StageGroup(m, _, _)) if m == monitor));
+        let tray_here = self.tray_menu.as_ref().is_some_and(|tm| self.screens.iter().any(|s| s.m.id == monitor && s.input == tm.input));
+        smooth_core::stage::strip_yields_for_ui(panel_here, bar_menu_here, tray_here)
     }
 
     fn stage_strip_layouts(&self, s: &Overlay) -> Vec<smooth_core::stage::StripCardLayout> {
@@ -5117,6 +5224,7 @@ impl App {
     fn stage_disengage(&mut self) {
         (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
         self.stage_flying_out.clear();
+        self.stage_snapshots.clear();
         self.stage_finish_pending();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
@@ -5126,7 +5234,7 @@ impl App {
         }
         if !tucked.is_empty() {
             for h in tucked {
-                let _ = wins::restore_silent(h, false, None);
+                let _ = wins::restore_silent(h, false, None, None, false);
             }
             if self.st.active != 0 && wins::exists(self.st.active) {
                 wins::activate(self.st.active);
@@ -5175,17 +5283,21 @@ impl App {
         let dur = self.stage_flight_duration();
         let target_mon = mon_hint.or_else(|| fx.restore.first().or(fx.tuck.first()).and_then(|&h| self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor)));
 
-        // Capture exact visible geometry & DWM border insets BEFORE tucking any outgoing window
-        // so when it later swings back to center stage it lands to the exact pixel with zero blink!
+        // Capture exact visible geometry, DWM border insets, maximized state & an immutable frozen snapshot
+        // BEFORE tucking outgoing windows so they later restore to the exact pixel with ZERO blink!
         for &h in &fx.tuck {
-            if let Some((vis_r, _)) = wins::frame_info(h) {
+            if let Some((vis_r, maximized)) = wins::frame_info(h) {
                 let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
-                self.stage_mgr.remember_geometry(h, vis_r, insets);
+                self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
+                if let Some(px) = wins::capture_screen_rect(vis_r, 1600) {
+                    self.stage_snapshots.insert(h, Bitmap::new(px.w, px.h, px.bgra));
+                }
             }
         }
 
         let mut flights: Vec<smooth_compose::TransitionFlight> = Vec::new();
         let mut animated_mon: Option<(util::Monitor, isize)> = None;
+        let mut unfrozen_land: Vec<(isize, Rect)> = Vec::new();
 
         if !dur.is_zero() {
             if let Some(s) = target_mon.and_then(|mid| self.screens.iter().find(|s| s.m.id == mid)) {
@@ -5196,8 +5308,8 @@ impl App {
                 let layouts = self.stage_strip_layouts(s);
                 let top_card = layouts.first().copied();
                 let default_tilt_y = match cfg.side {
-                    smooth_core::config::StageSide::Left => 24.0,
-                    smooth_core::config::StageSide::Right => -24.0,
+                    smooth_core::config::StageSide::Left => 18.0,
+                    smooth_core::config::StageSide::Right => -18.0,
                 };
                 let sw = smooth_core::stage::strip_width(m.w as f32, m.h as f32, s.scale);
                 let fallback_card_r = rect(
@@ -5217,9 +5329,9 @@ impl App {
 
                 // Direct slot-for-slot swap: when switching with a clicked card (`from_card`),
                 // outgoing windows fly directly INTO that exact vacated slot!
-                let out_slot = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 3.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
+                let out_slot = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
 
-                // Outgoing windows: fly sideways from real screen rect (0°) -> target strip card slot (±24°)!
+                // Outgoing windows: fly sideways from real screen rect (0°) -> target strip card slot (±18°)!
                 for &h in &fx.tuck {
                     if self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor != m.id) {
                         continue;
@@ -5233,6 +5345,7 @@ impl App {
                     flights.push(smooth_compose::TransitionFlight {
                         source_hwnd: h,
                         crop,
+                        snapshot: self.stage_snapshots.get(&h).cloned(),
                         from_rect: to_local(vis_r),
                         to_rect: dst_r,
                         from_tilt_y: 0.0,
@@ -5248,15 +5361,20 @@ impl App {
                     });
                 }
 
-                // Incoming windows: swing sideways from clicked strip card (±24°) -> exact cached screen rect (0°)!
+                // Incoming windows: swing sideways from clicked strip card (±18°) -> exact cached screen rect (0°)!
                 let (src_r, src_ty, src_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 for &h in &fx.restore {
                     let cached = self.stage_mgr.remembered_geometry(h);
-                    let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|(r, _)| r)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
-                    let crop = cached.map(|(_, ins)| ins).or(Some((7, 0, 7, 7)));
+                    let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|g| g.rect)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
+                    let crop = cached.map(|g| g.insets).or(Some((7, 0, 7, 7)));
+                    let snap = self.stage_snapshots.get(&h).cloned();
+                    if snap.is_none() {
+                        unfrozen_land.push((h, dst_screen));
+                    }
                     flights.push(smooth_compose::TransitionFlight {
                         source_hwnd: h,
                         crop,
+                        snapshot: snap,
                         from_rect: src_r,
                         to_rect: to_local(dst_screen),
                         from_tilt_y: src_ty,
@@ -5286,14 +5404,18 @@ impl App {
         }
         self.stage_in_flight = in_flight;
 
-        // Phase 1: Commit Frame 0 on `fx_hwnd` BEFORE tucking so outgoing windows stay pixel-locked on screen!
+        // Phase 1: Commit Frame 0 on `fx_hwnd` and wait 1 single DWM vblank BEFORE tucking so outgoing windows never flash!
         let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.stage.side, *bar, &flights));
+        if anim_started && !fx.tuck.is_empty() {
+            wins::flush_dwm();
+        }
 
         // Tuck outgoing windows silently (`DWMWA_TRANSITIONS_FORCEDISABLED` already TRUE -> zero bottom zoom!).
         for &h in &fx.tuck {
             if !wins::tuck_silent(h) {
                 // UIPI refused elevated window -> remove from Stage Manager so no phantom strip card appears.
                 self.stage_mgr.mark_unmanaged(h);
+                self.stage_snapshots.remove(&h);
             }
         }
 
@@ -5303,11 +5425,11 @@ impl App {
                 self.stage_flying_out = fx.tuck.clone();
                 // Phase 2: Launch 60–240Hz GPU 3D sideways flight!
                 self.stage_host.launch_transition(m.id, dur);
-                self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx.place });
+                self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx.place, unfrozen_land });
                 let ms = dur.as_millis() as u64;
                 self.later(Tick::StageFinish, ms);
                 // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if an app hangs on restore.
-                self.later(Tick::StageCleanup, ms + 340);
+                self.later(Tick::StageCleanup, ms + 420);
                 self.stage_sync_strips();
                 return;
             }
@@ -5320,8 +5442,13 @@ impl App {
             }
         }
         for &h in &fx.restore {
-            let target = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| self.stage_mgr.remembered_geometry(h).map(|(r, _)| r));
-            let _ = wins::restore_silent(h, Some(h) == fx.focus, target);
+            let geom = self.stage_mgr.remembered_geometry(h);
+            let explicit = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
+            let insets = geom.map(|g| g.insets);
+            let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
+            let _ = wins::restore_silent(h, Some(h) == fx.focus, target, insets, restore_max);
+            self.stage_snapshots.remove(&h);
         }
         if let Some(f) = fx.focus {
             if !fx.restore.contains(&f) {
@@ -5332,44 +5459,67 @@ impl App {
         self.stage_sync_strips();
     }
 
-    /// Fires at the exact end of the GPU 3D flight: restores real incoming windows behind SOLID `fx_hwnd`
-    /// and waits via `Tick::StageWaitReady` until they are genuinely presented before dissolving `fx_hwnd`!
+    /// Fires at the exact end of the GPU 3D flight: freezes any remaining live-DWM flight visuals,
+    /// restores real incoming windows behind SOLID `fx_hwnd`, and waits via `Tick::StageWaitReady`
+    /// until Chromium/Electron/Win32 finishes presenting before dissolving `fx_hwnd`!
     fn stage_finish_pending(&mut self) {
         self.cancel(Tick::StageFinish);
         let Some(p) = self.stage_anim.take() else { return };
         self.stage_flying_out.clear();
+
+        // For any pre-minimized incoming window that had no cached snapshot yet, capture its landed
+        // frame right off `fx_hwnd` BEFORE `restore_silent` runs so DWM invalidation can NEVER flash!
+        if !p.unfrozen_land.is_empty() {
+            let mut captures = Vec::new();
+            for &(h, r) in &p.unfrozen_land {
+                if let Some(px) = wins::capture_screen_rect(r, 1600) {
+                    captures.push((h, Bitmap::new(px.w, px.h, px.bgra)));
+                }
+            }
+            if !captures.is_empty() {
+                self.stage_host.freeze_transition_flights(p.monitor, &captures);
+                wins::flush_dwm();
+            }
+        }
+
         for &(h, r) in &p.place {
             if !p.restore.contains(&h) {
                 let _ = wins::place_visible_rect(h, r, false);
             }
         }
         for &h in &p.restore {
-            let target = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| self.stage_mgr.remembered_geometry(h).map(|(r, _)| r));
-            let _ = wins::restore_silent(h, Some(h) == p.focus, target);
+            let geom = self.stage_mgr.remembered_geometry(h);
+            let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
+            let insets = geom.map(|g| g.insets);
+            let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
+            let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
+            self.stage_snapshots.remove(&h);
         }
         if let Some(f) = p.focus {
             if !p.restore.contains(&f) {
                 wins::activate(f);
             }
         }
-        self.stage_sync_strips();
         if p.restore.is_empty() {
+            self.stage_sync_strips();
             // Pure tuck/park (no incoming window to wait for): dissolve smoothly right away!
-            let fade_ms = if self.motion.panel().is_none() { 16 } else { 45 };
+            let fade_ms = if self.motion.panel().is_none() { 16 } else { 55 };
             if fade_ms > 20 {
                 self.stage_host.fade_out_fx(Some(p.monitor), Duration::from_millis(fade_ms));
             }
             self.later(Tick::StageCleanup, fade_ms + 16);
         } else {
-            // Hold `fx_hwnd` SOLID (opacity = 1.0) until Chromium/Electron/Win32 finishes waking up & presenting!
+            // Hold immutable frozen `fx_hwnd` SOLID (opacity = 1.0) until Chromium/Electron/Win32 finishes waking & presenting!
             self.stage_wait = Some((p.monitor, p.restore, Instant::now(), false));
             self.later(Tick::StageWaitReady, 16);
-            self.later(Tick::StageCleanup, 320);
+            self.later(Tick::StageCleanup, 420);
         }
     }
 
-    /// Zero-blink readiness gate: keeps `fx_hwnd` solid over center stage until all restored windows
-    /// report `!IsIconic && IsWindowVisible` (+ compositor frame grace), then dissolves `fx_hwnd` smoothly!
+    /// Zero-blink readiness gate: keeps immutable frozen `fx_hwnd` solid over center stage until all restored
+    /// windows report `!IsIconic && IsWindowVisible` PLUS 130 ms compositor paint grace (Chromium/Electron),
+    /// then crossfades `fx_hwnd` smoothly (`70 ms`) and syncs the strip!
     fn stage_wait_ready(&mut self) {
         self.cancel(Tick::StageWaitReady);
         let Some((mon, hwnds, since, fading)) = self.stage_wait.clone() else { return };
@@ -5379,13 +5529,14 @@ impl App {
         }
         let elapsed = since.elapsed();
         let all_ready = hwnds.iter().all(|&h| wins::is_window_presented(h));
-        let timed_out = elapsed >= Duration::from_millis(220);
-        // Require BOTH window readiness AND >= 40ms compositor paint grace so Electron/Chromium never blinks!
-        if (!all_ready || elapsed < Duration::from_millis(40)) && !timed_out {
+        let timed_out = elapsed >= Duration::from_millis(280);
+        // Require BOTH window readiness AND >= 130ms compositor paint settle so Chromium/Electron never blinks!
+        if (!all_ready || elapsed < Duration::from_millis(130)) && !timed_out {
             self.later(Tick::StageWaitReady, 16);
             return;
         }
-        let fade_ms = if self.motion.panel().is_none() { 12 } else { 48 };
+        self.stage_sync_strips();
+        let fade_ms = if self.motion.panel().is_none() { 12 } else { 70 };
         if fade_ms > 16 {
             self.stage_host.fade_out_fx(Some(mon), Duration::from_millis(fade_ms));
         }
@@ -5482,8 +5633,8 @@ impl App {
                 let ly = (py - m.y) as f32 - h * 0.5;
                 let cfg = &self.st.cfg.bar.stage;
                 let base_tilt = match cfg.side {
-                    smooth_core::config::StageSide::Left => 24.0,
-                    smooth_core::config::StageSide::Right => -24.0,
+                    smooth_core::config::StageSide::Left => 18.0,
+                    smooth_core::config::StageSide::Right => -18.0,
                 };
                 let inward = match cfg.side {
                     smooth_core::config::StageSide::Left => ((px - m.x) as f32 / (320.0 * s.scale)).clamp(0.0, 1.0),
@@ -5609,7 +5760,7 @@ impl App {
             let mut instant_mon: Option<isize> = None;
 
             for s in &self.screens {
-                if self.played.contains(&s.m.id) || self.stage_mgr.strip_groups(s.m.id).is_empty() || !self.stage_monitor_occluded(s) {
+                if self.played.contains(&s.m.id) || self.stage_yielded_on(s.m.id) || self.stage_mgr.strip_groups(s.m.id).is_empty() || !self.stage_monitor_occluded(s) {
                     continue;
                 }
                 let mon_r = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
@@ -5669,7 +5820,7 @@ impl App {
         let anim_dur = self.stage_hover_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
-            let blocked = self.played.contains(&s.m.id);
+            let blocked = self.played.contains(&s.m.id) || self.stage_yielded_on(s.m.id);
             let groups = self.stage_mgr.strip_groups(s.m.id);
             let layouts = self.stage_strip_layouts(s);
             let occluded = self.stage_monitor_occluded(s);
@@ -5691,6 +5842,13 @@ impl App {
                 .collect();
             let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
             specs.push(crate::stage::MonitorStripSpec { monitor: s.m.clone(), bar_hwnd: s.input, side: cfg.side, visible, dark, accent, radius, reduce_motion, hovered, anim_dur, cards });
+        }
+        // Dispatch any icons requested by `stage_icon_for` immediately onto the background loader!
+        let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
+        for k in wanted {
+            if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
+                self.to.loader.load(k);
+            }
         }
         if self.stage_host.sync(&self.gfx, &specs) {
             self.later(Tick::StageStripHide, 195);

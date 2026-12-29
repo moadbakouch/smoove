@@ -22,15 +22,17 @@ const fn preview_of(w: f32) -> (f32, f32) {
 }
 const EDGE: f32 = 10.0;
 const APART: f32 = 6.0;
+const DOWNLOAD_CARD_H: f32 = 76.0;
 /// How many windows stand in a row, and how big they can be so that all of them are seen.
 fn windows_grid(st: &State, ctx: Ctx, id: &str) -> (usize, (f32, f32)) {
     let total = windows(st, ctx.monitor, id).len() + st.pairs_for_app(id, ctx.monitor).len();
+    let dl_h = if st.download_info(id).is_some() { DOWNLOAD_CARD_H + APART } else { 0.0 };
     let (n, below) = (total.max(1), buttons_height(st, ctx.monitor, id));
     let mut w = PREVIEW.0;
     loop {
         let one = preview_of(w);
         let cols = (((ctx.w - 40.0 + APART) / (w + APART)) as usize).clamp(1, 4).min(n);
-        let high = n.div_ceil(cols) as f32 * (one.1 + below + APART) - APART + 2.0 * EDGE;
+        let high = dl_h + n.div_ceil(cols) as f32 * (one.1 + below + APART) - APART + 2.0 * EDGE;
         if high <= ctx.h - 90.0 || w <= 150.0 {
             return (cols, one);
         }
@@ -44,20 +46,25 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let (cols, one) = windows_grid(st, ctx, id);
+            let dl_h = if st.download_info(id).is_some() { DOWNLOAD_CARD_H + APART } else { 0.0 };
             let total = windows(st, ctx.monitor, id).len() + st.pairs_for_app(id, ctx.monitor).len();
             let rows = total.max(1).div_ceil(cols) as f32;
-            (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
+            (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (dl_h + rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Network => {
+                let top_row = if st.net_top.is_some() { 76.0 } else { 0.0 };
+                (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + top_row)
+            }
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Spaces => {
+                let stage_warn = if st.cfg.bar.stage.enabled { 56.0 } else { 0.0 };
                 let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
-                (416.0, (PAD * 2.0 + 34.0 + 34.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(580.0))
+                (416.0, (PAD * 2.0 + 34.0 + 34.0 + stage_warn + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
             }
             Island::Apps => {
                 let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -141,11 +148,26 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            let cards = a.cut_top(66.0);
+            for (r, (l, v, col)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+            }
+            if let Some(top_app) = &st.net_top {
+                a.cut_top(10.0);
+                let box_r = a.cut_top(66.0);
+                ui.card(box_r);
+                let mut inner = box_r.inset(12.0, 9.0);
+                ui.text(tr("Highest network use"), inner.cut_top(16.0), 11.0, 600, c.dim);
+                inner.cut_top(4.0);
+                ui.picture(&IconRef::App(top_app.exe.clone()), inner.cut_left(24.0).center(22.0, 22.0));
+                inner.cut_left(8.0);
+                let spd = speed(top_app.rate_bps);
+                let sw = ui.p.measure(&spd, 13.0, 600) + 6.0;
+                ui.right(&spd, inner.cut_right(sw), 13.0, 600, c.accent);
+                ui.text(&st.app_name(&top_app.exe), inner, 13.0, 600, c.text);
             }
         }
         Island::Disk => {
@@ -196,6 +218,22 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.text(tr("Minimize other windows when switching"), rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
             ui.toggle(opt_r, 0.0, 12.0, hide_others, tr("Minimize other windows when switching"), Act::Set(std::rc::Rc::new(|c| c.bar.space_hide_others ^= true)));
 
+            let stage_on = st.cfg.bar.stage.enabled;
+            if stage_on {
+                let warn_r = a.cut_top(48.0);
+                a.cut_top(8.0);
+                ui.p.fill(warn_r, 12.0, c.warn.alpha(0.14));
+                ui.p.stroke(warn_r, 12.0, 1.0, c.warn.alpha(0.45));
+                let mut wr = warn_r.inset(11.0, 7.0);
+                ui.p.icon(g::INFO, wr.cut_left(22.0), 15.0, c.warn);
+                wr.cut_left(6.0);
+                ui.p.text(
+                    tr("Stage Manager is on. Opening a workspace will turn it off, and saving is disabled."),
+                    wr,
+                    smooth_compose::TextStyle { size: 11.8, weight: 500, align: smooth_compose::Align::Left, color: c.text, wrap: true },
+                );
+            }
+
             if let Some((bid, done, total)) = st.space_bringing {
                 let prog_r = a.cut_top(38.0);
                 a.cut_top(6.0);
@@ -212,11 +250,21 @@ pub fn draw(ui: &mut Ui, w: &What) {
 
             let mut foot = a.cut_bottom(48.0);
             foot.cut_top(12.0);
-            let label = tr("Save what is open");
-            let w = ui.p.measure(label, 13.0, 600) + 32.0;
-            ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
-            foot.cut_right(8.0);
-            ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
+            if stage_on {
+                // Saving a workspace is disabled while Stage Manager is active so tucked windows are never saved broken.
+                ui.p.fill(foot, 11.0, c.card.alpha(0.55));
+                ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(0.5));
+                ui.center(tr("Turn off Stage Manager to save a workspace"), foot, 12.0, 500, c.faint);
+                let ds = ui.spot(foot, tr("Turn off Stage Manager to save a workspace"), 11.0, Act::None);
+                ds.glow = None;
+                ds.tip = Some(tr("Turn off Stage Manager to save a workspace").into());
+            } else {
+                let label = tr("Save what is open");
+                let w = ui.p.measure(label, 13.0, 600) + 32.0;
+                ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
+                foot.cut_right(8.0);
+                ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
+            }
             if st.spaces.is_empty() {
                 ui.empty(a, g::SPACES, tr("Arrange your windows, then save them"), tr("One click brings them all back"));
             } else {
@@ -271,12 +319,23 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     }
     let n = s.windows.len();
     let windows = plural(n as u64, "window", "windows", ["fenêtre", "fenêtres"]);
-    ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
-    for (glyph, label, act) in
-        [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id))), (g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id))]
-    {
+    let stage_on = st.cfg.bar.stage.enabled;
+    let card_spot = ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
+    if stage_on {
+        card_spot.tip = Some(tr("Opening this workspace will turn off Stage Manager").into());
+    }
+    for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id)))] {
         let b = a.cut_right(32.0).center(30.0, 30.0);
         ui.icon_button(b, glyph, label, act).tip = Some(label.into());
+    }
+    let save_b = a.cut_right(32.0).center(30.0, 30.0);
+    if stage_on {
+        ui.p.icon(g::SAVE, save_b, 14.0, c.faint.alpha(0.45));
+        let ds = ui.spot(save_b, tr("Turn off Stage Manager to save a workspace"), 9.0, Act::None);
+        ds.glow = None;
+        ds.tip = Some(tr("Turn off Stage Manager to save a workspace").into());
+    } else {
+        ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
     }
     a.cut_right(8.0);
     let on = st.space_now == Some(s.id);
@@ -592,8 +651,15 @@ fn app_windows(ui: &mut Ui, id: &str) {
     }
 
     let (cols, one) = windows_grid(st, ui.ctx, id);
+    let mut top_y = EDGE;
+    if let Some(dl) = st.download_info(id) {
+        let card_w = cols as f32 * (one.0 + APART) - APART;
+        let card_r = rect(EDGE, top_y, card_w, DOWNLOAD_CARD_H);
+        draw_download_card(ui, card_r, &dl);
+        top_y += DOWNLOAD_CARD_H + APART;
+    }
     for (n, w) in list.iter().enumerate() {
-        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), EDGE + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
+        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), top_y + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
         let on = w.hwnd == st.active;
         // Which one of them is in front. A single one needs no frame.
         if on && list.len() > 1 {
@@ -620,7 +686,7 @@ fn app_windows(ui: &mut Ui, id: &str) {
     let pairs = st.pairs_for_app(id, ui.ctx.monitor);
     for (k, p) in pairs.iter().enumerate() {
         let n = list.len() + k;
-        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), EDGE + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
+        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), top_y + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
         let title = st.pair_title(p);
         ui.spot(r, &title, 15.0, Act::Pair(p.a, p.b));
         let h = rect(r.x + 10.0, r.y + 3.0, r.w - 20.0, 28.0);
@@ -665,6 +731,85 @@ pub fn media_source_matches(st: &State, id: &str, windows: &[&Win], source: &str
 
 fn app_audio_session<'a>(st: &'a State, id: &str, windows: &[&Win]) -> Option<&'a smooth_platform::audio::Session> {
     st.sound.sessions.iter().find(|s| same_media_app(&s.exe, id) || st.app(id).is_some_and(|app| same_media_app(&s.exe, &app.target)) || windows.iter().any(|w| same_media_app(&s.exe, &w.exe)))
+}
+
+/// Sleek live download / background progress summary card shown at the top of an app's hover preview.
+fn draw_download_card(ui: &mut Ui, r: Rect, dl: &smooth_core::downloads::DownloadInfo) {
+    use smooth_core::downloads::{format_eta, DownloadStatus};
+    let c = ui.c;
+    ui.p.fill(r, 14.0, c.card);
+    let col = match dl.status {
+        DownloadStatus::Active | DownloadStatus::Indeterminate => c.accent,
+        DownloadStatus::Paused => c.warn,
+        DownloadStatus::Error => c.bad,
+    };
+    ui.p.stroke(r, 14.0, 1.0, col.alpha(0.38));
+    let mut inner = r.inset(12.0, 9.0);
+
+    // Row 1: status icon + filename/operation + percentage on the right.
+    let mut head = inner.cut_top(20.0);
+    let icon_glyph = match dl.status {
+        DownloadStatus::Paused => g::PAUSE,
+        DownloadStatus::Error => g::CLOSE,
+        _ => g::DOWNLOAD,
+    };
+    ui.p.icon(icon_glyph, head.cut_left(18.0), 13.5, col);
+    head.cut_left(6.0);
+    let right_lbl = match dl.fraction {
+        Some(f) => percent(f),
+        None => tr("In progress").into(),
+    };
+    let rw = ui.p.measure(&right_lbl, 12.5, 600) + 6.0;
+    ui.right(&right_lbl, head.cut_right(rw), 12.5, 600, col);
+    let title = if !dl.name.is_empty() {
+        dl.name.as_str()
+    } else {
+        match dl.status {
+            DownloadStatus::Paused => tr("Download paused"),
+            DownloadStatus::Error => tr("Download interrupted"),
+            _ => tr("Downloading…"),
+        }
+    };
+    ui.text(title, head, 12.5, 600, c.text);
+
+    // Row 2: rounded progress bar.
+    inner.cut_top(8.0);
+    let bar = inner.cut_top(6.0);
+    ui.p.fill(bar, 3.0, c.track);
+    match dl.fraction {
+        Some(f) => {
+            let fw = (bar.w * f.clamp(0.0, 1.0)).max(6.0);
+            ui.p.fill(rect(bar.x, bar.y, fw, bar.h), 3.0, col);
+        }
+        None => {
+            let fw = (bar.w * 0.38).max(24.0);
+            ui.p.fill(rect(bar.x + (bar.w - fw) * 0.5, bar.y, fw, bar.h), 3.0, col.alpha(0.85));
+        }
+    }
+
+    // Row 3: live telemetry (bytes / total · speed · ETA).
+    inner.cut_top(7.0);
+    let mut parts: Vec<String> = Vec::new();
+    match (dl.bytes_done, dl.bytes_total) {
+        (Some(d), Some(t)) => parts.push(format!("{} / {}", bytes(d), bytes(t))),
+        (Some(d), None) => parts.push(bytes(d)),
+        _ => {}
+    }
+    if let Some(spd) = dl.speed_bps {
+        parts.push(speed(spd));
+    }
+    if let Some(eta) = dl.eta_secs {
+        parts.push(format_eta(eta, smooth_core::i18n::french()));
+    }
+    if parts.is_empty() {
+        parts.push(match dl.status {
+            DownloadStatus::Paused => tr("Paused").into(),
+            DownloadStatus::Error => tr("Error").into(),
+            DownloadStatus::Indeterminate => tr("Working…").into(),
+            DownloadStatus::Active => tr("Downloading…").into(),
+        });
+    }
+    ui.text(&parts.join(" · "), inner, 11.5, 400, c.dim);
 }
 
 /// The name of a window and what it looks like now. `closes`: with a button for that.
@@ -777,5 +922,54 @@ mod app_media_tests {
         assert!(same_media_app("Spotify", r"C:\Program Files\Spotify\Spotify.exe"));
         assert!(!same_media_app("SpotifyWebHelper.exe", "Spotify.exe"));
         assert!(!same_media_app("", ""));
+    }
+
+    #[test]
+    fn workspaces_disables_saving_and_warns_when_stage_manager_is_on() {
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut cfg = smooth_core::config::Config::default();
+        cfg.bar.stage.enabled = true;
+        let mut st = State::new(cfg, look);
+        st.spaces.push(Space { id: 1, name: "Coding".into(), windows: vec![] });
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let what = What::Widget(Island::Spaces);
+        let s = size(&st, ctx, &what);
+        let mut out = None;
+        gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| out = Some(crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1)))).unwrap();
+        let spots = out.unwrap().spots;
+        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::Submit(Field::SpaceName))), "Save button must be disabled while Stage Manager is on");
+        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(_))), "Workspace overwrite must be disabled while Stage Manager is on");
+    }
+
+    #[test]
+    fn network_and_download_preview_cards_size_and_render_cleanly() {
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+
+        // Network flyout grows cleanly when a >1 MB/s top app is present.
+        let s_idle = size(&st, ctx, &What::Widget(Island::Network));
+        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), rate_bps: 1.5 * 1024.0 * 1024.0 });
+        let s_busy = size(&st, ctx, &What::Widget(Island::Network));
+        assert!(s_busy.1 > s_idle.1 + 60.0);
+        gfx.offscreen(s_busy.0.ceil() as u32, s_busy.1.ceil() as u32, 1.0, |p| {
+            let _ = crate::render::view(p, &st, ctx, &What::Widget(Island::Network), rect(0.0, 0.0, s_busy.0, s_busy.1));
+        })
+        .unwrap();
+
+        // App hover preview grows cleanly to show the live download card.
+        st.wins.push(Win { hwnd: 77, title: "Archive.rar - Brave".into(), aumid: String::new(), exe: r"C:\Program Files\Brave\brave.exe".into(), pid: 42, minimized: true, monitor: 1 });
+        st.owner.insert(77, "brave".into());
+        st.tasks.push(smooth_core::tasks::Task { id: "brave".into(), windows: vec![77], pinned: false });
+        let s_no_dl = size(&st, ctx, &What::Windows("brave".into()));
+        st.marks.insert(77, (smooth_platform::buttons::Mark { progress: smooth_platform::buttons::Progress::Normal(0.42), badge: None, text: String::new() }, None));
+        let s_dl = size(&st, ctx, &What::Windows("brave".into()));
+        assert!(s_dl.1 > s_no_dl.1 + 60.0);
+        gfx.offscreen(s_dl.0.ceil() as u32, s_dl.1.ceil() as u32, 1.0, |p| {
+            let _ = crate::render::view(p, &st, ctx, &What::Windows("brave".into()), rect(0.0, 0.0, s_dl.0, s_dl.1));
+        })
+        .unwrap();
     }
 }

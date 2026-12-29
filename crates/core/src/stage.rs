@@ -66,11 +66,11 @@ pub struct StripCardLayout {
     pub group_id: u64,
     /// Card rectangle in monitor-local physical pixels (`0..mon_w`, `0..mon_h`).
     pub rect: Rect,
-    /// Y-axis 3D perspective angle in degrees (`+24°` on Left, `-24°` on Right, softens on hover).
+    /// Clean uniform inward Y-axis 3D perspective angle (`+18°` on Left, `-18°` on Right, softens on hover).
     pub tilt_y_deg: f32,
-    /// Subtle X-axis vertical eye-line pitch (`-5.5°..+5.5°`, top cards pitch down, bottom up).
+    /// X-axis pitch (kept `0.0°` so cards align cleanly along one straight macOS-style vertical plane).
     pub tilt_x_deg: f32,
-    /// Hover Z-lift scale (`1.0` at rest, `1.07` when hovered).
+    /// Hover Z-lift scale (`1.0` at rest, `1.06` when hovered).
     pub scale: f32,
 }
 
@@ -126,25 +126,23 @@ pub fn layout_strip_cards(mon_w: f32, mon_h: f32, scale: f32, side: StageSide, i
         StageSide::Left => edge_margin + pad_x,
         StageSide::Right => (mon_w - edge_margin - pad_x - card_w).max(edge_margin),
     };
-    let mon_cy = mon_h * 0.5;
     let base_y_tilt = match side {
-        StageSide::Left => 24.0,
-        StageSide::Right => -24.0,
+        StageSide::Left => 18.0,
+        StageSide::Right => -18.0,
     };
 
     let mut out = Vec::with_capacity(items.len());
     for (&(gid, _), &h) in items.iter().zip(heights.iter()) {
         let is_hov = hovered == Some(gid);
         let r = rect(x, y, card_w, h);
-        let norm_y = ((r.cy() - mon_cy) / (mon_h * 0.5).max(1.0)).clamp(-1.0, 1.0);
         let (tilt_y_deg, tilt_x_deg, hover_scale) = if reduce_motion {
             (0.0, 0.0, if is_hov { 1.04 } else { 1.0 })
         } else if is_hov {
-            // Smooth partial straighten + Z-lift forward on hover (macOS feel).
-            (base_y_tilt * 0.22, -norm_y * 1.5, 1.07)
+            // Smooth partial straighten + gentle Z-lift on hover (macOS feel).
+            (base_y_tilt * 0.20, 0.0, 1.06)
         } else {
-            // Eye-line fan: top cards pitch slightly downward, bottom cards slightly upward.
-            (base_y_tilt, -norm_y * 5.5, 1.0)
+            // Clean architectural alignment: uniform inward Y-tilt, zero X-pitch!
+            (base_y_tilt, 0.0, 1.0)
         };
         out.push(StripCardLayout { group_id: gid, rect: r, tilt_y_deg, tilt_x_deg, scale: hover_scale });
         y += h + gap;
@@ -202,8 +200,14 @@ pub fn compute_stage_rect(mon_work: Rect, side: StageSide, strip_w: f32, scale: 
     Some(rect(nx.round(), ny.round(), win_rect.w.round(), win_rect.h.round()))
 }
 
-/// Cached visible screen rect paired with invisible DWM border insets `(left, top, right, bottom)`.
-pub type WindowGeometry = (Rect, (i32, i32, i32, i32));
+/// Cached visible screen rect, invisible DWM border insets `(left, top, right, bottom)`,
+/// and maximized state captured right before tucking a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowGeometry {
+    pub rect: Rect,
+    pub insets: (i32, i32, i32, i32),
+    pub maximized: bool,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct StageManager {
@@ -268,9 +272,9 @@ impl StageManager {
         self.desktop_revealed.contains_key(&monitor)
     }
 
-    pub fn remember_geometry(&mut self, hwnd: isize, visible_rect: Rect, insets: (i32, i32, i32, i32)) {
+    pub fn remember_geometry(&mut self, hwnd: isize, visible_rect: Rect, insets: (i32, i32, i32, i32), maximized: bool) {
         if visible_rect.w > 40.0 && visible_rect.h > 40.0 {
-            self.last_geometry.insert(hwnd, (visible_rect, insets));
+            self.last_geometry.insert(hwnd, WindowGeometry { rect: visible_rect, insets, maximized });
             self.aspects.insert(hwnd, (visible_rect.w / visible_rect.h).clamp(0.5, 2.5));
         }
     }
@@ -652,6 +656,12 @@ impl StageManager {
     }
 }
 
+/// Pure check: should the Stage Strip step aside on a monitor because Smoove's bar has a popup,
+/// hover preview (`What::Windows`), flyout, or non-Stage-Manager right-click menu open there?
+pub fn strip_yields_for_ui(panel_on_monitor: bool, non_stage_menu_on_monitor: bool, tray_menu_on_monitor: bool) -> bool {
+    panel_on_monitor || non_stage_menu_on_monitor || tray_menu_on_monitor
+}
+
 /// Pure auto-hide check: should the Stage Strip step aside because an active window covers its edge?
 pub fn strip_occluded(hide: StageHide, side: StageSide, mon_rect: Rect, strip_w: f32, active_rects: &[Rect]) -> bool {
     match hide {
@@ -790,8 +800,10 @@ mod tests {
         assert!(cards[0].rect.w >= 200.0);
         // Square/tall window (2 & 4) gets a taller card than wide 16:9 window (1).
         assert!(cards[1].rect.h > cards[0].rect.h);
-        // Top card pitches downward (>0) while bottom card pitches upward (<0) for eye-line convergence.
-        assert!(cards[0].tilt_x_deg > 0.0 && cards[4].tilt_x_deg < 0.0);
+        // Clean macOS-style uniform alignment: zero X-pitch on all cards, identical Y-tilt on non-hovered cards!
+        assert!(cards.iter().all(|c| c.tilt_x_deg == 0.0));
+        assert!((cards[0].tilt_y_deg - 18.0).abs() < 0.01 && (cards[4].tilt_y_deg - 18.0).abs() < 0.01);
+        assert!((cards[0].rect.x - cards[4].rect.x).abs() < 0.01);
         // Hovered card (3) straightens and lifts forward.
         assert!(cards[2].tilt_y_deg.abs() < cards[0].tilt_y_deg.abs());
         assert!(cards[2].scale > 1.05);
@@ -955,9 +967,14 @@ mod tests {
         let wins = vec![win(1, "brave", 1, false), win(2, "vscode", 1, false)];
         sm.engage(&wins, 1, &c, &work);
 
-        // Remember exact rect & DWM border insets.
-        sm.remember_geometry(1, rect(320.0, 90.0, 1280.0, 820.0), (7, 0, 7, 7));
-        assert_eq!(sm.remembered_geometry(1), Some((rect(320.0, 90.0, 1280.0, 820.0), (7, 0, 7, 7))));
+        // Remember exact rect, DWM border insets & maximized state.
+        sm.remember_geometry(1, rect(320.0, 90.0, 1280.0, 820.0), (7, 0, 7, 7), false);
+        assert_eq!(sm.remembered_geometry(1), Some(WindowGeometry { rect: rect(320.0, 90.0, 1280.0, 820.0), insets: (7, 0, 7, 7), maximized: false }));
+        // Bar popups / hover previews / bar right-click menus yield Stage Strip cleanly.
+        assert!(strip_yields_for_ui(true, false, false));
+        assert!(strip_yields_for_ui(false, true, false));
+        assert!(strip_yields_for_ui(false, false, true));
+        assert!(!strip_yields_for_ui(false, false, false));
 
         // Park a SINGLE active window -> tucks cleanly onto strip and leaves center stage clear!
         let fx = sm.park_window(1);

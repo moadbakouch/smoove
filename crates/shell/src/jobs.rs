@@ -37,7 +37,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Mail(crate::mail::Mail),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Top),
+    Stats(os::stats::Stats, Top, Option<os::stats::NetApp>, Option<Vec<os::downloads::ActiveFileDownload>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -235,6 +235,21 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
+/// What extra telemetry the stats worker should gather for this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatsReq {
+    pub top: StatsTop,
+    pub scan_downloads: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatsTop {
+    None,
+    Memory,
+    Cpu,
+    Network,
+}
+
 /// Result of sampling the top processes alongside system stats.
 pub enum Top {
     Skip,
@@ -242,25 +257,32 @@ pub enum Top {
     Ready(Vec<os::stats::Process>),
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// Measures the computer when asked (memory, CPU, network top app, and active Downloads folder scan).
+pub fn stats(link: &Link) -> Sender<StatsReq> {
+    let (tx, rx) = channel::<StatsReq>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
-        while let Ok(mut top) = rx.recv() {
-            while let Ok(t) = rx.try_recv() {
-                top = t;
+        let mut dl = os::downloads::DownloadScanner::default();
+        while let Ok(mut req) = rx.recv() {
+            while let Ok(r) = rx.try_recv() {
+                req = r;
             }
             let now = s.sample();
-            let list = match top {
-                None => Top::Skip,
-                Some(m) => match s.top(6, m) {
+            let list = match req.top {
+                StatsTop::Memory => match s.top(6, true) {
                     Some(v) => Top::Ready(v),
                     None => Top::Warming,
                 },
+                StatsTop::Cpu => match s.top(6, false) {
+                    Some(v) => Top::Ready(v),
+                    None => Top::Warming,
+                },
+                StatsTop::None | StatsTop::Network => Top::Skip,
             };
-            link.send(Msg::Stats(now, list));
+            let net_top = if req.top == StatsTop::Network || (req.scan_downloads && now.down >= smooth_core::stats::NET_TOP_THRESHOLD_BPS) { s.top_network(now.down, now.up) } else { None };
+            let files = if req.scan_downloads { Some(dl.scan()) } else { None };
+            link.send(Msg::Stats(now, list, net_top, files));
         }
     });
     tx

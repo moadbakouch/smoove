@@ -1214,3 +1214,5 @@ Copies Smoove to your user apps folder so deleting the download will not remove 
 Install to this PC = Installer sur ce PC
 Copies Smoove to your user apps folder with a Start Menu shortcut = Copie Smoove dans votre dossier d’applications avec un raccourci dans le menu Démarrer
 Install = Installer
+Show weather on the bar = Afficher la météo sur la barre
+Weather still appears in the calendar panel when off = La météo reste visible dans le panneau calendrier quand c’est désactivé

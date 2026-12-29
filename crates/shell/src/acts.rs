@@ -667,6 +667,7 @@ impl App {
                 self.ask_past();
             }
             Act::AskTalk(id) => self.ask_talk(id),
+            Act::AskPin(id) => self.ask_pin(id),
             Act::AskForget(id) => self.ask_forget(id),
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),

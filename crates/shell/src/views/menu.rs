@@ -208,6 +208,15 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 bad(g::DELETE, tr("Remove from recent"), Act::RecentRemove(path.clone())),
             ]
         }
+        Menu::Talk(id) => {
+            let pinned = st.talks.get(*id).is_some_and(|t| t.pinned);
+            vec![
+                i(g::AI, tr("Open"), Act::AskTalk(*id)),
+                i(if pinned { g::UNPIN } else { g::PIN }, if pinned { tr("Unpin") } else { tr("Pin") }, Act::AskPin(*id)),
+                None,
+                bad(g::DELETE, tr("Delete"), Act::AskForget(*id)),
+            ]
+        }
         Menu::Pill(id) => {
             let tasks = || i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into()));
             let windows = |glyph, label: &str, page: &str| i(glyph, label, Act::Url(format!("ms-settings:{page}")));
@@ -656,5 +665,11 @@ mod tests {
         let rf = words(&st, &Menu::RecentFile("C:\\file1.txt".into()));
         assert!(rf.iter().any(|x| x == "Pin to recent"));
         assert!(rf.iter().any(|x| x == "Remove from recent"));
+
+        // Talk menu exposes open, pin, and delete.
+        let tk = words(&st, &Menu::Talk(1));
+        assert!(tk.iter().any(|x| x == "Open"));
+        assert!(tk.iter().any(|x| x == "Pin"));
+        assert!(tk.iter().any(|x| x == "Delete"));
     }
 }

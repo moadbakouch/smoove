@@ -2241,6 +2241,7 @@ impl App {
                     self.fold();
                 }
             }
+            Key::StageToggle => self.stage_toggle(),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Run => toggle(self, What::Run, false),

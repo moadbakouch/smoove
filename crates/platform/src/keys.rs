@@ -43,6 +43,8 @@ pub enum Key {
     WinLock(bool),
     /// Ctrl+Alt+B: fold the bar, or bring it back.
     Fold,
+    /// Ctrl+Alt+S: toggle Stage Manager on or off (never touches Win+Tab).
+    StageToggle,
     /// B1: Win+X power user menu.
     WinX,
     /// C2: Win+R Run dialog.
@@ -65,6 +67,7 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static FOLD: AtomicBool = AtomicBool::new(false);
+pub static STAGE_KEY: AtomicBool = AtomicBool::new(false);
 pub static WIN_X: AtomicBool = AtomicBool::new(false);
 pub static RUN: AtomicBool = AtomicBool::new(false);
 pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
@@ -133,6 +136,7 @@ struct On {
     volume: bool,
     clips: bool,
     fold: bool,
+    stage: bool,
     win_x: bool,
     run: bool,
     lock_keys: bool,
@@ -300,6 +304,10 @@ impl Machine {
         if on.fold && vk == 0x42 && left && !self.win && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Fold) };
+        }
+        if on.stage && vk == 0x53 && left && !self.win && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+            self.alt_kept = true;
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::StageToggle) };
         }
         if on.switching && (self.alt || on.staying && !self.win) {
             self.alt_kept |= self.alt;
@@ -474,6 +482,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     fold: FOLD.load(Relaxed),
+                    stage: STAGE_KEY.load(Relaxed),
                     win_x: WIN_X.load(Relaxed),
                     run: RUN.load(Relaxed),
                     lock_keys: LOCK_KEYS.load(Relaxed),
@@ -588,6 +597,7 @@ mod tests {
         volume: true,
         clips: true,
         fold: false,
+        stage: false,
         win_x: false,
         run: false,
         lock_keys: false,
@@ -837,6 +847,7 @@ mod tests {
             volume: false,
             clips: false,
             fold: false,
+            stage: false,
             win_x: false,
             run: false,
             lock_keys: false,
@@ -882,6 +893,7 @@ mod tests {
             volume: false,
             clips: false,
             fold: false,
+            stage: false,
             win_x: false,
             run: false,
             lock_keys: false,
@@ -911,6 +923,7 @@ mod tests {
             volume: false,
             clips: false,
             fold: false,
+            stage: false,
             win_x: false,
             run: false,
             lock_keys: false,
@@ -985,6 +998,15 @@ mod tests {
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Emoji) });
         assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (0xBE, true), (0xBE, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
         assert!(run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)])
+            .iter()
+            .all(|v| v.key.is_none() && !v.swallow));
+
+        // Ctrl+Alt+S toggles Stage Manager only when enabled; Win+Tab always stays with Windows.
+        let on_stage = On { stage: true, ..On::default() };
+        let v = run(&mut Machine::default(), &on_stage, &[(VK_LCONTROL.0, true), (ALT, true), (0x53, true), (0x53, false), (ALT, false), (VK_LCONTROL.0, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::StageToggle) });
+        assert!(run(&mut Machine::default(), &on_stage, &[(LWIN, true), (TAB, true), (TAB, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
+        assert!(run(&mut Machine::default(), &off, &[(VK_LCONTROL.0, true), (ALT, true), (0x53, true), (0x53, false), (ALT, false), (VK_LCONTROL.0, false)])
             .iter()
             .all(|v| v.key.is_none() && !v.swallow));
     }

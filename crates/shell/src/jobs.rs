@@ -51,6 +51,8 @@ pub enum Msg {
     PreviewMedia(os::preview_media::MediaUpdate),
     /// D: Desktop widget moved/resized or playback button clicked.
     DesktopWidget(os::desktop_widgets::WidgetEvent),
+    /// Stage Manager edge-strip interaction.
+    Stage(crate::stage::StageUiEvent),
     /// These files are opened by these programs.
     /// And what the one file starts, if it can be pinned.
     Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),

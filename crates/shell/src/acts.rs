@@ -291,6 +291,18 @@ impl App {
                 self.st.quicklook = smooth_platform::preview::quicklook_status();
                 self.dirty |= topic::VIEW;
             }
+            Act::StageToggle => self.stage_toggle(),
+            Act::StageMerge(mon, gid) => self.stage_merge(mon, gid),
+            Act::StageCloseGroup(gid) => self.stage_close_group(gid),
+            Act::StageExclude(app_id) => {
+                if !app_id.is_empty() {
+                    self.set(|c| {
+                        if !c.bar.stage.excluded.iter().any(|x| x.eq_ignore_ascii_case(&app_id)) {
+                            c.bar.stage.excluded.push(app_id);
+                        }
+                    });
+                }
+            }
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);

@@ -149,6 +149,8 @@ pub enum Menu {
     /// B3: Ctrl + right-click menu on selected files in Explorer (and Send-to-bar submenu).
     ExplorerFiles,
     ExplorerSendTo,
+    /// Stage Manager: right-click context menu on a left-strip stage card `(monitor, group_id, app_id)`.
+    StageGroup(isize, u64, String),
     Power,
     Stash(u64),
     Note(u64),
@@ -217,6 +219,7 @@ impl Page {
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
                 (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout) =
                     (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout);
+                to.bar.stage = c.bar.stage;
                 (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
                 same_place(Island::Apps, from, to);
             }
@@ -485,6 +488,11 @@ pub enum Act {
     PreviewMediaToggle,
     PreviewMediaMute,
     DisableQuickLook,
+    /// Stage Manager actions.
+    StageToggle,
+    StageMerge(isize, u64),
+    StageCloseGroup(u64),
+    StageExclude(String),
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -1919,6 +1927,12 @@ a = "x.png"
 a = ["C:/pinned.txt"]
 [bar.app_recent_hidden]
 a = ["C:/hidden.txt"]
+[bar.stage]
+enabled = true
+shortcut = false
+hide = "edge-only"
+side = "right"
+excluded = ["pip.exe"]
 [home]
 blocks = ["calendar", "music", "timer", "apps", "clipboard", "lists"]
 apps = true

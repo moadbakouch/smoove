@@ -619,6 +619,30 @@ pub fn close(h: isize) {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
     }
 }
+/// Safely tuck a window onto Stage Manager's strip without stealing focus or using `SW_HIDE`
+/// (crash-safe: Windows taskbar and Alt+Tab always retain the window).
+pub fn tuck(h: isize) {
+    unsafe {
+        let w = hwnd(h);
+        if IsWindow(Some(w)).as_bool() && !IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_SHOWMINNOACTIVE).as_bool() {
+            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+        }
+    }
+}
+/// Restore a tucked window while preserving maximized state (used when bringing sibling windows of a stage group back).
+pub fn restore_no_focus(h: isize) {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() || !IsIconic(w).as_bool() {
+            return;
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let cmd = if GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED) { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE };
+        if !ShowWindowAsync(w, cmd).as_bool() {
+            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+        }
+    }
+}
 /// What a window lets one do with it, as its own menu would say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Allows {

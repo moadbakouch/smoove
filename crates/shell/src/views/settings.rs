@@ -747,6 +747,9 @@ macro_rules! picks {
     ($cur:expr, $a:ident . $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b = $val) as Change)),+]
     };
+    ($cur:expr, $a:ident . $b:ident . $d:ident; $($label:expr => $val:expr),+ $(,)?) => {
+        &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b.$d = $val) as Change)),+]
+    };
 }
 
 /// On two pages, because it belongs to both.
@@ -1366,6 +1369,46 @@ fn rows(l: &mut List, p: Page) {
                             tr("Priority") => ZoneLayout::Priority,
                             tr("Focus") => ZoneLayout::Focus
                         ),
+                    );
+                }
+            });
+            l.group(tr("Stage Manager"), |l| {
+                l.tags("stage manager focus group left strip macos control center").toggle(
+                    tr("Stage Manager"),
+                    tr("Keeps one app or group in focus while recent apps sit tilted along the edge"),
+                    cfg.bar.stage.enabled,
+                    |c| c.bar.stage.enabled ^= true,
+                );
+                l.tags("stage manager shortcut ctrl+alt+s hotkey").toggle(
+                    tr("Toggle with Ctrl + Alt + S"),
+                    tr("Turns Stage Manager on or off without touching Win + Tab"),
+                    cfg.bar.stage.shortcut,
+                    |c| c.bar.stage.shortcut ^= true,
+                );
+                l.tags("stage manager strip auto hide edge always").pick(
+                    tr("Recent strip"),
+                    tr("Hides automatically when a window reaches the edge"),
+                    picks!(cfg.bar.stage.hide, bar.stage.hide;
+                        tr("Auto-hide when covered") => StageHide::Auto,
+                        tr("Always show") => StageHide::Always,
+                        tr("Only at screen edge") => StageHide::EdgeOnly
+                    ),
+                );
+                l.tags("stage manager side left right").pick(
+                    tr("Strip side"),
+                    "",
+                    picks!(cfg.bar.stage.side, bar.stage.side;
+                        tr("Left") => StageSide::Left,
+                        tr("Right") => StageSide::Right
+                    ),
+                );
+                for app_id in &cfg.bar.stage.excluded {
+                    let k = app_id.clone();
+                    l.tags("stage manager excluded floating app").button(
+                        &st.app_name(app_id),
+                        tr("Always stays visible across stages"),
+                        tr("Remove"),
+                        Act::Set(Rc::new(move |c| c.bar.stage.excluded.retain(|x| !x.eq_ignore_ascii_case(&k)))),
                     );
                 }
             });

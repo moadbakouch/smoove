@@ -23,6 +23,7 @@ mod pick;
 mod render;
 mod search;
 mod spaces;
+mod stage;
 mod state;
 mod surface;
 mod take;

@@ -53,8 +53,6 @@ pub enum Key {
     NumLock(bool),
     /// C3: Win+. or Win+; emoji picker.
     Emoji,
-    /// C5: Win+Shift+S screenshot selection overlay.
-    Snip,
     /// C4: Spacebar pressed/released on a selected file in Explorer/Desktop for Smoove Preview.
     PreviewDown,
     PreviewUp,
@@ -71,7 +69,6 @@ pub static WIN_X: AtomicBool = AtomicBool::new(false);
 pub static RUN: AtomicBool = AtomicBool::new(false);
 pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 pub static EMOJI: AtomicBool = AtomicBool::new(false);
-pub static SNIP_KEY: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
 static LAST_TYPING: AtomicU64 = AtomicU64::new(0);
@@ -140,7 +137,6 @@ struct On {
     run: bool,
     lock_keys: bool,
     emoji: bool,
-    snip: bool,
     switching: bool,
     staying: bool,
     win_lock_key: bool,
@@ -331,7 +327,6 @@ impl Machine {
                     0x58 if on.win_x && !self.shift => Some(Key::WinX),
                     0x52 if on.run && !self.shift => Some(Key::Run),
                     0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
-                    0x53 if on.snip && self.shift => Some(Key::Snip),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -483,7 +478,6 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     run: RUN.load(Relaxed),
                     lock_keys: LOCK_KEYS.load(Relaxed),
                     emoji: EMOJI.load(Relaxed),
-                    snip: SNIP_KEY.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     staying: STAYING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
@@ -598,7 +592,6 @@ mod tests {
         run: false,
         lock_keys: false,
         emoji: false,
-        snip: false,
         switching: false,
         staying: false,
         win_lock_key: false,
@@ -848,7 +841,6 @@ mod tests {
             run: false,
             lock_keys: false,
             emoji: false,
-            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -894,7 +886,6 @@ mod tests {
             run: false,
             lock_keys: false,
             emoji: false,
-            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -924,7 +915,6 @@ mod tests {
             run: false,
             lock_keys: false,
             emoji: false,
-            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -989,14 +979,12 @@ mod tests {
         assert!(!v[0].swallow && matches!(v[0].key, Some(Key::CapsLock(_))));
         assert!(!v[2].swallow && matches!(v[2].key, Some(Key::NumLock(_))));
 
-        // Win+. (emoji) and Win+Shift+S (snip) only trigger when enabled.
-        let on2 = On { emoji: true, snip: true, ..On::default() };
+        // Win+. (emoji) only triggers when enabled; Win+Shift+S always stays with Windows.
+        let on2 = On { emoji: true, ..On::default() };
         let v = run(&mut Machine::default(), &on2, &[(LWIN, true), (0xBE, true), (0xBE, false), (LWIN, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Emoji) });
-        let v = run(&mut Machine::default(), &on2, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]);
-        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Snip) });
         assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (0xBE, true), (0xBE, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
-        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)])
+        assert!(run(&mut Machine::default(), &ALL, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)])
             .iter()
             .all(|v| v.key.is_none() && !v.swallow));
     }

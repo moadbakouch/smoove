@@ -33,7 +33,6 @@ pub mod run;
 pub mod search;
 pub mod shutdown;
 pub mod snap_zones;
-pub mod snip;
 pub mod spaces;
 pub mod stash;
 pub mod stats;

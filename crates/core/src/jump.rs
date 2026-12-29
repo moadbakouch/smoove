@@ -340,6 +340,14 @@ pub fn hide_recent(pins: &mut Vec<String>, hidden: &mut Vec<String>, path: &str)
     }
 }
 
+/// Hide all recent files in `recent` and clear any pinned recent files.
+pub fn hide_all_recent(pins: &mut Vec<String>, hidden: &mut Vec<String>, recent: &[(String, String)]) {
+    pins.clear();
+    for (_, path) in recent {
+        hide_recent(pins, hidden, path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +485,17 @@ mod tests {
 
         // Respects max limit.
         assert_eq!(merge_recent(&recent, &pins, &[], 2).len(), 2);
+
+        // Clearing everything hides all current recent files and clears pinned ones too.
+        assert!(toggle_pin(&mut pins, &mut hidden, r"C:\Docs\only-pinned.txt"));
+        hide_all_recent(&mut pins, &mut hidden, &recent);
+        assert!(pins.is_empty());
+        assert!(merge_recent(&recent, &pins, &hidden, 6).is_empty());
+        // A brand-new recent file opened later still appears.
+        let later = vec![("new.txt".into(), r"C:\Docs\new.txt".into()), ("notes.txt".into(), r"C:\Docs\notes.txt".into())];
+        let merged = merge_recent(&later, &pins, &hidden, 6);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, "new.txt");
     }
 
     #[test]

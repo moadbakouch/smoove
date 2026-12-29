@@ -76,8 +76,6 @@ pub enum Tick {
     MatchTry,
     /// C6: Track Shift + cursor while an external window is being dragged (active only during drag).
     Zones,
-    /// 0.9.0 Powerboard animation finish + watchdog heartbeat (active ONLY while Powerboard is open).
-    Powerboard,
     /// What is new in a big version, once the introduction is over.
     Notes,
     /// The picture in it goes on.
@@ -399,12 +397,6 @@ pub struct App {
     preview_probe_seq: u64,
     /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
     desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
-    /// 0.9.0 Powerboard state machine, multi-monitor overlay host, hovered window, and hot-corner latch.
-    pub powerboard: smooth_core::powerboard::BoardState,
-    powerboard_host: crate::powerboard::PowerboardHost,
-    powerboard_hover: Option<(isize, isize)>,
-    powerboard_hot_edge: bool,
-    powerboard_boards: Vec<crate::powerboard::ScreenBoardData>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -579,11 +571,6 @@ impl App {
             preview_seq: 0,
             preview_probe_seq: 0,
             desktop_widgets: Default::default(),
-            powerboard: Default::default(),
-            powerboard_host: Default::default(),
-            powerboard_hover: None,
-            powerboard_hot_edge: false,
-            powerboard_boards: Vec::new(),
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -595,7 +582,6 @@ impl App {
         a.st.can_install = !run.trial && !run.hands_off && crate::install::should_offer_install();
         a.st.want_install = a.st.can_install;
         a.desktop_widgets.set_post(a.link.post(Msg::DesktopWidget));
-        a.powerboard_host.set_post(a.link.post(Msg::Powerboard));
         a.tidy();
         a.look();
         a.build()?;
@@ -844,13 +830,11 @@ impl App {
         }
         // Only run the edge-watcher on desktop auto-hide screens — never on fullscreen monitors
         // (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
-        let pb_hot = self.visible && !self.game && !self.run.hands_off && self.st.cfg.bar.powerboard.enabled && self.st.cfg.bar.powerboard.hot_corner;
-        let hidden_edge = pb_hot
-            || (self.visible
-                && !self.st.floating()
-                && !self.game
-                && !self.run.hands_off
-                && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)));
+        let hidden_edge = self.visible
+            && !self.st.floating()
+            && !self.game
+            && !self.run.hands_off
+            && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id));
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.watch_edge();
         } else if !hidden_edge {
@@ -989,22 +973,7 @@ impl App {
                     };
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
-                    }
-                    // 0.9.0 Powerboard top-left hot corner (latched so resting there toggles once).
-                    if self.st.cfg.bar.powerboard.enabled && self.st.cfg.bar.powerboard.hot_corner && !button_down {
-                        let in_corner =
-                            self.screens.iter().any(|s| !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id) && cx >= s.m.x && cx <= s.m.x + 3 && cy >= s.m.y && cy <= s.m.y + 3);
-                        if in_corner && !self.powerboard_hot_edge {
-                            self.powerboard_hot_edge = true;
-                            self.powerboard_toggle(false);
-                        } else if !in_corner {
-                            self.powerboard_hot_edge = false;
-                        }
-                    }
-                    if hit_id.is_none()
-                        && ((self.st.cfg.bar.powerboard.enabled && self.st.cfg.bar.powerboard.hot_corner)
-                            || self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)))
-                    {
+                    } else if self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)) {
                         self.watch_edge();
                     }
                 }
@@ -1040,7 +1009,6 @@ impl App {
                 }
             }
             Tick::Zones => self.step_zones(),
-            Tick::Powerboard => self.powerboard_tick(),
             Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
@@ -1670,7 +1638,6 @@ impl App {
                 }
             }
             Msg::DesktopWidget(ev) => self.handle_desktop_widget(ev),
-            Msg::Powerboard(act) => self.handle_powerboard(act),
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -2084,7 +2051,6 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
-        self.powerboard_force_close();
         // Stay in the welcome or feature tour while trying things out. Anything else is closed in an orderly way.
         if !matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Start)) {
             self.close(false);
@@ -2173,8 +2139,6 @@ impl App {
             keys::EMOJI.store(false, Relaxed);
             keys::SNIP_KEY.store(false, Relaxed);
             keys::PREVIEW.store(false, Relaxed);
-            keys::POWERBOARD.store(false, Relaxed);
-            keys::POWERBOARD_OPEN.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2194,23 +2158,7 @@ impl App {
             keys::EMOJI.store(on && g.emoji_key, Relaxed);
             keys::SNIP_KEY.store(on && g.snip_key, Relaxed);
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
-            let pb = on && self.st.cfg.bar.powerboard.enabled;
-            keys::POWERBOARD.store(pb, Relaxed);
-            if on
-                && (fold
-                    || g.win_key
-                    || g.alt_tab
-                    || g.media_keys
-                    || clips
-                    || g.win_x_key
-                    || g.run_key
-                    || g.lock_keys
-                    || g.emoji_key
-                    || g.snip_key
-                    || g.preview_key
-                    || pb
-                    || games.win_lock_key
-                    || locked)
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.snip_key || g.preview_key || games.win_lock_key || locked)
             {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2378,9 +2326,6 @@ impl App {
         self.activated();
         self.update_pairs();
         self.sync_match_dwm();
-        if self.powerboard.is_active() {
-            self.powerboard_refresh(false);
-        }
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
@@ -2462,7 +2407,6 @@ impl App {
         self.sync_match_dwm();
         self.game_win_override = None;
         if game {
-            self.powerboard_force_close();
             (self.revealed, self.revealed_left) = (None, None);
             self.tour_due |= matches!(self.panel(), Some(What::Tour(_)));
             self.privacy_due |= matches!(self.panel(), Some(What::Privacy(_))) && !self.st.privacy_known();
@@ -3777,312 +3721,6 @@ impl App {
             }
         }
     }
-
-    // 0.9.0 Powerboard (macOS Mission Control-style live window spread).
-
-    fn powerboard_now_ms(&self) -> u64 {
-        self.drawn_by.1.elapsed().as_millis() as u64
-    }
-
-    fn powerboard_duration_ms(&self) -> u64 {
-        let reduce = !self.st.look.animations;
-        smooth_core::powerboard::duration_ms(self.st.cfg.look.speed, reduce)
-    }
-
-    pub fn powerboard_toggle(&mut self, app_only: bool) {
-        if self.game || self.run.trial || self.run.hands_off || !self.st.cfg.bar.powerboard.enabled {
-            return;
-        }
-        if !self.powerboard.is_active() {
-            // Close any open Smoove panel/menu/switcher cleanly before spreading windows.
-            self.close(false);
-            self.windows();
-        }
-        let app_id = if app_only { self.st.owner.get(&self.st.active).cloned() } else { None };
-        let dur = self.powerboard_duration_ms();
-        let now = self.powerboard_now_ms();
-        let fx = self.powerboard.handle(smooth_core::powerboard::BoardEvent::Toggle { app_only, app_id, duration_ms: dur }, now);
-        self.powerboard_apply(fx, dur);
-    }
-
-    pub fn powerboard_dismiss(&mut self) {
-        if !self.powerboard.is_active() {
-            return;
-        }
-        let dur = self.powerboard_duration_ms();
-        let now = self.powerboard_now_ms();
-        let fx = self.powerboard.handle(smooth_core::powerboard::BoardEvent::Dismiss { duration_ms: dur }, now);
-        self.powerboard_apply(fx, dur);
-    }
-
-    pub fn powerboard_force_close(&mut self) {
-        if !self.powerboard.is_active() && !self.powerboard_host.is_active() {
-            return;
-        }
-        let now = self.powerboard_now_ms();
-        let _ = self.powerboard.handle(smooth_core::powerboard::BoardEvent::ForceClose, now);
-        self.powerboard_hover = None;
-        self.powerboard_boards.clear();
-        self.powerboard_host.hide_all();
-        keys::POWERBOARD_OPEN.store(false, Relaxed);
-        self.cancel(Tick::Powerboard);
-        self.later(Tick::Trim, 2000);
-    }
-
-    fn powerboard_tick(&mut self) {
-        if !self.powerboard.is_active() {
-            self.cancel(Tick::Powerboard);
-            return;
-        }
-        self.powerboard_host.heartbeat();
-        // Rule 2/8: If an external app, UAC prompt, or Lock screen took foreground while fully open, dismiss cleanly.
-        if matches!(self.powerboard.phase, smooth_core::powerboard::BoardPhase::Open) {
-            let fg = wins::foreground();
-            if fg != 0 && !self.powerboard_host.is_own_window(fg) && !self.screens.iter().any(|s| s.show == fg || s.input == fg) {
-                self.powerboard_force_close();
-                return;
-            }
-        }
-        let now = self.powerboard_now_ms();
-        let fx = self.powerboard.handle(smooth_core::powerboard::BoardEvent::Tick, now);
-        let dur = self.powerboard_duration_ms();
-        self.powerboard_apply(fx, dur);
-    }
-
-    fn powerboard_apply(&mut self, fx: smooth_core::powerboard::BoardEffects, dur_ms: u64) {
-        if fx.tear_down {
-            self.powerboard_hover = None;
-            self.powerboard_boards.clear();
-            self.powerboard_host.hide_all();
-            keys::POWERBOARD_OPEN.store(false, Relaxed);
-            self.cancel(Tick::Powerboard);
-            self.later(Tick::Trim, 2000);
-            if let Some(h) = fx.focus_win {
-                wins::activate(h);
-            }
-            return;
-        }
-        if fx.start_open {
-            keys::POWERBOARD_OPEN.store(true, Relaxed);
-            // Bring out an auto-hidden bar while Powerboard is open (like macOS Dock).
-            let here = self.here();
-            self.reveal_on(here);
-            self.powerboard_present(Duration::from_millis(dur_ms), false);
-            self.later(Tick::Powerboard, dur_ms.clamp(40, 250));
-        } else if fx.start_close {
-            self.powerboard_present(Duration::from_millis(dur_ms), true);
-            self.later(Tick::Powerboard, dur_ms.clamp(40, 250));
-        } else if fx.repaint && self.powerboard.is_active() {
-            self.powerboard_present(Duration::from_millis(if self.powerboard.zoomed.is_some() { dur_ms } else { 140 }), false);
-            self.later(Tick::Powerboard, 250);
-        } else if self.powerboard.is_active() {
-            self.later(Tick::Powerboard, 250);
-        }
-    }
-
-    fn powerboard_refresh(&mut self, instant: bool) {
-        if !self.powerboard.is_active() {
-            return;
-        }
-        let t = if instant { Duration::ZERO } else { Duration::from_millis(160) };
-        self.powerboard_present(t, false);
-    }
-
-    fn powerboard_present(&mut self, time: Duration, closing: bool) {
-        let boards = self.powerboard_build_boards();
-        let springy = self.st.cfg.look.style == smooth_core::config::MotionStyle::Springy;
-        let focus_mon = self.here();
-        self.powerboard_host.present(&boards, time, springy, focus_mon, closing);
-        self.powerboard_boards = boards;
-    }
-
-    fn powerboard_build_boards(&self) -> Vec<crate::powerboard::ScreenBoardData> {
-        let cfg = &self.st.cfg.bar.powerboard;
-        let acc = self.st.pal.accent;
-        let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-        let dark = self.st.pal.dark;
-        let bar_top = self.st.cfg.bar.edge == smooth_core::config::Edge::Top;
-        let bar_logical = crate::layout::strip(&self.st);
-        let radius = 10.0 * self.st.cfg.look.corners.clamp(0.0, 1.0);
-        let desktops = os::desktops::list();
-        let workspaces: Vec<(u64, String)> = self.st.spaces.iter().take(6).map(|sp| (sp.id, sp.name.clone())).collect();
-        let extra_top = if !self.powerboard.filter.is_empty() || self.powerboard.app_only.is_some() { 44.0 } else { 0.0 };
-
-        let mut out = Vec::with_capacity(self.screens.len());
-        for s in &self.screens {
-            let m = &s.m;
-            let scale = s.scale.max(1.0);
-            let lw = m.w as f32 / scale;
-            let lh = m.h as f32 / scale;
-            let bar_px = (bar_logical * scale).round() as i32;
-
-            let mut visible = Vec::new();
-            let mut minimized = Vec::new();
-            for w in &self.st.wins {
-                if w.monitor != m.id || self.powerboard_host.is_own_window(w.hwnd) {
-                    continue;
-                }
-                if self.screens.iter().any(|sc| sc.show == w.hwnd || sc.input == w.hwnd) {
-                    continue;
-                }
-                if !w.minimized && !os::desktops::is_on_current_desktop(w.hwnd) {
-                    continue;
-                }
-                let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
-                let app_name = if app_id.is_empty() { w.title.clone() } else { self.st.app_name(&app_id) };
-                let real_rect = wins::frame_info(w.hwnd)
-                    .map(|(r, _)| rect((r.x - m.x as f32) / scale, (r.y - m.y as f32) / scale, r.w / scale, r.h / scale))
-                    .unwrap_or_else(|| rect(lw * 0.1, lh * 0.1, lw * 0.8, lh * 0.75));
-                let bw = smooth_core::powerboard::BoardWin { hwnd: w.hwnd, app_id, app_name, title: w.title.clone(), real_rect, minimized: w.minimized };
-                if w.minimized {
-                    if cfg.show_minimized {
-                        minimized.push(bw);
-                    }
-                } else {
-                    visible.push(bw);
-                }
-            }
-
-            let top = 66.0 + extra_top + if bar_top { bar_logical } else { 0.0 };
-            let bot = lh - (if !minimized.is_empty() { 68.0 } else { 18.0 }) - if !bar_top { bar_logical } else { 0.0 };
-            let bounds = rect(24.0, top, (lw - 48.0).max(160.0), (bot - top).max(120.0));
-            let placed = smooth_core::powerboard::arrange_windows(bounds, &visible, cfg.group_by_app, 18.0);
-            let matches: Vec<bool> = placed.iter().map(|p| visible.iter().find(|w| w.hwnd == p.hwnd).is_none_or(|w| self.powerboard.matches_filter(w))).collect();
-            let hovered = self.powerboard_hover.filter(|(mid, _)| *mid == m.id).map(|(_, h)| h);
-
-            out.push(crate::powerboard::ScreenBoardData {
-                monitor: m.clone(),
-                bar_hwnd: s.show,
-                bar_top,
-                bar_px,
-                dark,
-                accent,
-                radius,
-                windows: visible,
-                placed,
-                minimized,
-                desktops: desktops.clone(),
-                workspaces: workspaces.clone(),
-                hovered,
-                selected: self.powerboard.selected,
-                zoomed: self.powerboard.zoomed,
-                filter: self.powerboard.filter.clone(),
-                app_only: self.powerboard.app_only.clone(),
-                matches,
-            });
-        }
-        out
-    }
-
-    fn handle_powerboard(&mut self, action: crate::powerboard::BoardAction) {
-        use crate::powerboard::BoardAction;
-        use smooth_core::powerboard::BoardEvent;
-        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        self.powerboard_host.heartbeat();
-        let dur = self.powerboard_duration_ms();
-        let now = self.powerboard_now_ms();
-        match action {
-            BoardAction::Hover { monitor, hwnd } => {
-                let next = hwnd.map(|h| (monitor, h));
-                if next != self.powerboard_hover {
-                    self.powerboard_hover = next;
-                    self.powerboard_present(Duration::ZERO, false);
-                }
-            }
-            BoardAction::ClickWindow(h) => {
-                let fx = self.powerboard.handle(BoardEvent::Activate { hwnd: h, duration_ms: dur }, now);
-                self.powerboard_apply(fx, dur);
-            }
-            BoardAction::CloseWindow(h) => {
-                wins::close(h);
-                self.windows();
-                self.powerboard_refresh(false);
-            }
-            BoardAction::ClickMinimized(h) => {
-                self.powerboard_force_close();
-                wins::activate(h);
-            }
-            BoardAction::ClickEmpty => self.powerboard_dismiss(),
-            BoardAction::DesktopSwitch(idx) => {
-                let list = os::desktops::list();
-                if let Some(cur) = list.iter().position(|d| d.current) {
-                    let delta = idx as i32 - cur as i32;
-                    if delta != 0 {
-                        util::thread("vd-switch", move || os::desktops::switch_by(delta));
-                        self.later(Tick::Powerboard, 180);
-                    }
-                }
-            }
-            BoardAction::DesktopNew => {
-                util::thread("vd-new", os::desktops::create_new);
-                self.later(Tick::Powerboard, 180);
-            }
-            BoardAction::DesktopClose => {
-                util::thread("vd-close", os::desktops::close_current);
-                self.later(Tick::Powerboard, 180);
-            }
-            BoardAction::WorkspaceOpen(id) => {
-                self.powerboard_force_close();
-                self.space_open(id);
-            }
-            BoardAction::WorkspaceSave => {
-                self.powerboard_force_close();
-                let here = self.here();
-                self.open(What::Widget(Island::Spaces), Some(here), None);
-            }
-            BoardAction::DragDrop { hwnd, px, py } => {
-                let target_mon = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h).map(|s| s.m.id);
-                let cur_mon = self.st.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.monitor);
-                if target_mon.is_some() && target_mon != cur_mon {
-                    if let Some(l) = wins::landing(hwnd, px, py) {
-                        let _ = wins::move_to(hwnd, &l);
-                        self.windows();
-                        self.powerboard_refresh(false);
-                    }
-                }
-            }
-            BoardAction::Char(ch) => {
-                let fx = self.powerboard.handle(BoardEvent::TypeChar(ch), now);
-                self.powerboard_apply(fx, dur);
-            }
-            BoardAction::KeyDown(vk) => match VIRTUAL_KEY(vk) {
-                VK_ESCAPE => self.powerboard_dismiss(),
-                VK_BACK => {
-                    let fx = self.powerboard.handle(BoardEvent::Backspace, now);
-                    self.powerboard_apply(fx, dur);
-                }
-                VK_SPACE => {
-                    let target = self.powerboard_hover.map(|(_, h)| h).or(self.powerboard.selected);
-                    let fx = self.powerboard.handle(BoardEvent::Space { target }, now);
-                    self.powerboard_apply(fx, dur);
-                }
-                VK_RETURN => {
-                    let pick = self
-                        .powerboard
-                        .selected
-                        .or_else(|| self.powerboard_hover.map(|(_, h)| h))
-                        .or_else(|| self.powerboard_boards.iter().flat_map(|b| b.placed.iter().zip(b.matches.iter()).filter(|(_, m)| **m).map(|(p, _)| p.hwnd)).next());
-                    if let Some(h) = pick {
-                        let fx = self.powerboard.handle(BoardEvent::Activate { hwnd: h, duration_ms: dur }, now);
-                        self.powerboard_apply(fx, dur);
-                    }
-                }
-                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
-                    let (dx, dy) = match VIRTUAL_KEY(vk) {
-                        VK_LEFT => (-1, 0),
-                        VK_RIGHT => (1, 0),
-                        VK_UP => (0, -1),
-                        _ => (0, 1),
-                    };
-                    let placed: Vec<smooth_core::powerboard::PlacedWin> =
-                        self.powerboard_boards.iter().flat_map(|b| b.placed.iter().zip(b.matches.iter()).filter(|(_, m)| **m).map(|(p, _)| p.clone())).collect();
-                    self.powerboard.selected = smooth_core::powerboard::step_selection(&placed, self.powerboard.selected.or_else(|| self.powerboard_hover.map(|(_, h)| h)), dx, dy);
-                    self.powerboard_present(Duration::ZERO, false);
-                }
-                _ => {}
-            },
-        }
-    }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
         self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
@@ -5211,7 +4849,6 @@ impl App {
         os::shell_menu::stop_hook();
         self.preview_media_stop();
         self.desktop_widgets.hide_all();
-        self.powerboard_force_close();
         self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
         if !trial {
@@ -5332,7 +4969,7 @@ pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: b
 
 /// Every setting that controls keyboard/mouse hooks or Shift+drag window zones.
 /// Any change here must immediately re-run `sync_keys()` without requiring a restart.
-pub fn keys_sync_signature(c: &Config) -> [bool; 15] {
+pub fn keys_sync_signature(c: &Config) -> [bool; 14] {
     let g = &c.general;
     [
         g.win_key,
@@ -5349,7 +4986,6 @@ pub fn keys_sync_signature(c: &Config) -> [bool; 15] {
         g.file_menu,
         g.preview_key,
         c.bar.zones,
-        c.bar.powerboard.enabled,
     ]
 }
 
@@ -5424,7 +5060,7 @@ mod tests {
         let base = Config::default();
         let sig0 = keys_sync_signature(&base);
         type Toggle = (&'static str, fn(&mut Config));
-        let toggles: [Toggle; 14] = [
+        let toggles: [Toggle; 13] = [
             ("win_key", |c| c.general.win_key ^= true),
             ("alt_tab", |c| c.general.alt_tab ^= true),
             ("media_keys", |c| c.general.media_keys ^= true),
@@ -5438,7 +5074,6 @@ mod tests {
             ("file_menu", |c| c.general.file_menu ^= true),
             ("preview_key", |c| c.general.preview_key ^= true),
             ("zones", |c| c.bar.zones ^= true),
-            ("powerboard", |c| c.bar.powerboard.enabled ^= true),
         ];
         for (name, f) in toggles {
             let mut c = base.clone();

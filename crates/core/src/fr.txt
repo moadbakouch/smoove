@@ -1352,17 +1352,3 @@ Pick emoji and symbols in English or French without touching the clipboard, or l
 One switch brings Smoove's accent, theme, borders, pointers and lock screen to Windows. Try it for 15 seconds, and revert anytime. = Un interrupteur applique l’accent, le thème, les bordures, les curseurs et l’écran de verrouillage à Windows. Essayez 15 secondes et rétablissez à tout moment.
 Place widgets on the desktop = Placez des widgets sur le bureau
 Clock, weather and music stay quietly below all windows and hide during games. Drag to move or resize them. = Horloge, météo et musique restent discrètement sous les fenêtres et s’effacent en jeu. Glissez pour les déplacer ou redimensionner.
-Powerboard = Powerboard
-Spread all open windows on every screen = Étale toutes les fenêtres ouvertes sur chaque écran
-Powerboard (Win + Tab) = Powerboard (Win + Tab)
-Spreads all open windows across every screen without overlap = Étale toutes les fenêtres ouvertes sur chaque écran sans chevauchement
-Group windows by app = Grouper les fenêtres par application
-Stacks windows of the same application together = Empile les fenêtres d’une même application ensemble
-Show minimised windows = Afficher les fenêtres réduites
-Lists minimised windows in a row at the bottom = Affiche les fenêtres réduites dans une rangée en bas
-Button on the bar = Bouton sur la barre
-Adds a Powerboard button beside your apps = Ajoute un bouton Powerboard près de vos applications
-Hot corner = Coin actif
-Move the pointer to the top-left corner to open Powerboard = Placez le pointeur dans le coin supérieur gauche pour ouvrir Powerboard
-Press Win + Tab for Powerboard = Appuyez sur Win + Tab pour Powerboard
-Every open window glides into a clean spread on each screen. Type to filter, press Space to zoom, or drag onto another screen. = Chaque fenêtre ouverte glisse sans chevauchement sur son écran. Tapez pour filtrer, Espace pour agrandir, ou glissez vers un autre écran.

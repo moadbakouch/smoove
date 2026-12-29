@@ -22,7 +22,6 @@ pub mod match_win;
 pub mod notes;
 pub mod pairs;
 pub mod peek;
-pub mod powerboard;
 pub mod preview;
 pub mod privacy;
 pub mod quickadd;

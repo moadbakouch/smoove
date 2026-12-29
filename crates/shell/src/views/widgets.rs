@@ -52,7 +52,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (dl_h + rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu => (368.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => {
                 let top_row = if st.net_top.is_some() { 76.0 } else { 0.0 };
                 (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + top_row)
@@ -378,11 +378,20 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
+    let own = std::process::id();
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        let kill_r = r.cut_right(28.0).center(26.0, 26.0);
+        let killable = smooth_core::stats::can_end_process_exe(&p.exe) && p.pids.iter().any(|&pid| pid > 4 && pid != own);
+        if killable {
+            let name = st.app_name(&p.exe);
+            let s = ui.icon_button(kill_r, g::STOP, &format!("{} {name}", tr("End task")), Act::EndExe(p.exe.clone(), p.pids.clone()));
+            s.tip = Some(tr("End task").into());
+        }
+        r.cut_right(4.0);
+        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(70.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -971,5 +980,37 @@ mod app_media_tests {
             let _ = crate::render::view(p, &st, ctx, &What::Windows("brave".into()), rect(0.0, 0.0, s_dl.0, s_dl.1));
         })
         .unwrap();
+    }
+
+    #[test]
+    fn cpu_and_memory_pills_offer_one_click_end_task_for_apps_only() {
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        st.top = vec![
+            smooth_platform::stats::Process { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![4242, 4243], cpu: 0.35, memory: 900 << 20 },
+            smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![1200], cpu: 0.08, memory: 200 << 20 },
+            smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![std::process::id()], cpu: 0.01, memory: 40 << 20 },
+        ];
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        for island in [Island::Cpu, Island::Memory] {
+            let what = What::Widget(island);
+            let s = size(&st, ctx, &what);
+            let mut out = None;
+            gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| {
+                out = Some(crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1)));
+            })
+            .unwrap();
+            let spots = out.unwrap().spots;
+            let kills: Vec<&String> = spots
+                .iter()
+                .filter_map(|sp| match &sp.act {
+                    Act::EndExe(exe, _) => Some(exe),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(kills.len(), 1, "only user app should get one-click End task in {island:?}");
+            assert!(kills[0].ends_with("brave.exe"));
+        }
     }
 }

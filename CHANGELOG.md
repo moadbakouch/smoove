@@ -5,6 +5,10 @@ those who use Smoove: what they will notice, in plain words.
 
 ## 1.1.0
 
+### New
+
+- **One-click End task in Processor & Memory pills**: every app row in the CPU and RAM flyouts now has a one-click *End task* button (Windows system processes, anti-cheats, and Smoove itself stay protected).
+
 ### Better
 
 - **Animations always on**: Smoove keeps its animations running even when Windows is set to *Adjust for best performance*. If you want instant transitions, use Smoove's own **Reduce motion** switch under *Settings → Appearance → Motion*.
@@ -13,6 +17,7 @@ those who use Smoove: what they will notice, in plain words.
 
 ### Fixed
 
+- **Smoove Preview (QuickLook)**: fixed Spacebar preview failing on Windows 11 File Explorer tabs, the desktop, and third-party file managers such as RustyFiles (immediate foreground tracking, reliable `Ctrl+C` clipboard probing with restore, and active-tab fallback).
 - **StageFlow cursor click-through**: fixed the invisible bounding box around StageFlow miniatures (and bezel-peek strips) blocking mouse movement, hover, scroll, and clicks on apps and desktop icons underneath.
 
 ## 1.0.1

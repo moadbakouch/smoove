@@ -1620,12 +1620,20 @@ impl App {
     }
     /// Publish whether `fg` is a supported 3rd-party file manager (off-hook, zero `OpenProcess` inside `WH_KEYBOARD_LL`).
     fn sync_preview_fg(&self, fg: isize) {
-        let is_fm = self
-            .st
-            .wins
-            .iter()
-            .find(|w| w.hwnd == fg)
-            .and_then(|w| std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().into_owned()))
+        let root = wins::root_owner(fg);
+        let exe_path = self.st.wins.iter().find(|w| w.hwnd == fg || (root != 0 && w.hwnd == root)).map(|w| w.exe.clone()).filter(|e| !e.is_empty()).or_else(|| {
+            if fg == 0 {
+                return None;
+            }
+            let pid = wins::pid(util::hwnd(fg));
+            if pid <= 4 || pid == std::process::id() || wins::is_anticheat_pid(pid) {
+                return None;
+            }
+            util::process_path(pid)
+        });
+        let is_fm = exe_path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
             .is_some_and(|stem| smooth_core::preview::is_third_party_file_manager(&stem));
         os::preview::set_foreground_third_party_fm(fg, is_fm);
     }
@@ -1750,7 +1758,10 @@ impl App {
             Msg::Tray(e) => self.tray(e),
             Msg::Mail(m) => self.mail(m),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
-            Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
+            Msg::Windows(wins::Change::Foreground) => {
+                self.sync_preview_fg(wins::foreground());
+                self.tray_foreground(false);
+            }
             Msg::Windows(wins::Change::Moved) => {
                 self.after(Tick::Look, 60);
                 if self.st.cfg.bar.stage.enabled && self.st.cfg.bar.stage.hide == smooth_core::config::StageHide::Auto {

@@ -508,6 +508,8 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// One-click end task for a grouped executable row in the Processor / Memory pill.
+    EndExe(String, Vec<u32>),
     Window(isize),
     /// Restore a paired group of two windows to their side-by-side / stacked places.
     Pair(isize, isize),

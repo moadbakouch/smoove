@@ -31,15 +31,21 @@ pub fn set_foreground_third_party_fm(hwnd_id: isize, is_fm: bool) {
     FG_3P_PACKED.store(key, Relaxed);
 }
 
-/// True when `fg` is currently published by the UI thread as a supported third-party file explorer.
+/// True when `fg` (or its root owner) is currently published by the UI thread as a supported third-party file explorer.
 /// Pure atomic load (<10 ns), never calls `OpenProcess` from `WH_KEYBOARD_LL`.
 pub fn is_third_party_file_manager_hwnd(fg: HWND) -> bool {
-    let hid = crate::util::id(fg) as u64;
-    if hid == 0 {
+    let cached = FG_3P_PACKED.load(Relaxed);
+    if (cached & 1) == 0 {
         return false;
     }
-    let cached = FG_3P_PACKED.load(Relaxed);
-    (cached & !1) == (hid << 1) && (cached & 1) != 0
+    let stored = cached & !1;
+    let hid = crate::util::id(fg) as u64;
+    if hid != 0 && stored == (hid << 1) {
+        return true;
+    }
+    let root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
+    let rid = crate::util::id(root) as u64;
+    rid != 0 && stored == (rid << 1)
 }
 
 /// Check whether the foreground window is Explorer/Desktop OR a supported third-party file explorer
@@ -58,26 +64,48 @@ pub fn is_explorer_file_list_focused() -> bool {
         }
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let has_gui = GetGUIThreadInfo(tid, &mut info).is_ok();
+        let caret_active = has_gui && (info.flags.0 & 1) != 0;
 
-        if matches!(fcls.as_str(), "CabinetWClass" | "Progman" | "WorkerW") {
-            if !has_gui || info.hwndFocus.is_invalid() {
+        if matches!(fcls.as_str(), "Progman" | "WorkerW") {
+            // Desktop has no search/address bar — only inline icon rename (`Edit`).
+            if caret_active {
+                return false;
+            }
+            if has_gui && !info.hwndFocus.is_invalid() {
+                let low = class_of(info.hwndFocus).to_ascii_lowercase();
+                if low.contains("edit") || low.contains("search") || low.contains("combo") || low.contains("textbox") || low.contains("richedit") {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        if fcls == "CabinetWClass" {
+            if !has_gui || caret_active || info.hwndFocus.is_invalid() {
                 return false;
             }
             let cls = class_of(info.hwndFocus);
             // Reject EVERY text input / inline rename / search / address bar control!
             let low = cls.to_ascii_lowercase();
-            if low.contains("edit") || low.contains("search") || low.contains("combo") || low.contains("textbox") || low.contains("breadcrumb") || low.contains("richedit") {
+            if low.contains("edit")
+                || low.contains("search")
+                || low.contains("combo")
+                || low.contains("textbox")
+                || low.contains("breadcrumb")
+                || low.contains("richedit")
+                || low.contains("autosuggest")
+            {
                 return false;
             }
-            // Only allow the actual shell file list surfaces.
-            return matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView");
+            // Allow the shell file list surfaces (including Windows 11 tabbed Explorer variants).
+            return matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView" | "ShellTabWindowClass" | "UIItemsView");
         }
 
         // Third-party file explorers (RustyFiles, Files, OneCommander, TotalCmd, Directory Opus, Everything, etc.).
         if is_third_party_file_manager_hwnd(fg) {
             if has_gui {
                 // Reject Win32 text inputs or active blinking Win32 carets (rename / search / address fields).
-                if (info.flags.0 & 1) != 0 {
+                if caret_active {
                     return false;
                 }
                 if !info.hwndFocus.is_invalid() {
@@ -103,7 +131,16 @@ pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
     if !shell_files.is_empty() {
         return shell_files;
     }
-    if !is_third_party_file_manager_hwnd(crate::util::hwnd(fg)) {
+    let fg_h = crate::util::hwnd(fg);
+    let is_3p = is_third_party_file_manager_hwnd(fg_h) || {
+        // Off-hook fallback on the background probe thread in case `FG_3P_PACKED` hadn't refreshed yet.
+        let pid = crate::wins::pid(fg_h);
+        pid > 4
+            && pid != std::process::id()
+            && !crate::wins::is_anticheat_pid(pid)
+            && crate::util::process_path(pid).and_then(|p| Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|stem| preview::is_third_party_file_manager(&stem))
+    };
+    if !is_3p {
         return Vec::new();
     }
     probe_selected_files_via_clipboard(owner_hwnd)
@@ -115,8 +152,8 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
         return Vec::new();
     }
     let was_empty = crate::clipboard::is_empty();
-    crate::clipboard::suppress_for(700);
-    let saved = crate::clipboard::read_direct(owner_hwnd);
+    crate::clipboard::suppress_for(900);
+    let saved = if was_empty { None } else { crate::clipboard::read_direct(owner_hwnd) };
     // If clipboard wasn't empty and holds an unsupported/rich format we can't restore, don't overwrite it.
     if !was_empty && saved.is_none() {
         return Vec::new();
@@ -125,7 +162,8 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
     crate::keys::send_ctrl_c();
 
     let mut changed = false;
-    for _ in 0..20 {
+    // Poll up to 250 ms (exits immediately on the first 5 ms tick once the file manager writes `CF_HDROP`).
+    for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(5));
         if crate::clipboard::sequence_number() != seq0 {
             changed = true;
@@ -145,7 +183,7 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
 
     // Restore the user's previous clipboard silently while suppression is still active.
     if changed {
-        crate::clipboard::suppress_for(500);
+        crate::clipboard::suppress_for(600);
         if let Some(prev) = saved {
             let _ = crate::clipboard::write(owner_hwnd, &prev);
         } else if was_empty {

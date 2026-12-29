@@ -347,6 +347,11 @@ impl StageManager {
         self.desk()?.groups.iter().find(|g| g.id == group_id)
     }
 
+    /// Find the `(monitor, group_id)` containing `hwnd` on the current virtual desktop.
+    pub fn group_for_hwnd(&self, hwnd: isize) -> Option<(isize, u64)> {
+        self.desk()?.groups.iter().find(|g| g.windows.contains(&hwnd)).map(|g| (g.monitor, g.id))
+    }
+
     pub fn aspect_of(&self, group: &StageGroup) -> f32 {
         group.windows.iter().rev().find_map(|h| self.aspects.get(h).copied()).filter(|a| a.is_finite() && *a > 0.1).unwrap_or(16.0 / 9.0)
     }
@@ -825,18 +830,21 @@ impl StageManager {
             return fx;
         }
 
-        // Capture the clicked card's exact slot rank so the outgoing active stage swaps directly into its slot!
+        // Only swap outgoing stage directly into `clicked_rank` when the clicked card was actually visible
+        // among the 5 recent cards on the side strip! When switching to an overflow app (6th+ open app,
+        // chosen from the taskbar/menu bar like macOS), promote the outgoing stage to the TOP of the 5-card
+        // strip so the app you just left stays immediately accessible while the oldest 5th retires to the bar.
+        let was_on_strip = self.strip_groups(monitor).iter().any(|g| g.id == group_id);
         let clicked_rank = self.desk().map_or(0, |d| d.groups[target_idx].last_used);
-        let swap_in_place = prefer_focus.is_none();
+        let swap_in_place = prefer_focus.is_none() && was_on_strip;
 
         // Tuck every non-game/non-fullscreen window in the previous active stage on this monitor.
+        let prev_ts = if swap_in_place { clicked_rank } else { self.tick() };
         let mut to_tuck = Vec::new();
         if let Some(pid) = prev_id {
             if pid != group_id {
                 if let Some(prev) = self.desk_mut().groups.iter_mut().find(|g| g.id == pid) {
-                    if swap_in_place {
-                        prev.last_used = clicked_rank;
-                    }
+                    prev.last_used = prev_ts;
                     to_tuck.extend(prev.windows.iter().copied());
                 }
             }
@@ -1674,5 +1682,32 @@ mod tests {
         let re_restart = fresh.engage(&wins, 1, &c, &work);
         let rs1 = re_restart.place.iter().find(|(h, _)| *h == 1).unwrap().1;
         assert_eq!(rs1, custom_r, "remember_sizes=true persists custom StageFlow sizes across restarts");
+    }
+
+    #[test]
+    fn overflow_apps_beyond_five_stay_off_strip_and_promote_previous_stage_on_switch() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        // 8 open apps on monitor 1: app 1 active, apps 2..=6 on the 5-card strip, apps 7 & 8 overflow onto taskbar.
+        let wins: Vec<StageWindow> = (1..=8).map(|i| win(i, &format!("app{i}"), 1, false)).collect();
+        mgr.engage(&wins, 1, &c, &work);
+
+        let strip_before = mgr.strip_groups(1);
+        assert_eq!(strip_before.len(), MAX_STRIP_GROUPS, "strip must strictly cap at 5 recent stages like macOS");
+        let g1 = mgr.active_group_id(1).unwrap();
+        let (m8, g8) = mgr.group_for_hwnd(8).unwrap();
+        assert_eq!(m8, 1);
+        assert!(!strip_before.iter().any(|g| g.id == g8), "oldest overflow app 8 should wait on the taskbar, not crowd the strip");
+
+        // Clicking overflow app 8 from the taskbar switches to 8 and places the previous active stage (1)
+        // right at the TOP (#0) of the 5-card strip (retiring the oldest 5th card to the taskbar)!
+        let fx = mgr.switch_to(1, g8, &wins, &c, &work);
+        assert_eq!(fx.tuck, vec![1]);
+        assert_eq!(fx.restore, vec![8]);
+        assert_eq!(mgr.active_group_id(1), Some(g8));
+        let strip_after = mgr.strip_groups(1);
+        assert_eq!(strip_after.len(), MAX_STRIP_GROUPS);
+        assert_eq!(strip_after[0].id, g1, "previous stage must appear at top of the 5-card strip, never vanish off it");
     }
 }

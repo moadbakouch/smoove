@@ -5303,8 +5303,12 @@ impl App {
         os::shell_menu::stop_hook();
         self.preview_media_stop();
         self.desktop_widgets.hide_all();
-        self.stage_cleanup_fx();
-        self.stage_host.hide_all();
+        if self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
+            self.stage_disengage();
+        } else {
+            self.stage_cleanup_fx();
+            self.stage_host.hide_all();
+        }
         wins::reset_all_stage_transitions();
         self.end_zones();
         let trial = self.waits.unwrap_or(self.run.trial);
@@ -5555,7 +5559,7 @@ impl App {
             self.after(Tick::Windows, 0);
             return;
         }
-        if self.stage_in_flight.contains(&h) || h == self.st.desk || self.stage_host.is_own_window(h) {
+        if self.stage_anim.is_some() || self.stage_wait.is_some() || self.stage_in_flight.contains(&h) || h == self.st.desk || self.stage_host.is_own_window(h) {
             return;
         }
         // Keep modal/owned dialogs attached to their parent stage and ignore transient non-taskbar popups.
@@ -5748,14 +5752,31 @@ impl App {
             }
         }
 
-        // Track in-flight HWNDs so asynchronous `EVENT_SYSTEM_FOREGROUND` echoes don't bounce.
+        // Track in-flight HWNDs (including active windows being framed) so asynchronous `EVENT_SYSTEM_FOREGROUND` echoes don't bounce.
         let mut in_flight: Vec<isize> = Vec::new();
         in_flight.extend(&fx.tuck);
         in_flight.extend(&fx.restore);
+        for &(h, _) in &fx.place {
+            if !in_flight.contains(&h) {
+                in_flight.push(h);
+            }
+        }
         if let Some(f) = fx.focus {
             in_flight.push(f);
         }
         self.stage_in_flight = in_flight;
+
+        // Place already-visible active windows right away (instead of deferring 280 ms until `stage_finish_pending`)
+        // so enabling StageFlow frames the active window immediately without a delayed flash or jump!
+        let mut remaining_place = Vec::with_capacity(fx.place.len());
+        for (h, r) in fx.place {
+            if fx.restore.contains(&h) {
+                remaining_place.push((h, r));
+            } else {
+                let _ = wins::place_visible_rect(h, r, false);
+            }
+        }
+        let fx_place = remaining_place;
 
         // Phase 1: Commit Frame 0 on `fx_hwnd` and wait 1 single DWM vblank BEFORE tucking so outgoing windows never flash!
         let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.stage.side, *bar, &flights));
@@ -5778,7 +5799,7 @@ impl App {
                 self.stage_flying_out = fx.tuck.clone();
                 // Phase 2: Launch 60–240Hz GPU 3D sideways flight!
                 self.stage_host.launch_transition(m.id, dur);
-                self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx.place, unfrozen_land, prev_active_hint: fx.tuck.last().copied() });
+                self.stage_anim = Some(PendingStageTransition { monitor: m.id, restore: fx.restore, focus: fx.focus, place: fx_place, unfrozen_land, prev_active_hint: fx.tuck.last().copied() });
                 let ms = dur.as_millis() as u64;
                 self.later(Tick::StageFinish, ms);
                 // Hard watchdog ensures `fx_hwnd` is ALWAYS hidden even if an app hangs on restore.
@@ -5790,11 +5811,6 @@ impl App {
 
         // Instant path (`Reduce motion` or no animation needed): restore/place immediately with zero bottom zoom.
         // Restore siblings first and `fx.focus` LAST so the focused window always lands on top in z-order!
-        for &(h, r) in &fx.place {
-            if !fx.restore.contains(&h) {
-                let _ = wins::place_visible_rect(h, r, false);
-            }
-        }
         let mut ordered_restore: Vec<isize> = fx.restore.iter().copied().filter(|&h| Some(h) != fx.focus).collect();
         if let Some(f) = fx.focus {
             if fx.restore.contains(&f) {
@@ -5803,7 +5819,7 @@ impl App {
         }
         for h in ordered_restore {
             let geom = self.stage_mgr.remembered_geometry(h);
-            let explicit = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let explicit = fx_place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
             let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
             let insets = geom.map(|g| g.insets);
             let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
@@ -5980,6 +5996,27 @@ impl App {
         let s = self.screens.iter().find(|s| s.m.id == monitor)?;
         let c = self.stage_strip_layouts(s).into_iter().find(|c| c.group_id == group_id)?;
         Some((c.rect, c.tilt_y_deg, c.tilt_x_deg))
+    }
+
+    /// Route a taskbar / window click cleanly through StageFlow when StageFlow is active
+    /// (handles both the 5 recent strip stages and any 6th+ overflow apps living on the taskbar).
+    pub fn stage_activate_hwnd(&mut self, h: isize) -> bool {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return false;
+        }
+        if self.stage_mgr.group_for_hwnd(h).is_none() {
+            let snap = self.stage_snapshot();
+            self.stage_mgr.sync_windows(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping);
+        }
+        let Some((mon, gid)) = self.stage_mgr.group_for_hwnd(h) else {
+            return false;
+        };
+        if self.stage_mgr.active_group_id(mon) == Some(gid) && !self.stage_mgr.is_desktop_revealed(mon) {
+            wins::activate(h);
+            return true;
+        }
+        self.stage_switch_group(mon, gid);
+        true
     }
 
     /// Switch to StageFlow group `group_id` on `monitor` (used by both strip clicks and StageFlow Alt+Tab!).

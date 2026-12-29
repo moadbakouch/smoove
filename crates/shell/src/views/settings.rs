@@ -634,6 +634,15 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.ui.right(label, rect(sr.x - 58.0, q.y, 50.0, q.h), 12.5, 600, self.ui.c.dim);
         }
     }
+    fn badge_row(&mut self, title: &str, sub: &str, badge: &str) {
+        let bw = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(badge, 12.0, 600) + 20.0 };
+        if let Some(q) = self.row(title, sub, bw) {
+            let c = self.ui.c;
+            let br = rect(q.right() - bw, q.cy() - 13.0, bw, 26.0);
+            self.ui.p.fill(br, 13.0, c.track);
+            self.ui.center(badge, br, 12.0, 600, c.dim);
+        }
+    }
     fn shortcut_row(&mut self, key: &str, title: &str) {
         if !self.begin_item(title, key) {
             return;
@@ -1660,6 +1669,13 @@ fn rows(l: &mut List, p: Page) {
                     picks!(cfg.alerts.sort, alerts.sort; tr("By app") => NotesSort::ByApp, tr("By time") => NotesSort::ByTime),
                 );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
+            });
+            l.group(tr("Custom sound"), |l| {
+                l.tags("notification sound custom audio chime tone ringtone alert coming soon").badge_row(
+                    tr("Notification sound"),
+                    tr("Choose your own sound for incoming notifications"),
+                    tr("Coming soon"),
+                );
             });
             l.group(tr("Smart helpers"), |l| {
                 l.tags("otp 2fa verification login code sms copy clipboard")

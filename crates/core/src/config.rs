@@ -293,6 +293,10 @@ pub struct General {
     pub emoji_key: bool,
     /// Win+Shift+S opens Smoove's screenshot selection overlay.
     pub snip_key: bool,
+    /// B2: Right-clicking the empty desktop opens Smoove's desktop menu.
+    pub desktop_menu: bool,
+    /// B3: Ctrl + right-clicking files in Explorer opens Smoove's file menu.
+    pub file_menu: bool,
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
@@ -594,6 +598,8 @@ impl Default for General {
             lock_keys: false,
             emoji_key: false,
             snip_key: false,
+            desktop_menu: false,
+            file_menu: false,
             clock: Clock::Auto,
             seconds: false,
             clock_calendar: true,

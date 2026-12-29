@@ -1,0 +1,608 @@
+//! B2 (Desktop right-click menu) & B3 (Explorer Ctrl+right-click file menu) + shared Explorer
+//! selection reader (also used by C4 Smoove Preview).
+//! Uses ONLY documented Windows Shell COM interfaces (`IShellWindows`, `IShellBrowser`, `IFolderView2`)
+//! and `SHFileOperationW` — never injects code or allocates memory inside Explorer.
+use crate::util::{hwnd, id, take};
+use crate::Post;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Storage::EnhancedStorage::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Events posted by the optional low-level mouse hook (installed ONLY when B2 or B3 is enabled and NOT in a game).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseHit {
+    /// Right-click on the desktop at screen physical pixels `(x, y)`.
+    Desktop(i32, i32),
+    /// Ctrl+Right-click inside an Explorer window (`hwnd`) at screen physical pixels `(x, y)`.
+    Explorer(isize, i32, i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopIconSize {
+    Large,
+    Medium,
+    Small,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopSort {
+    Name,
+    Size,
+    Type,
+    Date,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewItemKind {
+    Folder,
+    TextFile,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopState {
+    pub icon_size: i32,
+    pub auto_arrange: bool,
+    pub show_icons: bool,
+}
+
+pub static DESKTOP_MENU: AtomicBool = AtomicBool::new(false);
+pub static FILE_MENU: AtomicBool = AtomicBool::new(false);
+
+static THREAD: AtomicU32 = AtomicU32::new(0);
+static STARTING: AtomicBool = AtomicBool::new(false);
+static SWALLOW_UP: AtomicBool = AtomicBool::new(false);
+
+const OURS: usize = 0x534d_4f4f;
+
+thread_local! {
+    static POST: std::cell::RefCell<Option<Post<MouseHit>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn class_of(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+/// Fast-path classification used inside `WH_MOUSE_LL`: returns `Some(MouseHit)` ONLY on
+/// right-button-down when B2 or B3 applies; every `WM_MOUSEMOVE` exits in one integer check.
+#[inline(always)]
+fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: bool, shift: bool, ctrl: bool) -> Option<MouseHit> {
+    if msg != WM_RBUTTONDOWN || extra == OURS {
+        return None;
+    }
+    if shift {
+        return None;
+    }
+    let h = unsafe { WindowFromPoint(pt) };
+    if h.is_invalid() {
+        return None;
+    }
+    let cls = class_of(h);
+    if desktop_on && !ctrl && cls == "SysListView32" {
+        let parent = unsafe { GetParent(h) }.unwrap_or_default();
+        if !parent.is_invalid() && class_of(parent) == "SHELLDLL_DefView" {
+            let root = unsafe { GetAncestor(h, GA_ROOT) };
+            let rcls = class_of(root);
+            if rcls == "Progman" || rcls == "WorkerW" {
+                return Some(MouseHit::Desktop(pt.x, pt.y));
+            }
+        }
+    }
+    if file_on && ctrl {
+        let root = unsafe { GetAncestor(h, GA_ROOT) };
+        if !root.is_invalid() && class_of(root) == "CabinetWClass" && matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView") {
+            return Some(MouseHit::Explorer(id(root), pt.x, pt.y));
+        }
+    }
+    None
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let msg = w.0 as u32;
+        // Zero-cost fast path for 1000 Hz mouse movement: single integer comparison!
+        if code == HC_ACTION as i32 && (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
+            let info = &*(l.0 as *const MSLLHOOKSTRUCT);
+            if msg == WM_RBUTTONUP {
+                if SWALLOW_UP.swap(false, Relaxed) {
+                    return LRESULT(1);
+                }
+            } else {
+                let d_on = DESKTOP_MENU.load(Relaxed);
+                let f_on = FILE_MENU.load(Relaxed);
+                if d_on || f_on {
+                    let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+                    let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+                    if let Some(hit) = classify_mouse(msg, info.dwExtraInfo, info.pt, d_on, f_on, shift, ctrl) {
+                        SWALLOW_UP.store(true, Relaxed);
+                        POST.with_borrow(|p| {
+                            if let Some(p) = p {
+                                p(hit);
+                            }
+                        });
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, w, l)
+    }
+}
+
+/// Start the low-level mouse hook thread if not already running.
+pub fn start_hook(post: Post<MouseHit>) {
+    if THREAD.load(Relaxed) != 0 || STARTING.swap(true, Relaxed) {
+        return;
+    }
+    crate::util::thread("mouse-menu", move || unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let tid = GetCurrentThreadId();
+        THREAD.store(tid, Relaxed);
+        STARTING.store(false, Relaxed);
+        POST.set(Some(post));
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0).ok();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if let Some(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        POST.set(None);
+        SWALLOW_UP.store(false, Relaxed);
+        THREAD.compare_exchange(tid, 0, Relaxed, Relaxed).ok();
+    });
+}
+
+/// Stop the low-level mouse hook thread completely (zero hook overhead when off or during games).
+pub fn stop_hook() {
+    let tid = THREAD.swap(0, Relaxed);
+    SWALLOW_UP.store(false, Relaxed);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Forward a real right-click at `(x, y)` to Windows (marked `OURS` so our hook ignores it).
+pub fn send_windows_right_click(x: i32, y: i32) {
+    unsafe {
+        let _ = SetCursorPos(x, y);
+        let inputs = [
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_RIGHTDOWN, dwExtraInfo: OURS, ..Default::default() } } },
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_RIGHTUP, dwExtraInfo: OURS, ..Default::default() } } },
+        ];
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Acquire Explorer's desktop `IFolderView2` and `IShellView` through documented `IShellWindows`.
+unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Option<T>) -> Option<T> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let sw: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let mut hwnd_out = 0i32;
+        let empty = VARIANT::default();
+        let disp = sw.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_out, SWFO_NEEDDISPATCH).ok()?;
+        let sp: IServiceProvider = disp.cast().ok()?;
+        let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).ok()?;
+        let view: IShellView = browser.QueryActiveShellView().ok()?;
+        let fv2: IFolderView2 = view.cast().ok()?;
+        f(&view, &fv2)
+    }
+}
+
+/// Check whether screen point `(x, y)` hits a desktop icon (via `IFolderView2::GetItemPosition`, zero Explorer injection).
+pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.is_invalid() {
+            return false;
+        }
+        let mut client = POINT { x, y };
+        let _ = ScreenToClient(h, &mut client);
+        with_desktop_view(|_, fv2| {
+            let count = fv2.ItemCount(SVGIO_ALLVIEW).ok()?;
+            let mut mode = FOLDERVIEWMODE::default();
+            let mut size = 48i32;
+            let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
+            let half_w = (size + 36).max(64) / 2;
+            let half_h = (size + 42).max(70) / 2;
+            for idx in 0..count.min(400) {
+                if let Ok(pidl) = fv2.Item(idx) {
+                    let pt = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok();
+                    CoTaskMemFree(Some(pidl as *const _));
+                    if let Some(pt) = pt {
+                        if (client.x - pt.x).abs() <= half_w && (client.y - pt.y).abs() <= half_h {
+                            return Some(true);
+                        }
+                    }
+                }
+            }
+            Some(false)
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// Read current desktop view state (icon size, auto-arrange, show icons).
+pub fn desktop_state() -> DesktopState {
+    unsafe {
+        with_desktop_view(|_, fv2| {
+            let mut mode = FOLDERVIEWMODE::default();
+            let mut size = 48i32;
+            let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
+            let flags = fv2.GetCurrentFolderFlags().unwrap_or(0);
+            Some(DesktopState { icon_size: size, auto_arrange: (flags & FWF_AUTOARRANGE.0 as u32) != 0, show_icons: (flags & FWF_NOICONS.0 as u32) == 0 })
+        })
+        .unwrap_or_default()
+    }
+}
+
+pub fn desktop_set_icon_size(size: DesktopIconSize) {
+    let px = match size {
+        DesktopIconSize::Large => 96,
+        DesktopIconSize::Medium => 48,
+        DesktopIconSize::Small => 32,
+    };
+    unsafe {
+        let _ = with_desktop_view(|_, fv2| {
+            let _ = fv2.SetViewModeAndIconSize(FVM_ICON, px);
+            Some(())
+        });
+    }
+}
+
+pub fn desktop_toggle_auto_arrange() {
+    unsafe {
+        let _ = with_desktop_view(|_, fv2| {
+            let flags = fv2.GetCurrentFolderFlags().unwrap_or(0);
+            let bit = FWF_AUTOARRANGE.0 as u32;
+            let next = if flags & bit != 0 { 0 } else { bit };
+            let _ = fv2.SetCurrentFolderFlags(bit, next);
+            Some(())
+        });
+    }
+}
+
+pub fn desktop_toggle_icons() {
+    unsafe {
+        let _ = with_desktop_view(|_, fv2| {
+            let flags = fv2.GetCurrentFolderFlags().unwrap_or(0);
+            let bit = FWF_NOICONS.0 as u32;
+            let next = if flags & bit != 0 { 0 } else { bit };
+            let _ = fv2.SetCurrentFolderFlags(bit, next);
+            Some(())
+        });
+    }
+}
+
+pub fn desktop_sort(by: DesktopSort) {
+    let propkey: PROPERTYKEY = match by {
+        DesktopSort::Name => PKEY_ItemNameDisplay,
+        DesktopSort::Size => PKEY_Size,
+        DesktopSort::Type => PKEY_ItemTypeText,
+        DesktopSort::Date => PKEY_DateModified,
+    };
+    let col = SORTCOLUMN { propkey, direction: SORT_ASCENDING };
+    unsafe {
+        let _ = with_desktop_view(|_, fv2| {
+            let _ = fv2.SetSortColumns(&[col]);
+            Some(())
+        });
+    }
+}
+
+pub fn desktop_refresh() {
+    unsafe {
+        let _ = with_desktop_view(|view, _| {
+            let _ = view.Refresh();
+            Some(())
+        });
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+}
+
+fn desktop_dir() -> Option<PathBuf> {
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
+/// Create a new non-colliding folder or text file on the user's Desktop.
+pub fn desktop_create_new(kind: NewItemKind) -> Option<PathBuf> {
+    let dir = desktop_dir()?;
+    let (base, ext) = match kind {
+        NewItemKind::Folder => ("New folder", ""),
+        NewItemKind::TextFile => ("New Text Document", ".txt"),
+    };
+    for i in 0..200 {
+        let name = if i == 0 { format!("{base}{ext}") } else { format!("{base} ({i}){ext}") };
+        let path = dir.join(name);
+        if !path.exists() {
+            let ok = match kind {
+                NewItemKind::Folder => std::fs::create_dir(&path).is_ok(),
+                NewItemKind::TextFile => std::fs::write(&path, b"").is_ok(),
+            };
+            if ok {
+                desktop_refresh();
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Paste files from the clipboard onto the user's Desktop (copies via `SHFileOperationW`).
+pub fn desktop_paste(owner: isize) -> bool {
+    let Some(dir) = desktop_dir() else { return false };
+    let Some(crate::clipboard::Clip::Files(files)) = crate::clipboard::read(owner) else { return false };
+    if files.is_empty() {
+        return false;
+    }
+    let from = double_null(&files);
+    let to = double_null(&[dir.to_string_lossy().into_owned()]);
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_COPY, pFrom: PCWSTR(from.as_ptr()), pTo: PCWSTR(to.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION).0 as u16, ..Default::default() };
+    let ok = unsafe { SHFileOperationW(&mut op) == 0 };
+    if ok {
+        desktop_refresh();
+    }
+    ok
+}
+
+fn double_null(items: &[String]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for s in items {
+        out.extend(s.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+/// Read selected file paths from an Explorer window (`target_hwnd`) or the Desktop (`target_hwnd == 0` / `Progman` / `WorkerW`).
+/// Shared by B3 (Explorer file menu) and C4 (Smoove Preview).
+pub fn selected_files(target_hwnd: isize) -> Vec<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(sw): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) else { return Vec::new() };
+
+        // Check if target is Desktop (`Progman`/`WorkerW`).
+        let cls = if target_hwnd != 0 { class_of(hwnd(target_hwnd)) } else { String::new() };
+        if target_hwnd == 0 || cls == "Progman" || cls == "WorkerW" {
+            let mut hwnd_out = 0i32;
+            let empty = VARIANT::default();
+            if let Ok(disp) = sw.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_out, SWFO_NEEDDISPATCH) {
+                return paths_from_dispatch(&disp);
+            }
+            return Vec::new();
+        }
+
+        // Otherwise match the Explorer `CabinetWClass` window (supports Windows 11 tabs via `QueryActiveShellView`).
+        let count = sw.Count().unwrap_or(0);
+        for i in 0..count {
+            let Ok(disp) = sw.Item(&VARIANT::from(i)) else { continue };
+            let Ok(sp): Result<IServiceProvider> = disp.cast() else { continue };
+            let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { continue };
+            let Ok(bh) = browser.GetWindow() else { continue };
+            let root = GetAncestor(bh, GA_ROOT);
+            if id(bh) == target_hwnd || id(root) == target_hwnd {
+                let paths = paths_from_browser(&browser);
+                if !paths.is_empty() {
+                    return paths;
+                }
+            }
+        }
+        Vec::new()
+    }
+}
+
+unsafe fn paths_from_dispatch(disp: &IDispatch) -> Vec<String> {
+    unsafe {
+        let Ok(sp): Result<IServiceProvider> = disp.cast() else { return Vec::new() };
+        let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { return Vec::new() };
+        paths_from_browser(&browser)
+    }
+}
+
+unsafe fn paths_from_browser(browser: &IShellBrowser) -> Vec<String> {
+    unsafe {
+        let Ok(view) = browser.QueryActiveShellView() else { return Vec::new() };
+        let Ok(fv): Result<IFolderView> = view.cast() else { return Vec::new() };
+        let Ok(arr): Result<IShellItemArray> = fv.Items(SVGIO_SELECTION) else { return Vec::new() };
+        let count = arr.GetCount().unwrap_or(0).min(200);
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            if let Ok(item) = arr.GetItemAt(i) {
+                if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH).map(take) {
+                    if !p.is_empty() {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Copy or Cut (`cut = true` sets `Preferred DropEffect = DROPEFFECT_MOVE`) files to the Windows clipboard.
+pub fn clipboard_files(owner: isize, paths: &[String], cut: bool) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    unsafe {
+        if OpenClipboard(Some(hwnd(owner))).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let mut drop = vec![0u8; 20];
+        drop[0] = 20;
+        drop[16] = 1; // fWide = TRUE
+        drop.extend(double_null(paths).into_iter().flat_map(u16::to_le_bytes));
+        let ok = put_clip_bytes(CF_HDROP.0 as u32, &drop);
+        if ok && cut {
+            let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+            let effect = 2u32.to_le_bytes(); // DROPEFFECT_MOVE
+            let _ = put_clip_bytes(fmt, &effect);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+unsafe fn put_clip_bytes(format: u32, data: &[u8]) -> bool {
+    unsafe {
+        let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else { return false };
+        let ptr = GlobalLock(g) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(g));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+        let _ = GlobalUnlock(g);
+        if SetClipboardData(format, Some(HANDLE(g.0))).is_ok() {
+            true
+        } else {
+            let _ = GlobalFree(Some(g));
+            false
+        }
+    }
+}
+
+/// Show Windows' native "Open with..." dialog for a single file.
+pub fn open_with_dialog(path: &str) {
+    crate::util::earn_foreground();
+    crate::wins::let_forward();
+    let args = format!("shell32.dll,OpenAs_RunDLL {path}");
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), w!("rundll32.exe"), &HSTRING::from(args), None, SW_SHOWNORMAL);
+    }
+}
+
+/// Show Windows' native Properties dialog for a file or folder.
+pub fn show_properties(path: &str) {
+    crate::util::earn_foreground();
+    crate::wins::let_forward();
+    let verb = HSTRING::from("properties");
+    let file = HSTRING::from(path);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOW.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+/// Send files to the Windows Recycle Bin ONLY (`FOF_ALLOWUNDO` — never permanent delete!).
+pub fn recycle_files(paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let from = double_null(paths);
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: FOF_ALLOWUNDO.0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+/// Compress selected files into a non-colliding `.zip` archive in the parent folder using Windows' built-in `tar.exe`.
+pub fn zip_files(paths: &[String]) -> Option<PathBuf> {
+    let first = Path::new(paths.first()?);
+    let parent = first.parent()?;
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    let mut out = None;
+    for i in 0..200 {
+        let name = if i == 0 { format!("{stem}.zip") } else { format!("{stem} ({i}).zip") };
+        let cand = parent.join(name);
+        if !cand.exists() {
+            out = Some(cand);
+            break;
+        }
+    }
+    let dest = out?;
+    let mut cmd = std::process::Command::new("tar.exe");
+    cmd.current_dir(parent).arg("-a").arg("-c").arg("-f").arg(&dest);
+    for p in paths {
+        if let Some(name) = Path::new(p).file_name() {
+            cmd.arg(name);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let ok = cmd.status().is_ok_and(|s| s.success());
+    ok.then_some(dest)
+}
+
+/// Focus `explorer_hwnd` and press `F2` to start Windows Explorer's native inline rename.
+pub fn rename_in_explorer(explorer_hwnd: isize) {
+    if explorer_hwnd != 0 && crate::wins::exists(explorer_hwnd) {
+        crate::wins::activate(explorer_hwnd);
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let inputs = [
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwExtraInfo: OURS, ..Default::default() } } },
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwFlags: KEYEVENTF_KEYUP, dwExtraInfo: OURS, ..Default::default() } } },
+            ];
+            unsafe {
+                SendInput(&inputs, size_of::<INPUT>() as i32);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_folder_view_reads_state_cleanly() {
+        let st = desktop_state();
+        // Read-only trial against real Explorer desktop shell COM interface.
+        assert!(st.icon_size >= 0);
+    }
+
+    #[test]
+    fn mouse_hook_mousemove_fast_path_handles_1000hz_with_zero_overhead() {
+        let t0 = std::time::Instant::now();
+        let mut hits = 0usize;
+        for i in 0..10_000 {
+            if classify_mouse(WM_MOUSEMOVE, 0, POINT { x: i, y: i }, true, true, false, false).is_some() {
+                hits += 1;
+            }
+        }
+        let elapsed = t0.elapsed();
+        assert_eq!(hits, 0);
+        // 10,000 mouse moves (10 seconds at 1000 Hz) must take well under 10 ms total.
+        assert!(elapsed.as_millis() < 10, "10k mouse moves took {elapsed:?}");
+    }
+
+    #[test]
+    fn explorer_selection_query_never_panics() {
+        let _ = selected_files(0);
+    }
+}

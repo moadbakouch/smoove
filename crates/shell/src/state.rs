@@ -139,6 +139,14 @@ pub enum Menu {
     Home,
     /// Windows' Win + X power-user menu.
     WinX,
+    /// B2: Right-click menu on the empty desktop (and its View / Sort / New submenus).
+    Desktop,
+    DesktopView,
+    DesktopSort,
+    DesktopNew,
+    /// B3: Ctrl + right-click menu on selected files in Explorer (and Send-to-bar submenu).
+    ExplorerFiles,
+    ExplorerSendTo,
     Power,
     Stash(u64),
     Note(u64),
@@ -225,6 +233,7 @@ impl Page {
                 (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 (to.general.emoji_key, to.general.snip_key) = (c.general.emoji_key, c.general.snip_key);
+                (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -436,6 +445,26 @@ pub enum Act {
     EmojiCat(u8),
     /// Switch the Fitzpatrick skin tone (`0..=5`).
     EmojiTone(u8),
+    /// B2: Desktop context menu actions.
+    DesktopView(os::shell_menu::DesktopIconSize),
+    DesktopAutoArrange,
+    DesktopToggleIcons,
+    DesktopSort(os::shell_menu::DesktopSort),
+    DesktopRefresh,
+    DesktopPaste,
+    DesktopNew(os::shell_menu::NewItemKind),
+    DesktopNextWallpaper,
+    DesktopWindowsMenu,
+    /// B3: Explorer selected-file context menu actions.
+    FilesOpen,
+    FilesOpenWith,
+    FilesCopy(bool),
+    FilesCopyPath,
+    FilesRename,
+    FilesZip,
+    FilesSendTo(String),
+    FilesProperties,
+    FilesRecycle,
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -1000,6 +1029,12 @@ pub struct State {
     pub emoji_history: smooth_core::emoji::EmojiHistory,
     pub emoji_cat: u8,
     pub emoji_selected: usize,
+    /// B2: Last desktop view state & raw screen click point `(x, y)` for *Show Windows menu*.
+    pub desktop_state: os::shell_menu::DesktopState,
+    pub desktop_click: (i32, i32),
+    /// B3: Selected files and Explorer window handle for the Explorer file menu.
+    pub explorer_files: Vec<String>,
+    pub explorer_hwnd: isize,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     /// Tasks and recent files loaded for the open right-click menu of an app.
@@ -1226,6 +1261,10 @@ impl State {
             emoji_history: Default::default(),
             emoji_cat: 0,
             emoji_selected: 0,
+            desktop_state: Default::default(),
+            desktop_click: (0, 0),
+            explorer_files: Vec::new(),
+            explorer_hwnd: 0,
             app_mixer: None,
             app_mixer_pending: None,
             jump_list: None,
@@ -1770,6 +1809,8 @@ run_key = true
 lock_keys = true
 emoji_key = true
 snip_key = true
+desktop_menu = true
+file_menu = true
 clock = "h12"
 seconds = true
 clock_calendar = false

@@ -1570,6 +1570,18 @@ fn rows(l: &mut List, p: Page) {
                     cfg.general.snip_key,
                     |c| c.general.snip_key ^= true,
                 );
+                l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
+                    tr("Desktop right-click menu"),
+                    tr("Smoove menu on the empty desktop, with View, Sort, New and Windows menu"),
+                    cfg.general.desktop_menu,
+                    |c| c.general.desktop_menu ^= true,
+                );
+                l.tags("explorer files ctrl right click menu zip recycle bin properties").toggle(
+                    tr("Explorer file menu (Ctrl + right click)"),
+                    tr("Quick actions for selected files, sending deleted files to the Recycle Bin only"),
+                    cfg.general.file_menu,
+                    |c| c.general.file_menu ^= true,
+                );
             });
             l.group(tr("Bar"), |l| {
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(

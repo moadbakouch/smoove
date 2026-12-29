@@ -490,6 +490,74 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::POWER, tr("Shut down or sign out…"), Act::Open(What::Menu(Menu::Power))));
             v
         }
+        Menu::Desktop => {
+            vec![
+                i(g::APPS, tr("View"), Act::Open(What::Menu(Menu::DesktopView))),
+                i(g::SWITCH, tr("Sort by"), Act::Open(What::Menu(Menu::DesktopSort))),
+                i(g::RESTART, tr("Refresh"), Act::DesktopRefresh),
+                None,
+                i(g::PASTE, tr("Paste"), Act::DesktopPaste),
+                i(g::ADD, tr("New"), Act::Open(What::Menu(Menu::DesktopNew))),
+                None,
+                i(g::SCREEN, tr("Display settings"), Act::Url("ms-settings:display".into())),
+                i(g::BRUSH, tr("Personalise"), Act::Url("ms-settings:personalization".into())),
+                i(g::TERMINAL, tr("Open in Terminal"), Act::Url("wt.exe".into())),
+                i(g::PICTURE, tr("Next wallpaper"), Act::DesktopNextWallpaper),
+                i(g::SETTINGS, tr("Smoove settings"), Act::Open(What::Settings(Page::General))),
+                None,
+                i(g::WINDOW, tr("Show Windows menu"), Act::DesktopWindowsMenu),
+            ]
+        }
+        Menu::DesktopView => {
+            use smooth_platform::shell_menu::DesktopIconSize;
+            let ds = st.desktop_state;
+            let mark = |on| if on { g::CHECK } else { g::APPS };
+            vec![
+                i(mark(ds.icon_size >= 80), tr("Large icons"), Act::DesktopView(DesktopIconSize::Large)),
+                i(mark(ds.icon_size >= 40 && ds.icon_size < 80), tr("Medium icons"), Act::DesktopView(DesktopIconSize::Medium)),
+                i(mark(ds.icon_size > 0 && ds.icon_size < 40), tr("Small icons"), Act::DesktopView(DesktopIconSize::Small)),
+                None,
+                i(if ds.auto_arrange { g::CHECK } else { g::PLACE }, tr("Auto arrange icons"), Act::DesktopAutoArrange),
+                i(if ds.show_icons { g::CHECK } else { g::HIDE }, tr("Show desktop icons"), Act::DesktopToggleIcons),
+            ]
+        }
+        Menu::DesktopSort => {
+            use smooth_platform::shell_menu::DesktopSort;
+            vec![
+                i(g::SWITCH, tr("Name"), Act::DesktopSort(DesktopSort::Name)),
+                i(g::SWITCH, tr("Size"), Act::DesktopSort(DesktopSort::Size)),
+                i(g::SWITCH, tr("Item type"), Act::DesktopSort(DesktopSort::Type)),
+                i(g::SWITCH, tr("Date modified"), Act::DesktopSort(DesktopSort::Date)),
+            ]
+        }
+        Menu::DesktopNew => {
+            use smooth_platform::shell_menu::NewItemKind;
+            vec![i(g::FOLDER, tr("New folder"), Act::DesktopNew(NewItemKind::Folder)), i(g::FILE, tr("New text document"), Act::DesktopNew(NewItemKind::TextFile))]
+        }
+        Menu::ExplorerFiles => {
+            let single = st.explorer_files.len() == 1;
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::FilesOpen)];
+            if single {
+                v.push(i(g::APPS, tr("Open with…"), Act::FilesOpenWith));
+            }
+            v.extend([None, i(g::COPY, tr("Copy"), Act::FilesCopy(false)), i(g::LINK, tr("Copy path"), Act::FilesCopyPath), i(g::EDIT, tr("Cut"), Act::FilesCopy(true))]);
+            if single {
+                v.push(i(g::TEXT, tr("Rename"), Act::FilesRename));
+            }
+            v.extend([None, i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SEND, tr("Send to app on bar"), Act::Open(What::Menu(Menu::ExplorerSendTo)))]);
+            if single {
+                v.push(i(g::SETTINGS, tr("Properties"), Act::FilesProperties));
+            }
+            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle)]);
+            v
+        }
+        Menu::ExplorerSendTo => {
+            let mut v: Vec<Option<Item>> = st.dock().into_iter().take(12).map(|t| i(g::WINDOW, &st.app_name(&t.id), Act::FilesSendTo(t.id.clone()))).collect();
+            if v.is_empty() {
+                v.push(i(g::APPS, tr("Open"), Act::FilesOpen));
+            }
+            v
+        }
         Menu::Home | Menu::Power => {
             let mut v = vec![];
             if *m == Menu::Home {

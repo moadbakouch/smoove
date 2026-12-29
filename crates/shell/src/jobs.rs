@@ -43,6 +43,8 @@ pub enum Msg {
     Dragged,
     /// C5 screenshot selection overlay finished with cropped pixels (or `None` if cancelled).
     SnipDone(Option<Pixels>),
+    /// B2/B3 mouse hook intercepted right-click on empty desktop or Ctrl+right-click in Explorer.
+    MouseMenu(os::shell_menu::MouseHit),
     /// These files are opened by these programs.
     /// And what the one file starts, if it can be pinned.
     Openers(Vec<String>, Vec<String>, Option<smooth_core::tasks::Shortcut>),

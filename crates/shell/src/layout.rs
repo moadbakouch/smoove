@@ -3,7 +3,7 @@ use crate::state::{State, What};
 use crate::ui::Ctx;
 use crate::views::{self, banner, bar};
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island, NotesPlace, StartStyle};
+use smooth_core::config::{AlertPlace, Edge, Island, NotesPlace, StartStyle};
 use smooth_core::layout::{fit_apps, free, grow, pin, row, Item, Pinned, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -272,13 +272,36 @@ pub fn spotlight(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(x, y, s.0, s.1)
 }
 pub fn banners(st: &State, sh: &Shared, ctx: Ctx, ids: &[u64]) -> Vec<(u64, Rect)> {
-    let mut y = if st.cfg.bar.edge == Edge::Top { MARGIN + bar::pill_h(st).max(bar::H) + 12.0 } else { banner::MARGIN_TOP };
+    let place = match st.cfg.alerts.place {
+        AlertPlace::BottomRight | AlertPlace::TopCenter | AlertPlace::BottomCenter => st.cfg.alerts.place,
+        _ => AlertPlace::TopRight,
+    };
+    let bar_clear = MARGIN + bar::pill_h(st).max(bar::H) + 12.0;
+    let top_clear = if st.cfg.bar.edge == Edge::Top { bar_clear } else { banner::MARGIN_TOP };
+    let bottom_clear = if st.cfg.bar.edge == Edge::Bottom { bar_clear } else { banner::MARGIN_TOP };
+    let x_for = |w: f32| match place {
+        AlertPlace::TopCenter | AlertPlace::BottomCenter => ((ctx.w - w) / 2.0).max(MARGIN),
+        _ => (ctx.w - w - banner::MARGIN_X).max(MARGIN),
+    };
+    let from_bottom = matches!(place, AlertPlace::BottomRight | AlertPlace::BottomCenter);
     let mut out = Vec::with_capacity(ids.len());
-    for &id in ids {
-        let (w, h) = banner::size(st, sh, id);
-        let x = (ctx.w - w - banner::MARGIN_X).max(MARGIN);
-        out.push((id, rect(x, y, w, h)));
-        y += h + banner::GAP;
+    if from_bottom {
+        let mut bottom = ctx.h - bottom_clear;
+        for &id in ids {
+            let (w, h) = banner::size(st, sh, id);
+            let y = (bottom - h).max(top_clear);
+            out.push((id, rect(x_for(w), y, w, h)));
+            bottom = y - banner::GAP;
+        }
+    } else {
+        let mut y = top_clear;
+        let max_bottom = (ctx.h - bottom_clear).max(top_clear);
+        for &id in ids {
+            let (w, h) = banner::size(st, sh, id);
+            let y_clamped = if y + h > max_bottom { (max_bottom - h).max(top_clear) } else { y };
+            out.push((id, rect(x_for(w), y_clamped, w, h)));
+            y = y_clamped + h + banner::GAP;
+        }
     }
     out
 }
@@ -382,6 +405,36 @@ pub mod tests {
         st.cfg.bar.edge = Edge::Top;
         let below_bar = banners(&st, &sh, ctx, &[b]);
         assert!(below_bar[0].1.y >= MARGIN + bar::PILL_H);
+
+        // Top middle: centered horizontally, clears bar when bar is on top.
+        st.cfg.alerts.place = AlertPlace::TopCenter;
+        st.cfg.bar.edge = Edge::Bottom;
+        let tc_bot = banners(&st, &sh, ctx, &[b, a]);
+        assert!((tc_bot[0].1.cx() - ctx.w / 2.0).abs() <= 1.0);
+        assert_eq!(tc_bot[0].1.y, banner::MARGIN_TOP);
+        assert!(tc_bot[1].1.y > tc_bot[0].1.bottom());
+        st.cfg.bar.edge = Edge::Top;
+        let tc_top = banners(&st, &sh, ctx, &[b, a]);
+        assert!((tc_top[0].1.cx() - ctx.w / 2.0).abs() <= 1.0);
+        assert!(tc_top[0].1.y >= MARGIN + bar::PILL_H);
+
+        // Bottom right & Bottom middle: stack upwards, clear bar when bar is on bottom.
+        for place in [AlertPlace::BottomRight, AlertPlace::BottomCenter] {
+            st.cfg.alerts.place = place;
+            st.cfg.bar.edge = Edge::Bottom;
+            let over_bar = banners(&st, &sh, ctx, &[b, a]);
+            assert!(over_bar[0].1.bottom() <= ctx.h - (MARGIN + bar::PILL_H));
+            assert!(over_bar[1].1.bottom() < over_bar[0].1.y);
+            st.cfg.bar.edge = Edge::Top;
+            let at_edge = banners(&st, &sh, ctx, &[b, a]);
+            assert_eq!(at_edge[0].1.bottom(), ctx.h - banner::MARGIN_TOP);
+            assert!(at_edge[1].1.y >= MARGIN + bar::PILL_H);
+            if place == AlertPlace::BottomCenter {
+                assert!((at_edge[0].1.cx() - ctx.w / 2.0).abs() <= 1.0);
+            } else {
+                assert_eq!(at_edge[0].1.right(), ctx.w - banner::MARGIN_X);
+            }
+        }
     }
     #[test]
     fn spotlight_search_stays_anchored_when_expanding() {

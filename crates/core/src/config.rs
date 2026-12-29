@@ -32,7 +32,13 @@ choice!(
     /// How much of the AI limits the bar shows: only rings, one inside the other, or also words.
     Detail { Rings, Numbers, Names }
 );
-choice!(AlertPlace { TopRight, Pill, Off });
+choice!(AlertPlace { TopRight, BottomRight, TopCenter, BottomCenter, Pill, Off });
+impl AlertPlace {
+    /// Whether notifications appear as floating banner cards rather than in the pill or off.
+    pub fn is_banner(self) -> bool {
+        matches!(self, Self::TopRight | Self::BottomRight | Self::TopCenter | Self::BottomCenter)
+    }
+}
 choice!(
     /// The notification centre: its own island, or a tab of the home panel.
     NotesPlace { Pill, Home }
@@ -925,6 +931,9 @@ mod tests {
         assert_eq!(Config::parse("[alerts]\nplace = \"pill\"\n").alerts.place, AlertPlace::Pill);
         assert_eq!(Config::parse("[alerts]\nplace = \"off\"\n").alerts.place, AlertPlace::Off);
         assert_eq!(Config::parse("[alerts]\nplace = \"top-right\"\n").alerts.place, AlertPlace::TopRight);
+        assert_eq!(Config::parse("[alerts]\nplace = \"bottom-right\"\n").alerts.place, AlertPlace::BottomRight);
+        assert_eq!(Config::parse("[alerts]\nplace = \"top-center\"\n").alerts.place, AlertPlace::TopCenter);
+        assert_eq!(Config::parse("[alerts]\nplace = \"bottom-center\"\n").alerts.place, AlertPlace::BottomCenter);
         assert_eq!(Config::parse("[alerts]\nplace = \"invalid\"\n").alerts.place, AlertPlace::Pill);
     }
     #[test]

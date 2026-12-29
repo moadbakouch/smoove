@@ -699,6 +699,15 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
+            Act::NightLight => {
+                let target = !power::night_light().unwrap_or(self.st.night_light);
+                if power::set_night_light(target) {
+                    self.st.night_light = target;
+                    self.dirty |= topic::VIEW;
+                } else {
+                    util::open("ms-settings:nightlight");
+                }
+            }
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());
@@ -1680,6 +1689,8 @@ impl App {
                 self.spaces_changed();
                 self.st.folders.clear();
                 self.folders_changed();
+                self.stage_mgr.set_app_stage_memory(Default::default());
+                let _ = std::fs::remove_file(crate::app::file("stage_sizes.json"));
             }
             Wipe::Habits => {
                 self.forget_habits();

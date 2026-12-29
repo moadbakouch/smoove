@@ -188,8 +188,10 @@ pub struct StageConfig {
     pub side: StageSide,
     /// Whether windows of the same app group together or open one at a time.
     pub grouping: StageGrouping,
-    /// Fit an active maximized window cleanly into center stage beside the 3D strip (restored on disable).
+    /// Frame resizable windows neatly beside the 3D strip on first use (restored when turned off).
     pub fit_maximized: bool,
+    /// Remember user-changed StageFlow window sizes across off/on cycles (`false` resets to neat size each time StageFlow turns on).
+    pub remember_sizes: bool,
     /// Gently nudge floating windows clear of the 3D side strip when they fit beside it.
     pub nudge_clear: bool,
     /// Click empty desktop wallpaper to tuck the active stage sideways and reveal the desktop.
@@ -206,6 +208,7 @@ impl Default for StageConfig {
             side: StageSide::Left,
             grouping: StageGrouping::ByApp,
             fit_maximized: true,
+            remember_sizes: false,
             nudge_clear: true,
             desktop_click: true,
             excluded: Vec::new(),

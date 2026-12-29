@@ -502,6 +502,7 @@ impl App {
         if !st.cfg.home.media_disabled.is_empty() {
             let _ = to.media.send(media::Cmd::Ignore(st.cfg.home.media_disabled.clone()));
         }
+        st.night_light = power::night_light().unwrap_or(false);
         let _ = to.power.send(power::Pick::Refresh(0));
         let mut a = App {
             gfx,
@@ -613,7 +614,11 @@ impl App {
             preview_seq: 0,
             preview_probe_seq: 0,
             desktop_widgets: Default::default(),
-            stage_mgr: smooth_core::stage::StageManager::new(),
+            stage_mgr: {
+                let mut m = smooth_core::stage::StageManager::new();
+                m.set_app_stage_memory(store::load(&file("stage_sizes.json")));
+                m
+            },
             stage_host: crate::stage::StageStripHost::default(),
             stage_hover: None,
             stage_reveal: None,
@@ -1378,6 +1383,12 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
                 self.refresh_kbd(0, true);
+                if let Some(nl) = power::night_light() {
+                    if nl != self.st.night_light {
+                        self.st.night_light = nl;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
@@ -1413,6 +1424,7 @@ impl App {
             }
             Ev::Ending => {
                 self.screen_time();
+                self.save_stage_sizes();
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
@@ -3384,6 +3396,7 @@ impl App {
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
+                self.st.night_light = power::night_light().unwrap_or(self.st.night_light);
                 let _ = self.to.power.send(power::Pick::Refresh(self.power_gen));
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
@@ -4817,6 +4830,7 @@ impl App {
             Due::Now => {
                 self.st.shutdown = None;
                 self.close(false);
+                self.save_stage_sizes();
                 self.save();
                 // A copy that is being tried out leaves the PC alone.
                 if self.run.trial || self.run.hands_off {
@@ -5281,6 +5295,7 @@ impl App {
         self.ask_drop();
         jobs::serve_no_more();
         self.screen_time();
+        self.save_stage_sizes();
         self.save();
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
@@ -5337,16 +5352,22 @@ impl App {
     }
 
     fn stage_snapshot(&self) -> Vec<smooth_core::stage::StageWindow> {
+        let work = self.stage_work_areas();
         self.st
             .wins
             .iter()
             .filter(|w| w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd))
             .map(|w| {
                 let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
-                let (rect, maximized) = if w.minimized { (Rect::default(), false) } else { wins::frame_info(w.hwnd).unwrap_or((Rect::default(), false)) };
+                let (rect, maximized) = if w.minimized {
+                    let mon_work = work.get(&w.monitor).map(|(r, _)| *r).unwrap_or_default();
+                    wins::target_restore_rect(w.hwnd, mon_work)
+                } else {
+                    wins::frame_info(w.hwnd).unwrap_or((Rect::default(), false))
+                };
                 let fullscreen = !w.minimized && wins::fullscreen(w.hwnd).is_some();
                 let is_game = self.plays(w.hwnd, fullscreen).2;
-                let resizable = wins::allows(w.hwnd).size || maximized;
+                let resizable = wins::is_resizable(w.hwnd);
                 smooth_core::stage::StageWindow { hwnd: w.hwnd, app_id, monitor: w.monitor, minimized: w.minimized, maximized, fullscreen, is_game, resizable, rect }
             })
             .collect()
@@ -5460,14 +5481,43 @@ impl App {
         self.stage_animate_and_execute(fx, active_mon, None);
     }
 
+    fn save_stage_sizes(&mut self) {
+        if !self.st.cfg.bar.stage.enabled || !self.st.cfg.bar.stage.remember_sizes {
+            return;
+        }
+        let work_areas = self.stage_work_areas();
+        for h in self.stage_mgr.managed_hwnds() {
+            if let Some((vis_r, maximized)) = wins::frame_info(h) {
+                if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == h) {
+                    let app_id = self.st.owner.get(&h).cloned().unwrap_or_else(|| w.exe.clone());
+                    if let Some((work, _)) = work_areas.get(&w.monitor) {
+                        self.stage_mgr.remember_stage_size(h, &app_id, *work, vis_r, maximized);
+                    }
+                }
+            }
+        }
+        let _ = store::save(&file("stage_sizes.json"), self.stage_mgr.app_stage_memory());
+    }
+
     fn stage_disengage(&mut self) {
         // Snapshot live StageFlow geometry of currently visible managed windows before restoring pre-StageFlow rects,
-        // so turning StageFlow back ON remembers every window's chosen windowed/maximized state.
+        // so `remember_sizes = true` remembers every window's chosen windowed/maximized state across toggles & restarts.
+        let work_areas = self.stage_work_areas();
         for h in self.stage_mgr.managed_hwnds() {
             if let Some((vis_r, maximized)) = wins::frame_info(h) {
                 let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
                 self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
+                if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == h) {
+                    let app_id = self.st.owner.get(&h).cloned().unwrap_or_else(|| w.exe.clone());
+                    if let Some((work, _)) = work_areas.get(&w.monitor) {
+                        self.stage_mgr.remember_stage_size(h, &app_id, *work, vis_r, maximized);
+                    }
+                }
             }
+        }
+        let remember_sizes = self.st.cfg.bar.stage.remember_sizes;
+        if remember_sizes {
+            let _ = store::save(&file("stage_sizes.json"), self.stage_mgr.app_stage_memory());
         }
         (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
         self.stage_flying_out.clear();
@@ -5475,7 +5525,7 @@ impl App {
         self.stage_finish_pending();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
-        let (tucked, saved) = self.stage_mgr.disengage();
+        let (tucked, saved) = self.stage_mgr.disengage(remember_sizes);
         let mut saved_map: HashMap<isize, smooth_core::stage::SavedPlacement> = saved.into_iter().collect();
         for h in &tucked {
             if let Some(pl) = saved_map.remove(h) {
@@ -5565,10 +5615,17 @@ impl App {
                 smooth_core::config::StageSide::Right => rect((s.m.x + s.m.w) as f32 - sw, s.m.y as f32, sw, s.m.h as f32),
             }
         });
+        let work_areas = self.stage_work_areas();
         for &h in &fx.tuck {
             if let Some((vis_r, maximized)) = wins::frame_info(h) {
                 let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
                 self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
+                if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == h) {
+                    let app_id = self.st.owner.get(&h).cloned().unwrap_or_else(|| w.exe.clone());
+                    if let Some((work, _)) = work_areas.get(&w.monitor) {
+                        self.stage_mgr.remember_stage_size(h, &app_id, *work, vis_r, maximized);
+                    }
+                }
                 let overlaps_strip = strip_band.is_some_and(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
                 let unobstructed = fx.tuck.len() == 1 && h == self.st.active && !overlaps_strip;
                 if unobstructed {

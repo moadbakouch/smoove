@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::IO::DeviceIoControl;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -433,6 +434,105 @@ pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
     tx
 }
 
+const NIGHT_LIGHT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+const NIGHT_LIGHT_PREFIX: [u8; 10] = [0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06];
+const NIGHT_LIGHT_MID: [u8; 3] = [0x2A, 0x2B, 0x0E];
+const NIGHT_LIGHT_INNER: [u8; 4] = [0x43, 0x42, 0x01, 0x00];
+
+fn decode_leb128(data: &[u8]) -> Option<(u64, usize)> {
+    let (mut val, mut shift) = (0u64, 0u32);
+    for (i, &b) in data.iter().take(10).enumerate() {
+        val |= u64::from(b & 0x7F).checked_shl(shift)?;
+        if b & 0x80 == 0 {
+            return Some((val, i + 1));
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn encode_leb128(mut val: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if val == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+struct NightLightLayout {
+    ts: u64,
+    len_idx: usize,
+    flag_idx: usize,
+    is_on: bool,
+}
+
+fn parse_night_light(data: &[u8]) -> Option<NightLightLayout> {
+    if data.len() < 26 || data[..10] != NIGHT_LIGHT_PREFIX {
+        return None;
+    }
+    let (ts, ts_len) = decode_leb128(&data[10..])?;
+    let mid = 10 + ts_len;
+    if mid + 8 > data.len() || data[mid..mid + 3] != NIGHT_LIGHT_MID || data[mid + 4..mid + 8] != NIGHT_LIGHT_INNER {
+        return None;
+    }
+    let len_idx = mid + 3;
+    let flag_idx = mid + 8;
+    let is_on = data.get(flag_idx..flag_idx + 2) == Some(&[0x10, 0x00]);
+    Some(NightLightLayout { ts, len_idx, flag_idx, is_on })
+}
+
+/// Pure decoder for Windows 10/11 Night Light CloudStore `Data` binary blob.
+pub fn night_light_is_on(data: &[u8]) -> Option<bool> {
+    parse_night_light(data).map(|l| l.is_on)
+}
+
+/// Pure encoder that flips the Windows 10/11 Night Light CloudStore `Data` blob to `on`
+/// and advances the CloudStore LEB128 timestamp so Windows applies the change immediately.
+pub fn night_light_toggle_bytes(data: &[u8], on: bool, now_unix: u64) -> Option<Vec<u8>> {
+    let layout = parse_night_light(data)?;
+    let new_len = match (layout.is_on, on) {
+        (false, true) => data[layout.len_idx].checked_add(2)?,
+        (true, false) => data[layout.len_idx].checked_sub(2)?,
+        _ => data[layout.len_idx],
+    };
+    let new_ts = layout.ts.saturating_add(1).max(now_unix);
+    let mut out = Vec::with_capacity(data.len() + 4);
+    out.extend_from_slice(&data[..10]);
+    encode_leb128(new_ts, &mut out);
+    out.extend_from_slice(&NIGHT_LIGHT_MID);
+    out.push(new_len);
+    out.extend_from_slice(&NIGHT_LIGHT_INNER);
+    if on {
+        out.extend_from_slice(&[0x10, 0x00]);
+    }
+    let tail_start = if layout.is_on { layout.flag_idx + 2 } else { layout.flag_idx };
+    out.extend_from_slice(data.get(tail_start..)?);
+    Some(out)
+}
+
+/// Current Windows Night Light state, or `None` if the CloudStore entry is absent/unrecognized.
+pub fn night_light() -> Option<bool> {
+    let data = crate::util::reg_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data")?;
+    night_light_is_on(&data)
+}
+
+/// Directly toggles Windows Night Light via its CloudStore state key without opening Settings.
+/// Returns `false` if the registry format is missing or unexpected so the caller can fall back.
+pub fn set_night_light(on: bool) -> bool {
+    let Some(data) = crate::util::reg_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data") else {
+        return false;
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let Some(next) = night_light_toggle_bytes(&data, on, now) else {
+        return false;
+    };
+    crate::util::reg_set_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data", &next).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +578,34 @@ mod tests {
         let deduped = dedupe_plans(raw);
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[1].name, "Ultimate Performance");
+    }
+    #[test]
+    fn night_light_blob_roundtrips_cleanly_and_advances_timestamp() {
+        // Real Windows 11 CloudStore Night Light OFF blob (41 bytes).
+        let off: [u8; 41] = [
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xA8, 0xEB, 0xCF, 0xD9, 0x06, 0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xF1, 0xE8, 0xF5,
+            0xEB, 0xEB, 0xF7, 0xE5, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(night_light_is_on(&off), Some(false));
+
+        let on_blob = night_light_toggle_bytes(&off, true, 1_798_567_400).unwrap();
+        assert_eq!(on_blob.len(), 43);
+        assert_eq!(on_blob[18], 0x15);
+        assert_eq!(&on_blob[23..25], &[0x10, 0x00]);
+        assert_eq!(night_light_is_on(&on_blob), Some(true));
+        let ts_on = parse_night_light(&on_blob).unwrap().ts;
+        assert!(ts_on >= 1_798_567_400);
+
+        let off_again = night_light_toggle_bytes(&on_blob, false, 1_798_567_400).unwrap();
+        assert_eq!(off_again.len(), 41);
+        assert_eq!(off_again[18], 0x13);
+        assert_eq!(night_light_is_on(&off_again), Some(false));
+        assert_eq!(&off_again[19..], &off[19..]);
+        assert!(parse_night_light(&off_again).unwrap().ts > ts_on, "timestamp must strictly advance even within the same second");
+
+        // Corrupt or truncated blobs fail safely so the caller falls back to Settings.
+        assert_eq!(night_light_is_on(&[]), None);
+        assert_eq!(night_light_is_on(&off[..20]), None);
+        assert_eq!(night_light_toggle_bytes(&[0u8; 41], true, 100), None);
     }
 }

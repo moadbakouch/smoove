@@ -631,7 +631,7 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                 }
                 Control::Screenshot => (g::PICTURE, tr("Screenshot"), "", None, Act::Url("ms-screenclip:".into())),
                 Control::ColorPicker => (g::PICKER, tr("Colour picker"), "", None, Act::ColorPicker),
-                Control::NightLight => (g::NIGHT, tr("Night light"), "", None, Act::Url("ms-settings:nightlight".into())),
+                Control::NightLight => (g::NIGHT, tr("Night light"), if st.night_light { tr("On") } else { tr("Off") }, Some(st.night_light), Act::NightLight),
                 Control::Cast => (g::CAST, tr("Cast"), "", None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
                 Control::Accessibility => (g::ACCESS, tr("Accessibility"), "", None, Act::Url("ms-settings:easeofaccess".into())),
                 Control::Clipboard => (g::STASH, tr("Clipboard"), "", None, Act::Open(What::Clips)),

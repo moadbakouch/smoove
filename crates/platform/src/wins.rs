@@ -446,7 +446,8 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
         let target_mon = MonitorFromPoint(POINT { x: r.cx() as i32, y: r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
         let work_r = smooth_core::spaces::work_rect_from_screen(r, work_offset_for_monitor(target_mon));
         let was_iconic = IsIconic(w).as_bool();
-        if was_iconic || IsZoomed(w).as_bool() {
+        let was_zoomed = IsZoomed(w).as_bool();
+        if was_iconic || was_zoomed {
             let restore_max = was_iconic && l.maximized;
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -459,9 +460,9 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
                 return false;
             }
         }
-        // Only apply synchronous-style SetWindowPos immediately when not restoring from minimized
-        // (an iconic window applies rcNormalPosition asynchronously and `settle` verifies it).
-        if !was_iconic {
+        // Only apply synchronous-style SetWindowPos immediately when already normal (un-minimizing /
+        // un-maximizing applies `rcNormalPosition` asynchronously and `settle_visible` fine-tunes it).
+        if !was_iconic && !was_zoomed {
             // On a screen with another scale it changes its size by itself, so it is told twice.
             for _ in 0..2 {
                 if SetWindowPos(w, None, r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_err() {
@@ -469,7 +470,7 @@ pub fn move_to(h: isize, l: &Landing) -> bool {
                 }
             }
         }
-        if l.maximized && !was_iconic {
+        if l.maximized && !was_iconic && !was_zoomed {
             let _ = ShowWindowAsync(w, SW_MAXIMIZE);
         }
         true
@@ -525,7 +526,15 @@ fn dwm_borders(w: HWND) -> (f32, f32, f32, f32) {
     }
 }
 fn compensate_visible(w: HWND, visible: Rect) -> Rect {
-    let (dl, dt, dr, db) = dwm_borders(w);
+    let (dl, dt, dr, db) = unsafe {
+        if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+            // Iconic/maximized windows don't expose live normal-state DWM borders; use standard Win11
+            // invisible resize shadow insets so the initial `SetWindowPlacement` lands flush.
+            (7.0, 0.0, 7.0, 7.0)
+        } else {
+            dwm_borders(w)
+        }
+    };
     rect(visible.x - dl, visible.y - dt, visible.w + dl + dr, visible.h + dt + db)
 }
 /// Bring a window to a place, out of the taskbar if it has to be. `false` when Windows does not allow it.
@@ -601,6 +610,20 @@ fn in_place(h: isize, place: Rect, maximized: bool) -> bool {
 pub fn raise(h: isize) {
     unsafe {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+/// Raise a stack of windows in exact back-to-front order (so BOTH sides of a split-screen workspace
+/// reliably rise above any foreground/maximized window, ending with `hwnds.last()` focused).
+pub fn bring_stack_to_front(hwnds_back_to_front: &[isize]) {
+    for &h in hwnds_back_to_front {
+        let w = hwnd(h);
+        if unsafe { !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() } {
+            continue;
+        }
+        front(h);
+        unsafe {
+            let _ = SetWindowPos(w, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     }
 }
 fn id_of(m: HMONITOR) -> isize {

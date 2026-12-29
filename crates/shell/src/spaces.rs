@@ -74,7 +74,7 @@ impl App {
     }
     pub fn space_save(&mut self, name: &str) {
         if self.st.cfg.bar.stage.enabled {
-            return self.say(tr("Stage Manager is on"), tr("Turn off Stage Manager to save a workspace"));
+            return self.say(tr("StageFlow is on"), tr("Turn off StageFlow to save a workspace"));
         }
         self.windows();
         let windows = self.open_now();
@@ -90,7 +90,7 @@ impl App {
     }
     pub fn space_update(&mut self, id: u64) {
         if self.st.cfg.bar.stage.enabled {
-            return self.say(tr("Stage Manager is on"), tr("Turn off Stage Manager to save a workspace"));
+            return self.say(tr("StageFlow is on"), tr("Turn off StageFlow to save a workspace"));
         }
         self.windows();
         let windows = self.open_now();
@@ -163,8 +163,9 @@ impl App {
         if space.windows.is_empty() {
             return self.say(&space.name, tr("This workspace has no saved windows"));
         }
-        // Workspaces and Stage Manager manage window layout differently — cleanly turn off Stage Manager first.
+        // Workspaces and StageFlow manage window layout differently — cleanly turn off StageFlow first.
         if self.st.cfg.bar.stage.enabled {
+            self.stage_off_for_workspace = true;
             self.set(|c| c.bar.stage.enabled = false);
         }
         self.close(false);
@@ -213,7 +214,9 @@ impl App {
             let k = &b.space.windows[i];
             let placed = k.place_visible(&screens).is_none_or(|(r, vis)| if vis { wins::put_visible(h, r, k.maximized) } else { wins::put(h, r, k.maximized) });
             if placed {
-                b.settling.insert(h, if first { 3 } else { PASSES });
+                // Give split-screen / un-maximizing / iconic windows enough settle passes so `SetWindowPos`
+                // always locks their exact halves after `SetWindowPlacement` completes asynchronously.
+                b.settling.insert(h, if first { 4 } else { PASSES });
                 fresh.push(h);
                 wins::raise(h);
             } else {
@@ -274,9 +277,13 @@ impl App {
                 b.asked.insert(key.clone(), (times + 1, Instant::now()));
                 let primary = if !app.is_empty() { app.clone() } else { exe.clone() };
                 self.starts(&primary);
-                let (link, space_id, key_c, app_c, exe_c) = (self.link.clone(), b.space.id, key.clone(), app.clone(), exe.clone());
+                let (link, space_id, key_c, app_c, exe_c, extra_win) = (self.link.clone(), b.space.id, key.clone(), app.clone(), exe.clone(), times >= 1);
                 util::thread("launch", move || {
-                    let ok = (!app_c.is_empty() && apps::launch(&app_c, false)) || (!exe_c.is_empty() && !exe_c.eq_ignore_ascii_case(&app_c) && apps::launch(&exe_c, false));
+                    let ok = if extra_win {
+                        apps::launch_new_window(&app_c, &exe_c)
+                    } else {
+                        (!app_c.is_empty() && apps::launch(&app_c, false)) || (!exe_c.is_empty() && !exe_c.eq_ignore_ascii_case(&app_c) && apps::launch(&exe_c, false))
+                    };
                     if !ok {
                         link.send(Msg::SpaceLaunchFailed(space_id, key_c));
                     }
@@ -291,13 +298,11 @@ impl App {
             self.st.space_bringing = None;
             self.dirty |= topic::VIEW | topic::LISTS;
             if !self.run.hands_off {
-                // Re-raise in saved order so the intended front window ends up on top.
-                for &h in b.got.iter().flatten().rev() {
-                    wins::raise(h);
-                }
-                if let Some(h) = b.got.iter().flatten().next() {
-                    wins::front(*h);
-                }
+                // Re-stack in saved back-to-front order using `bring_stack_to_front` (which transfers foreground
+                // as it walks back-to-front so BOTH sides of a split screen reliably rise above any background
+                // maximized window — unlike `SWP_NOACTIVATE` which Windows 11 ignores behind the foreground window!).
+                let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+                wins::bring_stack_to_front(&stack);
             }
             // Refresh window list and split-pair tracking after workspace settle completes.
             self.windows();

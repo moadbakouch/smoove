@@ -416,8 +416,8 @@ pub struct App {
     preview_probe_seq: u64,
     /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
     desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
-    /// Stage Manager: per-monitor focus stages + floating 3D-tilted edge strip & sideways animator.
-    stage_mgr: smooth_core::stage::StageManager,
+    /// StageFlow: per-monitor focus stages + floating 3D-tilted edge strip & sideways animator.
+    pub stage_mgr: smooth_core::stage::StageManager,
     stage_host: crate::stage::StageStripHost,
     stage_hover: Option<(isize, u64)>,
     stage_reveal: Option<isize>,
@@ -431,6 +431,10 @@ pub struct App {
     stage_in_flight: Vec<isize>,
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
     stage_snapshots: HashMap<isize, Rc<Bitmap>>,
+    /// Unfiltered StageFlow stages captured when Alt+Tab opened in StageFlow mode.
+    pub switch_stages_all: Vec<SwitchStage>,
+    /// Set briefly when StageFlow is turned off automatically by opening a saved Workspace.
+    pub stage_off_for_workspace: bool,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -618,6 +622,8 @@ impl App {
             stage_win_drag: None,
             stage_in_flight: Vec::new(),
             stage_snapshots: HashMap::new(),
+            switch_stages_all: Vec::new(),
+            stage_off_for_workspace: false,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -4911,10 +4917,24 @@ impl App {
         }
         if was.bar.stage != now.bar.stage {
             if was.bar.stage.enabled != now.bar.stage.enabled {
+                let for_ws = std::mem::take(&mut self.stage_off_for_workspace);
                 if now.bar.stage.enabled {
                     self.stage_engage();
+                    if !self.run.trial && !self.run.hands_off && !self.game {
+                        self.say(tr("StageFlow is on"), tr("Alt + Tab now switches stages. Drag cards from the edge to group apps."));
+                        // Offer the 8-step ELI5 StageFlow tutorial automatically once on very first enable.
+                        if !self.st.seen.iter().any(|s| s.starts_with("stageflow-")) {
+                            let mon = self.here();
+                            self.tour_go(Round::StageFlow, crate::acts::At { monitor: mon, slot: Slot::Pop, from: Rect::default(), x: 0.0, y: 0.0 });
+                        }
+                    }
                 } else {
                     self.stage_disengage();
+                    if !self.run.trial && !self.run.hands_off && !self.game {
+                        let body =
+                            if for_ws { tr("Turned off for your workspace. Alt + Tab now switches single windows.") } else { tr("All windows are back. Alt + Tab now switches single windows.") };
+                        self.say(tr("StageFlow is off"), body);
+                    }
                 }
             } else if now.bar.stage.enabled {
                 let snap = self.stage_snapshot();
@@ -5827,6 +5847,24 @@ impl App {
         Some((c.rect, c.tilt_y_deg, c.tilt_x_deg))
     }
 
+    /// Switch to StageFlow group `group_id` on `monitor` (used by both strip clicks and StageFlow Alt+Tab!).
+    pub fn stage_switch_group(&mut self, monitor: isize, group_id: u64) {
+        if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        self.stage_hover = None;
+        self.stage_reveal = None;
+        self.stage_reveal_left = None;
+        self.stage_dwell = None;
+        self.stage_dragging = None;
+        let from_card = self.stage_card_pose(monitor, group_id);
+        let snap = self.stage_snapshot();
+        let work = self.stage_work_areas();
+        let cfg = self.st.cfg.bar.stage.clone();
+        let fx = self.stage_mgr.switch_to(monitor, group_id, &snap, &cfg, &work);
+        self.stage_animate_and_execute(fx, Some(monitor), from_card);
+    }
+
     fn handle_stage_ui(&mut self, ev: crate::stage::StageUiEvent) {
         if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
             return;
@@ -5892,17 +5930,7 @@ impl App {
                 self.stage_sync_strips();
             }
             crate::stage::StageUiEvent::Switch { monitor, group_id } | crate::stage::StageUiEvent::SpringSwitch { monitor, group_id } => {
-                self.stage_hover = None;
-                self.stage_reveal = None;
-                self.stage_reveal_left = None;
-                self.stage_dwell = None;
-                self.stage_dragging = None;
-                let from_card = self.stage_card_pose(monitor, group_id);
-                let snap = self.stage_snapshot();
-                let work = self.stage_work_areas();
-                let cfg = self.st.cfg.bar.stage.clone();
-                let fx = self.stage_mgr.switch_to(monitor, group_id, &snap, &cfg, &work);
-                self.stage_animate_and_execute(fx, Some(monitor), from_card);
+                self.stage_switch_group(monitor, group_id);
             }
             crate::stage::StageUiEvent::Merge { monitor, group_id } => {
                 self.stage_hover = None;

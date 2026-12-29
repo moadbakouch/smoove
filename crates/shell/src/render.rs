@@ -383,6 +383,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Shutdown
         }
         "switcher" => What::Switcher,
+        "switcher-stageflow" => {
+            st.cfg.bar.stage.enabled = true;
+            let wins: Vec<isize> = st.wins.iter().map(|w| w.hwnd).collect();
+            st.switch_stages.clear();
+            if wins.len() >= 4 {
+                st.switch_stages.push(SwitchStage::Group { monitor: 0, group_id: 1, windows: vec![wins[0], wins[1]] });
+                st.switch_stages.push(SwitchStage::Group { monitor: 0, group_id: 2, windows: vec![wins[2]] });
+                st.switch_stages.push(SwitchStage::Group { monitor: 0, group_id: 3, windows: vec![wins[3]] });
+            } else if !wins.is_empty() {
+                st.switch_stages.push(SwitchStage::Group { monitor: 0, group_id: 1, windows: wins });
+            }
+            st.selected = 0;
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "windows-sound" => {
             let mut kept = false;
@@ -556,6 +570,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             was.pill_width += 40.0;
             st.trying = Some(Trying { id: f.id, page: 1, real: f.real, seq, done: name == "banner-tried", was, volume: None });
             What::Banner(seq)
+        }
+        // `tour-stageflow-1`..`tour-stageflow-8`, optional `-beat` suffix (`tour-stageflow-3-2`).
+        _ if name.starts_with("tour-stageflow-") => {
+            let rest = &name["tour-stageflow-".len()..];
+            let (step_s, beat) = rest.split_once('-').map_or((rest, 3u8), |(a, b)| (a, b.parse().unwrap_or(3)));
+            let step: u8 = step_s.parse().ok()?;
+            st.beat = beat;
+            st.tour = crate::views::tour::round(st, Round::StageFlow);
+            if step == 0 || step as usize > st.tour.len() {
+                return None;
+            }
+            What::Tour(step)
         }
         // `tour-volume`, or `tour-volume-1` for a step of its picture.
         _ if name.starts_with("tour-") => {

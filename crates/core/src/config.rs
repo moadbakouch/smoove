@@ -91,6 +91,7 @@ pub enum Control {
     Cast,
     Accessibility,
     Clipboard,
+    #[serde(alias = "stageflow")]
     StageManager,
     ShowDesktop,
     Settings,
@@ -518,6 +519,9 @@ pub struct Bar {
     /// Between the islands, in units.
     pub gap: f32,
     /// Every island stays where it is dropped, in place of one row in the middle.
+    /// Until 0.8 it was called `free` and defaulted to `false`: under `free_pills` it defaults to `true`
+    /// once for all upgrading users (while preserving existing `spots`/`placed`), and respects explicit toggles after.
+    #[serde(rename = "free_pills")]
     pub free: bool,
     /// Where that is, from 0 at the left end to 1 at the right one.
     pub spots: BTreeMap<Island, f32>,
@@ -823,7 +827,7 @@ impl Default for Bar {
             pill_width: 0.0,
             apps_width: 0.0,
             gap: 8.0,
-            free: false,
+            free: true,
             spots: BTreeMap::new(),
             placed: vec![],
             launcher: false,
@@ -1052,6 +1056,22 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn free_pills_defaults_on_for_new_and_upgrading_users_but_respects_explicit_off() {
+        assert!(Config::default().bar.free);
+        assert!(Config::parse("").bar.free);
+        // Existing user upgrading from older config with `free = false` gets `free_pills = true` once.
+        let upgraded = Config::parse("[bar]\nfree = false\n[bar.spots]\npill = 0.5\n");
+        assert!(upgraded.bar.free);
+        assert_eq!(upgraded.bar.spots.get(&Island::Pill), Some(&0.5));
+        // Once explicitly toggled off, `free_pills = false` persists across restarts.
+        let mut off = upgraded;
+        off.bar.free = false;
+        let saved = toml::to_string_pretty(&off).unwrap();
+        assert!(saved.contains("free_pills = false"));
+        assert!(!Config::parse(&saved).bar.free);
+    }
+
+    #[test]
     fn round_trip() {
         let mut c = Config::default();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
@@ -1165,9 +1185,9 @@ mod tests {
     #[test]
     fn shape_and_places_of_the_bar() {
         let d = Config::default();
-        assert_eq!((d.look.corners, d.bar.gap, d.bar.free, d.bar.pill_width), (1.0, 8.0, false, 0.0));
-        let c = Config::parse("[look]\ncorners = -3.0\n[bar]\ngap = 900.0\nfree = true\npill_width = 0.98\n[bar.spots]\npill = 0.5\napps = 7.0\n");
-        assert_eq!((c.look.corners, c.bar.gap, c.bar.free, c.bar.pill_width), (0.0, MAX_GAP, true, 0.0));
+        assert_eq!((d.look.corners, d.bar.gap, d.bar.free, d.bar.pill_width), (1.0, 8.0, true, 0.0));
+        let c = Config::parse("[look]\ncorners = -3.0\n[bar]\ngap = 900.0\nfree_pills = false\npill_width = 0.98\n[bar.spots]\npill = 0.5\napps = 7.0\n");
+        assert_eq!((c.look.corners, c.bar.gap, c.bar.free, c.bar.pill_width), (0.0, MAX_GAP, false, 0.0));
         assert_eq!(c.bar.spots, BTreeMap::from([(Island::Pill, 0.5), (Island::Apps, 1.0)]));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         assert_eq!(Config::parse("[bar]\npill_width = 300.0\n").bar.pill_width, 300.0);

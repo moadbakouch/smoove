@@ -499,12 +499,26 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
         win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w) | Act::CloseWindow(w))) = (self.panel(), spot.as_ref().map(|(s, _)| &s.act)) {
-            if self.switch_cursor.is_none() {
-                if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
-                    self.st.selected = i;
-                    self.dirty |= topic::VIEW;
+        if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
+            match spot.as_ref().map(|(s, _)| &s.act) {
+                Some(Act::Window(w) | Act::CloseWindow(w)) => {
+                    let hit_i = if self.st.stage_switcher_active() {
+                        self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Floating(h) if h == w))
+                    } else {
+                        self.st.switch.iter().position(|x| x == w)
+                    };
+                    if let Some(i) = hit_i.filter(|i| *i != self.st.selected) {
+                        self.st.selected = i;
+                        self.dirty |= topic::VIEW;
+                    }
                 }
+                Some(Act::StageSwitch(_, gid) | Act::StageCloseGroup(gid)) if self.st.stage_switcher_active() => {
+                    if let Some(i) = self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Group { group_id, .. } if group_id == gid)).filter(|i| *i != self.st.selected) {
+                        self.st.selected = i;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+                _ => {}
             }
         }
         let peek_win = if matches!(self.panel(), Some(What::Windows(_))) {
@@ -2349,14 +2363,54 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Key::Switch(back) => {
-                if self.st.switch.is_empty() {
+                if self.st.switch.is_empty() && self.st.switch_stages.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.drafts.remove(&Field::Filter);
-                    // A quick press switches at once, without showing anything.
-                    self.after(Tick::Switcher, 90);
+                    let stage_mode = self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off;
+                    if stage_mode {
+                        let order = self.stage_mgr.switcher_order(self.here());
+                        let mut grouped: std::collections::HashSet<isize> = std::collections::HashSet::new();
+                        let mut stages = Vec::new();
+                        for (mon, gid) in order {
+                            if let Some(g) = self.stage_mgr.group(gid) {
+                                let live: Vec<isize> = g.windows.iter().copied().filter(|h| self.st.wins.iter().any(|w| w.hwnd == *h)).collect();
+                                if !live.is_empty() {
+                                    grouped.extend(&live);
+                                    stages.push(SwitchStage::Group { monitor: mon, group_id: gid, windows: live });
+                                }
+                            }
+                        }
+                        // Append any floating/excluded windows at the end so nothing is ever unreachable.
+                        for w in &self.st.wins {
+                            if w.hwnd != self.st.desk && !grouped.contains(&w.hwnd) {
+                                stages.push(SwitchStage::Floating(w.hwnd));
+                            }
+                        }
+                        if !stages.is_empty() {
+                            self.switch_stages_all = stages.clone();
+                            self.st.switch_stages = stages;
+                            self.switch_all.clear();
+                            self.st.switch.clear();
+                            self.st.selected = 0;
+                            self.st.drafts.remove(&Field::Filter);
+                            // Quick tap switches whole stages immediately without flashing the overlay!
+                            self.after(Tick::Switcher, 90);
+                        } else {
+                            self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                            self.st.switch = self.switch_all.clone();
+                            self.st.selected = 0;
+                            self.st.drafts.remove(&Field::Filter);
+                            self.after(Tick::Switcher, 90);
+                        }
+                    } else {
+                        self.switch_stages_all.clear();
+                        self.st.switch_stages.clear();
+                        self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                        self.st.switch = self.switch_all.clone();
+                        self.st.selected = 0;
+                        self.st.drafts.remove(&Field::Filter);
+                        // A quick press switches at once, without showing anything.
+                        self.after(Tick::Switcher, 90);
+                    }
                 }
                 self.choose(if back { -1 } else { 1 });
             }
@@ -2371,6 +2425,16 @@ impl App {
             }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
+                if self.st.stage_switcher_active() {
+                    let picked = self.st.switch_stages.get(self.st.selected).cloned();
+                    self.end_switch();
+                    match picked {
+                        Some(SwitchStage::Group { monitor, group_id, .. }) => self.stage_switch_group(monitor, group_id),
+                        Some(SwitchStage::Floating(h)) => wins::activate(h),
+                        None => {}
+                    }
+                    return;
+                }
                 let single = self.st.switch.get(self.st.selected).copied();
                 let pair = if single.is_none() {
                     let idx = self.st.selected.saturating_sub(self.st.switch.len());
@@ -2474,7 +2538,7 @@ impl App {
         }
     }
     fn choose(&mut self, by: isize) {
-        let n = self.st.switch.len() + self.st.switcher_pairs().len();
+        let n = if self.st.stage_switcher_active() { self.st.switch_stages.len() } else { self.st.switch.len() + self.st.switcher_pairs().len() };
         if n > 0 {
             self.coach.steps += 1;
             self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
@@ -2482,7 +2546,7 @@ impl App {
         }
     }
     pub fn open_switcher(&mut self) {
-        if keys::SWITCHING.load(Relaxed) && !self.switch_all.is_empty() {
+        if keys::SWITCHING.load(Relaxed) && (!self.switch_all.is_empty() || !self.switch_stages_all.is_empty()) {
             self.open(What::Switcher, Some(self.here()), None);
         }
     }
@@ -2497,6 +2561,8 @@ impl App {
         self.switched();
         self.st.switch.clear();
         self.switch_all.clear();
+        self.st.switch_stages.clear();
+        self.switch_stages_all.clear();
         if self.panel() == Some(&What::Switcher) {
             self.close(back);
         }
@@ -2516,7 +2582,13 @@ impl App {
             VK_RIGHT => return self.choose(1),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
-                if let Some(h) = self.st.switch.get(self.st.selected).copied() {
+                if self.st.stage_switcher_active() {
+                    match self.st.switch_stages.get(self.st.selected).cloned() {
+                        Some(SwitchStage::Group { group_id, .. }) => self.act(Act::StageCloseGroup(group_id), self.keyboard()),
+                        Some(SwitchStage::Floating(h)) => self.act(Act::CloseWindow(h), self.keyboard()),
+                        None => {}
+                    }
+                } else if let Some(h) = self.st.switch.get(self.st.selected).copied() {
                     self.act(Act::CloseWindow(h), self.keyboard());
                 }
                 return;
@@ -2524,7 +2596,8 @@ impl App {
             VK_RETURN => return self.key(keys::Key::SwitchDone),
             VIRTUAL_KEY(0x31..=0x39) if !filter => {
                 let i = (k.0 - VK_1.0) as usize;
-                if i < self.st.switch.len() {
+                let count = if self.st.stage_switcher_active() { self.st.switch_stages.len() } else { self.st.switch.len() };
+                if i < count {
                     self.st.selected = i;
                     self.key(keys::Key::SwitchDone);
                 }
@@ -2542,6 +2615,27 @@ impl App {
     }
     /// A window that is being closed is no choice any more. The one that was chosen stays so.
     pub fn leave_switcher(&mut self, h: isize) {
+        if self.st.stage_switcher_active() {
+            let remove_win = |list: &mut Vec<SwitchStage>| {
+                for s in list.iter_mut() {
+                    if let SwitchStage::Group { windows, .. } = s {
+                        windows.retain(|x| *x != h);
+                    }
+                }
+                list.retain(|s| match s {
+                    SwitchStage::Group { windows, .. } => !windows.is_empty(),
+                    SwitchStage::Floating(fh) => *fh != h,
+                });
+            };
+            remove_win(&mut self.switch_stages_all);
+            let old_len = self.st.switch_stages.len();
+            remove_win(&mut self.st.switch_stages);
+            if self.st.switch_stages.len() != old_len {
+                self.st.selected = self.st.selected.min(self.st.switch_stages.len().saturating_sub(1));
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
         self.switch_all.retain(|x| *x != h);
         let Some(i) = self.st.switch.iter().position(|x| *x == h) else { return };
         self.st.switch.remove(i);
@@ -2553,7 +2647,27 @@ impl App {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
         // Only the tiles: their buttons are spots too.
-        let tiles: Vec<(usize, Rect)> = self.st.switch.iter().enumerate().filter_map(|(i, h)| s.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(w) if w == *h)).map(|s| (i, s.r))).collect();
+        let tiles: Vec<(usize, Rect)> = if self.st.stage_switcher_active() {
+            self.st
+                .switch_stages
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    s.page
+                        .out
+                        .spots
+                        .iter()
+                        .find(|sp| match (item, &sp.act) {
+                            (SwitchStage::Group { group_id, .. }, Act::StageSwitch(_, gid)) => gid == group_id,
+                            (SwitchStage::Floating(h), Act::Window(w)) => w == h,
+                            _ => false,
+                        })
+                        .map(|sp| (i, sp.r))
+                })
+                .collect()
+        } else {
+            self.st.switch.iter().enumerate().filter_map(|(i, h)| s.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(w) if w == *h)).map(|s| (i, s.r))).collect()
+        };
         let Some(here) = tiles.iter().find(|t| t.0 == self.st.selected).map(|t| t.1) else { return };
         let best = tiles.iter().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
@@ -2567,13 +2681,26 @@ impl App {
     fn filter_switcher(&mut self) {
         let q = self.st.draft(Field::Filter).trim().to_string();
         let st = &self.st;
-        let fits = |h: &isize| {
+        let fits_win = |h: &isize| {
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return false };
             let app = st.owner.get(h).map(|o| st.app_name(o)).unwrap_or_default();
             q.is_empty() || smooth_core::search::score(&q, &app).max(smooth_core::search::score(&q, &w.title)).is_some()
         };
-        let v: Vec<isize> = self.switch_all.iter().filter(|h| fits(h)).copied().collect();
-        self.st.switch = v;
+        if !self.switch_stages_all.is_empty() {
+            let v: Vec<SwitchStage> = self
+                .switch_stages_all
+                .iter()
+                .filter(|item| match item {
+                    SwitchStage::Group { windows, .. } => q.is_empty() || windows.iter().any(fits_win),
+                    SwitchStage::Floating(h) => fits_win(h),
+                })
+                .cloned()
+                .collect();
+            self.st.switch_stages = v;
+        } else {
+            let v: Vec<isize> = self.switch_all.iter().filter(|h| fits_win(h)).copied().collect();
+            self.st.switch = v;
+        }
         self.st.selected = 0;
         self.dirty |= topic::VIEW | topic::EDIT;
         if self.waiting(Tick::Switcher) {

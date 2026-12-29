@@ -344,9 +344,9 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `SMOOVE_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOVE_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 
-## Stage Manager, Preview & Match Windows
+## StageFlow, Preview & Match Windows
 
-- **Stage Manager** (`core/stage.rs`, `compose/stage3d.rs`, `shell/stage.rs`) runs as an optional focus mode (independent of native `Win + Tab`). Each Windows Virtual Desktop keeps its own remembered stages and multi-app bundles; side-strip previews and 3D sideways flights render in DirectComposition without ever using `SW_HIDE` on external windows or touching fullscreen/game monitors.
+- **StageFlow** (`core/stage.rs`, `compose/stage3d.rs`, `shell/stage.rs`) runs as an optional focus mode (independent of native `Win + Tab`). Each Windows Virtual Desktop keeps its own remembered stages and multi-app bundles; side-strip previews and 3D sideways flights render in DirectComposition without ever using `SW_HIDE` on external windows or touching fullscreen/game monitors. When StageFlow is active, `Alt + Tab` switches whole stages in MRU order.
 - **Smoove Preview** (`core/preview.rs`, `platform/preview.rs`, `platform/preview_media.rs`) opens a Spacebar quick-look overlay for Explorer and supported third-party file managers. Untrusted file inspection runs in an isolated `--preview-worker` child process bound to a Job Object that exits automatically when idle.
 - **Match Windows** (`platform/match_win.rs`) backs up every registry value, DWM attribute, cursor scheme, sound, and lock-screen entry before changing anything so toggling off, uninstalling, or `--restore` reverts cleanly.
 

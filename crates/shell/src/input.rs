@@ -1520,6 +1520,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Run => Some(Field::Run),
+            What::Emoji => Some(Field::Emoji),
             What::StartApps => Some(Field::PillApps),
             What::Shutdown => Some(Field::Shutdown),
             _ => None,
@@ -1707,6 +1708,10 @@ impl App {
                 self.st.run_error.clear();
                 self.dirty |= topic::VIEW;
             }
+            Field::Emoji => {
+                self.st.emoji_selected = 0;
+                self.dirty |= topic::VIEW;
+            }
             Field::SettingsSearch => self.dirty |= topic::VIEW,
             Field::FolderAppSearch => {
                 self.st.folder_search_selected = 0;
@@ -1748,7 +1753,7 @@ impl App {
                 match self.st.field {
                     Some(f)
                         if !self.st.draft(f).is_empty()
-                            && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Run | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) =>
+                            && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) =>
                     {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT | topic::VIEW;
@@ -1819,6 +1824,22 @@ impl App {
             }
             VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Emoji) && !menu => {
+                let n = crate::views::emoji::hits(&self.st).len();
+                if n > 0 {
+                    let cols = crate::views::emoji::COLS;
+                    let cur = self.st.emoji_selected.min(n - 1);
+                    self.st.emoji_selected = match k {
+                        VK_LEFT => cur.saturating_sub(1),
+                        VK_RIGHT => (cur + 1).min(n - 1),
+                        VK_UP => cur.saturating_sub(cols),
+                        VK_DOWN => (cur + cols).min(n - 1),
+                        _ => cur,
+                    };
+                    self.dirty |= topic::VIEW;
+                }
+                return;
+            }
             VK_UP | VK_DOWN if self.focus.is_none() && self.panel() == Some(&What::Run) && !menu => {
                 let list = crate::views::run::suggestions(&self.st);
                 let n = list.len();
@@ -1858,6 +1879,13 @@ impl App {
                     } else if k == VK_RIGHT && (n == 0 || (n as usize) < self.st.tour.len()) {
                         self.act(crate::views::tour::next(&self.st, n), self.keyboard());
                     }
+                }
+                return;
+            }
+            VK_RETURN if self.focus.is_none() && self.panel() == Some(&What::Emoji) && !menu => {
+                let list = crate::views::emoji::hits(&self.st);
+                if let Some(hit) = list.get(self.st.emoji_selected.min(list.len().saturating_sub(1))) {
+                    self.act(Act::EmojiPick(hit.glyph.clone()), self.keyboard());
                 }
                 return;
             }
@@ -2140,6 +2168,8 @@ impl App {
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Run => toggle(self, What::Run, false),
+            Key::Emoji => toggle(self, What::Emoji, false),
+            Key::Snip => self.start_snip(),
             Key::WinX => {
                 let here = self.here();
                 if matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::WinX))) {

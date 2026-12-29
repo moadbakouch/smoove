@@ -51,6 +51,10 @@ pub enum Key {
     CapsLock(bool),
     /// C1: Num Lock toggled (bool = new active state). Never swallowed.
     NumLock(bool),
+    /// C3: Win+. or Win+; emoji picker.
+    Emoji,
+    /// C5: Win+Shift+S screenshot selection overlay.
+    Snip,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -63,6 +67,8 @@ pub static FOLD: AtomicBool = AtomicBool::new(false);
 pub static WIN_X: AtomicBool = AtomicBool::new(false);
 pub static RUN: AtomicBool = AtomicBool::new(false);
 pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
+pub static EMOJI: AtomicBool = AtomicBool::new(false);
+pub static SNIP_KEY: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
 pub static WIN_LOCK_KEY: AtomicBool = AtomicBool::new(false);
 /// When true, plain Windows key presses are swallowed (zero SendInput).
@@ -126,6 +132,8 @@ struct On {
     win_x: bool,
     run: bool,
     lock_keys: bool,
+    emoji: bool,
+    snip: bool,
     switching: bool,
     staying: bool,
     win_lock_key: bool,
@@ -315,6 +323,8 @@ impl Machine {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0x58 if on.win_x && !self.shift => Some(Key::WinX),
                     0x52 if on.run && !self.shift => Some(Key::Run),
+                    0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
+                    0x53 if on.snip && self.shift => Some(Key::Snip),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -373,6 +383,23 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Type Unicode text directly into the foreground window without touching the clipboard.
+/// Handles full UTF-16 surrogate pairs (emoji, ZWJ sequences, skin tones, symbols).
+pub fn type_unicode(text: &str) {
+    let mut inputs: Vec<INPUT> = Vec::new();
+    for unit in text.encode_utf16() {
+        inputs.push(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: KEYEVENTF_UNICODE, dwExtraInfo: OURS, ..Default::default() } } });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: unit, dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, dwExtraInfo: OURS, ..Default::default() } },
+        });
+    }
+    if !inputs.is_empty() {
+        unsafe {
+            SendInput(&inputs, size_of::<INPUT>() as i32);
+        }
+    }
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
@@ -403,6 +430,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     win_x: WIN_X.load(Relaxed),
                     run: RUN.load(Relaxed),
                     lock_keys: LOCK_KEYS.load(Relaxed),
+                    emoji: EMOJI.load(Relaxed),
+                    snip: SNIP_KEY.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     staying: STAYING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
@@ -516,6 +545,8 @@ mod tests {
         win_x: false,
         run: false,
         lock_keys: false,
+        emoji: false,
+        snip: false,
         switching: false,
         staying: false,
         win_lock_key: false,
@@ -764,6 +795,8 @@ mod tests {
             win_x: false,
             run: false,
             lock_keys: false,
+            emoji: false,
+            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -808,6 +841,8 @@ mod tests {
             win_x: false,
             run: false,
             lock_keys: false,
+            emoji: false,
+            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -836,6 +871,8 @@ mod tests {
             win_x: false,
             run: false,
             lock_keys: false,
+            emoji: false,
+            snip: false,
             switching: false,
             staying: false,
             win_lock_key: false,
@@ -899,5 +936,16 @@ mod tests {
         let v = run(&mut Machine::default(), &on, &[(VK_CAPITAL.0, true), (VK_CAPITAL.0, false), (VK_NUMLOCK.0, true), (VK_NUMLOCK.0, false)]);
         assert!(!v[0].swallow && matches!(v[0].key, Some(Key::CapsLock(_))));
         assert!(!v[2].swallow && matches!(v[2].key, Some(Key::NumLock(_))));
+
+        // Win+. (emoji) and Win+Shift+S (snip) only trigger when enabled.
+        let on2 = On { emoji: true, snip: true, ..On::default() };
+        let v = run(&mut Machine::default(), &on2, &[(LWIN, true), (0xBE, true), (0xBE, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Emoji) });
+        let v = run(&mut Machine::default(), &on2, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::Snip) });
+        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (0xBE, true), (0xBE, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
+        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)])
+            .iter()
+            .all(|v| v.key.is_none() && !v.swallow));
     }
 }

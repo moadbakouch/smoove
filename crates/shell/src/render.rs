@@ -353,6 +353,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Run);
             What::Run
         }
+        "emoji" => {
+            st.emoji_history.record("🔥");
+            st.emoji_history.record("🚀");
+            st.emoji_history.record("❤️");
+            st.emoji_cat = 1;
+            st.drafts.insert(Field::Emoji, TextBox::default());
+            st.field = Some(Field::Emoji);
+            What::Emoji
+        }
         "about" => {
             st.update = new_version(true);
             What::Settings(Page::About)

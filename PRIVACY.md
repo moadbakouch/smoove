@@ -16,7 +16,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Questions to an AI** (`talks.json`): the last 60 conversations. You can switch it off.
 - **Workspaces and app folders** (`spaces.json`, `folders.json`): which apps and windows belong together, with the titles of the windows. Kept until you delete them.
 - **Timers** (`timer.json`, `shutdown.json`): what is running right now.
-- **Lists that save time** (`folder_index.json`, `ai-models.json`, `run.json`): programs on this PC, the models of your AI programs, and the history of *Run* (`Win + R`). They stay on this PC and are cleared by *Delete what is saved*.
+- **Lists that save time** (`folder_index.json`, `ai-models.json`, `run.json`, `emoji.json`): programs on this PC, the models of your AI programs, the history of *Run* (`Win + R`), and your recent emoji. They stay on this PC and are cleared by *Delete what is saved*.
 - **Limits of your AI plans** (`claude.json`, `claude-line.txt`): how much is used up, as Claude Code tells it, only if you switch that on.
 - **What Smoove changed in Windows** (`taskbar.txt`, `windows.json`, `match_windows.json`, `cursors`, `sounds`, `lockscreen.bmp`, `folder-accent.ico`): how the taskbar and matched Windows settings were before, to put them back, plus the local cursor, sound, lock screen and folder icon files Smoove generates.
 - **Notes about faults** (`crash.txt`, `winkey.txt`): where Smoove crashed last, and the last 200 times the Windows key was pressed in a game or did not arrive as it should. No other keys are written down.

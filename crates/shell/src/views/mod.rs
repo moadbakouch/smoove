@@ -2,6 +2,7 @@
 pub mod banner;
 pub mod bar;
 pub mod clips;
+pub mod emoji;
 pub mod features;
 pub mod folders;
 pub mod home;
@@ -68,6 +69,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Run => tr("Run").into(),
+        What::Emoji => tr("Emoji").into(),
         What::Shot => tr("Screenshot").into(),
         What::Update => tr("New version").into(),
         What::Shutdown => tr("Shut down in").into(),
@@ -124,6 +126,7 @@ pub fn topics(w: &What) -> u32 {
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Run => EDIT | VIEW,
+        What::Emoji => EDIT | VIEW,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Shutdown => TIMER | EDIT | VIEW | CLOCK,
@@ -216,6 +219,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Run => run::size(st, ctx),
+        What::Emoji => emoji::size(ctx),
         What::Shot => clips::shot_size(st),
         What::Update => update::size(st, sh, ctx),
         What::Shutdown => shutdown::size(st),
@@ -300,6 +304,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Run => run::draw(ui),
+        What::Emoji => emoji::draw(ui),
         What::Shot => clips::shot(ui),
         What::Update => update::draw(ui),
         What::Shutdown => shutdown::draw(ui),
@@ -336,6 +341,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Notifications => notes::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),
+        What::Emoji => emoji::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),

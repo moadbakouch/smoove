@@ -1539,6 +1539,18 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("caps lock num lock indicator pill keyboard key")
                     .toggle(tr("Caps Lock and Num Lock"), tr("Shows a brief word in the pill when pressed"), cfg.general.lock_keys, |c| c.general.lock_keys ^= true);
+                l.tags("win+. emoji picker symbols arrows skin tone shortcut hotkey").toggle(
+                    "Win+.",
+                    tr("Emoji and symbol picker in English and French, inserts without using the clipboard"),
+                    cfg.general.emoji_key,
+                    |c| c.general.emoji_key ^= true,
+                );
+                l.tags("win+shift+s screenshot snip capture area window magnifier pen arrow blur crop").toggle(
+                    "Win+Shift+S",
+                    tr("Screenshot selection with magnifier, pen, arrow, blur and crop"),
+                    cfg.general.snip_key,
+                    |c| c.general.snip_key ^= true,
+                );
             });
             l.group(tr("Bar"), |l| {
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(

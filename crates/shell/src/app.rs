@@ -178,6 +178,7 @@ pub struct Unsaved {
     pub models: bool,
     pub habits: bool,
     pub run: bool,
+    pub emoji: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -380,6 +381,8 @@ pub struct App {
     peek_state: smooth_core::peek::PeekState,
     /// Suppress WM_SETTINGCHANGE echo right after Smoove updates Windows' accent/theme (one-direction rule).
     match_win_echo: Option<Instant>,
+    /// Deferred Unicode text insertion (C3 Emoji) without touching the clipboard: `(text, target_hwnd, since, focused_at)`.
+    unicode_paste: Option<(String, isize, Instant, Option<Instant>)>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -427,6 +430,7 @@ impl App {
         let codes = st.stash.forget_codes();
         st.screen = store::load(&file("screen.json"));
         st.run_history = store::load(&file("run.json"));
+        st.emoji_history = store::load(&file("emoji.json"));
         st.battery = power::battery();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -543,6 +547,7 @@ impl App {
             peek: crate::peek::Peek::default(),
             peek_state: smooth_core::peek::PeekState::Idle,
             match_win_echo: None,
+            unicode_paste: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -885,7 +890,10 @@ impl App {
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
-            Tick::Paste => self.go_on_pasting(),
+            Tick::Paste => {
+                self.go_on_pasting();
+                self.go_on_typing_unicode();
+            }
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Windows => {
@@ -1560,6 +1568,11 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
+            Msg::SnipDone(pixels) => {
+                if let Some(p) = pixels {
+                    self.finish_snip(p);
+                }
+            }
             Msg::Openers(files, v, pin) => self.openers_known(files, v, pin),
             Msg::NotOpened => self.say(tr("Windows did not allow it"), ""),
             Msg::Taken(yes) => self.taken(yes),
@@ -2056,6 +2069,8 @@ impl App {
             keys::WIN_X.store(false, Relaxed);
             keys::RUN.store(false, Relaxed);
             keys::LOCK_KEYS.store(false, Relaxed);
+            keys::EMOJI.store(false, Relaxed);
+            keys::SNIP_KEY.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2072,7 +2087,9 @@ impl App {
             keys::WIN_X.store(on && g.win_x_key, Relaxed);
             keys::RUN.store(on && g.run_key, Relaxed);
             keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
-            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || games.win_lock_key || locked) {
+            keys::EMOJI.store(on && g.emoji_key, Relaxed);
+            keys::SNIP_KEY.store(on && g.snip_key, Relaxed);
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.snip_key || games.win_lock_key || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2938,6 +2955,11 @@ impl App {
                 self.st.run_error.clear();
                 self.set_field(Some(Field::Run));
             }
+            What::Emoji => {
+                self.st.drafts.insert(Field::Emoji, TextBox::default());
+                self.st.emoji_selected = 0;
+                self.set_field(Some(Field::Emoji));
+            }
             What::Widget(Island::Spaces) => {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);
                 self.st.drafts.insert(Field::SpaceName, TextBox::default());
@@ -3205,6 +3227,65 @@ impl App {
             self.st.run_error = tr("Could not run that command").into();
             self.dirty |= topic::VIEW;
         }
+    }
+    /// C3: Insert an emoji/symbol directly into the previously focused window without touching the clipboard.
+    pub fn insert_emoji(&mut self, glyph: String) {
+        if glyph.is_empty() {
+            return;
+        }
+        self.st.emoji_history.record(&glyph);
+        self.unsaved.emoji = true;
+        self.after(Tick::Save, 500);
+        let to = self.before;
+        self.close(false);
+        if to != 0 && wins::exists(to) {
+            wins::activate(to);
+            self.unicode_paste = Some((glyph, to, Instant::now(), None));
+            self.later(Tick::Paste, 12);
+        }
+    }
+    fn go_on_typing_unicode(&mut self) {
+        let Some((text, to, since, mut there)) = self.unicode_paste.take() else { return };
+        if since.elapsed() > Duration::from_secs(3) || !wins::exists(to) {
+            return;
+        }
+        if wins::foreground() != to {
+            there = None;
+        } else if !keys::busy() && there.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(25) {
+            keys::type_unicode(&text);
+            return;
+        }
+        self.unicode_paste = Some((text, to, since, there));
+        self.after(Tick::Paste, 12);
+    }
+    /// C5: Launch the frozen-screen screenshot selection overlay (never during games).
+    pub fn start_snip(&mut self) {
+        if self.game || self.run.hands_off || smooth_platform::snip::is_active() {
+            return;
+        }
+        self.close(false);
+        let acc = self.st.pal.accent;
+        let rgb = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+        let post = self.link.post(Msg::SnipDone);
+        smooth_platform::snip::run_overlay(rgb, move |res| post(res));
+    }
+    fn finish_snip(&mut self, pixels: smooth_platform::image::Pixels) {
+        let dir = file("stash");
+        let _ = std::fs::create_dir_all(&dir);
+        let name = format!("snip-{}.png", util::now());
+        let path = dir.join(name);
+        if smooth_platform::image::save_png(&path, &pixels).is_err() {
+            return;
+        }
+        let png = std::fs::read(&path).unwrap_or_default();
+        let bytes = png.len() as u64;
+        if !png.is_empty() && !self.run.hands_off {
+            let _ = os::clipboard::write(self.link_host(), &os::clipboard::Clip::Png(png));
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        let small = smooth_platform::image::fit(pixels.clone(), 520);
+        let pic = smooth_core::stash::Picture { w: pixels.w, h: pixels.h, bytes, shot: true };
+        self.copied(crate::jobs::Copied { kind: smooth_core::stash::StashKind::Image(path_str), picture: Some(pic), small: Some(small) });
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
@@ -4106,6 +4187,9 @@ impl App {
         }
         if u.run {
             ok &= store::save(&file("run.json"), &st.run_history).is_ok();
+        }
+        if u.emoji {
+            ok &= store::save(&file("emoji.json"), &st.emoji_history).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

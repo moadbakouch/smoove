@@ -288,6 +288,10 @@ pub struct General {
     pub run_key: bool,
     /// Show a brief Caps Lock / Num Lock indicator in the pill.
     pub lock_keys: bool,
+    /// Win+. opens Smoove's emoji and symbol picker.
+    pub emoji_key: bool,
+    /// Win+Shift+S opens Smoove's screenshot selection overlay.
+    pub snip_key: bool,
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
@@ -583,6 +587,8 @@ impl Default for General {
             win_x_key: false,
             run_key: false,
             lock_keys: false,
+            emoji_key: false,
+            snip_key: false,
             clock: Clock::Auto,
             seconds: false,
             clock_calendar: true,

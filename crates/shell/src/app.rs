@@ -1981,15 +1981,16 @@ impl App {
         // The key on its own is asked for at Windows as well, for when the hook does not get to see it.
         winkey::want(on && (locked || g.win_key && (!self.game || games.start_key)), self.link.post(Msg::Key));
         if self.game {
-            // While a game is focused, keep all desktop hotkeys off, except for the Windows key on its own.
+            // While a game is focused, keep desktop hotkeys off except for the Windows key and Alt+Tab if enabled.
             let start = on && g.win_key && games.start_key && !locked;
+            let alt_tab = on && g.alt_tab && games.alt_tab;
             keys::START.store(start, Relaxed);
             keys::WIN.store(false, Relaxed);
-            keys::ALT_TAB.store(false, Relaxed);
+            keys::ALT_TAB.store(alt_tab, Relaxed);
             keys::VOLUME.store(false, Relaxed);
             keys::CLIPS.store(false, Relaxed);
             keys::FOLD.store(false, Relaxed);
-            if start || on && (games.win_lock_key || games.auto_win_lock || locked) {
+            if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2184,10 +2185,12 @@ impl App {
             }
         }
         let front_full = wins::fullscreen(front).is_some();
-        let game = self.st.cfg.games.step_aside && self.plays(front, front_full).2;
+        let detected = self.st.cfg.games.step_aside && self.plays(front, front_full).2;
         // Keep Smoove awake while a panel opened via Windows key is still in use over the game.
         let coming = self.called.is_some_and(|t| t.elapsed() < CALLED || self.shown.panel.is_some());
-        let game = game && !coming;
+        // Never tear down the keyboard hook or toggle game mode while Alt+Tab is actively open.
+        let switching = keys::SWITCHING.load(Relaxed) || self.panel() == Some(&What::Switcher);
+        let game = next_game_state(self.game, detected, coming, switching);
         if game != self.game {
             // Windows drops a hook without a word when it was kept waiting, so begin with a new one, on the way in as well:
             // it has to last for the whole game.
@@ -2715,7 +2718,10 @@ impl App {
             self.prepare(&what);
         }
         self.dirty |= topic::VIEW;
-        if what != What::Switcher && !self.run.hands_off {
+        // Normally the switcher stays non-activating so the active app keeps focus while Alt is held;
+        // inside a fullscreen game, taking focus lets exclusive-fullscreen games yield their swapchain
+        // so Smoove's switcher is visible on top instead of hidden behind the game.
+        if (what != What::Switcher || self.game) && !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -4060,6 +4066,16 @@ pub fn closes_on_blur(what: &What) -> bool {
     !matches!(what, What::Switcher | What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Folders)
 }
 
+/// Next game-isolation state. While Alt+Tab is open, keep `current` steady so `keys::stop()` is never
+/// called mid-switch (which would clear `SWITCHING` while Alt is still held).
+pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: bool) -> bool {
+    if switching {
+        current
+    } else {
+        detected && !coming
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4111,5 +4127,17 @@ mod tests {
         assert!(closes_on_blur(&What::Home));
         assert!(closes_on_blur(&What::Start));
         assert!(closes_on_blur(&What::FolderMenu(1)));
+    }
+
+    #[test]
+    fn game_state_stays_steady_while_alt_tab_is_open() {
+        // Switching inside a game keeps game mode steady even after switcher takes focus (`detected == false`).
+        assert!(next_game_state(true, false, false, true));
+        // Switching on the desktop does not enter game mode mid-switch either.
+        assert!(!next_game_state(false, true, false, true));
+        // Once switching ends, normal detection applies.
+        assert!(!next_game_state(true, false, false, false));
+        assert!(next_game_state(false, true, false, false));
+        assert!(!next_game_state(true, true, true, false));
     }
 }

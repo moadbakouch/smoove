@@ -1207,3 +1207,5 @@ Clicking the clock = Clic sur l’horloge
 With weather, without opening the pill = Avec la météo, sans ouvrir la pilule
 Pin to recent = Épingler aux récents
 Remove from recent = Retirer des récents
+Alt+Tab opens the window switcher in games = Alt+Tab ouvre le sélecteur de fenêtres dans les jeux
+Replaces Windows' Alt+Tab while you play. For this, Smoove listens for that key = Remplace l’Alt+Tab de Windows pendant le jeu. Pour cela, Smoove écoute cette touche

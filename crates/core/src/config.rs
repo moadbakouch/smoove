@@ -498,6 +498,8 @@ pub struct Games {
     pub step_aside: bool,
     /// The Windows key brings the bar and Start over a game all the same.
     pub start_key: bool,
+    /// Alt+Tab opens Smoove's window switcher over a game instead of Windows' Alt+Tab.
+    pub alt_tab: bool,
     /// Press Ctrl+Alt+Win to lock/unlock the Windows key (mimics Fn+Win on gaming keyboards).
     pub win_lock_key: bool,
     /// Automatically lock the Windows key while a genuine game is focused.
@@ -699,7 +701,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, start_key: true, win_lock_key: false, auto_win_lock: false, exes: vec![] }
+        Self { step_aside: true, start_key: true, alt_tab: true, win_lock_key: false, auto_win_lock: false, exes: vec![] }
     }
 }
 impl Default for Feeds {

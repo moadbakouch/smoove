@@ -753,6 +753,20 @@ mod tests {
         assert!(run(&mut m, &locked, &[(LWIN, true), (LWIN, false)]).iter().all(|v| v.swallow && v.key.is_none()));
     }
     #[test]
+    fn in_a_game_alt_tab_works_when_enabled() {
+        const GAME_ALT_TAB: On = On { win: false, start: true, alt_tab: true, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+        let mut m = Machine::default();
+        // Alt+Tab triggers our switcher and masks Alt release.
+        let v = run(&mut m, &GAME_ALT_TAB, &[(ALT, true), (TAB, true)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
+        let switching = On { switching: true, ..GAME_ALT_TAB };
+        let v = run(&mut m, &switching, &[(TAB, false), (ALT, false)]);
+        assert_eq!(v[0], Verdict { swallow: true, mask: false, key: None });
+        assert_eq!(v[1], Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+        // Other game keys (WASD, Win+G, volume) still pass straight through untouched.
+        assert!(run(&mut m, &GAME_ALT_TAB, &[(0x57, true), (0x57, false), (VK_VOLUME_UP.0, true), (LWIN, true), (0x47, true), (0x47, false), (LWIN, false)]).iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
     fn everything_off_changes_nothing() {
         let off = On { win: false, start: false, alt_tab: false, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);

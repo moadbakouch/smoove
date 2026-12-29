@@ -356,6 +356,8 @@ pub struct Bar {
     pub space_hide_others: bool,
     /// The wheel over a running app changes its volume.
     pub app_scroll_volume: bool,
+    /// Show recent files in the right-click menu of an app.
+    pub app_recent: bool,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -590,6 +592,7 @@ impl Default for Bar {
             show_desktop: true,
             space_hide_others: true,
             app_scroll_volume: true,
+            app_recent: true,
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,

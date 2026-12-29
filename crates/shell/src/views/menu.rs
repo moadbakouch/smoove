@@ -74,6 +74,21 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let open = t.is_some_and(|t| !t.windows.is_empty());
             let game = id.starts_with("steam:");
             let mut v = vec![];
+            if let Some((_, jl)) = st.jump_list.as_ref().filter(|(aid, _)| aid == id) {
+                for task in jl.tasks.iter().take(smooth_core::jump::MAX_TASKS) {
+                    v.push(i(g::PLAY, &task.name, Act::JumpTask(task.target.clone(), task.args.clone(), task.dir.clone())));
+                }
+                if !jl.tasks.is_empty() {
+                    v.push(None);
+                }
+                for file in jl.files.iter().take(smooth_core::jump::MAX_FILES) {
+                    let glyph = if std::path::Path::new(&file.path).is_dir() { g::FOLDER } else { g::FILE };
+                    v.push(i(glyph, &file.name, Act::OpenWith(id.clone(), file.path.clone())));
+                }
+                if !jl.files.is_empty() {
+                    v.push(None);
+                }
+            }
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {
@@ -551,5 +566,24 @@ mod tests {
             assert!(v.first().is_some_and(|i| i.is_some()) && v.last().is_some_and(|i| i.is_some()), "{m:?}");
             assert!(!v.windows(2).any(|w| w[0].is_none() && w[1].is_none()), "{m:?}");
         }
+    }
+    #[test]
+    fn app_menu_shows_tasks_and_recent_files_above_standard_entries() {
+        use smooth_platform::jump::{JumpList, RecentFile, TaskEntry};
+        let mut st = state();
+        let tasks = (0..10).map(|n| TaskEntry { name: format!("Task {n}"), target: "C:\\app.exe".into(), args: String::new(), dir: String::new() }).collect();
+        let files = (0..12).map(|n| RecentFile { name: format!("file{n}.txt"), path: format!("C:\\file{n}.txt") }).collect();
+        st.jump_list = Some(("Chrome".into(), JumpList { tasks, files }));
+        let w = words(&st, &Menu::App("Chrome".into()));
+        assert_eq!(w[0], "Task 0");
+        assert_eq!(w[5], "Task 5");
+        assert!(!w.iter().any(|x| x == "Task 6"));
+        assert_eq!(w[6], "file0.txt");
+        assert_eq!(w[13], "file7.txt");
+        assert!(!w.iter().any(|x| x == "file8.txt"));
+        assert_eq!(w[14], "Open");
+        // Different app gets none of Chrome's list.
+        let other = words(&st, &Menu::App("Other".into()));
+        assert_eq!(other[0], "Open");
     }
 }

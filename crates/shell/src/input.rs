@@ -655,6 +655,13 @@ impl App {
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
             self.resume_tray_input(h);
         }
+        if button == Button::Right && !win::held(VK_SHIFT) {
+            if let Act::Open(What::Menu(Menu::App(id))) = &spot.alt {
+                self.prefetch_app_menu(id);
+            }
+        } else if button == Button::Left {
+            self.cancel_app_menu();
+        }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
         if self.soft && (button == Button::Left && matches!(spot.act, Act::Field(_)) || button == Button::Right && slot == Slot::Pop) {
             self.keep_open(h);

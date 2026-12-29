@@ -1,0 +1,306 @@
+//! Reading Windows Jump List (`CustomDestinations`) files and mapping app ids to their hashed names.
+//! Smoove only ever reads these files; it never writes them.
+
+/// At most this many tasks are shown in an app's right-click menu.
+pub const MAX_TASKS: usize = 6;
+/// At most this many recent files are shown in an app's right-click menu.
+pub const MAX_FILES: usize = 8;
+
+/// `CLSID_ShellLink` (`{00021401-0000-0000-C000-000000000046}`) in binary little-endian form.
+const SHELL_LINK_CLSID: [u8; 16] = [0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46];
+
+/// End-of-category marker (`0xBABFFBAB` little-endian).
+const FOOTER: u32 = 0xBABF_FBAB;
+
+/// Windows Shell CRC-64 over the uppercased UTF-16LE bytes of an app id.
+/// Polynomial `0x92C64265D32139A4` (bit-reversed), init `0xFFFFFFFFFFFFFFFF`, no final XOR.
+pub fn app_id_hash(id: &str) -> u64 {
+    const POLY: u64 = 0x92C6_4265_D321_39A4;
+    let mut crc = u64::MAX;
+    for unit in id.to_uppercase().encode_utf16() {
+        for byte in unit.to_le_bytes() {
+            crc ^= byte as u64;
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 { (crc >> 1) ^ POLY } else { crc >> 1 };
+            }
+        }
+    }
+    crc
+}
+
+/// Filename inside `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`.
+pub fn custom_destinations_name(id: &str) -> String {
+    format!("{:016x}.customDestinations-ms", app_id_hash(id))
+}
+
+/// Replace a known folder prefix (e.g. `C:\Program Files`) with its `{GUID}` form used by Windows Jump Lists.
+/// `known` should list longer prefixes first (e.g. `C:\Windows\System32` before `C:\Windows`).
+pub fn normalize_path_id(path: &str, known: &[(&str, &str)]) -> Option<String> {
+    let norm = path.replace('/', "\\");
+    let lower = norm.to_lowercase();
+    for &(prefix, guid) in known {
+        if prefix.is_empty() {
+            continue;
+        }
+        let p = prefix.replace('/', "\\");
+        let p = p.trim_end_matches('\\');
+        let p_lower = p.to_lowercase();
+        if let Some(rest) = lower.strip_prefix(&p_lower) {
+            if rest.starts_with('\\') {
+                return Some(format!("{guid}{}", &norm[p.len()..]));
+            }
+        }
+    }
+    None
+}
+
+/// Extract raw `IShellLink` binary streams from the Tasks category of a version-2 `.customDestinations-ms` file.
+/// Anything unknown, truncated, or malformed is skipped safely without panicking.
+/// Returns at most `MAX_TASKS` slices.
+pub fn parse_custom_destinations(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let Some(version) = read_u32(data, 0) else { return out };
+    if version != 2 {
+        return out;
+    }
+    let Some(categories) = read_u32(data, 4) else { return out };
+    // Header is 12 bytes: version (u32), category_count (u32), reserved (u32).
+    if data.len() < 12 {
+        return out;
+    }
+    let mut pos = 12usize;
+    let max_cats = categories.min(64);
+    for _ in 0..max_cats {
+        let Some(cat_type) = read_u32(data, pos) else { break };
+        pos += 4;
+        match cat_type {
+            // Custom category: u16 char count, UTF-16LE title, u32 item count, items, footer.
+            0 => {
+                let Some(chars) = read_u16(data, pos) else { break };
+                pos += 2;
+                let Some(next) = pos.checked_add((chars as usize).saturating_mul(2)) else { break };
+                if next > data.len() {
+                    break;
+                }
+                pos = next;
+                let Some(count) = read_u32(data, pos) else { break };
+                pos += 4;
+                let Some(after) = skip_links(data, pos, count, None) else { break };
+                pos = after;
+                if read_u32(data, pos) != Some(FOOTER) {
+                    break;
+                }
+                pos += 4;
+            }
+            // Known category (1 = Frequent, 2 = Recent): u32 known_id, footer.
+            1 => {
+                if read_u32(data, pos).is_none() {
+                    break;
+                }
+                pos += 4;
+                if read_u32(data, pos) != Some(FOOTER) {
+                    break;
+                }
+                pos += 4;
+            }
+            // Tasks category: u32 item count, items, footer.
+            2 => {
+                let Some(count) = read_u32(data, pos) else { break };
+                pos += 4;
+                let Some(after) = skip_links(data, pos, count, Some(&mut out)) else { break };
+                pos = after;
+                if read_u32(data, pos) != Some(FOOTER) {
+                    break;
+                }
+                pos += 4;
+            }
+            _ => break,
+        }
+        if out.len() >= MAX_TASKS {
+            break;
+        }
+    }
+    out.truncate(MAX_TASKS);
+    out
+}
+
+fn skip_links<'a>(data: &'a [u8], mut pos: usize, count: u32, mut collect: Option<&mut Vec<&'a [u8]>>) -> Option<usize> {
+    let n = count.min(256);
+    for _ in 0..n {
+        if data.get(pos..pos + 16)? != SHELL_LINK_CLSID {
+            return None;
+        }
+        pos += 16;
+        let len = shell_link_len(data.get(pos..)?)?;
+        if let Some(out) = collect.as_deref_mut() {
+            if out.len() < MAX_TASKS {
+                out.push(&data[pos..pos + len]);
+            }
+        }
+        pos += len;
+    }
+    Some(pos)
+}
+
+/// Measure one MS-SHLLINK binary stream starting at `buf[0]`. Returns its exact byte length if valid.
+fn shell_link_len(buf: &[u8]) -> Option<usize> {
+    // ShellLinkHeader is 76 bytes (0x4C).
+    if buf.len() < 76 {
+        return None;
+    }
+    if read_u32(buf, 0)? != 0x4C || buf.get(4..20)? != SHELL_LINK_CLSID {
+        return None;
+    }
+    let flags = read_u32(buf, 20)?;
+    let mut pos = 76usize;
+
+    // HasLinkTargetIDList (0x01)
+    if (flags & 0x01) != 0 {
+        let size = read_u16(buf, pos)? as usize;
+        pos = pos.checked_add(2)?.checked_add(size)?;
+        if pos > buf.len() {
+            return None;
+        }
+    }
+    // HasLinkInfo (0x02)
+    if (flags & 0x02) != 0 {
+        let size = read_u32(buf, pos)? as usize;
+        if size < 4 {
+            return None;
+        }
+        pos = pos.checked_add(size)?;
+        if pos > buf.len() {
+            return None;
+        }
+    }
+    // StringData: Name (0x04), RelativePath (0x08), WorkingDir (0x10), Arguments (0x20), IconLocation (0x40)
+    let unit = if (flags & 0x80) != 0 { 2usize } else { 1usize };
+    for bit in [0x04u32, 0x08, 0x10, 0x20, 0x40] {
+        if (flags & bit) != 0 {
+            let chars = read_u16(buf, pos)? as usize;
+            let bytes = chars.checked_mul(unit)?;
+            pos = pos.checked_add(2)?.checked_add(bytes)?;
+            if pos > buf.len() {
+                return None;
+            }
+        }
+    }
+    // ExtraData blocks, terminated by a u32 < 4 (usually 0).
+    for _ in 0..256 {
+        let block = read_u32(buf, pos)? as usize;
+        if block < 4 {
+            return pos.checked_add(4);
+        }
+        pos = pos.checked_add(block)?;
+        if pos > buf.len() {
+            return None;
+        }
+    }
+    None
+}
+
+fn read_u16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn read_u32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_link(with_args: bool) -> Vec<u8> {
+        let mut b = vec![0u8; 76];
+        b[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        b[4..20].copy_from_slice(&SHELL_LINK_CLSID);
+        let flags: u32 = if with_args { 0x20 | 0x80 } else { 0x80 };
+        b[20..24].copy_from_slice(&flags.to_le_bytes());
+        if with_args {
+            // Arguments string: 3 UTF-16 chars ("--x")
+            b.extend_from_slice(&3u16.to_le_bytes());
+            for u in "--x".encode_utf16() {
+                b.extend_from_slice(&u.to_le_bytes());
+            }
+        }
+        // Terminal ExtraData block
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b
+    }
+
+    fn fake_custom_dest(tasks: usize) -> Vec<u8> {
+        let mut b = Vec::new();
+        // Version 2, 2 categories (Known + Tasks), reserved 0
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        // Category 1: Known (Recent = 2)
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&FOOTER.to_le_bytes());
+        // Category 2: Tasks
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&(tasks as u32).to_le_bytes());
+        for i in 0..tasks {
+            b.extend_from_slice(&SHELL_LINK_CLSID);
+            b.extend_from_slice(&fake_link(i % 2 == 0));
+        }
+        b.extend_from_slice(&FOOTER.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn known_app_id_hashes_match_windows() {
+        assert_eq!(custom_destinations_name("Microsoft.Windows.Explorer"), "f01b4d95cf55d32a.customDestinations-ms");
+        assert_eq!(custom_destinations_name("Chrome"), "5d696d521de238c3.customDestinations-ms");
+        assert_eq!(custom_destinations_name("MSEdge"), "ccba5a5986c77e43.customDestinations-ms");
+        assert_eq!(custom_destinations_name("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), "16f2f0042ddbe0e8.customDestinations-ms");
+    }
+
+    #[test]
+    fn normalize_path_uses_known_guid() {
+        let known = [(r"C:\Windows\System32", "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"), (r"C:\Windows", "{F38BF404-1D43-42F2-9305-67DE0B28FC23}")];
+        assert_eq!(normalize_path_id(r"c:\windows\system32\notepad.exe", &known).as_deref(), Some(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\notepad.exe"));
+        assert_eq!(normalize_path_id(r"C:\Windows\explorer.exe", &known).as_deref(), Some(r"{F38BF404-1D43-42F2-9305-67DE0B28FC23}\explorer.exe"));
+        assert_eq!(normalize_path_id(r"D:\Other\app.exe", &known), None);
+    }
+
+    #[test]
+    fn good_file_and_cap_at_six() {
+        let good = fake_custom_dest(4);
+        assert_eq!(parse_custom_destinations(&good).len(), 4);
+
+        let many = fake_custom_dest(12);
+        assert_eq!(parse_custom_destinations(&many).len(), MAX_TASKS);
+    }
+
+    #[test]
+    fn truncated_at_every_byte_never_panics() {
+        let good = fake_custom_dest(3);
+        for len in 0..=good.len() {
+            let found = parse_custom_destinations(&good[..len]);
+            assert!(found.len() <= MAX_TASKS);
+        }
+    }
+
+    #[test]
+    fn wrong_version_and_random_bytes() {
+        let mut wrong = fake_custom_dest(2);
+        wrong[0] = 1;
+        assert!(parse_custom_destinations(&wrong).is_empty());
+        wrong[0] = 3;
+        assert!(parse_custom_destinations(&wrong).is_empty());
+
+        // Deterministic pseudo-random fuzzing.
+        let mut seed = 0x1234_5678_9ABC_DEF0u64;
+        for size in [0, 1, 11, 12, 32, 128, 1024] {
+            let mut buf = vec![0u8; size];
+            for b in &mut buf {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *b = (seed >> 33) as u8;
+            }
+            assert!(parse_custom_destinations(&buf).len() <= MAX_TASKS);
+        }
+    }
+}

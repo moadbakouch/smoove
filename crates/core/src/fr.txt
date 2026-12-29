@@ -1177,3 +1177,5 @@ Start over = Recommencer
 Forgets what was counted, and what you never wanted to see again = Oublie ce qui a été compté, et ce que vous ne vouliez plus voir
 Only numbers are counted, on this PC, and no names of apps, files or searches. = Seuls des nombres sont comptés, sur ce PC, sans noms d’applications, de fichiers ou de recherches.
 What was counted for suggestions = Ce qui a été compté pour les suggestions
+Recent files in the menu of an app = Fichiers récents dans le menu d’une appli
+Also follows Windows' setting for recent items = Suit aussi le réglage de Windows pour les éléments récents

@@ -58,6 +58,8 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
+    /// Tasks and recent files for an app's right-click menu.
+    JumpList(u64, String, os::jump::JumpList),
     /// What was typed, what it was narrowed down to, what is there so far, and whether that is all.
     Files(String, crate::state::Only, Vec<os::files::Hit>, bool),
     /// Local executable & shortcut index for App Folders (`entries`, `updated_at` unix secs).
@@ -348,6 +350,13 @@ fn apartment(name: &str, f: impl FnOnce() + Send + 'static) {
 pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+}
+pub fn jump_list(link: &Link, seq: u64, app_id: String, app_target: String, include_recent: bool) {
+    let link = link.clone();
+    thread("jump-list", move || {
+        let list = os::jump::load(&app_id, &app_target, include_recent);
+        link.send(Msg::JumpList(seq, app_id, list));
+    });
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();

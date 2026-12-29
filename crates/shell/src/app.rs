@@ -66,6 +66,8 @@ pub enum Tick {
     Carried,
     /// Show the tour, if nothing speaks against it.
     Tour,
+    /// Open an app's right-click menu after waiting at most 100 ms for its recent files and tasks.
+    AppMenu,
     /// What is new in a big version, once the introduction is over.
     Notes,
     /// The picture in it goes on.
@@ -358,6 +360,11 @@ pub struct App {
     drawn_by: (u32, Instant),
     /// Another copy starts as soon as this one has left.
     again: bool,
+    /// Loading recent files and tasks for an app's right-click menu.
+    jump_seq: u64,
+    jump_inflight: Option<(u64, String)>,
+    jump_ready: Option<(u64, String, smooth_platform::jump::JumpList)>,
+    jump_pending: Option<(u64, String, isize, f32, f32)>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -512,6 +519,10 @@ impl App {
             quit: false,
             drawn_by: (wins::window_manager(), Instant::now()),
             again: false,
+            jump_seq: 0,
+            jump_inflight: None,
+            jump_ready: None,
+            jump_pending: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -907,6 +918,12 @@ impl App {
             }
             Tick::Tip => self.show_tip(),
             Tick::Tour => self.begin_tour(),
+            Tick::AppMenu => {
+                if let Some((_, id, monitor, x, y)) = self.jump_pending.take() {
+                    self.st.jump_list = None;
+                    self.open_menu(What::Menu(Menu::App(id)), monitor, x, y);
+                }
+            }
             Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
@@ -1503,6 +1520,19 @@ impl App {
             Msg::Recent(v) => {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
+            }
+            Msg::JumpList(seq, id, list) => {
+                if self.jump_inflight.as_ref().is_some_and(|(s, _)| *s == seq) {
+                    self.jump_inflight = None;
+                }
+                if self.jump_pending.as_ref().is_some_and(|(s, ..)| *s == seq) {
+                    let (_, pid, monitor, x, y) = self.jump_pending.take().unwrap();
+                    self.cancel(Tick::AppMenu);
+                    self.st.jump_list = (!list.is_empty()).then_some((pid.clone(), list));
+                    self.open_menu(What::Menu(Menu::App(pid)), monitor, x, y);
+                } else if seq == self.jump_seq {
+                    self.jump_ready = Some((seq, id, list));
+                }
             }
             Msg::AiTools(v, apps) => {
                 if st.ai_apps != apps {
@@ -2837,10 +2867,40 @@ impl App {
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
+        self.st.jump_list = None;
+        self.cancel_app_menu();
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
+    }
+    pub fn prefetch_app_menu(&mut self, id: &str) {
+        self.jump_seq = self.jump_seq.wrapping_add(1);
+        let seq = self.jump_seq;
+        self.jump_ready = None;
+        self.jump_inflight = Some((seq, id.to_string()));
+        let target = self.st.app(id).map(|a| a.target.clone()).unwrap_or_default();
+        jobs::jump_list(&self.link, seq, id.to_string(), target, self.st.cfg.bar.app_recent);
+    }
+    pub fn open_app_menu(&mut self, id: String, monitor: isize, x: f32, y: f32) {
+        self.cancel_app_menu();
+        if let Some((_, _, list)) = self.jump_ready.take().filter(|(_, aid, _)| *aid == id) {
+            self.st.jump_list = (!list.is_empty()).then_some((id.clone(), list));
+            self.open_menu(What::Menu(Menu::App(id)), monitor, x, y);
+            return;
+        }
+        let seq = if let Some((seq, _)) = self.jump_inflight.as_ref().filter(|(_, aid)| *aid == id) {
+            *seq
+        } else {
+            self.prefetch_app_menu(&id);
+            self.jump_seq
+        };
+        self.jump_pending = Some((seq, id, monitor, x, y));
+        self.after(Tick::AppMenu, 100);
+    }
+    pub fn cancel_app_menu(&mut self) {
+        self.jump_pending = None;
+        self.cancel(Tick::AppMenu);
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.clear_tray_menu();

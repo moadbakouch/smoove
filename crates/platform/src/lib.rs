@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod files;
 pub mod icon;
 pub mod image;
+pub mod jump;
 pub mod keys;
 pub mod local;
 pub mod media;

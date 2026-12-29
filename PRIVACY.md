@@ -25,6 +25,8 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 
 What you type into the search is never written to disk, unless you ask an AI with it.
 
+Recent files and tasks shown in the menu of an app are read from Windows on the spot, are never stored or sent, and never go into a bug report.
+
 ## What can leave your PC, and when
 
 - **Looking for updates:** Smoove asks GitHub a few times a day whether there is a new version, and fetches it there. GitHub sees your IP address, as with every visit to a website, and the version of Smoove. You can switch it off under *Settings → About*.

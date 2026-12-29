@@ -74,6 +74,8 @@ pub enum Tick {
     MatchAccent,
     /// 1-second countdown for the 15-second *Match Windows* trial.
     MatchTry,
+    /// C6: Track Shift + cursor while an external window is being dragged (active only during drag).
+    Zones,
     /// What is new in a big version, once the introduction is over.
     Notes,
     /// The picture in it goes on.
@@ -383,6 +385,10 @@ pub struct App {
     match_win_echo: Option<Instant>,
     /// Deferred Unicode text insertion (C3 Emoji) without touching the clipboard: `(text, target_hwnd, since, focused_at)`.
     unicode_paste: Option<(String, isize, Instant, Option<Instant>)>,
+    /// C6: Active external window move/size drag state + translucent glass zone overlay.
+    zone_drag: Option<isize>,
+    zone_target: Option<Rect>,
+    zone_overlay: os::snap_zones::ZoneOverlay,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -548,6 +554,9 @@ impl App {
             peek_state: smooth_core::peek::PeekState::Idle,
             match_win_echo: None,
             unicode_paste: None,
+            zone_drag: None,
+            zone_target: None,
+            zone_overlay: Default::default(),
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -983,6 +992,7 @@ impl App {
                     }
                 }
             }
+            Tick::Zones => self.step_zones(),
             Tick::Notes => self.show_notes(),
             Tick::Scene => self.next_beat(),
             Tick::Hint => self.say_hint(),
@@ -1535,6 +1545,8 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => self.tray_foreground(false),
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::DragStart(h)) => self.zone_drag_start(h),
+            Msg::Windows(wins::Change::DragEnd(h)) => self.zone_drag_end(h),
             Msg::Windows(wins::Change::Taskbar) => {
                 if !self.run.trial && self.st.cfg.general.replace_taskbar && !self.game {
                     taskbar::cover();
@@ -2094,6 +2106,11 @@ impl App {
             } else {
                 keys::stop();
             }
+        }
+        let zones_on = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.bar.zones;
+        wins::ZONES.store(zones_on, Relaxed);
+        if !zones_on {
+            self.end_zones();
         }
     }
 
@@ -3287,6 +3304,62 @@ impl App {
         let pic = smooth_core::stash::Picture { w: pixels.w, h: pixels.h, bytes, shot: true };
         self.copied(crate::jobs::Copied { kind: smooth_core::stash::StashKind::Image(path_str), picture: Some(pic), small: Some(small) });
     }
+    /// C6: Begin tracking an external window drag (only shows glass zones while Shift is held).
+    fn zone_drag_start(&mut self, h: isize) {
+        if self.game || !self.st.cfg.bar.zones || self.run.trial || self.run.hands_off || h == 0 {
+            return;
+        }
+        self.zone_drag = Some(h);
+        self.zone_target = None;
+        self.later(Tick::Zones, 16);
+    }
+    fn step_zones(&mut self) {
+        let Some(h) = self.zone_drag else {
+            self.end_zones();
+            return;
+        };
+        if self.game || !self.st.cfg.bar.zones || !wins::exists(h) || !win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) {
+            self.end_zones();
+            return;
+        }
+        let shift = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT);
+        if shift {
+            let (cx, cy) = self.pointer();
+            if let Some(s) = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h) {
+                if let Some(work) = wins::work_area(s.m.id) {
+                    let gap = (8.0 * s.scale).round();
+                    let zones = smooth_core::snap_zones::zones_for(work, self.st.cfg.bar.zones_layout, gap);
+                    let hovered = smooth_core::snap_zones::hit_test(&zones, cx as f32, cy as f32);
+                    self.zone_target = hovered.and_then(|i| zones.get(i).copied());
+                    let acc = self.st.pal.accent;
+                    let rgb = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+                    self.zone_overlay.show(work, &zones, hovered, rgb, self.st.pal.dark);
+                }
+            }
+        } else {
+            self.zone_target = None;
+            self.zone_overlay.hide();
+        }
+        self.later(Tick::Zones, 16);
+    }
+    fn zone_drag_end(&mut self, h: isize) {
+        let dragged = self.zone_drag.take();
+        let target = self.zone_target.take();
+        self.zone_overlay.hide();
+        self.cancel(Tick::Zones);
+        if let (Some(dh), Some(rect)) = (dragged, target) {
+            if !self.game && self.st.cfg.bar.zones && (dh == h || h == 0) {
+                os::snap_zones::snap_window(dh, rect);
+                self.after(Tick::Windows, 50);
+            }
+        }
+    }
+    fn end_zones(&mut self) {
+        self.zone_drag = None;
+        self.zone_target = None;
+        self.zone_overlay.hide();
+        self.cancel(Tick::Zones);
+    }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
         self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
@@ -4107,7 +4180,7 @@ impl App {
         if was.home.media_disabled != now.home.media_disabled {
             let _ = self.to.media.send(media::Cmd::Ignore(now.home.media_disabled.clone()));
         }
-        if was.games != now.games {
+        if was.games != now.games || was.bar.zones != now.bar.zones {
             self.sync_keys();
             self.look_around();
         }

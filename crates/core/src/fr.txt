@@ -1274,3 +1274,12 @@ Objects = Objets
 Symbols = Symboles
 Emoji and symbol picker in English and French, inserts without using the clipboard = Sélecteur d’émojis et symboles en anglais et français, insère sans toucher au presse-papiers
 Screenshot selection with magnifier, pen, arrow, blur and crop = Sélection de capture avec loupe, stylo, flèche, flou et recadrage
+
+Window zones = Zones de fenêtres
+Hold Shift while dragging a window to snap it into glass zones = Maintenez Maj en déplaçant une fenêtre pour l’aimanter dans une zone
+Zone layout = Disposition des zones
+Adapts automatically on upright screens = S’adapte automatiquement aux écrans verticaux
+Halves = Moitiés
+Thirds = Tiers
+Quarters = Quarts
+Priority = Prioritaire

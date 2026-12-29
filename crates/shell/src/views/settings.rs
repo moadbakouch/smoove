@@ -1334,6 +1334,25 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("peek preview hover window show place").toggle(tr("Peek at windows"), tr("Rest on a preview to see that window in its place"), cfg.bar.peek, |c| c.bar.peek ^= true);
                 l.tags("window pairs snap group side by side tile switcher")
                     .toggle(tr("Window pairs"), tr("Two windows side by side show up as one tile"), cfg.bar.window_pairs, |c| c.bar.window_pairs ^= true);
+                l.tags("window zones fancyzones shift drag snap layout halves thirds quarters").toggle(
+                    tr("Window zones"),
+                    tr("Hold Shift while dragging a window to snap it into glass zones"),
+                    cfg.bar.zones,
+                    |c| c.bar.zones ^= true,
+                );
+                if cfg.bar.zones {
+                    l.tags("window zones layout halves thirds quarters priority focus upright").pick(
+                        tr("Zone layout"),
+                        tr("Adapts automatically on upright screens"),
+                        picks!(cfg.bar.zones_layout, bar.zones_layout;
+                            tr("Halves") => ZoneLayout::Halves,
+                            tr("Thirds") => ZoneLayout::Thirds,
+                            tr("Quarters") => ZoneLayout::Quarters,
+                            tr("Priority") => ZoneLayout::Priority,
+                            tr("Focus") => ZoneLayout::Focus
+                        ),
+                    );
+                }
             });
             if !cfg.bar.hidden_apps.is_empty() {
                 l.group(tr("Hidden apps"), |l| {

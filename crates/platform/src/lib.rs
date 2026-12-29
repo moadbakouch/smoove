@@ -24,6 +24,7 @@ pub mod power;
 pub mod privacy;
 pub mod quiet;
 pub mod secret;
+pub mod snap_zones;
 pub mod snip;
 pub mod sqlite;
 pub mod stats;

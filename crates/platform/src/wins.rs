@@ -880,12 +880,17 @@ pub enum Change {
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
+    /// A window started or ended a move/size drag (only emitted when `ZONES` is true).
+    DragStart(isize),
+    DragEnd(isize),
     /// A taskbar window of Explorer was shown.
     Taskbar,
 }
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+/// Report `Change::DragStart` and `Change::DragEnd` for C6 Window Zones.
+pub static ZONES: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 
@@ -933,8 +938,25 @@ pub fn watch(post: Post<Change>) {
                     Change::Foreground
                 }
             }
-            EVENT_SYSTEM_MOVESIZEEND if !FOLLOW.load(Relaxed) => return,
-            EVENT_SYSTEM_MOVESIZEEND => Change::Moved,
+            EVENT_SYSTEM_MOVESIZESTART => {
+                if !ZONES.load(Relaxed) {
+                    return;
+                }
+                Change::DragStart(id(h))
+            }
+            EVENT_SYSTEM_MOVESIZEEND => {
+                if ZONES.load(Relaxed) {
+                    POST.with_borrow(|p| {
+                        if let Some(p) = p {
+                            p(Change::DragEnd(id(h)));
+                        }
+                    });
+                }
+                if !FOLLOW.load(Relaxed) {
+                    return;
+                }
+                Change::Moved
+            }
             EVENT_OBJECT_LOCATIONCHANGE => {
                 if is_bar_class(h) {
                     // Explorer slides the auto-hidden taskbar into view without always firing EVENT_OBJECT_SHOW.
@@ -1004,7 +1026,7 @@ pub fn watch(post: Post<Change>) {
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {

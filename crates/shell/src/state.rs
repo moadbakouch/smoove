@@ -205,8 +205,8 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs) =
-                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout) =
+                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout);
                 (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
                 same_place(Island::Apps, from, to);
             }
@@ -1811,6 +1811,8 @@ app_recent = false
 peek = false
 apps_on = "own"
 window_pairs = false
+zones = true
+zones_layout = "thirds"
 pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0

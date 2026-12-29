@@ -416,6 +416,33 @@ impl App {
                     self.say(tr("Windows did not allow it"), "");
                 }
             }
+            Act::EndExe(exe, pids) => {
+                let own = std::process::id();
+                let mut ended_any = false;
+                let mut refused_any = false;
+                if smooth_core::stats::can_end_process_exe(&exe) {
+                    for pid in pids {
+                        if pid <= 4 || pid == own {
+                            continue;
+                        }
+                        if wins::end_task(pid) {
+                            ended_any = true;
+                        } else {
+                            refused_any = true;
+                        }
+                    }
+                } else {
+                    refused_any = true;
+                }
+                if ended_any {
+                    self.st.top.retain(|p| !p.exe.eq_ignore_ascii_case(&exe));
+                    self.dirty |= topic::STATS | topic::VIEW;
+                    self.later(Tick::Stats, 250);
+                    self.after(Tick::Windows, 150);
+                } else if refused_any {
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                }
+            }
             Act::Window(h) => {
                 if self.panel() == Some(&What::Switcher) {
                     self.end_switch();

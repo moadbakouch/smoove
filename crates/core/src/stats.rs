@@ -48,6 +48,39 @@ const NETWORK_NOISE_EXES: &[&str] = &[
     "smoove.exe",
 ];
 
+/// Critical Windows shell/system executables and Smoove itself that must never get a one-click End task button.
+const PROTECTED_PROCESS_EXES: &[&str] = &[
+    "system",
+    "registry",
+    "memory compression",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "sihost.exe",
+    "fontdrvhost.exe",
+    "audiodg.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "runtimebroker.exe",
+    "smoove.exe",
+];
+
+/// True when an executable shown in the Processor or Memory pill can safely offer a one-click End task button.
+pub fn can_end_process_exe(exe_path: &str) -> bool {
+    let name = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path).trim();
+    if name.is_empty() || crate::anticheat::is_anticheat(name) {
+        return false;
+    }
+    !PROTECTED_PROCESS_EXES.iter().any(|p| name.eq_ignore_ascii_case(p))
+}
+
 /// True when `exe_path` is Windows telemetry, system update, background host, or anti-cheat noise.
 pub fn is_network_noise(exe_path: &str) -> bool {
     let name = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path).trim();
@@ -242,5 +275,17 @@ mod tests {
         let mut tr2 = NetTopTracker::default();
         assert_eq!(tr2.update(5.0 * MB, Some(("svchost.exe".into(), 5.0 * MB))), None);
         assert_eq!(tr2.update(5.0 * MB, Some(("svchost.exe".into(), 5.0 * MB))), None);
+    }
+
+    #[test]
+    fn protected_system_and_anticheat_exes_cannot_be_ended_from_pills() {
+        assert!(!can_end_process_exe(r"C:\Windows\explorer.exe"));
+        assert!(!can_end_process_exe(r"C:\Windows\System32\dwm.exe"));
+        assert!(!can_end_process_exe(r"C:\Windows\System32\svchost.exe"));
+        assert!(!can_end_process_exe(r"C:\Users\me\AppData\Local\Programs\Smoove\smoove.exe"));
+        assert!(!can_end_process_exe("vgc.exe"));
+        assert!(!can_end_process_exe(""));
+        assert!(can_end_process_exe(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"));
+        assert!(can_end_process_exe("Discord.exe"));
     }
 }

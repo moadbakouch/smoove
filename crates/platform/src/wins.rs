@@ -1297,7 +1297,7 @@ pub fn ended(pid: u32) -> bool {
     }
 }
 /// The name comes from a snapshot, so no handle is opened.
-fn is_anticheat_pid(pid: u32) -> bool {
+pub fn is_anticheat_pid(pid: u32) -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
         let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };

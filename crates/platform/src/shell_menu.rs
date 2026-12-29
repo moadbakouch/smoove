@@ -540,26 +540,35 @@ pub fn selected_files(target_hwnd: isize) -> Vec<String> {
         }
 
         // On Windows 11 tabbed Explorer, `CabinetWClass` hosts one `ShellTabWindowClass` child for the
-        // currently active tab (topmost in child Z-order). Match ONLY that active tab so hidden background
-        // tabs never leak their selection into Preview or B3 file actions (Recycle / Cut / Zip)!
+        // currently active tab (topmost in child Z-order). Match that active tab first; fall back to
+        // matching the root `CabinetWClass` on Windows 11 builds where `IShellBrowser::GetWindow` returns it.
         let active_tab = FindWindowExW(Some(hwnd(target_hwnd)), None, w!("ShellTabWindowClass"), None).ok().filter(|h| !h.is_invalid()).map(id);
         let count = sw.Count().unwrap_or(0);
+        let mut fallback: Option<Vec<String>> = None;
         for i in 0..count {
             let Ok(disp) = sw.Item(&VARIANT::from(i)) else { continue };
             let Ok(sp): Result<IServiceProvider> = disp.cast() else { continue };
             let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { continue };
             let Ok(bh) = browser.GetWindow() else { continue };
-            let matched = if let Some(tab) = active_tab {
-                id(bh) == tab
-            } else {
-                let root = GetAncestor(bh, GA_ROOT);
-                id(bh) == target_hwnd || id(root) == target_hwnd
-            };
-            if matched {
-                return paths_from_browser(&browser);
+            if let Some(tab) = active_tab {
+                if id(bh) == tab {
+                    return paths_from_browser(&browser);
+                }
+            }
+            let root = GetAncestor(bh, GA_ROOT);
+            if id(bh) == target_hwnd || id(root) == target_hwnd {
+                if active_tab.is_none() {
+                    return paths_from_browser(&browser);
+                }
+                if fallback.is_none() {
+                    let paths = paths_from_browser(&browser);
+                    if !paths.is_empty() {
+                        fallback = Some(paths);
+                    }
+                }
             }
         }
-        Vec::new()
+        fallback.unwrap_or_default()
     }
 }
 

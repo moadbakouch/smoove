@@ -113,9 +113,9 @@ pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
 }
 
-/// Read clipboard directly, even during an internal suppression window (used by Smoove Preview probe).
-pub fn read_direct(owner: isize) -> Option<Clip> {
-    let _open = Open::new(owner)?;
+/// Read clipboard directly from any thread, even during an internal suppression window (used by Smoove Preview probe).
+pub fn read_direct(_owner: isize) -> Option<Clip> {
+    let _open = Open::new(0)?;
     read_open()
 }
 
@@ -147,13 +147,36 @@ pub fn has_excluded_format() -> bool {
                 return true;
             }
         }
+        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        if has(history) {
+            if let Some(_open) = Open::new(0) {
+                if bytes(history, 16).is_some_and(|b| b.first() == Some(&0)) {
+                    return true;
+                }
+            }
+        }
         false
     }
 }
 
-/// True when the clipboard currently contains zero formats.
+/// True when the clipboard currently contains zero formats or only blank whitespace text.
 pub fn is_empty() -> bool {
-    unsafe { CountClipboardFormats() == 0 }
+    unsafe {
+        if CountClipboardFormats() == 0 {
+            return true;
+        }
+        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(PNG)).is_ok() {
+            return false;
+        }
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
+            if let Some(_open) = Open::new(0) {
+                if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+                    return text_in(HGLOBAL(h.0)).is_none();
+                }
+            }
+        }
+        false
+    }
 }
 
 /// Empty the clipboard (used only to restore an originally-empty clipboard after a 3rd-party preview probe).

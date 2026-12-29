@@ -37,6 +37,7 @@ pub struct Stats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
     pub exe: String,
+    pub pids: Vec<u32>,
     pub cpu: f32,
     pub memory: u64,
 }
@@ -150,10 +151,11 @@ impl Sampler {
                     if !exe.is_empty() {
                         match out.iter_mut().find(|o| o.exe.eq_ignore_ascii_case(&exe)) {
                             Some(o) => {
+                                o.pids.push(pid);
                                 o.cpu = (o.cpu + cpu).min(1.0);
                                 o.memory = o.memory.saturating_add(memory);
                             }
-                            None => out.push(Process { exe, cpu, memory }),
+                            None => out.push(Process { exe, pids: vec![pid], cpu, memory }),
                         }
                     }
                 }

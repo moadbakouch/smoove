@@ -135,6 +135,53 @@ pub fn talk(leash: &Arc<Leash>, port: u16, path: &str, body: Option<&str>, time:
     Ok(End::Done(done.err().map_or(String::new(), |e| e.to_string())))
 }
 
+/// Strict HTTP GET that requires a 2xx status, complete body, and no timeout/cut/transport error.
+/// Prevents cold-start 503s or timeouts from being mistaken for an empty local model list.
+pub fn get_json(leash: &Arc<Leash>, port: u16, path: &str, time: Duration, max_bytes: usize) -> std::io::Result<String> {
+    let mut to = connect(port, Duration::from_millis(2000))?;
+    let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    to.write_all(head.as_bytes())?;
+    let mut r = BufReader::new(Patient { from: to, until: Instant::now() + time, leash, late: false });
+    let mut l = vec![];
+    line(&mut r, &mut l)?;
+    let status_line = String::from_utf8_lossy(&l);
+    let status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| std::io::Error::from(ErrorKind::InvalidData))?;
+    if !(200..300).contains(&status) {
+        return Err(std::io::Error::other(format!("HTTP {status}")));
+    }
+    let (mut pieces, mut length) = (false, None);
+    while line(&mut r, &mut l)? > 0 && !l.trim_ascii().is_empty() {
+        let h = String::from_utf8_lossy(&l).to_lowercase();
+        match h.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())) {
+            Some((k, v)) if k == "transfer-encoding" => pieces = v.contains("chunked"),
+            Some((k, v)) if k == "content-length" => length = v.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    let mut body_reader: Box<dyn Read + '_> = if pieces { Box::new(Pieces { from: &mut r, left: 0, over: false }) } else { Box::new((&mut r).take(length.unwrap_or(u64::MAX))) };
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = body_reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        let room = max_bytes.saturating_sub(out.len());
+        out.extend_from_slice(&buf[..n.min(room)]);
+        if out.len() >= max_bytes {
+            break;
+        }
+    }
+    drop(body_reader);
+    if leash.is_cut() {
+        return Err(std::io::Error::from(ErrorKind::Interrupted));
+    }
+    if r.get_ref().late {
+        return Err(std::io::Error::from(ErrorKind::TimedOut));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

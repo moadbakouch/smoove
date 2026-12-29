@@ -305,9 +305,13 @@ pub fn banners(st: &State, sh: &Shared, ctx: Ctx, ids: &[u64]) -> Vec<(u64, Rect
     }
     out
 }
-/// In the very corner, so it can be hit without looking.
-pub fn desktop(ctx: Ctx) -> Rect {
-    rect((ctx.w - 14.0).max(0.0), (ctx.h - 44.0).max(0.0), 14.0, 44.0)
+/// In the very corner on the same edge as the bar, so it can be hit without looking and never stretches `input` full-screen when the bar is at the top.
+pub fn desktop(ctx: Ctx, edge: Edge) -> Rect {
+    let y = match edge {
+        Edge::Top => 0.0,
+        Edge::Bottom => (ctx.h - 44.0).max(0.0),
+    };
+    rect((ctx.w - 14.0).max(0.0), y, 14.0, 44.0)
 }
 
 #[cfg(test)]

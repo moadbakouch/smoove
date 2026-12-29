@@ -912,7 +912,12 @@ impl App {
             Act::AskForgetAll(sure) => self.ask_forget_all(sure),
             Act::AskLook => self.ask_look(),
             Act::AskPlace => jobs::ai_show(&self.link),
-            Act::AskUnload => jobs::unload_local_models(&self.link),
+            Act::AskUnload => {
+                if self.st.chat.as_ref().is_some_and(|c| c.tool.local() && c.stage.busy()) {
+                    self.ask_stop();
+                }
+                jobs::unload_local_models(&self.link);
+            }
             Act::Fold => {
                 self.fold();
                 self.long(Habit::Fold);
@@ -1370,7 +1375,7 @@ impl App {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
+                if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off && self.stage_mgr.group_for_hwnd(w[i]).is_some() {
                     self.stage_park(w[i]);
                 } else {
                     wins::minimize(w[i]);

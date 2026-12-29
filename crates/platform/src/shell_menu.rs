@@ -289,15 +289,20 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
             let mut mode = FOLDERVIEWMODE::default();
             let mut size = 48i32;
             let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
-            let cell_w = (size + 36).max(68);
-            let cell_h = (size + 46).max(76);
+            // `GetViewModeAndIconSize` returns 96-DPI logical pixels while `GetItemPosition`/`ScreenToClient` are physical!
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(target);
+            let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+            let cell_w = (((size + 36).max(68)) as f32 * scale).round() as i32;
+            let cell_h = (((size + 46).max(76)) as f32 * scale).round() as i32;
+            let pad_x = (12.0 * scale).round() as i32;
+            let pad_y = (8.0 * scale).round() as i32;
             for idx in 0..count.min(400) {
                 if let Ok(pidl) = fv2.Item(idx) {
                     let pt = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok();
                     CoTaskMemFree(Some(pidl as *const _));
                     if let Some(pt) = pt {
                         // GetItemPosition returns the upper-left corner of the icon cell.
-                        if client.x >= pt.x - 12 && client.x <= pt.x + cell_w && client.y >= pt.y - 8 && client.y <= pt.y + cell_h {
+                        if client.x >= pt.x - pad_x && client.x <= pt.x + cell_w && client.y >= pt.y - pad_y && client.y <= pt.y + cell_h {
                             return Some(true);
                         }
                     }

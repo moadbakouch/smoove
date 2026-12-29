@@ -430,36 +430,67 @@ impl StageManager {
                 self.tucked_by_us.push(h);
             }
         }
-        if let Some(prev_h) = prev_active_hint {
-            let prev_gid = self.desk().and_then(|d| d.groups.iter().find(|g| g.monitor == monitor && g.windows.contains(&prev_h)).map(|g| g.id));
-            if let Some(gid) = prev_gid {
-                self.desk_mut().active.insert(monitor, gid);
-            }
+        // Only point `active[monitor]` back to `prev_active_hint` if it was NOT already tucked/minimized;
+        // otherwise clear `active[monitor]` so the tucked app shows cleanly on the side strip instead of vanishing!
+        let valid_prev = prev_active_hint
+            .filter(|h| !self.tucked_by_us.contains(h))
+            .and_then(|prev_h| self.desk().and_then(|d| d.groups.iter().find(|g| g.monitor == monitor && g.windows.contains(&prev_h)).map(|g| g.id)));
+        if let Some(gid) = valid_prev {
+            self.desk_mut().active.insert(monitor, gid);
+        } else {
+            self.desk_mut().active.remove(&monitor);
         }
     }
 
-    /// Rebuild groups on the current desktop (e.g. after switching `StageGrouping` between `ByApp` and `SingleWindow`).
-    pub fn regroup_current_desktop(&mut self, wins: &[StageWindow], excluded: &[String], grouping: StageGrouping) {
+    /// Rebuild groups on the current desktop (e.g. after switching `StageGrouping` between `ByApp` and `SingleWindow`),
+    /// returning `StageActions` to tuck newly split-out windows and restore newly combined active-group siblings!
+    pub fn regroup_current_desktop(&mut self, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+        let prev_focus = self.desk().and_then(|d| d.active.values().next().and_then(|gid| d.groups.iter().find(|g| g.id == *gid)).map(|g| g.last_active)).unwrap_or(0);
         let d = self.desk_mut();
         d.groups.clear();
         d.active.clear();
         d.desktop_revealed.clear();
-        self.sync_windows(wins, excluded, grouping);
+        let mut fx = self.engage(wins, prev_focus, cfg, work_areas);
+        // Also restore any minimized sibling windows that now belong to an active group (e.g. SingleWindow -> ByApp).
+        let active_wins: Vec<isize> =
+            self.desk().map(|d| d.active.values().filter_map(|gid| d.groups.iter().find(|g| g.id == *gid)).flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default();
+        for h in active_wins {
+            if wins.iter().any(|w| w.hwnd == h && w.minimized) && !fx.restore.contains(&h) {
+                fx.restore.push(h);
+                self.tucked_by_us.retain(|&x| x != h);
+            }
+        }
+        fx
     }
 
-    /// Release any tucked windows belonging to a newly excluded `app_id` so the caller can restore them immediately.
-    pub fn release_excluded(&mut self, app_id: &str, wins: &[StageWindow]) -> Vec<isize> {
+    /// Release any tucked windows belonging to a newly excluded `app_id` across ALL desktops,
+    /// returning `(windows_to_restore, saved_placements_to_restore)`.
+    pub fn release_excluded(&mut self, app_id: &str, wins: &[StageWindow]) -> (Vec<isize>, Vec<(isize, SavedPlacement)>) {
         let mut restore = Vec::new();
+        let mut saved = Vec::new();
         for w in wins {
             if !w.app_id.is_empty() && w.app_id.eq_ignore_ascii_case(app_id) {
                 if self.tucked_by_us.contains(&w.hwnd) || w.minimized {
                     restore.push(w.hwnd);
                 }
                 self.tucked_by_us.retain(|&h| h != w.hwnd);
-                self.saved_rects.remove(&w.hwnd);
+                if let Some(pl) = self.saved_rects.remove(&w.hwnd) {
+                    saved.push((w.hwnd, pl));
+                }
+                self.session_framed.remove(&w.hwnd);
             }
         }
-        restore
+        (restore, saved)
+    }
+
+    /// True when `monitor` currently has a visible active stage (used by Alt+Tab to avoid skipping index 0 on an empty desktop).
+    pub fn has_active_on(&self, monitor: isize) -> bool {
+        self.desk().is_some_and(|d| d.active.contains_key(&monitor) && !d.desktop_revealed.contains_key(&monitor))
+    }
+
+    /// All managed window HWNDs across ALL virtual desktops (for clean shutdown snapshots).
+    pub fn all_managed_hwnds(&self) -> Vec<isize> {
+        self.desktops.values().flat_map(|d| d.groups.iter().flat_map(|g| g.windows.iter().copied())).collect()
     }
 
     /// Remember that the user manually moved or resized `hwnd` during Stage Manager so we don't fight them.
@@ -597,6 +628,9 @@ impl StageManager {
         }
 
         // 2. Register any newly seen or monitor-migrated window on the current desktop.
+        // Snapshot monitors that ALREADY have an active stage so launching a new app or dragging a window
+        // across monitors does NOT silently overwrite `d.active[mon]` before `on_focus()` tucks the old stage!
+        let had_active: HashSet<isize> = self.desk().map(|d| d.active.keys().copied().collect()).unwrap_or_default();
         // Iterate `wins` in reverse (back-to-front, since `wins` is front-to-back) so `g.windows.last()`
         // and `g.last_active` always correspond to the frontmost window!
         for w in wins.iter().rev() {
@@ -625,13 +659,32 @@ impl StageManager {
             let ts = self.tick();
             let d = self.desk_mut();
             d.groups.push(StageGroup { id, monitor: w.monitor, windows: vec![w.hwnd], last_active: w.hwnd, last_used: ts });
-            if !w.minimized && !d.desktop_revealed.contains_key(&w.monitor) {
-                // Since we walk back-to-front, the frontmost non-minimized window wins `active` if none was set yet.
+            if !w.minimized && !d.desktop_revealed.contains_key(&w.monitor) && !had_active.contains(&w.monitor) {
+                // Only seed `active[mon]` on monitors that didn't already have an active stage (initial sync):
+                // since we walk back-to-front, the frontmost non-minimized window wins!
                 d.active.insert(w.monitor, id);
             }
         }
 
-        // 3. If a monitor's active group closed, promote the most recent remaining visible group (if any).
+        // 3. If every window in a monitor's active group was manually minimized by the user (not via
+        // desktop reveal), clear `active[mon]` so the app immediately appears as a card on the side strip!
+        {
+            let d = self.desk_mut();
+            let minimized_active: Vec<isize> = d
+                .active
+                .iter()
+                .filter(|&(&mon, &gid)| {
+                    !d.desktop_revealed.contains_key(&mon)
+                        && d.groups.iter().find(|g| g.id == gid).is_some_and(|g| !g.windows.is_empty() && g.windows.iter().all(|h| live.get(h).is_some_and(|w| w.minimized)))
+                })
+                .map(|(&mon, _)| mon)
+                .collect();
+            for mon in minimized_active {
+                d.active.remove(&mon);
+            }
+        }
+
+        // 4. If a monitor's active group closed, promote the most recent remaining visible group (if any).
         let d = self.desk_mut();
         let mons: Vec<isize> = d.groups.iter().map(|g| g.monitor).collect();
         for mon in mons {
@@ -806,7 +859,7 @@ impl StageManager {
             g.last_used = ts;
             return StageActions::default();
         }
-        let mut fx = self.switch_to_inner(mon, gid, Some(hwnd), wins, cfg, work_areas);
+        let mut fx = self.switch_to_inner(mon, gid, Some(hwnd), false, wins, cfg, work_areas);
         fx.restore.retain(|&h| h != hwnd);
         fx.focus = None;
         fx
@@ -814,10 +867,26 @@ impl StageManager {
 
     /// 1-click switch to `group_id` on `monitor`: tucks previous active stage sideways and restores every window in `group_id`.
     pub fn switch_to(&mut self, monitor: isize, group_id: u64, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
-        self.switch_to_inner(monitor, group_id, None, wins, cfg, work_areas)
+        self.switch_to_inner(monitor, group_id, None, true, wins, cfg, work_areas)
     }
 
-    fn switch_to_inner(&mut self, monitor: isize, group_id: u64, prefer_focus: Option<isize>, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+    /// Switch to `group_id` on `monitor` and specifically focus `target_hwnd` inside that stage (e.g. clicking
+    /// a specific window from a taskbar preview or Start Search).
+    pub fn switch_to_hwnd(&mut self, monitor: isize, group_id: u64, target_hwnd: isize, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+        self.switch_to_inner(monitor, group_id, Some(target_hwnd), true, wins, cfg, work_areas)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn switch_to_inner(
+        &mut self,
+        monitor: isize,
+        group_id: u64,
+        prefer_focus: Option<isize>,
+        allow_slot_swap: bool,
+        wins: &[StageWindow],
+        cfg: &StageConfig,
+        work_areas: &HashMap<isize, (Rect, f32)>,
+    ) -> StageActions {
         let mut fx = StageActions::default();
         let Some(target_idx) = self.desk().and_then(|d| d.groups.iter().position(|g| g.id == group_id && g.monitor == monitor)) else {
             return fx;
@@ -836,7 +905,7 @@ impl StageManager {
         // strip so the app you just left stays immediately accessible while the oldest 5th retires to the bar.
         let was_on_strip = self.strip_groups(monitor).iter().any(|g| g.id == group_id);
         let clicked_rank = self.desk().map_or(0, |d| d.groups[target_idx].last_used);
-        let swap_in_place = prefer_focus.is_none() && was_on_strip;
+        let swap_in_place = allow_slot_swap && was_on_strip;
 
         // Tuck every non-game/non-fullscreen window in the previous active stage on this monitor.
         let prev_ts = if swap_in_place { clicked_rank } else { self.tick() };
@@ -1579,10 +1648,41 @@ mod tests {
         assert_eq!(mgr.group(gid).unwrap().windows, vec![10, 11]);
         assert_eq!(mgr.group(gid).unwrap().last_active, 11);
 
-        // Switching grouping to SingleWindow rebuilds into 2 separate groups immediately.
-        mgr.regroup_current_desktop(&wins, &[], StageGrouping::SingleWindow);
+        // Switching grouping to SingleWindow rebuilds into 2 separate groups and tucks the split-out sibling!
+        let mut cfg_single = cfg.clone();
+        cfg_single.grouping = StageGrouping::SingleWindow;
+        let rfx = mgr.regroup_current_desktop(&wins, &cfg_single, &work);
+        assert_eq!(rfx.tuck.len(), 1, "switching to SingleWindow must tuck the split-out sibling");
         let total_groups = mgr.strip_groups(1).len() + usize::from(mgr.active_group(1).is_some());
         assert_eq!(total_groups, 2);
+    }
+
+    #[test]
+    fn new_app_launch_tucks_previous_stage_and_manual_minimize_shows_card_on_strip() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::from([(1, (rect(0.0, 0.0, 1920.0, 1080.0), 1.0))]);
+        let w1 = win(1, "brave", 1, false);
+        let w2 = win(2, "code", 1, false);
+        mgr.engage(&[w1.clone(), w2.clone()], 1, &c, &work);
+
+        // Launching a brand-new app (3) must NOT overwrite `active[1]` inside `sync_windows` before `on_focus` tucks (1)!
+        let w3 = win(3, "discord", 1, false);
+        let wins3 = vec![w3.clone(), w1.clone(), w2.clone()];
+        mgr.sync_windows(&wins3, &c.excluded, c.grouping);
+        assert_eq!(mgr.active_group(1).unwrap().windows, vec![1]);
+        let fx = mgr.on_focus(3, &wins3, &c, &work);
+        assert_eq!(fx.tuck, vec![1], "launching and focusing new app must tuck previous active app");
+        assert!(fx.place.iter().any(|(h, _)| *h == 3), "new resizable app must be neatly framed");
+
+        // Manually minimizing the active window (3) while (1) & (2) are tucked must make (3) appear on the strip instead of vanishing!
+        let (mut w1_min, mut w2_min, mut w3_min) = (w1, w2, w3);
+        w1_min.minimized = true;
+        w2_min.minimized = true;
+        w3_min.minimized = true;
+        mgr.sync_windows(&[w3_min, w1_min, w2_min], &c.excluded, c.grouping);
+        assert_eq!(mgr.active_group_id(1), None);
+        assert!(mgr.strip_groups(1).iter().any(|g| g.windows.contains(&3)), "manually minimized active window must show on strip");
     }
 
     #[test]

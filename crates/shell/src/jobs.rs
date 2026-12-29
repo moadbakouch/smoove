@@ -86,8 +86,8 @@ pub enum Msg {
     /// Those that can answer, and the apps of their makers.
     AiTools(Vec<Tool>, Vec<(Tool, &'static str)>),
     AiModels(BTreeMap<Tool, Vec<String>>),
-    /// Metadata + live VRAM/RAM residency for local AI models + GPU VRAM capacity.
-    AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Vec<smooth_core::ask::LiveModelUsage>, u64),
+    /// Metadata + optional live Ollama VRAM/RAM residency + GPU VRAM capacity + whether this is a full local refresh.
+    AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Option<Vec<smooth_core::ask::LiveModelUsage>>, u64, bool),
     /// Serialized Match Windows worker updated the themed folder count.
     MatchFolders(usize),
     /// What has come of the question with this number.
@@ -569,10 +569,19 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
     };
     let dirs: Vec<PathBuf> = os::apps::folders_of(name).into_iter().flat_map(|d| [d.join("bin"), d]).collect();
     // Only of these two is nobody else's program called the same: the app of Claude has a claude.exe too.
-    let runs = || os::child::running(&format!("{}.exe", t.program())).filter(|_| t.local());
+    let runs = || {
+        if !t.local() {
+            return None;
+        }
+        os::child::running(&format!("{}.exe", t.program())).or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
+    };
     let p = os::child::find(t.program(), &dirs).or_else(runs);
     FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
     p
+}
+/// True when `t` is available to answer (for LM Studio, a live local server on port 1234 also counts even without `lms.exe`).
+fn ai_available(t: Tool) -> bool {
+    ai_program(t).is_some() || (t == Tool::LmStudio && os::local::answers(port(t)))
 }
 /// Let the user show where one is.
 pub fn ai_show(link: &Link) {
@@ -591,8 +600,8 @@ fn shown(p: &Path) -> Option<(Tool, String)> {
         return None;
     }
     let is = p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(t.program()));
-    // Next to an app with a window lies the one that can be asked.
-    let p = if is { p.to_path_buf() } else { os::child::find(t.program(), &[p.parent()?.to_path_buf()])? };
+    // LM Studio answers over localhost HTTP, so picking `LM Studio.exe` directly is valid even without `lms.exe`.
+    let p = if is || t == Tool::LmStudio { p.to_path_buf() } else { os::child::find(t.program(), &[p.parent()?.to_path_buf()])? };
     Some((t, p.to_string_lossy().into_owned()))
 }
 /// The apps with a window of those who make the tools, which are easily taken for the tools themselves.
@@ -612,7 +621,12 @@ fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
 pub fn ai_tools(link: &Link, places: &BTreeMap<Tool, String>) {
     let link = link.clone();
     *SHOWN.lock().unwrap() = places.clone();
-    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_program(*t).is_some()).collect(), ai_apps(var("LOCALAPPDATA")))));
+    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_available(*t)).collect(), ai_apps(var("LOCALAPPDATA")))));
+}
+/// Clear the 5-minute negative discovery cache and scan again immediately (for Settings -> Look again).
+pub fn ai_tools_fresh(link: &Link, places: &BTreeMap<Tool, String>) {
+    FOUND.lock().unwrap().clear();
+    ai_tools(link, places);
 }
 /// Everything somebody has to know to answer.
 #[derive(Clone, Debug)]
@@ -636,19 +650,36 @@ fn port(t: Tool) -> u16 {
 }
 fn models_and_meta(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<(Vec<String>, Vec<smooth_core::ask::ModelMeta>)> {
     let paths: &[&str] = if t == Tool::Ollama { &["/api/tags"] } else { &["/api/v1/models", "/v1/models"] };
+    let mut last_err: Option<std::io::Error> = None;
+    let mut got_valid_empty = false;
     for path in paths {
-        let mut all = String::new();
-        os::local::talk(leash, port(t), path, None, Duration::from_secs(5), |l| {
-            all += l;
-            all.len() < 1 << 20
-        })?;
-        let v = smooth_core::ask::models(t, &all);
-        if !v.is_empty() {
-            let meta = smooth_core::ask::parse_model_meta(t, &all);
-            return Ok((v, meta));
+        match os::local::get_json(leash, port(t), path, Duration::from_secs(12), 1 << 20) {
+            Ok(all) => {
+                // Only accept as a genuine response if it parses as a JSON object with a `models` or `data` array;
+                // partial/non-JSON payloads during cold start are treated as transient errors, NOT "no models"!
+                let valid_schema =
+                    serde_json::from_str::<serde_json::Value>(&all).ok().is_some_and(|v| v.get("models").and_then(|x| x.as_array()).is_some() || v.get("data").and_then(|x| x.as_array()).is_some());
+                if !valid_schema {
+                    last_err = Some(std::io::Error::from(std::io::ErrorKind::InvalidData));
+                    continue;
+                }
+                let v = smooth_core::ask::models(t, &all);
+                if !v.is_empty() {
+                    let meta = smooth_core::ask::parse_model_meta(t, &all);
+                    return Ok((v, meta));
+                }
+                got_valid_empty = true;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
         }
     }
-    Ok((vec![], vec![]))
+    if got_valid_empty {
+        Ok((vec![], vec![]))
+    } else {
+        Err(last_err.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut)))
+    }
 }
 fn ollama_ps(leash: &Arc<os::child::Leash>) -> Vec<smooth_core::ask::LiveModelUsage> {
     if !os::local::answers(port(Tool::Ollama)) {
@@ -672,16 +703,18 @@ pub fn ai_models(link: &Link) {
         let Some(leash) = os::child::Leash::new() else { return };
         let mut map = BTreeMap::new();
         let mut metas = BTreeMap::new();
-        for t in Tool::ALL.into_iter().filter(|t| t.local() && ai_program(*t).is_some() && os::local::answers(port(*t))) {
+        for t in Tool::ALL.into_iter().filter(|t| t.local() && ai_available(*t) && os::local::answers(port(*t))) {
             if let Ok((names, ms)) = models_and_meta(&leash, t) {
                 map.insert(t, names);
                 metas.insert(t, ms);
             }
         }
-        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { Vec::new() };
+        let live = if ai_program(Tool::Ollama).is_some() { Some(ollama_ps(&leash)) } else { None };
         let vram = os::stats::gpu_vram_bytes();
-        link.send(Msg::AiModels(map));
-        link.send(Msg::AiModelInfo(metas, live, vram));
+        if !map.is_empty() {
+            link.send(Msg::AiModels(map));
+        }
+        link.send(Msg::AiModelInfo(metas, live, vram, true));
     });
 }
 /// Immediately unload all loaded local models (Ollama AND LM Studio) from GPU VRAM / RAM
@@ -720,9 +753,9 @@ pub fn unload_local_models(link: &Link) {
         }
         // Also stop our self-spawned Ollama server if we started it.
         serve_no_more();
-        let live = if os::local::answers(port(Tool::Ollama)) { ollama_ps(&leash) } else { Vec::new() };
+        let live = Some(if os::local::answers(port(Tool::Ollama)) { ollama_ps(&leash) } else { Vec::new() });
         let vram = os::stats::gpu_vram_bytes();
-        link.send(Msg::AiModelInfo(metas, live, vram));
+        link.send(Msg::AiModelInfo(metas, live, vram, true));
     });
 }
 
@@ -741,9 +774,9 @@ pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle) {
             let body = smooth_core::ask::keep_alive_request(&m.name, idle);
             let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
         }
-        let live = ollama_ps(&leash);
+        let live = Some(ollama_ps(&leash));
         let vram = os::stats::gpu_vram_bytes();
-        link.send(Msg::AiModelInfo(BTreeMap::new(), live, vram));
+        link.send(Msg::AiModelInfo(BTreeMap::new(), live, vram, false));
     });
 }
 /// Ask, and pass on the answer as it comes. Nothing is told any more once the leash is cut.
@@ -751,7 +784,8 @@ pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, q: Question) {
     let link = link.clone();
     thread("ask", move || {
         let mut h = Heard::default();
-        let Some(exe) = ai_program(q.tool) else {
+        let exe = ai_program(q.tool).or_else(|| (q.tool == Tool::LmStudio && os::local::answers(port(Tool::LmStudio))).then(PathBuf::new));
+        let Some(exe) = exe else {
             h.end = Some(Err(Why::Other(String::new())));
             return link.send(Msg::Asked(id, h));
         };
@@ -831,7 +865,9 @@ fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Hea
 }
 /// The Ollama that was started from here, and how many questions it was needed for. Beginning anew for every question of a talk takes
 /// many seconds each time.
-static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64)> = Mutex::new((None, 0));
+/// `(self_spawned_leash, generation, active_request_count)` so changing `local_idle` mid-answer
+/// never terminates `ollama serve` while an active question is still generating!
+static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64, usize)> = Mutex::new((None, 0, 0));
 /// It ends now. One that was running anyway is left alone.
 pub fn serve_no_more() {
     if let Some(l) = SERVED.lock().unwrap().0.take() {
@@ -854,12 +890,12 @@ type ServeIdleReq = (u64, Option<Duration>, Option<Link>);
 static SERVE_IDLE_TX: std::sync::OnceLock<Sender<ServeIdleReq>> = std::sync::OnceLock::new();
 
 fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>) {
-    let (now, there) = {
+    let (now, there, busy) = {
         let mut s = SERVED.lock().unwrap();
         s.1 = s.1.wrapping_add(1);
-        (s.1, s.0.is_some())
+        (s.1, s.0.is_some(), s.2 > 0)
     };
-    if !there {
+    if !there || busy {
         return;
     }
     let tx = SERVE_IDLE_TX.get_or_init(|| {
@@ -890,7 +926,7 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
                 } else if let Some((gen, _, lnk)) = armed.take() {
                     let cut = {
                         let mut s = SERVED.lock().unwrap();
-                        if s.1 == gen {
+                        if s.1 == gen && s.2 == 0 {
                             s.0.take().map(|l| l.cut()).is_some()
                         } else {
                             false
@@ -898,7 +934,7 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
                     };
                     if cut {
                         if let Some(l) = lnk {
-                            l.send(Msg::AiModelInfo(BTreeMap::new(), Vec::new(), 0));
+                            l.send(Msg::AiModelInfo(BTreeMap::new(), Some(Vec::new()), 0, false));
                         }
                     }
                 }
@@ -913,12 +949,18 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
 struct Needed(smooth_core::config::LocalIdle, Link);
 impl Needed {
     fn new(idle: smooth_core::config::LocalIdle, link: Link) -> Needed {
-        SERVED.lock().unwrap().1 += 1;
+        let mut s = SERVED.lock().unwrap();
+        s.1 = s.1.wrapping_add(1);
+        s.2 = s.2.saturating_add(1);
         Needed(idle, link)
     }
 }
 impl Drop for Needed {
     fn drop(&mut self) {
+        {
+            let mut s = SERVED.lock().unwrap();
+            s.2 = s.2.saturating_sub(1);
+        }
         schedule_serve_idle(self.0, Some(self.1.clone()));
     }
 }
@@ -928,13 +970,18 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     const PATIENCE: Duration = Duration::from_secs(300);
     let at = port(q.tool);
     let _needed = (q.tool == Tool::Ollama).then(|| Needed::new(q.idle, link.clone()));
+    let mut cold_started = false;
     if !os::local::answers(at) {
+        if leash.is_cut() {
+            return Ok(os::child::End::Cut);
+        }
         if q.tool == Tool::Ollama {
             h.stage = smooth_core::ask::Stage::Starting;
             if !leash.is_cut() {
                 link.send(Msg::Asked(id, h.clone()));
             }
             serve(exe)?;
+            cold_started = true;
         }
         let since = Instant::now();
         while q.tool == Tool::Ollama && !os::local::answers(at) && since.elapsed() < Duration::from_secs(20) {
@@ -952,28 +999,60 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     if !leash.is_cut() {
         link.send(Msg::Asked(id, h.clone()));
     }
-    let (all, metas) = models_and_meta(leash, q.tool)?;
+    // Cold-starting Ollama/LM Studio often accepts TCP connections seconds before `/api/tags` finishes scanning
+    // manifests/GPUs: retry transient startup errors cleanly instead of showing a bogus "no model found"!
+    let retries = if cold_started { 6 } else { 2 };
+    let mut fetched = None;
+    for attempt in 0..retries {
+        if leash.is_cut() {
+            return Ok(os::child::End::Cut);
+        }
+        match models_and_meta(leash, q.tool) {
+            Ok((all, metas)) => {
+                if !all.is_empty() || !cold_started || attempt + 1 == retries {
+                    fetched = Some((all, metas));
+                    break;
+                }
+            }
+            Err(_) if attempt + 1 < retries => {}
+            Err(_) => break,
+        }
+        std::thread::sleep(Duration::from_millis(350));
+    }
     if leash.is_cut() {
         return Ok(os::child::End::Cut);
     }
-    let live = if q.tool == Tool::Ollama { ollama_ps(leash) } else { Vec::new() };
     let vram = os::stats::gpu_vram_bytes();
-    link.send(Msg::AiModels([(q.tool, all.clone())].into()));
-    link.send(Msg::AiModelInfo([(q.tool, metas)].into(), live, vram));
-    let model = match all.iter().find(|m| **m == q.model) {
-        Some(m) => m,
-        None if q.model.is_empty() && !all.is_empty() => &all[0],
-        _ => {
-            h.end = Some(Err(if all.is_empty() { Why::NoModel } else { Why::Gone }));
+    let chosen_model: String = match fetched {
+        Some((all, metas)) => {
+            let live = (q.tool == Tool::Ollama).then(|| ollama_ps(leash));
+            link.send(Msg::AiModels([(q.tool, all.clone())].into()));
+            link.send(Msg::AiModelInfo([(q.tool, metas)].into(), live, vram, false));
+            match all.iter().find(|m| **m == q.model) {
+                Some(m) => m.clone(),
+                None if q.model.is_empty() && !all.is_empty() => all[0].clone(),
+                _ => {
+                    h.end = Some(Err(if all.is_empty() { Why::NoModel } else { Why::Gone }));
+                    return Ok(os::child::End::Done(String::new()));
+                }
+            }
+        }
+        None if !q.model.is_empty() => {
+            // Model list endpoint timed out while server is busy loading weights: use the configured model directly
+            // and NEVER wipe cached `ai-models.json`!
+            q.model.clone()
+        }
+        None => {
+            h.end = Some(Err(Why::Late));
             return Ok(os::child::End::Done(String::new()));
         }
     };
     let path = if q.tool == Tool::Ollama { "/api/chat" } else { "/v1/chat/completions" };
-    let body = smooth_core::ask::request(q.tool, model, &q.before, &q.text, q.idle);
+    let body = smooth_core::ask::request(q.tool, &chosen_model, &q.before, &q.text, q.idle);
     let end = os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
     if q.tool == Tool::Ollama && !leash.is_cut() {
-        let live_after = ollama_ps(leash);
-        link.send(Msg::AiModelInfo(BTreeMap::new(), live_after, vram));
+        let live_after = Some(ollama_ps(leash));
+        link.send(Msg::AiModelInfo(BTreeMap::new(), live_after, vram, false));
     }
     end
 }
@@ -1160,7 +1239,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
                 let (oauth_plan, auth) = claude_live(force);
                 let st = if oauth_plan.is_some() {
                     AuthState::Ready
-                } else if auth == AuthState::NeedLogin {
+                } else if auth == AuthState::NeedLogin && file_plan.is_none() {
                     AuthState::NeedLogin
                 } else if file_plan.is_some() {
                     AuthState::Ready
@@ -1509,14 +1588,22 @@ pub fn send_match_job(link: &Link, job: MatchJob) {
         thread("match-windows", move || {
             let mut last_applied: Option<(smooth_core::config::MatchWindows, u32, bool)> = None;
             while let Ok((mut job, mut lnk)) = rx.recv() {
-                // Drain burst updates to coalesce onto the latest desired state (keeping UndoFolders if requested).
+                // Drain burst updates to coalesce onto the latest desired state:
+                // keep `UndoFolders` if requested, and NEVER let an `AccentOnly` overwrite a pending `Sync` (which may be turning Match Windows OFF!).
                 let mut had_undo_folders = matches!(job, MatchJob::UndoFolders);
                 while let Ok((next_job, next_lnk)) = rx.try_recv() {
-                    if matches!(next_job, MatchJob::UndoFolders) {
-                        had_undo_folders = true;
-                    } else {
-                        job = next_job;
-                        lnk = next_lnk;
+                    match (&mut job, next_job) {
+                        (_, MatchJob::UndoFolders) => had_undo_folders = true,
+                        (MatchJob::Sync { mw, rgb, .. }, MatchJob::AccentOnly(new_rgb)) => {
+                            if mw.enabled && mw.accent {
+                                *rgb = new_rgb;
+                            }
+                            lnk = next_lnk;
+                        }
+                        (_, other) => {
+                            job = other;
+                            lnk = next_lnk;
+                        }
                     }
                 }
                 if had_undo_folders {
@@ -1641,7 +1728,8 @@ mod tests {
         let (app, tool) = (put(r"D\Ollama\ollama app.exe"), put(r"D\Ollama\ollama.exe"));
         let at = Some((Tool::Ollama, tool.to_string_lossy().into_owned()));
         assert_eq!((shown(&app), shown(&tool)), (at.clone(), at));
-        assert_eq!((shown(&put(r"AnthropicClaude\claude.exe")), shown(&put("other.exe")), shown(&put(r"E\LM Studio.exe"))), (None, None, None));
+        let lms_app = put(r"E\LM Studio.exe");
+        assert_eq!((shown(&put(r"AnthropicClaude\claude.exe")), shown(&put("other.exe")), shown(&lms_app)), (None, None, Some((Tool::LmStudio, lms_app.to_string_lossy().into_owned()))));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -2150,6 +2150,9 @@ impl App {
                 } else if let Some(p) = pair {
                     wins::restore_pair(p.a, p.rect_a, p.b, p.rect_b, p.last_used);
                 }
+                if self.game {
+                    self.after(Tick::Look, 40);
+                }
             }
         }
     }
@@ -2250,6 +2253,9 @@ impl App {
         }
     }
     pub fn end_switch(&mut self) {
+        self.end_switch_back(false);
+    }
+    fn end_switch_back(&mut self, back: bool) {
         self.cancel(Tick::Switcher);
         keys::STAYING.store(false, Relaxed);
         keys::SWITCHING.store(false, Relaxed);
@@ -2258,7 +2264,10 @@ impl App {
         self.st.switch.clear();
         self.switch_all.clear();
         if self.panel() == Some(&What::Switcher) {
-            self.close(false);
+            self.close(back);
+        }
+        if self.game {
+            self.after(Tick::Look, 40);
         }
     }
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
@@ -2267,7 +2276,7 @@ impl App {
             VK_ESCAPE => {
                 // The program that drags does not hear of the key. A drag of ours ends with it.
                 crate::take::GIVEN_UP.store(self.carry.as_ref().is_some_and(|c| c.ours), Relaxed);
-                return self.end_switch();
+                return self.end_switch_back(self.game);
             }
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),

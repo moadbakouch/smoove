@@ -1802,6 +1802,7 @@ muted = ["m"]
 [games]
 step_aside = false
 start_key = false
+alt_tab = false
 win_lock_key = true
 auto_win_lock = true
 exes = ["g.exe"]

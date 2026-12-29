@@ -1284,6 +1284,14 @@ fn rows(l: &mut List, p: Page) {
                         |c| c.games.start_key ^= true,
                     );
                 }
+                if cfg.games.step_aside && cfg.general.alt_tab {
+                    l.tags("alt tab window switcher fullscreen borderless game overlay hook anticheat").toggle(
+                        tr("Alt+Tab opens the window switcher in games"),
+                        tr("Replaces Windows' Alt+Tab while you play. For this, Smoove listens for that key"),
+                        cfg.games.alt_tab,
+                        |c| c.games.alt_tab ^= true,
+                    );
+                }
                 l.tags("fn win lock gaming keyboard shortcut ctrl alt win disable windows key").toggle(
                     tr("Windows key lock shortcut"),
                     tr("Press Ctrl+Alt+Win to lock or unlock the Windows key (like Fn+Win)"),

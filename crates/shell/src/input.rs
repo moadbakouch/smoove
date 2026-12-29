@@ -7,7 +7,7 @@ use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
-use crate::views::{home::PILL_APP, topic};
+use crate::views::{home::PILL_APP, start::START_APP, topic};
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Island, MAX_GAP, PILL_WIDTH};
 use smooth_core::edit::{Move, TextBox};
@@ -47,6 +47,8 @@ pub enum Grab {
     Edge(Edge),
     /// An app of the line in the pill.
     PillApp(String, Slot),
+    /// A pinned app being rearranged inside Start.
+    StartApp(String, Slot),
     Banner {
         seq: u64,
         win: isize,
@@ -283,6 +285,16 @@ impl App {
                             self.drag_pill_app(n, x);
                         }
                     }
+                    (_, Some(key)) if key.starts_with(START_APP) => {
+                        if far > APP_DRAG {
+                            let (slot, place) = (*slot, *place);
+                            self.hide_tip();
+                            self.feel(n, slot, place, None);
+                            let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                            self.grab = Grab::StartApp(key, slot);
+                            self.drag_start_app(n, x, y);
+                        }
+                    }
                     (Slot::Bar(Island::Apps) | Slot::Pop, Some(key)) if far > APP_DRAG && (*slot != Slot::Pop || self.box_open(n)) => {
                         let (slot, place) = (*slot, *place);
                         self.hide_tip();
@@ -367,6 +379,7 @@ impl App {
             }
             Grab::App(..) => self.drag_app(n, x, y),
             Grab::PillApp(..) => self.drag_pill_app(n, x),
+            Grab::StartApp(..) => self.drag_start_app(n, x, y),
             Grab::FolderEntry(..) => self.drag_folder_entry(n, x, y),
             Grab::Island(i, off) => {
                 let (i, off) = (*i, *off);
@@ -767,6 +780,10 @@ impl App {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
                 self.dirty |= topic::VIEW;
             }
+            Grab::StartApp(_, slot) => {
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
+                self.dirty |= topic::SEARCH;
+            }
             Grab::FolderEntry(_, slot) => self.drop_folder_entry(slot, true),
             Grab::Island(..) => self.drop_island(Some(n)),
             Grab::Folded(..) => self.drop_button(),
@@ -884,6 +901,12 @@ impl App {
                     let _ = s.with(&self.st, self.motion, slot, |_, s| s.page.held = None);
                 }
                 self.dirty |= topic::VIEW;
+            }
+            Grab::StartApp(_, slot) => {
+                for s in &mut self.screens {
+                    let _ = s.with(&self.st, self.motion, slot, |_, s| s.page.held = None);
+                }
+                self.dirty |= topic::SEARCH;
             }
             Grab::Text(..) | Grab::Desktop(..) => {}
         }
@@ -1076,6 +1099,37 @@ impl App {
         pins.insert(to.min(pins.len()), id.to_string());
         if pins != self.st.cfg.home.app_pins {
             self.set(|c| c.home.app_pins = pins);
+        }
+    }
+    /// Rearrange a pinned app in Start by dragging it over another pinned tile.
+    fn drag_start_app(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::StartApp(key, slot) = &self.grab else { return };
+        let (key, slot) = (key.clone(), *slot);
+        let Some(id) = key.strip_prefix(START_APP).map(str::to_string) else { return };
+        let target_id = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+            let (bx, by) = s.page.body_point(x - s.rect.x, y - s.rect.y)?;
+            s.page
+                .body_spots()
+                .iter()
+                .filter_map(|p| p.drag.as_deref()?.strip_prefix(START_APP).map(|aid| (aid, p.r)))
+                .min_by(|(_, a), (_, b)| {
+                    let da = (bx - a.cx()).hypot(by - a.cy());
+                    let db = (bx - b.cx()).hypot(by - b.cy());
+                    da.total_cmp(&db)
+                })
+                .map(|(aid, _)| aid.to_string())
+        });
+        let Some(Some(target_id)) = target_id else { return };
+        if target_id == id {
+            return;
+        }
+        let mut pins = crate::views::start::pinned(&self.st);
+        let (Some(from), Some(to)) = (pins.iter().position(|p| p == &id), pins.iter().position(|p| p == &target_id)) else {
+            return;
+        };
+        if from != to {
+            smooth_core::layout::move_item(&mut pins, from, to);
+            self.set(|c| c.bar.start_pins = Some(pins));
         }
     }
     /// The pointer has rested on a folder in the menu.

@@ -99,24 +99,18 @@ impl Pixels {
     }
 }
 
-/// Keeps COM initialized for the calling thread's lifetime (avoiding `CoUninitialize` tearing down
-/// `windowscodecs.dll` between consecutive WIC calls on threads without an outer COM apartment).
-pub(crate) struct Wic {
-    f: IWICImagingFactory,
-}
-impl std::ops::Deref for Wic {
-    type Target = IWICImagingFactory;
-    fn deref(&self) -> &Self::Target {
-        &self.f
-    }
-}
-pub(crate) fn wic() -> Result<Wic> {
+/// Keeps COM initialized once per thread (without calling `CoUninitialize` in a TLS destructor during
+/// `DLL_PROCESS_DETACH` or tearing down `windowscodecs.dll` between consecutive WIC calls).
+pub(crate) fn wic() -> Result<IWICImagingFactory> {
     thread_local! {
-        static THREAD_COM: crate::util::ComGuard = crate::util::ComGuard::sta();
+        static INIT: () = {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+        };
     }
-    THREAD_COM.with(|_| {});
-    let f = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }?;
-    Ok(Wic { f })
+    INIT.with(|_| {});
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<Pixels> {
     unsafe {

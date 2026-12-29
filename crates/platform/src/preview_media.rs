@@ -336,6 +336,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs local MP4 captures and idle GPU"]
     fn plays_real_video_frames_muted_and_releases_file_cleanly() {
         // Find any local MP4 capture on this machine without hardcoding any username/path.
         let sample = std::env::var_os("USERPROFILE")

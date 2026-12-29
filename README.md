@@ -31,29 +31,34 @@ Needs Windows 11 on x64.
 
 ## What it does
 
-- **A bar of pills** for apps, clock, weather, network, memory, processor and more. In one row, or each one where you drop it.
+- **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more — place each pill wherever you like along the edge.
+- **StageFlow.** A macOS-style focus workspace (`Ctrl + Alt + S`) with 3D-tilted side cards, stacked multi-app groups, cross-monitor dragging, per-Virtual-Desktop memory, and automatic fullscreen game respect. (`Win + Tab` stays native Windows.)
+- **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, sounds, lock screen and folder icons to Windows — with a 15-second preview and full undo.
+- **Smoove Preview.** Hold or tap Space on any file in Explorer, the desktop, or supported file managers to preview images, code, Markdown, PDFs, video, audio, archives and fonts in an isolated process.
+- **Menus, pop-ups & snap zones.** Smoove-styled `Win + X`, empty desktop menu, `Ctrl + right-click` file menu, `Win + R` Run, `Win + .` Emoji picker, Caps/Num Lock pill, and `Shift`-drag glass Snap Zones.
+- **Desktop widgets.** Optional clock, weather and music glass widgets anchored quietly on the desktop.
 - **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
 - **Shaped by hand.** Pull the edges of the app pill and the main pill to resize them, drag apps between the bar and the box behind the dots, and turn one pill into another with a right click.
-- **Workspaces.** Save which windows are open and where, and bring them all back with one click.
+- **Workspaces, window pairs & Peek.** Save multi-monitor and split-screen layouts, restore side-by-side pairs in one click, and peek at windows from their previews.
 - **Start and search** for apps, files, settings, sums and the web.
-- **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking (the settings can swap the two, so that Enter asks and Shift + Enter searches the web). Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (beta). Choose who in the settings, or ask one directly with `/codex`, `/claude`, `/gemini` or the name of a model, like `/gemma4`.
-- **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them.
-- **Controls on hover.** Hover over a running app for its Windows media controls (when available), per-app mute, and close.
+- **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking (the settings can swap the two, so that Enter asks and Shift + Enter searches the web). Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (with optional warm-idle mode and automatic VRAM unload in games). Choose who in the settings, or ask one directly with `/codex`, `/claude`, `/gemini` or the name of a model, like `/gemma4`.
+- **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them — including direct Night Light toggle and precision Colour Picker.
+- **Controls & live info on hover.** Hover over a running app for media controls, per-app mute, live download speed/ETA, and Windows Jump Lists (tasks and recent files on right click).
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
-- **Clipboard history** with pictures, and screenshots you can drag straight into a chat.
+- **Clipboard history** with pictures, pins, and screenshots you can drag straight into a chat.
 - **Game clips**: when the Game Bar has saved one, Smoove shows it, ready to watch or to find in its folder.
 - **Your own look**: colours, corners from round to square, spacing, size and motion.
 - **Settings with search** that forgives typos.
-- **An introduction** that shows every feature with a moving picture, in one minute or in five, and lets you try things on your real bar. It is always there under *Settings → Hints*.
+- **An introduction** that shows every feature with a moving picture, in one minute or in five, plus an 8-step StageFlow guide. Always available under *Settings → Hints*.
 - **Show Desktop** in the bottom right corner, which puts every window back where it was.
 - **Out of the way in games.** No overlays, no shortcuts and no handles to anti-cheats while you play. Only the Windows key still opens Start; switch that off under *Settings → Games* and there is no keyboard hook either.
 
 These are off at first and can be switched on in the settings:
 
-- Pills that stay where you drop them
+- StageFlow, Match Windows, and desktop widgets
 - Apps inside the pill, with or without the dock
 - Search and clipboard as a floating field in the middle of the screen
-- Notifications in the top right corner, swiped away to the right
+- Icons-only Alt + Tab
 - A lock for the Windows key
 
 <p align="center"><img src="docs/images/pill.png" width="420" alt="Inside the pill"> <img src="docs/images/quick.png" width="380" alt="Quick settings"></p>

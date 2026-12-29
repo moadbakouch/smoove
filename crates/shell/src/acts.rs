@@ -46,7 +46,10 @@ impl App {
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
-                self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+                match m {
+                    Menu::App(id) => self.open_app_menu(id, at.monitor, at.x, at.y),
+                    other => self.open_menu(What::Menu(other), at.monitor, at.x, at.y),
+                }
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
@@ -80,6 +83,21 @@ impl App {
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
+            Act::OpenWith(id, path) => {
+                self.expect();
+                self.close(false);
+                let target = self.st.app(&id).map(|a| a.target.clone()).unwrap_or_default();
+                util::thread("open-with", move || {
+                    let _ = smooth_platform::jump::open_file_with(&id, &target, &path);
+                });
+            }
+            Act::JumpTask(target, args, dir) => {
+                self.expect();
+                self.close(false);
+                util::thread("jump-task", move || {
+                    let _ = smooth_platform::jump::run_task(&target, &args, &dir);
+                });
+            }
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {

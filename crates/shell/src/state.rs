@@ -192,7 +192,7 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -383,6 +383,10 @@ pub enum Act {
     Launch(String),
     Admin(String),
     NewWindow(String),
+    /// Open a recent file with a specific app.
+    OpenWith(String, String),
+    /// Run a Jump List task shortcut (target, args, dir).
+    JumpTask(String, String, String),
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
@@ -927,6 +931,8 @@ pub struct State {
     pub volume_until: Option<Instant>,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
+    /// Tasks and recent files loaded for the open right-click menu of an app.
+    pub jump_list: Option<(String, os::jump::JumpList)>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1128,6 +1134,7 @@ impl State {
             volume_until: None,
             app_mixer: None,
             app_mixer_pending: None,
+            jump_list: None,
             quick_edit: false,
             quick_drag: None,
             desk: 0,
@@ -1621,6 +1628,7 @@ labels = false
 show_desktop = false
 space_hide_others = false
 app_scroll_volume = false
+app_recent = false
 pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0

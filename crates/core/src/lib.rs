@@ -12,6 +12,7 @@ pub mod folders;
 pub mod habits;
 pub mod i18n;
 pub mod ics;
+pub mod jump;
 pub mod kept;
 pub mod layout;
 pub mod notes;

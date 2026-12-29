@@ -25,6 +25,8 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.
 
+Les fichiers récents et les tâches affichés dans le menu d'une application sont lus sur le moment depuis Windows, ne sont jamais enregistrés ni envoyés, et ne vont jamais dans un rapport de bug.
+
 ## Ce qui peut quitter votre PC, et quand
 
 - **Recherche de mises à jour :** Smoove demande à GitHub plusieurs fois par jour s'il y a une nouvelle version, et la télécharge là. GitHub voit votre adresse IP, comme à chaque visite d'un site, et la version de Smoove. Vous pouvez le désactiver sous *Paramètres → À propos*.

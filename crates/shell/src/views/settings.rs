@@ -1230,6 +1230,12 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.app_scroll_volume,
                     |c| c.bar.app_scroll_volume ^= true,
                 );
+                l.tags("recent files jump list tasks right click menu history").toggle(
+                    tr("Recent files in the menu of an app"),
+                    tr("Also follows Windows' setting for recent items"),
+                    cfg.bar.app_recent,
+                    |c| c.bar.app_recent ^= true,
+                );
             });
             if !cfg.bar.hidden_apps.is_empty() {
                 l.group(tr("Hidden apps"), |l| {

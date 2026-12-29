@@ -4398,6 +4398,7 @@ impl App {
                 marquee: true,
                 album_colour: true,
                 match_win: Default::default(),
+                widgets: Default::default(),
                 ..c.clone()
             };
             self.recolour |= colours(&was.look) != colours(&now.look);
@@ -4406,6 +4407,9 @@ impl App {
             {
                 let immediate = was.look.match_win != now.look.match_win || was.look.accent != now.look.accent;
                 self.sync_match_windows(immediate);
+            }
+            if was.look.widgets != now.look.widgets {
+                self.sync_desktop_widgets();
             }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
@@ -4470,7 +4474,7 @@ impl App {
         if was.home.media_disabled != now.home.media_disabled {
             let _ = self.to.media.send(media::Cmd::Ignore(now.home.media_disabled.clone()));
         }
-        if was.games != now.games || was.bar.zones != now.bar.zones {
+        if was.games != now.games || keys_sync_signature(&was) != keys_sync_signature(&now) {
             self.sync_keys();
             self.look_around();
         }
@@ -4892,6 +4896,28 @@ pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: b
     }
 }
 
+/// Every setting that controls keyboard/mouse hooks or Shift+drag window zones.
+/// Any change here must immediately re-run `sync_keys()` without requiring a restart.
+pub fn keys_sync_signature(c: &Config) -> [bool; 14] {
+    let g = &c.general;
+    [
+        g.win_key,
+        g.alt_tab,
+        g.media_keys,
+        g.clips_key && c.feeds.clipboard,
+        g.fold_key,
+        g.win_x_key,
+        g.run_key,
+        g.lock_keys,
+        g.emoji_key,
+        g.snip_key,
+        g.desktop_menu,
+        g.file_menu,
+        g.preview_key,
+        c.bar.zones,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4956,5 +4982,32 @@ mod tests {
         assert!(!next_game_state(true, false, false, false));
         assert!(next_game_state(false, true, false, false));
         assert!(!next_game_state(true, true, true, false));
+    }
+
+    #[test]
+    fn every_shortcut_menu_and_zone_toggle_changes_keys_sync_signature() {
+        let base = Config::default();
+        let sig0 = keys_sync_signature(&base);
+        type Toggle = (&'static str, fn(&mut Config));
+        let toggles: [Toggle; 13] = [
+            ("win_key", |c| c.general.win_key ^= true),
+            ("alt_tab", |c| c.general.alt_tab ^= true),
+            ("media_keys", |c| c.general.media_keys ^= true),
+            ("fold_key", |c| c.general.fold_key ^= true),
+            ("win_x_key", |c| c.general.win_x_key ^= true),
+            ("run_key", |c| c.general.run_key ^= true),
+            ("lock_keys", |c| c.general.lock_keys ^= true),
+            ("emoji_key", |c| c.general.emoji_key ^= true),
+            ("snip_key", |c| c.general.snip_key ^= true),
+            ("desktop_menu", |c| c.general.desktop_menu ^= true),
+            ("file_menu", |c| c.general.file_menu ^= true),
+            ("preview_key", |c| c.general.preview_key ^= true),
+            ("zones", |c| c.bar.zones ^= true),
+        ];
+        for (name, f) in toggles {
+            let mut c = base.clone();
+            f(&mut c);
+            assert_ne!(keys_sync_signature(&c), sig0, "{name} toggle must trigger sync_keys()");
+        }
     }
 }

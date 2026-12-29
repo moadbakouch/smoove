@@ -2231,7 +2231,7 @@ impl App {
                 MotionSpeed::Normal => Speed::Normal,
                 MotionSpeed::Snappy => Speed::Snappy,
             },
-            reduced: !sys.animations,
+            reduced: cfg.look.reduce_motion,
         };
         self.gfx.shared.corners.set(cfg.look.corners);
         self.st.pal = Palette::with_glass(dark, accent, glass, cfg.look.tint);

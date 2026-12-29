@@ -4238,8 +4238,21 @@ impl App {
                 }
                 if self.st.cfg.bar.stage.enabled && self.st.cfg.bar.stage.desktop_click && !os::shell_menu::desktop_point_has_icon(px, py) {
                     if let Some((mon, _, _)) = find_mon(px, py) {
+                        // When restoring from desktop reveal, launch the incoming flight directly from its bezel-peek pose!
+                        let was_revealed = self.stage_mgr.is_desktop_revealed(mon);
+                        let peek_from = if was_revealed {
+                            self.screens.iter().find(|s| s.m.id == mon).and_then(|s| {
+                                let layouts = self.stage_strip_layouts(s);
+                                let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
+                                let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.cfg.bar.stage.side == smooth_core::config::StageSide::Right, &poses);
+                                let gid = self.stage_mgr.active_group_id(mon)?;
+                                layouts.into_iter().find(|c| c.group_id == gid).map(|c| (rect(c.rect.x + peek_x, c.rect.y, c.rect.w, c.rect.h), c.tilt_y_deg, c.tilt_x_deg))
+                            })
+                        } else {
+                            None
+                        };
                         let fx = self.stage_mgr.toggle_desktop_reveal(mon);
-                        let from_card = self.stage_mgr.active_group_id(mon).and_then(|gid| self.stage_card_pose(mon, gid));
+                        let from_card = peek_from.or_else(|| self.stage_mgr.active_group_id(mon).and_then(|gid| self.stage_card_pose(mon, gid)));
                         self.stage_animate_and_execute(fx, Some(mon), from_card);
                     }
                 }
@@ -5770,7 +5783,10 @@ impl App {
                     }
                 }
                 let overlaps_strip = strip_band.is_some_and(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
-                let unobstructed = fx.tuck.len() == 1 && h == self.st.active && !overlaps_strip;
+                let revealed_tuck = target_mon.is_some_and(|mid| self.stage_mgr.is_desktop_revealed(mid));
+                // Note: clicking empty desktop focuses Explorer before `DesktopLeft` fires, so `self.st.active` may
+                // have already shifted away from the tucked window; during desktop reveal it is still unobstructed!
+                let unobstructed = fx.tuck.len() == 1 && !overlaps_strip && (h == self.st.active || revealed_tuck);
                 if unobstructed {
                     if let Some(px) = wins::capture_screen_rect(vis_r, 1600) {
                         self.stage_snapshots.insert(h, Bitmap::new(px.w, px.h, px.bgra));
@@ -5815,7 +5831,18 @@ impl App {
 
                 // Direct slot-for-slot swap: when switching with a clicked card (`from_card`),
                 // outgoing windows fly directly INTO that exact vacated slot!
-                let out_slot = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
+                // When tucking via desktop reveal, glide all the way to the exact 28px bezel-peek offset & 0.72 opacity
+                // so the window never freezes in mid-air over desktop icons before disappearing!
+                let revealed_now = self.stage_mgr.is_desktop_revealed(m.id);
+                let peek_shift = if revealed_now {
+                    let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
+                    smooth_compose::stage3d::strip_peek_offset(m.w as f32, s.scale, cfg.side == smooth_core::config::StageSide::Right, &poses)
+                } else {
+                    0.0
+                };
+                let (out_base, out_ty, out_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
+                let out_slot = (rect(out_base.x + peek_shift, out_base.y, out_base.w, out_base.h), out_ty, out_tx);
+                let out_to_opacity = if revealed_now { 0.72 } else { 0.96 };
 
                 // Outgoing windows: fly sideways from real screen rect (0°) -> target strip card slot (±18°)!
                 // Match `stage3d.rs` layer ordering: take the last 3 windows back-to-front so frontmost lands on top layer!
@@ -5850,7 +5877,7 @@ impl App {
                         to_tilt_x: dst_tx,
                         radius,
                         from_opacity: 1.0,
-                        to_opacity: 0.96,
+                        to_opacity: out_to_opacity,
                         dark,
                         accent,
                         icons: self.stage_icon_for(h).into_iter().collect(),

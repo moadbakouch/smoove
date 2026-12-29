@@ -287,6 +287,37 @@ pub fn project_hinge_3d((w, h): (f32, f32), pivot_x_norm: f32, persp_d: f32, (px
     (x2 / w_proj + ax, y2 / w_proj + cy)
 }
 
+/// Exact horizontal shift (in physical pixels) that slides a monitor's 3D-tilted StageFlow strip cards
+/// to the outer screen bezel leaving a crisp `~28 px` click-through sliver visible during desktop reveal.
+/// Shared by both `StageStripHost` (strip cards) and `App` (desktop-reveal flight landing/launch) so they align to the subpixel!
+pub fn strip_peek_offset(mon_w: f32, scale: f32, on_right: bool, cards: &[(Rect, f32)]) -> f32 {
+    if cards.is_empty() || mon_w <= 0.0 {
+        return 0.0;
+    }
+    let s = scale.max(1.0);
+    let sliver = (28.0 * s).round();
+    let persp_d = 920.0 * s;
+    if !on_right {
+        let proj_right = cards
+            .iter()
+            .map(|&(r, tilt_y)| {
+                let tip = project_hinge_3d((r.w, r.h), 0.0, persp_d, (r.w, r.h * 0.5), tilt_y).0;
+                r.x + tip
+            })
+            .fold(0.0f32, f32::max);
+        -(proj_right - sliver).max(0.0)
+    } else {
+        let proj_left = cards
+            .iter()
+            .map(|&(r, tilt_y)| {
+                let tip = project_hinge_3d((r.w, r.h), 1.0, persp_d, (0.0, r.h * 0.5), tilt_y).0;
+                r.x + tip
+            })
+            .fold(mon_w, f32::min);
+        ((mon_w - proj_left) - sliver).max(0.0)
+    }
+}
+
 /// Pure 2-axis perspective projection helper (kept for compatibility with existing tests).
 pub fn project_2axis_3d((w, h): (f32, f32), (px, py): (f32, f32), tilt_y_deg: f32, tilt_x_deg: f32) -> (f32, f32) {
     let (cx, cy) = (w * 0.5, h * 0.5);

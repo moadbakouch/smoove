@@ -358,36 +358,8 @@ impl StageStripHost {
             host.strip_scene.sync(gfx, &card_specs, window_shift, dur);
             let pose_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
             let (target_x, target_op) = if spec.edge_peek {
-                // Compute the exact 3D-projected inner card edge (accounting for Y-tilt perspective foreshortening!)
-                // so a crisp ~28px sliver of the tucked cards always peeks visibly out of the screen bezel.
-                let sliver = (28.0 * scale).round();
-                let persp_d = 920.0 * scale;
-                let peek_x = match spec.side {
-                    StageSide::Left => {
-                        let proj_right = spec
-                            .cards
-                            .iter()
-                            .map(|c| {
-                                let (w, h) = (c.layout.rect.w, c.layout.rect.h);
-                                let tip = smooth_compose::stage3d::project_hinge_3d((w, h), 0.0, persp_d, (w, h * 0.5), c.layout.tilt_y_deg).0;
-                                c.layout.rect.x + tip
-                            })
-                            .fold(0.0f32, f32::max);
-                        -(proj_right - sliver).max(0.0)
-                    }
-                    StageSide::Right => {
-                        let proj_left = spec
-                            .cards
-                            .iter()
-                            .map(|c| {
-                                let (w, h) = (c.layout.rect.w, c.layout.rect.h);
-                                let tip = smooth_compose::stage3d::project_hinge_3d((w, h), 1.0, persp_d, (0.0, h * 0.5), c.layout.tilt_y_deg).0;
-                                c.layout.rect.x + tip
-                            })
-                            .fold(m.w as f32, f32::min);
-                        ((m.w as f32 - proj_left) - sliver).max(0.0)
-                    }
-                };
+                let card_poses: Vec<(Rect, f32)> = spec.cards.iter().map(|c| (c.layout.rect, c.layout.tilt_y_deg)).collect();
+                let peek_x = smooth_compose::stage3d::strip_peek_offset(m.w as f32, scale, spec.side == StageSide::Right, &card_poses);
                 (peek_x, 0.72)
             } else {
                 (0.0, 1.0)

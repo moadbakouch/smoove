@@ -820,7 +820,27 @@ pub fn tuck_silent(h: isize) -> bool {
     }
 }
 
+/// True once `h` has finished un-minimizing and is visibly presented on screen with a valid frame
+/// (used by Stage Manager's zero-blink handover so `fx_hwnd` never fades before the real window appears).
+pub fn is_window_presented(h: isize) -> bool {
+    if h == 0 {
+        return true;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return true;
+        }
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
+            return false;
+        }
+        frame_info(h).is_some_and(|(r, _)| r.w > 40.0 && r.h > 40.0)
+    }
+}
+
 /// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect` and focusing.
+/// When restoring an iconic window to an explicit `target_rect`, uses atomic `SetWindowPlacement` (clearing
+/// `WPF_RESTORETOMAXIMIZED`) so the window restores directly into center stage with ZERO 1-frame maximized flash!
 pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>) -> bool {
     unsafe {
         let w = hwnd(h);
@@ -830,9 +850,24 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>)
         let _ = set_transitions_disabled(h, true);
         if let Some(vis) = target_rect {
             if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
-                let _ = ShowWindowAsync(w, SW_RESTORE);
+                let (dl, dt, dr, db) = (7.0, 0.0, 7.0, 7.0);
+                let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
+                let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+                let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
+                let p = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    flags: WPF_ASYNCWINDOWPLACEMENT,
+                    showCmd: if activate_focus { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 },
+                    rcNormalPosition: RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 },
+                    ..Default::default()
+                };
+                if SetWindowPlacement(w, &p).is_err() {
+                    let _ = ShowWindowAsync(w, SW_RESTORE);
+                    let _ = place_visible_rect(h, vis, false);
+                }
+            } else {
+                let _ = place_visible_rect(h, vis, false);
             }
-            let _ = place_visible_rect(h, vis, false);
         } else if IsIconic(w).as_bool() {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let cmd = if GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED) {

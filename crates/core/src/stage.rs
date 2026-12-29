@@ -202,6 +202,9 @@ pub fn compute_stage_rect(mon_work: Rect, side: StageSide, strip_w: f32, scale: 
     Some(rect(nx.round(), ny.round(), win_rect.w.round(), win_rect.h.round()))
 }
 
+/// Cached visible screen rect paired with invisible DWM border insets `(left, top, right, bottom)`.
+pub type WindowGeometry = (Rect, (i32, i32, i32, i32));
+
 #[derive(Clone, Debug, Default)]
 pub struct StageManager {
     groups: Vec<StageGroup>,
@@ -217,6 +220,8 @@ pub struct StageManager {
     unmanaged: HashSet<isize>,
     /// Last known valid aspect ratio (`w / h`) per window so minimized/UWP cards keep true proportions.
     aspects: HashMap<isize, f32>,
+    /// Exact last visible screen rect & invisible DWM border insets `(dl, dt, dr, db)` captured before tucking.
+    last_geometry: HashMap<isize, WindowGeometry>,
     /// Monitor -> group id temporarily tucked by clicking empty desktop ("Reveal Desktop").
     desktop_revealed: HashMap<isize, u64>,
     next_id: u64,
@@ -261,6 +266,17 @@ impl StageManager {
 
     pub fn is_desktop_revealed(&self, monitor: isize) -> bool {
         self.desktop_revealed.contains_key(&monitor)
+    }
+
+    pub fn remember_geometry(&mut self, hwnd: isize, visible_rect: Rect, insets: (i32, i32, i32, i32)) {
+        if visible_rect.w > 40.0 && visible_rect.h > 40.0 {
+            self.last_geometry.insert(hwnd, (visible_rect, insets));
+            self.aspects.insert(hwnd, (visible_rect.w / visible_rect.h).clamp(0.5, 2.5));
+        }
+    }
+
+    pub fn remembered_geometry(&self, hwnd: isize) -> Option<WindowGeometry> {
+        self.last_geometry.get(&hwnd).copied()
     }
 
     /// Mark an elevated/UIPI-protected window as unmanaged so Stage Manager never creates a phantom strip card.
@@ -319,6 +335,7 @@ impl StageManager {
         self.saved_rects.retain(|h, _| live.contains_key(h));
         self.user_positioned.retain(|h| live.contains_key(h));
         self.aspects.retain(|h, _| wins.iter().any(|w| w.hwnd == *h));
+        self.last_geometry.retain(|h, _| wins.iter().any(|w| w.hwnd == *h));
         self.unmanaged.retain(|h| wins.iter().any(|w| w.hwnd == *h));
         self.active.retain(|&mon, &mut gid| self.groups.iter().any(|g| g.id == gid && g.monitor == mon));
         self.desktop_revealed.retain(|&mon, &mut gid| self.groups.iter().any(|g| g.id == gid && g.monitor == mon));
@@ -472,10 +489,17 @@ impl StageManager {
             return fx;
         }
 
+        // Capture the clicked card's exact slot rank so the outgoing active stage swaps directly into its slot!
+        let clicked_rank = self.groups[target_idx].last_used;
+        let swap_in_place = prefer_focus.is_none();
+
         // Tuck every window in the previous active stage on this monitor (including maximized/fullscreen!).
         if let Some(pid) = prev_id {
             if pid != group_id {
-                if let Some(prev) = self.groups.iter().find(|g| g.id == pid) {
+                if let Some(prev) = self.groups.iter_mut().find(|g| g.id == pid) {
+                    if swap_in_place {
+                        prev.last_used = clicked_rank;
+                    }
                     for &h in &prev.windows {
                         fx.tuck.push(h);
                         if !self.tucked_by_us.contains(&h) {
@@ -564,6 +588,28 @@ impl StageManager {
         fx
     }
 
+    /// Drag ANY active window back to the Stage Manager strip:
+    /// - If part of a multi-window group: splits just `hwnd` out onto the strip while siblings stay active.
+    /// - If it is the sole active window on its monitor: parks it onto the strip and leaves center stage clear.
+    pub fn park_window(&mut self, hwnd: isize) -> StageActions {
+        let Some(pos) = self.groups.iter().position(|g| g.windows.contains(&hwnd)) else {
+            return StageActions::default();
+        };
+        if self.groups[pos].windows.len() > 1 {
+            return self.split_window(hwnd);
+        }
+        let (gid, mon) = (self.groups[pos].id, self.groups[pos].monitor);
+        let ts = self.tick();
+        self.groups[pos].last_used = ts;
+        if self.active.get(&mon).copied() == Some(gid) {
+            self.active.remove(&mon);
+        }
+        if !self.tucked_by_us.contains(&hwnd) {
+            self.tucked_by_us.push(hwnd);
+        }
+        StageActions { tuck: vec![hwnd], ..Default::default() }
+    }
+
     /// Click empty desktop wallpaper: tuck the active stage sideways to reveal desktop icons,
     /// or restore it on the next click.
     pub fn toggle_desktop_reveal(&mut self, monitor: isize) -> StageActions {
@@ -601,6 +647,7 @@ impl StageManager {
         self.user_positioned.clear();
         self.unmanaged.clear();
         self.desktop_revealed.clear();
+        self.last_geometry.clear();
         (tucked, saved)
     }
 }
@@ -877,6 +924,56 @@ mod tests {
         // On left monitor's outer left bezel: mid-edge & corner both trigger Instant.
         assert_eq!(edge_trigger_hit(left_mon, &all, StageSide::Left, 1.0, (-1075.0, 600.0)), EdgeTrigger::Instant);
         assert_eq!(edge_trigger_hit(left_mon, &all, StageSide::Left, 1.0, (-1058.0, -285.0)), EdgeTrigger::Instant);
+    }
+
+    #[test]
+    fn switch_swaps_outgoing_into_clicked_card_exact_slot() {
+        let mut sm = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins = vec![win(1, "brave", 1, false), win(2, "vscode", 1, false), win(3, "spotify", 1, false), win(4, "discord", 1, false), win(5, "files", 1, false)];
+        sm.engage(&wins, 1, &c, &work);
+        let before_ids: Vec<u64> = sm.strip_groups(1).iter().map(|g| g.id).collect();
+        assert_eq!(before_ids.len(), 4);
+        let brave_gid = sm.active_group_id(1).unwrap();
+        let clicked_gid = before_ids[2];
+
+        // Click slot #2 -> Brave swaps directly into slot #2 while slots 0, 1, 3 stay untouched!
+        let _ = sm.switch_to(1, clicked_gid, &wins, &c, &work);
+        let after_ids: Vec<u64> = sm.strip_groups(1).iter().map(|g| g.id).collect();
+        assert_eq!(after_ids[0], before_ids[0]);
+        assert_eq!(after_ids[1], before_ids[1]);
+        assert_eq!(after_ids[2], brave_gid);
+        assert_eq!(after_ids[3], before_ids[3]);
+    }
+
+    #[test]
+    fn park_window_handles_both_single_and_multi_window_stages_and_caches_geometry() {
+        let mut sm = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
+        let wins = vec![win(1, "brave", 1, false), win(2, "vscode", 1, false)];
+        sm.engage(&wins, 1, &c, &work);
+
+        // Remember exact rect & DWM border insets.
+        sm.remember_geometry(1, rect(320.0, 90.0, 1280.0, 820.0), (7, 0, 7, 7));
+        assert_eq!(sm.remembered_geometry(1), Some((rect(320.0, 90.0, 1280.0, 820.0), (7, 0, 7, 7))));
+
+        // Park a SINGLE active window -> tucks cleanly onto strip and leaves center stage clear!
+        let fx = sm.park_window(1);
+        assert_eq!(fx.tuck, vec![1]);
+        assert_eq!(sm.active_group_id(1), None);
+        assert_eq!(sm.strip_groups(1).len(), 2);
+
+        // Switch back to Brave (1), merge VS Code (2), then park VS Code (2) -> Brave stays active!
+        let brave_gid = sm.strip_groups(1).iter().find(|g| g.windows.contains(&1)).unwrap().id;
+        sm.switch_to(1, brave_gid, &wins, &c, &work);
+        let vs_gid = sm.strip_groups(1).iter().find(|g| g.windows.contains(&2)).unwrap().id;
+        sm.merge_into_active(1, vs_gid, &wins, &c, &work);
+        let fx2 = sm.park_window(2);
+        assert_eq!(fx2.tuck, vec![2]);
+        assert_eq!(sm.active_group(1).unwrap().windows, vec![1]);
+        assert_eq!(sm.strip_groups(1).len(), 1);
     }
 
     #[test]

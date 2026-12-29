@@ -71,6 +71,7 @@ pub struct MonitorStripSpec {
     pub keep_shown_if_empty: bool,
     pub hovered: Option<u64>,
     pub anim_dur: Duration,
+    pub pose_dur: Duration,
     pub cards: Vec<StripCard>,
 }
 
@@ -251,9 +252,11 @@ impl StageStripHost {
                             h.last_hover = None;
                         }
                     });
-                    // During a 2-app switch flight, `spec.cards` is transiently empty while the outgoing card
-                    // flies into the strip: keep `strip_shown = true` so the landing card doesn't double-slide!
-                    if spec.visible && spec.keep_shown_if_empty {
+                    // During a 2-app switch flight (NOT desktop reveal), `spec.cards` is transiently empty while the
+                    // outgoing card flies into the strip: keep `strip_shown = true` so the landing card doesn't double-slide!
+                    // For desktop reveal (`spec.edge_peek`), let the empty strip clear so the landed card snaps straight
+                    // into its bezel-peek pose without sliding out from `x = 0.0`!
+                    if spec.visible && spec.keep_shown_if_empty && !spec.edge_peek {
                         st.strip_scene.sync(gfx, &[], (0.0, 0.0), Duration::ZERO);
                         continue;
                     }
@@ -361,15 +364,22 @@ impl StageStripHost {
 
             let dur = if spec.reduce_motion { Duration::ZERO } else { spec.anim_dur };
             host.strip_scene.sync(gfx, &card_specs, window_shift, dur);
-            let pose_dur = if spec.reduce_motion { Duration::ZERO } else { Duration::from_millis(200) };
-            let (target_x, target_op) = if spec.edge_peek {
+            let all_landed = !spec.cards.is_empty() && spec.cards.iter().all(|c| c.landed);
+            let (target_x, target_op, enter_x) = if spec.edge_peek {
                 let card_poses: Vec<(Rect, f32)> = spec.cards.iter().map(|c| (c.layout.rect, c.layout.tilt_y_deg)).collect();
                 let peek_x = smooth_compose::stage3d::strip_peek_offset(m.w as f32, scale, spec.side == StageSide::Right, &card_poses);
-                (peek_x, 0.72)
+                let from_bezel = match spec.side {
+                    StageSide::Left => peek_x - 36.0 * scale,
+                    StageSide::Right => peek_x + 36.0 * scale,
+                };
+                (peek_x, 0.72, from_bezel)
             } else {
-                (0.0, 1.0)
+                (0.0, 1.0, slide_px)
             };
-            host.strip_scene.animate_pose(true, slide_px, target_x, target_op, pose_dur);
+            // When every card on the strip just landed at its bezel-peek position from an outgoing flight,
+            // snap the strip pose atomically (`Duration::ZERO`) so it never jumps back to `0.0` and re-slides!
+            let pose_dur = if spec.reduce_motion || (spec.edge_peek && all_landed) { Duration::ZERO } else { spec.pose_dur };
+            host.strip_scene.animate_pose(true, enter_x, target_x, target_op, pose_dur);
 
             if spec.edge_peek {
                 STRIPS.with_borrow_mut(|map| {

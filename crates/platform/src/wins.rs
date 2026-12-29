@@ -969,15 +969,14 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
 }
 
 /// Safely tuck a window onto Stage Manager's strip with DWM native minimize animation suppressed.
+/// Always posts `ShowWindowAsync(SW_SHOWMINNOACTIVE)` even if `IsIconic` is currently true so a rapid
+/// tuck right after an async restore queues AFTER it in Win32 FIFO order instead of being skipped!
 /// Returns `false` if Windows UIPI refuses an elevated (admin) window so Stage Manager marks it floating.
 pub fn tuck_silent(h: isize) -> bool {
     unsafe {
         let w = hwnd(h);
         if !IsWindow(Some(w)).as_bool() {
             return false;
-        }
-        if IsIconic(w).as_bool() {
-            return true;
         }
         let _ = set_transitions_disabled(h, true);
         if ShowWindowAsync(w, SW_SHOWMINNOACTIVE).as_bool() {
@@ -1138,6 +1137,8 @@ pub fn process_exe_for_window(h: isize) -> Option<String> {
 
 /// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect`
 /// using its exact cached invisible DWM border `insets` (or restoring maximized directly when `restore_maximized`).
+/// Always uses asynchronous Win32 calls (`WPF_ASYNCWINDOWPLACEMENT` / `ShowWindowAsync`) so Smoove's UI thread
+/// never stalls on Chromium/Electron AND rapid clicks stay strictly FIFO-ordered after any queued `tuck_silent`!
 pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>, insets: Option<(i32, i32, i32, i32)>, restore_maximized: bool) -> bool {
     unsafe {
         let w = hwnd(h);
@@ -1146,37 +1147,21 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>,
         }
         let _ = set_transitions_disabled(h, true);
         if let Some(vis) = target_rect {
-            if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
-                let (dl, dt, dr, db) = insets.map_or((7.0, 0.0, 7.0, 7.0), |(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32));
-                let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
-                let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
-                let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
-                let is_cloaked = cloaked(w);
-                let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-                let _ = GetWindowPlacement(w, &mut p);
-                p.length = size_of::<WINDOWPLACEMENT>() as u32;
-                p.flags = if is_cloaked { WPF_ASYNCWINDOWPLACEMENT } else { WINDOWPLACEMENT_FLAGS(0) };
-                p.showCmd = if activate_focus { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 };
-                p.rcNormalPosition = RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 };
-                if SetWindowPlacement(w, &p).is_err() {
-                    let _ = ShowWindowAsync(w, SW_RESTORE);
-                    let _ = place_visible_rect(h, vis, false);
-                } else if !is_cloaked {
-                    let _ = SetWindowPos(
-                        w,
-                        None,
-                        full_r.x.round() as i32,
-                        full_r.y.round() as i32,
-                        full_r.w.round() as i32,
-                        full_r.h.round() as i32,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
-                    );
-                    let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
-                }
-            } else {
+            let (dl, dt, dr, db) = insets.map_or((7.0, 0.0, 7.0, 7.0), |(l, t, r, b)| (l as f32, t as f32, r as f32, b as f32));
+            let full_r = rect(vis.x - dl, vis.y - dt, (vis.w + dl + dr).max(120.0), (vis.h + dt + db).max(90.0));
+            let target_mon = MonitorFromPoint(POINT { x: full_r.cx() as i32, y: full_r.cy() as i32 }, MONITOR_DEFAULTTONEAREST);
+            let work_r = smooth_core::spaces::work_rect_from_screen(full_r, work_offset_for_monitor(target_mon));
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let _ = GetWindowPlacement(w, &mut p);
+            p.length = size_of::<WINDOWPLACEMENT>() as u32;
+            p.flags = WPF_ASYNCWINDOWPLACEMENT;
+            p.showCmd = if activate_focus { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 };
+            p.rcNormalPosition = RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 };
+            if SetWindowPlacement(w, &p).is_err() {
+                let _ = ShowWindowAsync(w, SW_RESTORE);
                 let _ = place_visible_rect(h, vis, false);
             }
-        } else if IsIconic(w).as_bool() {
+        } else {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let has_p = GetWindowPlacement(w, &mut p).is_ok();
             let want_max = restore_maximized || (has_p && p.flags.contains(WPF_RESTORETOMAXIMIZED));
@@ -1197,7 +1182,6 @@ pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>,
                 if !ShowWindowAsync(w, cmd).as_bool() {
                     let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
                 }
-                let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
             }
         }
         if activate_focus {

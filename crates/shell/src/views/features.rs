@@ -69,9 +69,9 @@ pub struct Feature {
     /// Who needs it, where not everybody does.
     pub whom: &'static str,
     pub scene: Scene,
-    /// It is in the short round, or new in this version.
+    /// It is in the short round, and which version introduced it.
     pub short: bool,
-    pub new: bool,
+    pub since: smooth_core::release::Version,
     /// It can be tried on the real bar, on this pill.
     pub real: Option<Island>,
     pub pick: Pick,
@@ -85,8 +85,15 @@ impl Feature {
         self
     }
     fn fresh(mut self) -> Self {
-        self.new = true;
+        self.since = smooth_core::release::Version(0, 7, 0);
         self
+    }
+    fn since(mut self, v: smooth_core::release::Version) -> Self {
+        self.since = v;
+        self
+    }
+    pub fn is_new(&self) -> bool {
+        self.since >= smooth_core::release::TOUR_VERSION
     }
     fn real(mut self, i: Island) -> Self {
         self.real = Some(i);
@@ -110,7 +117,7 @@ impl Feature {
     }
 }
 fn f(id: &'static str, chapter: u8, glyph: char, title: &'static str, text: &str, scene: Scene) -> Feature {
-    Feature { id, chapter, glyph, title, text: text.into(), whom: "", scene, short: false, new: false, real: None, pick: Pick::No, page: None, keys: &[] }
+    Feature { id, chapter, glyph, title, text: text.into(), whom: "", scene, short: false, since: smooth_core::release::Version(0, 1, 0), real: None, pick: Pick::No, page: None, keys: &[] }
 }
 
 pub fn chapters() -> [(char, &'static str, &'static str); 6] {
@@ -145,9 +152,16 @@ pub fn all(st: &State) -> Vec<Feature> {
         .real(Apps)
         .page(Page::Search)
         .keys(&["Win", "Ctrl + ↵"]),
-        f("quick", 0, g::SPEAKER, tr("Click the icons beside the clock"), tr("Sound, Wi-Fi, Bluetooth, brightness and the apps in the background are in there."), Scene::Open(false))
-            .real(Status)
-            .keys(&["Win + A", "Win + B"]),
+        f(
+            "quick",
+            0,
+            g::SPEAKER,
+            tr("Click the icons beside the clock"),
+            tr("Sound, Wi-Fi, Bluetooth, brightness and the apps in the background are in there. With two or more keyboard layouts, switch them right there."),
+            Scene::Open(false),
+        )
+        .real(Status)
+        .keys(&["Win + A", "Win + B"]),
         f(
             "back",
             0,
@@ -161,7 +175,16 @@ pub fn all(st: &State) -> Vec<Feature> {
             .short()
             .real(Status)
             .page(Page::Bar),
-        f("resize", 1, g::DOCK, tr("Pull the edge of a pill"), tr("The one with the apps and the one in the middle get wider or narrower."), Scene::Edge).real(Apps).page(Page::Bar),
+        f(
+            "resize",
+            1,
+            g::DOCK,
+            tr("Pull the edge of a pill"),
+            tr("The one with the apps and the one in the middle get wider or narrower. With several screens, each bar can show only its own apps."),
+            Scene::Edge,
+        )
+        .real(Apps)
+        .page(Page::Bar),
         f("box", 1, g::MORE, tr("Point at the three dots"), tr("Apps without room on the bar are in the box behind them. Drag one onto the bar, or from the bar into the box."), Scene::Box)
             .fresh()
             .page(Page::Apps),
@@ -239,7 +262,15 @@ pub fn all(st: &State) -> Vec<Feature> {
             .fresh()
             .page(Page::Keys)
             .keys(&["Win + T"]),
-        f("window", 3, g::MORE, tr("Right click an app"), tr("Its last files, its windows to move or to close, and what else it offers."), Scene::Menu(On::App)).fresh(),
+        f("window", 3, g::MORE, tr("Right click an app"), tr("Its recent files, its tasks like a private window, and what else it offers."), Scene::Menu(On::App))
+            .since(smooth_core::release::Version(0, 8, 0))
+            .page(Page::Apps),
+        f("window-peek", 3, g::SCREEN, tr("Rest on a preview"), tr("The window appears in its real place and size while the rest gets darker. Move away to end it."), Scene::Peek)
+            .since(smooth_core::release::Version(0, 8, 0))
+            .page(Page::Apps),
+        f("pairs", 3, g::WINDOW, tr("Put two windows side by side"), tr("They show up as one tile at the end of previews and Alt + Tab. One click brings both back."), Scene::Windows)
+            .since(smooth_core::release::Version(0, 8, 0))
+            .page(Page::Apps),
         f("marks", 3, g::DOWNLOAD, tr("Look at the icons"), tr("A line shows how far a download or a copy has come, and a small picture what is new."), Scene::Progress).fresh().page(Page::Apps),
         f("spaces", 4, g::SPACES, tr("Save a workspace"), tr("It remembers which windows are open and where, and brings them back with one click."), Scene::Windows)
             .whom(tr("If you always open the same programs together:"))
@@ -317,7 +348,7 @@ mod tests {
             assert!(f.text.matches(". ").count() <= 1 && f.text.chars().count() < 160, "{}: {}", f.id, f.text);
             assert_eq!(f.chapter == 4, !f.whom.is_empty(), "{}", f.id);
         }
-        assert!((6..=10).contains(&v.iter().filter(|f| f.short).count()) && v.iter().any(|f| f.new));
+        assert!((6..=10).contains(&v.iter().filter(|f| f.short).count()) && v.iter().any(|f| f.is_new()));
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), v.len());

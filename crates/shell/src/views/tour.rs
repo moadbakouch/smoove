@@ -35,7 +35,7 @@ pub fn beat(st: &State) -> Duration {
 pub fn round(st: &State, r: Round) -> Vec<&'static str> {
     let takes = |f: &Feature| match r {
         Round::Short => f.short,
-        Round::New => f.new,
+        Round::New => f.is_new(),
         Round::All => true,
         Round::Chapter(n) => f.chapter == n,
     };

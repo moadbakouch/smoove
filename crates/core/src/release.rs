@@ -198,7 +198,7 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
 }
 
 /// Major version whose post-update interactive feature tour is shown once after updating.
-pub const TOUR_VERSION: Version = Version(0, 7, 0);
+pub const TOUR_VERSION: Version = Version(0, 8, 0);
 
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -417,22 +417,22 @@ mod tests {
     #[test]
     fn the_tour_comes_once_with_its_version() {
         // Whoever has seen the one before sees this one too, and so does whoever never saw any.
-        for toured in ["0.6.5", "0.6.0", ""] {
-            let mut m = Memory { ran: "0.7.0".into(), toured: toured.into(), ..Default::default() };
-            assert!(!m.needs_tour(Version(0, 6, 9)));
+        for toured in ["0.7.0", "0.6.5", ""] {
+            let mut m = Memory { ran: "0.8.0".into(), toured: toured.into(), ..Default::default() };
+            assert!(!m.needs_tour(Version(0, 7, 9)));
             // It comes with a small version, which says later that it is here.
-            assert!(m.begin(Version(0, 7, 1)).is_none() && m.has_news(Version(0, 7, 1)));
-            assert!(m.needs_tour(Version(0, 7, 1)));
-            assert!(m.mark_toured(Version(0, 7, 1)));
-            assert!(!m.needs_tour(Version(0, 7, 1)) && !m.needs_tour(Version(0, 7, 2)));
-            assert!(!m.mark_toured(Version(0, 7, 1)));
+            assert!(m.begin(Version(0, 8, 1)).is_none() && m.has_news(Version(0, 8, 1)));
+            assert!(m.needs_tour(Version(0, 8, 1)));
+            assert!(m.mark_toured(Version(0, 8, 1)));
+            assert!(!m.needs_tour(Version(0, 8, 1)) && !m.needs_tour(Version(0, 8, 2)));
+            assert!(!m.mark_toured(Version(0, 8, 1)));
         }
     }
     #[test]
     fn a_big_version_shows_its_changes_even_after_a_restart() {
-        let own = Version(0, 7, 0);
-        for ran in ["0.6.4", "0.6.5", "0.5.1"] {
-            let mut m = Memory { ran: ran.into(), toured: "0.6.0".into(), ..Default::default() };
+        let own = Version(0, 8, 0);
+        for ran in ["0.7.0", "0.6.5", "0.5.1"] {
+            let mut m = Memory { ran: ran.into(), toured: "0.7.0".into(), ..Default::default() };
             assert_eq!(m.begin(own), Some(News::Updated));
             assert!(m.has_notes(own) && m.needs_tour(own));
             // The PC was turned off before anybody saw it.
@@ -440,7 +440,7 @@ mod tests {
             m.mark_toured(own);
             assert!(m.begin(own).is_none() && m.has_notes(own) && !m.needs_tour(own));
         }
-        for (ran, now) in [("", own), ("0.7.0", Version(0, 7, 1)), ("0.7.0", own)] {
+        for (ran, now) in [("", own), ("0.8.0", Version(0, 8, 1)), ("0.8.0", own)] {
             let mut m = Memory { ran: ran.into(), ..Default::default() };
             m.begin(now);
             assert!(!m.has_notes(now), "{ran}");

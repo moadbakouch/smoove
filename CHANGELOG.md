@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 1.1.0
+
+### Better
+
+- **Animations always on**: Smoove keeps its animations running even when Windows is set to *Adjust for best performance*. If you want instant transitions, use Smoove's own **Reduce motion** switch under *Settings → Appearance → Motion*.
+- **AI assistants & live limits detection**: Claude Code, Codex, Antigravity, and Gemini CLI are now detected reliably across Windows `PATH` entries (including unexpanded `%VAR%` paths), MSIX aliases, `.bat` wrappers, Claude Desktop's bundled CLI, `.claude\local`, Antigravity/VS Code/Cursor extensions, WinGet packages, and Node version managers (`fnm`, `nvm`, `nvm4w`, `volta`, `pnpm`, `bun`), and live Claude/Codex limits pick up custom environment variables without restarting Smoove.
+- **Spotlight default for new users**: fresh installs now open Search as the big floating Spotlight pill in the middle (existing users keep their chosen Start style).
+
+### Fixed
+
+- **StageFlow cursor click-through**: fixed the invisible bounding box around StageFlow miniatures (and bezel-peek strips) blocking mouse movement, hover, scroll, and clicks on apps and desktop icons underneath.
+
 ## 1.0.1
 
 ### Fixed

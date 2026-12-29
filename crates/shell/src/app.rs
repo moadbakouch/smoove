@@ -2144,6 +2144,7 @@ impl App {
             self.close(!self.soft);
         }
         self.activated();
+        self.update_pairs();
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
                 self.pass_to(h);
@@ -3004,6 +3005,24 @@ impl App {
     pub fn end_peek(&mut self) {
         let step = smooth_core::peek::cancel(&mut self.peek_state);
         self.apply_peek(step);
+    }
+    fn update_pairs(&mut self) {
+        if !self.st.cfg.bar.window_pairs {
+            if !self.st.pairs.is_empty() {
+                self.st.pairs.clear();
+            }
+            return;
+        }
+        let mut frames = Vec::with_capacity(self.st.wins.len());
+        for w in &self.st.wins {
+            if w.minimized {
+                frames.push(smooth_core::pairs::Frame { hwnd: w.hwnd, monitor: w.monitor, rect: Rect::default(), minimized: true, maximized: false });
+            } else if let Some((rect, maximized)) = wins::frame_info(w.hwnd) {
+                frames.push(smooth_core::pairs::Frame { hwnd: w.hwnd, monitor: w.monitor, rect, minimized: false, maximized });
+            }
+        }
+        let works: Vec<(isize, Rect, f32)> = self.screens.iter().filter_map(|s| wins::work_area(s.m.id).map(|w| (s.m.id, w, s.scale))).collect();
+        smooth_core::pairs::update(&mut self.st.pairs, &frames, &works, self.st.active);
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.end_peek();

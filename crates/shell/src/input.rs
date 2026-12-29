@@ -2127,10 +2127,18 @@ impl App {
             }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
+                let single = self.st.switch.get(self.st.selected).copied();
+                let pair = if single.is_none() {
+                    let idx = self.st.selected.saturating_sub(self.st.switch.len());
+                    self.st.switcher_pairs().get(idx).map(|p| (*p).clone())
+                } else {
+                    None
+                };
                 self.end_switch();
-                if let Some(h) = to {
+                if let Some(h) = single {
                     wins::activate(h);
+                } else if let Some(p) = pair {
+                    wins::restore_pair(p.a, p.rect_a, p.b, p.rect_b, p.last_used);
                 }
             }
         }
@@ -2219,7 +2227,7 @@ impl App {
         }
     }
     fn choose(&mut self, by: isize) {
-        let n = self.st.switch.len();
+        let n = self.st.switch.len() + self.st.switcher_pairs().len();
         if n > 0 {
             self.coach.steps += 1;
             self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;

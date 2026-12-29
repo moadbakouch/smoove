@@ -193,8 +193,8 @@ impl Page {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
                 to.bar.apps_width = c.bar.apps_width;
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
-                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on) =
-                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on);
+                (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.peek, to.bar.apps_on, to.bar.window_pairs) =
+                    (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.peek, c.bar.apps_on, c.bar.window_pairs);
                 same_place(Island::Apps, from, to);
             }
             Page::Search => {
@@ -402,6 +402,8 @@ pub enum Act {
     EndTask(String),
     EndProcess(u32),
     Window(isize),
+    /// Restore a paired group of two windows to their side-by-side / stacked places.
+    Pair(isize, isize),
     CloseWindow(isize),
     Command(Vec<isize>, os::wins::Command),
     Media(os::media::Cmd),
@@ -942,6 +944,8 @@ pub struct State {
     /// Primary monitor handle and total active monitor count, for per-screen app filtering.
     pub primary_monitor: isize,
     pub monitor_count: usize,
+    /// Remembered pairs of tiled windows (kept in memory only, up to 5).
+    pub pairs: Vec<smooth_core::pairs::Pair>,
     pub quick_edit: bool,
     pub quick_drag: Option<QuickDrag>,
     /// The window of the settings, or 0.
@@ -1148,6 +1152,7 @@ impl State {
             kbd_current: None,
             primary_monitor: 0,
             monitor_count: 1,
+            pairs: Vec::new(),
             quick_edit: false,
             quick_drag: None,
             desk: 0,
@@ -1566,6 +1571,45 @@ impl State {
     pub fn dock(&self) -> Vec<&Task> {
         self.dock_on(self.primary_monitor)
     }
+    /// Active window pairs involving `id` on `monitor`.
+    pub fn pairs_for_app(&self, id: &str, monitor: isize) -> Vec<&smooth_core::pairs::Pair> {
+        if !self.cfg.bar.window_pairs {
+            return Vec::new();
+        }
+        self.pairs
+            .iter()
+            .filter(|p| {
+                let both_live = self.wins.iter().any(|w| w.hwnd == p.a) && self.wins.iter().any(|w| w.hwnd == p.b);
+                let belongs = self.owner.get(&p.a).is_some_and(|o| o == id) || self.owner.get(&p.b).is_some_and(|o| o == id);
+                let on_screen = smooth_core::tasks::show_window_on(self.cfg.bar.apps_on, monitor, self.primary_monitor, p.monitor, self.monitor_count, self.cfg.bar.all_screens);
+                both_live && belongs && on_screen
+            })
+            .collect()
+    }
+    /// Active window pairs shown at the end of Alt + Tab (after all single windows).
+    pub fn switcher_pairs(&self) -> Vec<&smooth_core::pairs::Pair> {
+        if !self.cfg.bar.window_pairs {
+            return Vec::new();
+        }
+        let q = self.draft(Field::Filter).trim().to_lowercase();
+        self.pairs
+            .iter()
+            .filter(|p| {
+                let Some(wa) = self.wins.iter().find(|w| w.hwnd == p.a) else { return false };
+                let Some(wb) = self.wins.iter().find(|w| w.hwnd == p.b) else { return false };
+                if q.is_empty() {
+                    return true;
+                }
+                let matches = |w: &os::wins::Win| w.title.to_lowercase().contains(&q) || self.owner.get(&w.hwnd).is_some_and(|id| self.app_name(id).to_lowercase().contains(&q));
+                matches(wa) || matches(wb)
+            })
+            .collect()
+    }
+    /// Display title for a window pair: `"App A + App B"`.
+    pub fn pair_title(&self, p: &smooth_core::pairs::Pair) -> String {
+        let name = |h: isize| self.owner.get(&h).map(|id| self.app_name(id)).or_else(|| self.wins.iter().find(|w| w.hwnd == h).map(|w| w.title.clone())).unwrap_or_default();
+        format!("{} + {}", name(p.a), name(p.b))
+    }
     /// Progress, badge and what both are called, of an app.
     pub fn mark(&self, t: &Task) -> (os::buttons::Progress, Option<Rc<Bitmap>>, String) {
         use os::buttons::Progress;
@@ -1668,6 +1712,7 @@ app_scroll_volume = false
 app_recent = false
 peek = false
 apps_on = "own"
+window_pairs = false
 pill_size = 1.2
 pill_width = 300.0
 apps_width = 400.0

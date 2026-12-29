@@ -1248,6 +1248,8 @@ fn rows(l: &mut List, p: Page) {
                     |c| c.bar.app_recent ^= true,
                 );
                 l.tags("peek preview hover window show place").toggle(tr("Peek at windows"), tr("Rest on a preview to see that window in its place"), cfg.bar.peek, |c| c.bar.peek ^= true);
+                l.tags("window pairs snap group side by side tile switcher")
+                    .toggle(tr("Window pairs"), tr("Two windows side by side show up as one tile"), cfg.bar.window_pairs, |c| c.bar.window_pairs ^= true);
             });
             if !cfg.bar.hidden_apps.is_empty() {
                 l.group(tr("Hidden apps"), |l| {

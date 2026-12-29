@@ -24,7 +24,8 @@ const EDGE: f32 = 10.0;
 const APART: f32 = 6.0;
 /// How many windows stand in a row, and how big they can be so that all of them are seen.
 fn windows_grid(st: &State, ctx: Ctx, id: &str) -> (usize, (f32, f32)) {
-    let (n, below) = (windows(st, ctx.monitor, id).len().max(1), buttons_height(st, ctx.monitor, id));
+    let total = windows(st, ctx.monitor, id).len() + st.pairs_for_app(id, ctx.monitor).len();
+    let (n, below) = (total.max(1), buttons_height(st, ctx.monitor, id));
     let mut w = PREVIEW.0;
     loop {
         let one = preview_of(w);
@@ -43,7 +44,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let (cols, one) = windows_grid(st, ctx, id);
-            let rows = windows(st, ctx.monitor, id).len().max(1).div_ceil(cols) as f32;
+            let total = windows(st, ctx.monitor, id).len() + st.pairs_for_app(id, ctx.monitor).len();
+            let rows = total.max(1).div_ceil(cols) as f32;
             (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
@@ -612,6 +614,29 @@ fn app_windows(ui: &mut Ui, id: &str) {
                 ui.p.image_fit(&i, q.center(16.0, 16.0), if b.enabled() { 1.0 } else { 0.4 });
             }
         }
+    }
+    let pairs = st.pairs_for_app(id, ui.ctx.monitor);
+    for (k, p) in pairs.iter().enumerate() {
+        let n = list.len() + k;
+        let r = rect(EDGE + (n % cols) as f32 * (one.0 + APART), EDGE + (n / cols) as f32 * (one.1 + below + APART), one.0, one.1);
+        let title = st.pair_title(p);
+        ui.spot(r, &title, 15.0, Act::Pair(p.a, p.b));
+        let h = rect(r.x + 10.0, r.y + 3.0, r.w - 20.0, 28.0);
+        ui.text(&title, h, 12.5, 600, ui.c.text);
+        let shot = rect(r.x + 8.0, r.y + NAME, r.w - 16.0, r.h - NAME - 8.0);
+        ui.p.fill(shot, 11.0, c.card);
+        let (ra, rb) = match p.split {
+            smooth_core::pairs::Split::SideBySide => {
+                let half = (shot.w - 3.0) / 2.0;
+                (rect(shot.x, shot.y, half, shot.h), rect(shot.x + half + 3.0, shot.y, half, shot.h))
+            }
+            smooth_core::pairs::Split::Stacked => {
+                let half = (shot.h - 3.0) / 2.0;
+                (rect(shot.x, shot.y, shot.w, half), rect(shot.x, shot.y + half + 3.0, shot.w, half))
+            }
+        };
+        ui.out.thumbs.push((p.a, ra));
+        ui.out.thumbs.push((p.b, rb));
     }
 }
 

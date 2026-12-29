@@ -271,6 +271,46 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("pairs", 3, g::WINDOW, tr("Put two windows side by side"), tr("They show up as one tile at the end of previews and Alt + Tab. One click brings both back."), Scene::Windows)
             .since(smooth_core::release::Version(0, 7, 1))
             .page(Page::Apps),
+        f(
+            "preview",
+            3,
+            g::PICTURE,
+            tr("Press Space on a file"),
+            tr("Smoove Preview shows pictures, code, PDFs and archives at once. Hold Space to peek, or tap to keep it open."),
+            Scene::Keys(&["Space"]),
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Keys),
+        f(
+            "zones",
+            3,
+            g::DOCK,
+            tr("Hold Shift while dragging a window"),
+            tr("Glass zones appear on that screen and snap the window into place. Let go without Shift to keep Windows' own behaviour."),
+            Scene::Windows,
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Apps),
+        f(
+            "snip",
+            3,
+            g::CAMERA,
+            tr("Press Win + Shift + S"),
+            tr("Freeze the screen to pick an area, window or screen with a magnifier. Annotate with pen, arrow, blur or crop, then copy."),
+            Scene::Shot,
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Keys),
+        f(
+            "emoji-run",
+            3,
+            g::KEYBOARD,
+            tr("Press Win + . or Win + R"),
+            tr("Pick emoji and symbols in English or French without touching the clipboard, or launch commands with history."),
+            Scene::Keys(&["Win", "."]),
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Keys),
         f("marks", 3, g::DOWNLOAD, tr("Look at the icons"), tr("A line shows how far a download or a copy has come, and a small picture what is new."), Scene::Progress).fresh().page(Page::Apps),
         f("spaces", 4, g::SPACES, tr("Save a workspace"), tr("It remembers which windows are open and where, and brings them back with one click."), Scene::Windows)
             .whom(tr("If you always open the same programs together:"))
@@ -308,6 +348,19 @@ pub fn all(st: &State) -> Vec<Feature> {
             .page(Page::General),
         f("motion", 5, g::SPEED, tr("Choose how it moves"), tr("Calm or springy, and how fast. You see it right here."), Scene::Move).pick(Pick::Motion).page(Page::Look),
         f("colours", 5, g::BRUSH, tr("Choose colours and size"), tr("More of it is in the settings: glass, corners, fonts and your own colour."), Scene::Look).pick(Pick::Colours).page(Page::Look),
+        f(
+            "match-windows",
+            5,
+            g::BRUSH,
+            tr("Match Windows to Smoove"),
+            tr("One switch brings Smoove's accent, theme, borders, pointers and lock screen to Windows. Try it for 15 seconds, and revert anytime."),
+            Scene::Look,
+        )
+        .since(smooth_core::release::Version(0, 7, 1))
+        .page(Page::Look),
+        f("widgets", 5, g::CLOCK, tr("Place widgets on the desktop"), tr("Clock, weather and music stay quietly below all windows and hide during games. Drag to move or resize them."), Scene::Clocks)
+            .since(smooth_core::release::Version(0, 7, 1))
+            .page(Page::Look),
     ]
 }
 

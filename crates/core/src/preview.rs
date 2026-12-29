@@ -150,6 +150,7 @@ impl PreviewPayload {
 pub enum PreviewContent {
     CloudOnly,
     Image { png_b64: String, w: u32, h: u32 },
+    Pdf { png_b64: String, w: u32, h: u32, page: u32, total_pages: u32 },
     Text { text: String, ext: String, truncated: bool },
     Markdown { text: String, truncated: bool },
     Entries { items: Vec<ArchiveItem>, total_count: usize, total_bytes: u64 },

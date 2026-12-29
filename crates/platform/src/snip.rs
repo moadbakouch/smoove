@@ -153,6 +153,8 @@ struct SnipSession {
     sel: SnipRect,
     /// Pending preview rect for Arrow / Blur / Crop while dragging in edit mode.
     tool_drag: Option<(i32, i32, i32, i32)>,
+    /// Undo stack of `(work_bgra, sel)` snapshots for `Ctrl + Z` (up to 10 steps).
+    undo: Vec<(Vec<u8>, SnipRect)>,
     result: Option<Pixels>,
     done: bool,
 }
@@ -189,8 +191,26 @@ impl SnipSession {
             cursor: (cx, cy),
             sel: SnipRect::default(),
             tool_drag: None,
+            undo: Vec::new(),
             result: None,
             done: false,
+        }
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo.len() >= 10 {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.work.clone(), self.sel));
+    }
+
+    fn pop_undo(&mut self) -> bool {
+        if let Some((prev_work, prev_sel)) = self.undo.pop() {
+            self.work = prev_work;
+            self.sel = prev_sel;
+            true
+        } else {
+            false
         }
     }
 
@@ -205,10 +225,15 @@ impl SnipSession {
 
     fn top_toolbar(&self) -> Vec<ButtonHit> {
         let mon = self.current_monitor();
-        let labels: [(u32, &'static str, bool); 4] =
-            [(1, "Area", self.mode == SnipMode::Area), (2, "Window", self.mode == SnipMode::Window), (3, "Screen", self.mode == SnipMode::Screen), (4, "Cancel", false)];
-        let bw = 82;
-        let bh = 34;
+        let fr = smooth_core::i18n::french();
+        let labels: [(u32, &'static str, bool); 4] = [
+            (1, if fr { "Zone" } else { "Area" }, self.mode == SnipMode::Area),
+            (2, if fr { "Fenêtre" } else { "Window" }, self.mode == SnipMode::Window),
+            (3, if fr { "Écran" } else { "Screen" }, self.mode == SnipMode::Screen),
+            (4, if fr { "Annuler" } else { "Cancel" }, false),
+        ];
+        let bw = 88;
+        let bh = 36;
         let gap = 6;
         let total = labels.len() as i32 * bw + (labels.len() as i32 - 1) * gap;
         let sx = mon.x + (mon.w - total) / 2;
@@ -220,17 +245,21 @@ impl SnipSession {
         if !self.editing || !self.sel.is_valid() {
             return Vec::new();
         }
-        let labels: [(u32, &'static str, bool); 6] = [
-            (10, "Pen", self.tool == SnipTool::Pen),
-            (11, "Arrow", self.tool == SnipTool::Arrow),
-            (12, "Blur", self.tool == SnipTool::Blur),
-            (13, "Crop", self.tool == SnipTool::Crop),
-            (14, "Copy", true),
-            (15, "Cancel", false),
+        let fr = smooth_core::i18n::french();
+        let mut labels: Vec<(u32, &'static str, bool)> = vec![
+            (10, if fr { "Stylo" } else { "Pen" }, self.tool == SnipTool::Pen),
+            (11, if fr { "Flèche" } else { "Arrow" }, self.tool == SnipTool::Arrow),
+            (12, if fr { "Flou" } else { "Blur" }, self.tool == SnipTool::Blur),
+            (13, if fr { "Recadrer" } else { "Crop" }, self.tool == SnipTool::Crop),
         ];
-        let bw = 66;
-        let bh = 32;
-        let gap = 5;
+        if !self.undo.is_empty() {
+            labels.push((16, if fr { "Annuler" } else { "Undo" }, false));
+        }
+        labels.push((14, if fr { "Copier" } else { "Copy" }, true));
+        labels.push((15, if fr { "Fermer" } else { "Cancel" }, false));
+        let bw = 74;
+        let bh = 34;
+        let gap = 6;
         let total = labels.len() as i32 * bw + (labels.len() as i32 - 1) * gap;
         let vw = self.cap.pixels.w as i32;
         let vh = self.cap.pixels.h as i32;
@@ -390,21 +419,43 @@ fn paint_snip(hwnd: HWND) {
                 let _ = DrawTextW(mem_dc, &mut wide, &mut trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
-            // 5. Paint toolbar buttons (mode bar or inline edit bar).
+            // 5. Paint rounded glass pill toolbar with crisp Segoe UI font.
             let buttons = if s.editing { s.edit_toolbar() } else { s.top_toolbar() };
+            let ui_font = CreateFontW(-14, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
+            let old_font = SelectObject(mem_dc, ui_font.into());
             SetBkMode(mem_dc, TRANSPARENT);
+            if let (Some(first), Some(last)) = (buttons.first(), buttons.last()) {
+                // Dark glass pill backdrop behind the whole toolbar.
+                let pad = 6;
+                let bg_br = CreateSolidBrush(COLORREF(0x0016161A));
+                let border_pen = CreatePen(PS_SOLID, 1, COLORREF(0x003A3A44));
+                let ob = SelectObject(mem_dc, bg_br.into());
+                let op = SelectObject(mem_dc, border_pen.into());
+                let _ = RoundRect(mem_dc, first.rect.x - pad, first.rect.y - pad, last.rect.x + last.rect.w + pad, last.rect.y + last.rect.h + pad, 16, 16);
+                SelectObject(mem_dc, ob);
+                SelectObject(mem_dc, op);
+                let _ = DeleteObject(bg_br.into());
+                let _ = DeleteObject(border_pen.into());
+            }
             for b in buttons {
-                let bg = if b.active { s.accent_ref } else { 0x00202024 };
+                let bg = if b.active { s.accent_ref } else { 0x0024242A };
                 let br = CreateSolidBrush(COLORREF(bg));
-                let rc = RECT { left: b.rect.x, top: b.rect.y, right: b.rect.x + b.rect.w, bottom: b.rect.y + b.rect.h };
-                FillRect(mem_dc, &rc, br);
+                let pen = CreatePen(PS_SOLID, 1, COLORREF(if b.active { s.accent_ref } else { 0x0034343E }));
+                let ob = SelectObject(mem_dc, br.into());
+                let op = SelectObject(mem_dc, pen.into());
+                let _ = RoundRect(mem_dc, b.rect.x, b.rect.y, b.rect.x + b.rect.w, b.rect.y + b.rect.h, 12, 12);
+                SelectObject(mem_dc, ob);
+                SelectObject(mem_dc, op);
                 let _ = DeleteObject(br.into());
-                let fg = if b.active { 0x00101010 } else { 0x00F4F4F4 };
+                let _ = DeleteObject(pen.into());
+                let fg = if b.active { 0x00101012 } else { 0x00F4F4F6 };
                 SetTextColor(mem_dc, COLORREF(fg));
                 let mut wide: Vec<u16> = b.label.encode_utf16().collect();
-                let mut trc = rc;
+                let mut trc = RECT { left: b.rect.x, top: b.rect.y, right: b.rect.x + b.rect.w, bottom: b.rect.y + b.rect.h };
                 let _ = DrawTextW(mem_dc, &mut wide, &mut trc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
+            SelectObject(mem_dc, old_font);
+            let _ = DeleteObject(ui_font.into());
 
             let _ = BitBlt(dc, 0, 0, vw, vh, Some(mem_dc), 0, 0, SRCCOPY);
             if let (Some(old_w), Some(wb)) = (old_work, work_hbmp) {
@@ -447,12 +498,19 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                         s.confirm();
                         close = true;
                     }
+                    VK_Z if ctrl && s.editing => {
+                        let _ = s.pop_undo();
+                    }
                     _ => {}
                 }
             });
             if close {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
+                }
+            } else {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
             return LRESULT(0);
@@ -489,6 +547,9 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                         11 => s.tool = SnipTool::Arrow,
                         12 => s.tool = SnipTool::Blur,
                         13 => s.tool = SnipTool::Crop,
+                        16 => {
+                            let _ = s.pop_undo();
+                        }
                         14 => {
                             s.confirm();
                             close = true;
@@ -499,6 +560,7 @@ unsafe extern "system" fn snip_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 }
                 if s.editing {
                     if s.sel.contains(px, py) {
+                        s.push_undo();
                         s.dragging = true;
                         capture = true;
                         s.drag_start = (px, py);
@@ -718,5 +780,23 @@ mod tests {
             assert_eq!(top_px, 0x0000_00FF, "top subrect should be RED (0xFF), got 0x{top_px:08X}");
             assert_eq!(bot_px, 0x00FF_0000, "bottom subrect should be BLUE (0xFF0000), got 0x{bot_px:08X}");
         }
+    }
+
+    #[test]
+    fn undo_stack_restores_pixels_and_selection_and_caps_at_ten() {
+        let cap = VirtualCapture { ox: 0, oy: 0, pixels: Pixels { w: 4, h: 4, bgra: vec![10u8; 64] }, monitors: vec![SnipRect { x: 0, y: 0, w: 4, h: 4 }], windows: Vec::new() };
+        let mut s = SnipSession::new(cap, (0x7A, 0xA2, 0xF7));
+        s.sel = SnipRect { x: 0, y: 0, w: 4, h: 4 };
+        for step in 0..14u8 {
+            s.push_undo();
+            s.work[0] = step + 100;
+            s.sel.w = (step as i32) + 1;
+        }
+        assert_eq!(s.undo.len(), 10, "undo stack should be capped at 10 snapshots");
+        assert!(s.pop_undo());
+        assert_eq!(s.work[0], 112);
+        assert_eq!(s.sel.w, 13);
+        while s.pop_undo() {}
+        assert!(!s.pop_undo());
     }
 }

@@ -196,8 +196,86 @@ pub(crate) fn render_zones_bgra(origin: (i32, i32), size: (u32, u32), zones: &[R
                 buf[off..off + 4].copy_from_slice(if is_border { &border } else { &fill });
             }
         }
+        // Draw centered circular badge with crisp zone number (`1`..`9`).
+        let zcx = (x0 + x1) as i32 / 2;
+        let zcy = (y0 + y1) as i32 / 2;
+        let badge_r = 22i32;
+        if (x1 - x0) as i32 > badge_r * 3 && (y1 - y0) as i32 > badge_r * 3 {
+            let badge_bg = if hot {
+                premul(accent.0, accent.1, accent.2, 235)
+            } else if dark {
+                premul(18, 18, 22, 200)
+            } else {
+                premul(255, 255, 255, 215)
+            };
+            let digit_fg = if hot {
+                premul(16, 16, 18, 255)
+            } else if dark {
+                premul(245, 245, 250, 255)
+            } else {
+                premul(24, 24, 28, 255)
+            };
+            for dy in -badge_r..=badge_r {
+                let py = zcy + dy;
+                if py < 0 || py >= h as i32 {
+                    continue;
+                }
+                for dx in -badge_r..=badge_r {
+                    if dx * dx + dy * dy > badge_r * badge_r {
+                        continue;
+                    }
+                    let px = zcx + dx;
+                    if px < 0 || px >= w as i32 {
+                        continue;
+                    }
+                    let off = (py as usize * w as usize + px as usize) * 4;
+                    buf[off..off + 4].copy_from_slice(&badge_bg);
+                }
+            }
+            draw_zone_digit(&mut buf, w, h, zcx, zcy, (idx + 1).min(9), digit_fg);
+        }
     }
     buf
+}
+
+fn draw_zone_digit(buf: &mut [u8], w: u32, h: u32, cx: i32, cy: i32, digit: usize, fg: [u8; 4]) {
+    // 5x7 crisp bitmap glyphs for digits 1..=9.
+    const GLYPHS: [[u8; 7]; 9] = [
+        [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110], // 1
+        [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111], // 2
+        [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110], // 3
+        [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010], // 4
+        [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110], // 5
+        [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110], // 6
+        [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000], // 7
+        [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110], // 8
+        [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110], // 9
+    ];
+    let Some(rows) = GLYPHS.get(digit.saturating_sub(1)) else { return };
+    let scale = 3i32;
+    let ox = cx - (5 * scale) / 2;
+    let oy = cy - (7 * scale) / 2;
+    for (ry, &bits) in rows.iter().enumerate() {
+        for rx in 0..5 {
+            if (bits >> (4 - rx)) & 1 == 0 {
+                continue;
+            }
+            for sy in 0..scale {
+                let py = oy + ry as i32 * scale + sy;
+                if py < 0 || py >= h as i32 {
+                    continue;
+                }
+                for sx in 0..scale {
+                    let px = ox + rx * scale + sx;
+                    if px < 0 || px >= w as i32 {
+                        continue;
+                    }
+                    let off = (py as usize * w as usize + px as usize) * 4;
+                    buf[off..off + 4].copy_from_slice(&fg);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -215,5 +293,12 @@ mod tests {
         let p1 = &buf[(100 * 400 + 300) * 4..(100 * 400 + 300) * 4 + 4];
         assert!(p0[3] > 0 && p1[3] > 0);
         assert_ne!(p0, p1, "hovered zone should differ visually from idle zone");
+        // Every pixel must satisfy premultiplied BGRA invariants (B, G, R <= A).
+        for px in buf.as_chunks::<4>().0 {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3], "invalid premultiplied pixel: {px:?}");
+        }
+        // Center of zone 0 (x=100, y=100) should contain the opaque circular badge.
+        let center0 = &buf[(100 * 400 + 100) * 4..(100 * 400 + 100) * 4 + 4];
+        assert!(center0[3] >= 180, "expected crisp zone badge at center of zone 0, got alpha {}", center0[3]);
     }
 }

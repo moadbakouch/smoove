@@ -266,8 +266,8 @@ static APPS: AtomicU64 = AtomicU64::new(0);
 
 /// C4: Dedicated thread owning the isolated `--preview-worker` child process.
 /// Decodes any PNG thumbnail off the UI thread and lets the worker exit 60 s after the last preview.
-pub fn preview_service(link: &Link) -> Sender<(u64, String)> {
-    let (tx, rx) = channel::<(u64, String)>();
+pub fn preview_service(link: &Link) -> Sender<(u64, String, u32)> {
+    let (tx, rx) = channel::<(u64, String, u32)>();
     let link = link.clone();
     thread("preview-ctl", move || {
         let mut worker: Option<os::preview::PreviewWorker> = None;
@@ -292,10 +292,12 @@ pub fn preview_service(link: &Link) -> Sender<(u64, String)> {
             while let Ok(newer) = rx.try_recv() {
                 latest = newer;
             }
-            let (seq, path) = latest;
-            let payload = os::preview::inspect_isolated(&mut worker, &path);
+            let (seq, path, page) = latest;
+            let payload = os::preview::inspect_isolated_page(&mut worker, &path, page);
             let pixels = match &payload.content {
-                smooth_core::preview::PreviewContent::Image { png_b64, .. } => smooth_core::preview::b64_decode(png_b64).and_then(|b| os::image::decode(&b, 1400).ok()),
+                smooth_core::preview::PreviewContent::Image { png_b64, .. } | smooth_core::preview::PreviewContent::Pdf { png_b64, .. } => {
+                    smooth_core::preview::b64_decode(png_b64).and_then(|b| os::image::decode(&b, 1400).ok())
+                }
                 smooth_core::preview::PreviewContent::Media { thumb_b64: Some(b64), .. } | smooth_core::preview::PreviewContent::Thumb { thumb_b64: Some(b64) } => {
                     smooth_core::preview::b64_decode(b64).and_then(|b| os::image::decode(&b, 800).ok())
                 }

@@ -1365,7 +1365,10 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
-        if slot == Slot::Pop && self.panel() == Some(&What::Preview) && matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Image { .. })) {
+        if slot == Slot::Pop
+            && self.panel() == Some(&What::Preview)
+            && matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Image { .. } | smooth_core::preview::PreviewContent::Pdf { .. }))
+        {
             self.turned += delta;
             let steps = self.turned / 120;
             if steps != 0 {
@@ -1741,7 +1744,7 @@ impl App {
 
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
-        let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        let (ctrl, shift, alt) = (win::held(VK_CONTROL), win::held(VK_SHIFT), win::held(VK_MENU));
         let desk = self.at_desk();
         let replying_banner = matches!(self.st.field, Some(Field::NoteReply(_, _)));
         if self.shown.panel.is_none() && self.shown.menu.is_none() && !desk && !replying_banner && self.walking.is_none() {
@@ -1836,6 +1839,33 @@ impl App {
             VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewStep(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
                 return;
+            }
+            VK_PRIOR | VK_NEXT if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+                self.act(Act::PreviewPdfPage(if k == VK_PRIOR { -1 } else { 1 }), self.keyboard());
+                return;
+            }
+            VK_SPACE if alt && !ctrl && !shift && !menu => {
+                if searching {
+                    if let Some(Act::Url(p)) = self.st.results.get(self.st.selected).map(|h| &h.act) {
+                        if std::path::Path::new(p).exists() {
+                            let path = p.clone();
+                            self.open_preview_for(path, self.keyboard().monitor);
+                            return;
+                        }
+                    }
+                } else if self.panel() == Some(&What::Clips) {
+                    if let Some(item) = self.st.clips.get(self.st.selected).and_then(|id| self.st.stash.get(*id)) {
+                        let path = match &item.kind {
+                            smooth_core::stash::StashKind::Image(p) => Some(p.clone()),
+                            smooth_core::stash::StashKind::Files(f) => f.first().cloned(),
+                            _ => None,
+                        };
+                        if let Some(p) = path.filter(|p| std::path::Path::new(p).exists()) {
+                            self.open_preview_for(p, self.keyboard().monitor);
+                            return;
+                        }
+                    }
+                }
             }
             VK_C if ctrl && self.panel() == Some(&What::Preview) && !menu => {
                 if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {

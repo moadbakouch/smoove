@@ -198,7 +198,7 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
 }
 
 /// Version whose post-update interactive feature tour is shown once after updating.
-pub const TOUR_VERSION: Version = Version(0, 7, 1);
+pub const TOUR_VERSION: Version = Version(1, 0, 0);
 
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -420,17 +420,16 @@ mod tests {
         for toured in ["0.7.0", "0.6.5", ""] {
             let mut m = Memory { ran: "0.7.0".into(), toured: toured.into(), ..Default::default() };
             assert!(!m.needs_tour(Version(0, 7, 0)));
-            // It comes with a small version, which says later that it is here.
-            assert!(m.begin(Version(0, 7, 1)).is_none() && m.has_news(Version(0, 7, 1)));
-            assert!(m.needs_tour(Version(0, 7, 1)));
-            assert!(m.mark_toured(Version(0, 7, 1)));
-            assert!(!m.needs_tour(Version(0, 7, 1)) && !m.needs_tour(Version(0, 7, 2)));
-            assert!(!m.mark_toured(Version(0, 7, 1)));
+            assert_eq!(m.begin(Version(1, 0, 0)), Some(News::Updated));
+            assert!(m.needs_tour(Version(1, 0, 0)));
+            assert!(m.mark_toured(Version(1, 0, 0)));
+            assert!(!m.needs_tour(Version(1, 0, 0)) && !m.needs_tour(Version(1, 0, 1)));
+            assert!(!m.mark_toured(Version(1, 0, 0)));
         }
     }
     #[test]
     fn a_big_version_shows_its_changes_even_after_a_restart() {
-        let own = Version(0, 8, 0);
+        let own = Version(1, 0, 0);
         for ran in ["0.7.0", "0.6.5", "0.5.1"] {
             let mut m = Memory { ran: ran.into(), toured: "0.7.0".into(), ..Default::default() };
             assert_eq!(m.begin(own), Some(News::Updated));
@@ -440,7 +439,7 @@ mod tests {
             m.mark_toured(own);
             assert!(m.begin(own).is_none() && m.has_notes(own) && !m.needs_tour(own));
         }
-        for (ran, now) in [("", own), ("0.8.0", Version(0, 8, 1)), ("0.8.0", own)] {
+        for (ran, now) in [("", own), ("1.0.0", Version(1, 0, 1)), ("1.0.0", own)] {
             let mut m = Memory { ran: ran.into(), ..Default::default() };
             m.begin(now);
             assert!(!m.has_notes(now), "{ran}");

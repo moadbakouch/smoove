@@ -3,25 +3,34 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
-## 0.7.1
+## 1.0.0
 
 ### New
 
-- Notification banners can now appear at *Top right*, *Top middle*, *Bottom right*, or *Bottom middle* (*Settings → Notifications*), clearing the bar whether it is at the top or at the bottom.
-- Clicking the time and date on the bar can now open a dedicated Calendar and Weather panel instead of the main pill (*Settings → General → Time*), and the weather pill on the bar can be hidden via right-click or *Settings → Weather and calendars*.
-- Right click an app on the bar to see its Windows Jump List — tasks (such as *New private window*), custom sections (such as *Most visited* and *Recently closed* tabs), and up to eight recent files, each of which can be pinned or removed individually. Switch recent items off under *Settings → Apps → Recent files in the menu of an app*; it also follows Windows' own setting, and nothing about it is stored or sent.
-- Recent items in the pill's clipboard (files, screenshots, text), Start's *Recent* section, and *Asked before* AI conversations can now be pinned or deleted individually, with pinned items staying at the top.
-- With two or more keyboard layouts installed in Windows, two letters (*EN*, *FR*, *AR*) appear beside the quick settings icons. Click them to see the full names and switch the layout for the window in front.
-- Rest on a window preview for a moment to peek at that window in its real place and size while the rest of the screen dims. Move away to end it, or click to bring the window forward. Switch it off under *Settings → Apps → Peek at windows*.
-- With several screens and the bar on all of them, choose under *Settings → Apps → With several screens* whether apps appear everywhere, only where their windows are, or everything on the main screen and elsewhere only its own. Pinned apps stay everywhere.
-- Two windows placed side by side (or one above the other on a vertical screen) show up as one tile at the end of previews and at the end of Alt + Tab. One click brings both back to where they were, and a quick Alt + Tab still goes straight to the last window. Switch it off under *Settings → Apps → Window pairs*.
-- Alt + Tab from inside a fullscreen game now opens Smoove's window switcher instead of Windows' Alt + Tab overlay (*Settings → Games → Alt+Tab opens the window switcher in games*).
-- Downloaded copies of Smoove now install into your user apps folder (`AppData\Local\Programs\Smoove`) with a Start Menu shortcut and *Installed apps* entry so cleaning up your Downloads folder will not remove Smoove.
+- **StageFlow**: a macOS-style focus workspace (`Ctrl + Alt + S` or Quick settings) that keeps your current app or group centered while up to five recent stages wait neatly tilted in 3D along the side. Drag cards out to bundle 2–3 apps together (shown as stacked cards with all their icons), drag windows back to the strip or across monitors (into center stage or directly onto another screen's strip), click empty desktop to slide everything to a subtle bezel peek, and keep separate remembered stages on every Windows Virtual Desktop. Includes a full 8-step illustrated guide in Settings, StageFlow-aware Alt + Tab, first-use window framing with an optional *Remember window sizes* toggle, and automatic respect for exclusive and borderless fullscreen games. `Win + Tab` stays native Windows.
+- **Match Windows to Smoove** (*Settings → Appearance → Match Windows*): one switch brings Smoove's accent colour, light/dark theme, active window borders, title bars, custom cursors, sounds, lock screen, and folder icons to Windows — each with its own toggle, a 15-second *Try it* preview, and full per-part backup and undo (also restored automatically on `--restore` or uninstall).
+- **Smoove Preview**: press Space on a file in File Explorer, the desktop, third-party explorers (such as RustyFiles), or Smoove Search to preview pictures, GIF/WebP/SVG, syntax-highlighted code, Markdown, PDFs, audio, video, ZIP archives, folders, and fonts in an isolated helper process. Hold Space to peek, or tap to keep it open.
+- **Menus & Pop-ups**: Smoove-styled `Win + X` power menu, right-click empty desktop menu, `Ctrl + right-click` Explorer file menu (copy, cut, rename, zip, properties, recycle bin), `Win + R` Run launcher with history, `Win + .` Emoji picker in English and French, Caps/Num Lock pill, and `Shift`-drag glass Snap Zones.
+- **Desktop Widgets**: optional clock, weather, and music glass widgets anchored quietly below all windows, paused when covered or in games.
+- **Windows Jump Lists & Recent Items**: right-click an app on the bar for its Windows Jump List tasks (such as *New private window*) and up to eight recent files, plus individual pin and delete controls for recent items, clipboard entries, and *Asked before* AI conversations.
+- **Window Peek, Window Pairs, Apps per screen & Keyboard language**: rest on a preview to peek at the window in place; two side-by-side windows appear as a single pair tile in previews and Alt + Tab; filter apps per monitor with several screens; see and switch keyboard layouts from the status pill when two or more are installed.
+- **Icon-only Alt + Tab & Live Download / Network Telemetry**: optional macOS-style icons-only Alt + Tab switcher; hovering a downloading app shows live filename, progress, speed, and ETA; expanding Network shows the highest active app above 1 MB/s.
+- **Local AI Warm Mode & Live Plan Limits**: keep local Ollama / LM Studio models ready for fast answers (`2m` / `10m` / `30m` / `Always (pauses in games)`) with live or estimated VRAM readout, one-click *Unload now*, and automatic VRAM unload on game launch, plus live usage limits for Claude, Codex, and Antigravity.
+- **Notifications & Calendar**: place notification banners at *Top right*, *Top middle*, *Bottom right*, or *Bottom middle* with deep-link activation straight into messages and playlists; click Time & Date to open Calendar + Weather directly; *Custom sound (Coming soon)* placeholder in Notification settings.
+- **Direct Night Light & Precision Colour Picker**: Night Light toggles directly from Quick settings without opening Windows Settings, and the Colour Picker uses a precision crosshair cursor.
+- **Proper User Install & Reorganized Settings**: downloaded copies install cleanly into `%LOCALAPPDATA%\Programs\Smoove` with a Start Menu shortcut and *Installed apps* entry; *App folders* opens as a native Settings window branch; Settings is reorganized for faster navigation, and pills stay where you place them by default.
 
 ### Better
 
-- *App folders* now opens as a native window branch of Settings (movable, minimizable, normal stacking, and reachable right from the Settings sidebar) so creating or editing folders never disappears when you click another app.
-- After an update, the introduction opens with only the pages that are new in this version, followed by the changes. Everything else stays available under *Settings → Hints*.
+- **Workspaces** now restore split-screen and multi-monitor layouts reliably and much faster.
+- **Game handling**: Alt + Tab from inside fullscreen games opens Smoove's switcher; borderless fullscreen games sitting in the background no longer block the bar from revealing when you move your mouse to the edge; game clip notifications (`Win + Alt + G`) stay on the active screen cleanly.
+- **Power plan quick setting** stays in sync with Windows instead of reverting or mismatching.
+- **After an update**, the introduction shows only the pages new in this version, followed by these changes.
+
+### Fixed
+
+- Hardened StageFlow transitions, rapid desktop/card clicking, Z-order above menus/previews, Always-on-Top window handling, and cross-monitor dragging.
+- Fixed COM, Direct2D, DirectComposition, and Win32 edge cases across notifications, downloads, desktop hooks, and WIC image encoding.
 
 ## 0.7.0
 

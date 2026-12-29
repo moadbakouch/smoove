@@ -273,13 +273,13 @@ pub fn all(st: &State) -> Vec<Feature> {
             .page(Page::Keys)
             .keys(&["Win + T"]),
         f("window", 3, g::MORE, tr("Right click an app"), tr("Its recent files, its tasks like a private window, and what else it offers."), Scene::Menu(On::App))
-            .since(smooth_core::release::Version(0, 7, 1))
+            .since(smooth_core::release::Version(1, 0, 0))
             .page(Page::Apps),
         f("window-peek", 3, g::SCREEN, tr("Rest on a preview"), tr("The window appears in its real place and size while the rest gets darker. Move away to end it."), Scene::Peek)
-            .since(smooth_core::release::Version(0, 7, 1))
+            .since(smooth_core::release::Version(1, 0, 0))
             .page(Page::Apps),
         f("pairs", 3, g::WINDOW, tr("Put two windows side by side"), tr("They show up as one tile at the end of previews and Alt + Tab. One click brings both back."), Scene::Windows)
-            .since(smooth_core::release::Version(0, 7, 1))
+            .since(smooth_core::release::Version(1, 0, 0))
             .page(Page::Apps),
         f(
             "preview",
@@ -289,7 +289,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("Smoove Preview shows pictures, code, PDFs and archives at once. Hold Space to peek, or tap to keep it open."),
             Scene::Keys(&["Space"]),
         )
-        .since(smooth_core::release::Version(0, 7, 1))
+        .since(smooth_core::release::Version(1, 0, 0))
         .page(Page::Keys),
         f(
             "zones",
@@ -299,7 +299,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("Glass zones appear on that screen and snap the window into place. Let go without Shift to keep Windows' own behaviour."),
             Scene::Windows,
         )
-        .since(smooth_core::release::Version(0, 7, 1))
+        .since(smooth_core::release::Version(1, 0, 0))
         .page(Page::Apps),
         f(
             "stageflow",
@@ -309,7 +309,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("Press Ctrl + Alt + S or use Quick settings to focus on one stage. Drag cards from the side strip to group apps together."),
             Scene::StageDesk,
         )
-        .since(smooth_core::release::Version(0, 7, 1))
+        .since(smooth_core::release::Version(1, 0, 0))
         .page(Page::Apps),
         f(
             "emoji-run",
@@ -319,7 +319,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("Pick emoji and symbols in English or French without touching the clipboard, or launch commands with history."),
             Scene::Keys(&["Win", "."]),
         )
-        .since(smooth_core::release::Version(0, 7, 1))
+        .since(smooth_core::release::Version(1, 0, 0))
         .page(Page::Keys),
         f("marks", 3, g::DOWNLOAD, tr("Look at the icons"), tr("A line shows how far a download or a copy has come, and a small picture what is new."), Scene::Progress).fresh().page(Page::Apps),
         f("spaces", 4, g::SPACES, tr("Save a workspace"), tr("It remembers which windows are open and where, and brings them back with one click."), Scene::Windows)
@@ -366,17 +366,17 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("One switch brings Smoove's accent, theme, borders, pointers and lock screen to Windows. Try it for 15 seconds, and revert anytime."),
             Scene::Look,
         )
-        .since(smooth_core::release::Version(0, 7, 1))
+        .since(smooth_core::release::Version(1, 0, 0))
         .page(Page::Look),
         f("widgets", 5, g::CLOCK, tr("Place widgets on the desktop"), tr("Clock, weather and music stay quietly below all windows and hide during games. Drag to move or resize them."), Scene::Clocks)
-            .since(smooth_core::release::Version(0, 7, 1))
+            .since(smooth_core::release::Version(1, 0, 0))
             .page(Page::Look),
     ]
 }
 
 /// Complete, foolproof 8-step illustrated StageFlow guide ("Explain Like I'm 5").
 pub fn stageflow_guide() -> Vec<Feature> {
-    let v = smooth_core::release::Version(0, 7, 1);
+    let v = smooth_core::release::Version(1, 0, 0);
     vec![
         f(
             "stageflow-1",

@@ -336,7 +336,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Trying things
 
 - `smoove --try` starts beside the taskbar and takes no keys.
-- `smoove --render <view> out.png [light] [pl] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
+- `smoove --render <view> out.png [light] [fr] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
 - `smoove --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`.
@@ -344,7 +344,12 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `SMOOVE_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOVE_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 
+## Stage Manager, Preview & Match Windows
+
+- **Stage Manager** (`core/stage.rs`, `compose/stage3d.rs`, `shell/stage.rs`) runs as an optional focus mode (independent of native `Win + Tab`). Each Windows Virtual Desktop keeps its own remembered stages and multi-app bundles; side-strip previews and 3D sideways flights render in DirectComposition without ever using `SW_HIDE` on external windows or touching fullscreen/game monitors.
+- **Smoove Preview** (`core/preview.rs`, `platform/preview.rs`, `platform/preview_media.rs`) opens a Spacebar quick-look overlay for Explorer and supported third-party file managers. Untrusted file inspection runs in an isolated `--preview-worker` child process bound to a Job Object that exits automatically when idle.
+- **Match Windows** (`platform/match_win.rs`) backs up every registry value, DWM attribute, cursor scheme, sound, and lock-screen entry before changing anything so toggling off, uninstalling, or `--restore` reverts cleanly.
+
 ## Left out on purpose
 
-- An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Replacing Win+Tab and virtual desktops: Windows has no public interface for them.
+- Replacing `Win + Tab` or hooking into Explorer / games: `Win + Tab` stays 100% native Windows, and Smoove never injects code into other processes or anti-cheat protected games.

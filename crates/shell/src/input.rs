@@ -456,6 +456,10 @@ impl App {
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _))) && self.carry.is_none();
         self.dots_shut &= hit.is_some_and(|h| self.on_dots(h));
         if hit == self.hover {
+            if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
+                let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.act.clone());
+                self.select_switcher_act(spot.as_ref());
+            }
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
             }
@@ -500,26 +504,7 @@ impl App {
         win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
-            match spot.as_ref().map(|(s, _)| &s.act) {
-                Some(Act::Window(w) | Act::CloseWindow(w)) => {
-                    let hit_i = if self.st.stage_switcher_active() {
-                        self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Floating(h) if h == w))
-                    } else {
-                        self.st.switch.iter().position(|x| x == w)
-                    };
-                    if let Some(i) = hit_i.filter(|i| *i != self.st.selected) {
-                        self.st.selected = i;
-                        self.dirty |= topic::VIEW;
-                    }
-                }
-                Some(Act::StageSwitch(_, gid) | Act::StageCloseGroup(gid)) if self.st.stage_switcher_active() => {
-                    if let Some(i) = self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Group { group_id, .. } if group_id == gid)).filter(|i| *i != self.st.selected) {
-                        self.st.selected = i;
-                        self.dirty |= topic::VIEW;
-                    }
-                }
-                _ => {}
-            }
+            self.select_switcher_act(spot.as_ref().map(|(s, _)| &s.act));
         }
         let peek_win = if matches!(self.panel(), Some(What::Windows(_))) {
             match spot.as_ref().map(|(s, _)| &s.act) {
@@ -531,6 +516,28 @@ impl App {
         };
         self.hover_peek(peek_win);
         self.previews(hit, spot.map(|(s, _)| (s.act, s.tip)));
+    }
+
+    /// Map a hovered switcher spot's action to its selectable index (supports single windows, StageFlow groups, and paired window groups).
+    fn select_switcher_act(&mut self, act: Option<&Act>) {
+        let hit_i = match act {
+            Some(Act::Window(w) | Act::CloseWindow(w)) => {
+                if self.st.stage_switcher_active() {
+                    self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Floating(h) if h == w))
+                } else {
+                    self.st.switch.iter().position(|x| x == w)
+                }
+            }
+            Some(Act::StageSwitch(_, gid) | Act::StageCloseGroup(gid)) if self.st.stage_switcher_active() => {
+                self.st.switch_stages.iter().position(|s| matches!(s, SwitchStage::Group { group_id, .. } if group_id == gid))
+            }
+            Some(Act::Pair(a, b)) if !self.st.stage_switcher_active() => self.st.switcher_pairs().iter().position(|p| p.same_windows(*a, *b)).map(|k| self.st.switch.len() + k),
+            _ => None,
+        };
+        if let Some(i) = hit_i.filter(|i| *i != self.st.selected) {
+            self.st.selected = i;
+            self.dirty |= topic::VIEW;
+        }
     }
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
@@ -2367,7 +2374,7 @@ impl App {
             Key::Switch(back) => {
                 let mut first_stage_step = true;
                 if self.st.switch.is_empty() && !self.st.switch_stage_mode {
-                    self.windows();
+                    self.windows_for_switcher();
                     let stage_mode = self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off;
                     if stage_mode {
                         let primary = self.here();
@@ -2460,7 +2467,7 @@ impl App {
                 if let Some(h) = single {
                     wins::activate(h);
                 } else if let Some(p) = pair {
-                    wins::restore_pair(p.a, p.rect_a, p.b, p.rect_b, p.last_used);
+                    self.restore_pair_like_workspace(p);
                 }
                 if self.game {
                     self.after(Tick::Look, 40);
@@ -2611,7 +2618,7 @@ impl App {
             VK_RETURN => return self.key(keys::Key::SwitchDone),
             VIRTUAL_KEY(0x31..=0x39) if !filter => {
                 let i = (k.0 - VK_1.0) as usize;
-                let count = if self.st.stage_switcher_active() { self.st.switch_stages.len() } else { self.st.switch.len() };
+                let count = if self.st.stage_switcher_active() { self.st.switch_stages.len() } else { self.st.switch.len() + self.st.switcher_pairs().len() };
                 if i < count {
                     self.st.selected = i;
                     self.key(keys::Key::SwitchDone);
@@ -2681,7 +2688,15 @@ impl App {
                 })
                 .collect()
         } else {
-            self.st.switch.iter().enumerate().filter_map(|(i, h)| s.page.out.spots.iter().find(|s| matches!(s.act, Act::Window(w) if w == *h)).map(|s| (i, s.r))).collect()
+            let mut v: Vec<(usize, Rect)> =
+                self.st.switch.iter().enumerate().filter_map(|(i, h)| s.page.out.spots.iter().find(|sp| matches!(sp.act, Act::Window(w) if w == *h)).map(|sp| (i, sp.r))).collect();
+            let base = self.st.switch.len();
+            for (k, p) in self.st.switcher_pairs().into_iter().enumerate() {
+                if let Some(sp) = s.page.out.spots.iter().find(|sp| matches!(sp.act, Act::Pair(a, b) if p.same_windows(a, b))) {
+                    v.push((base + k, sp.r));
+                }
+            }
+            v
         };
         let Some(here) = tiles.iter().find(|t| t.0 == self.st.selected).map(|t| t.1) else { return };
         let best = tiles.iter().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {

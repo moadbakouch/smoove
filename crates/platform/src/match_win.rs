@@ -8,6 +8,7 @@ use smooth_core::assets::{self, CursorRole, SoundEvent};
 use smooth_core::match_win::{abgr, accent_palette, dwm_argb, readable_accent, FileTarget, MatchBackup, Part, PartBackup, RegTarget, RegValue};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Storage::StorageFile;
@@ -546,19 +547,26 @@ fn set_dwm_attr(hwnd: isize, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRI
     unsafe { DwmSetWindowAttribute(util::hwnd(hwnd), attr, &color as *const u32 as _, size_of::<u32>() as u32).is_ok() }
 }
 
+static HAS_TOUCHED_DWM: AtomicBool = AtomicBool::new(false);
+
 /// A3/A4: Synchronize DWM border and title bar colours on open normal windows.
 ///
 /// - `borders`: `Some((active_bgr, inactive_bgr))` when A3 is enabled, `None` when off.
 /// - `caption`: `Some(caption_bgr)` when A4 is enabled, `None` when off.
 /// - `in_game`: when true, immediately resets all touched windows to `DWMWA_COLOR_DEFAULT` and does nothing.
 pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, caption: Option<u32>, in_game: bool) {
+    let off = in_game || (borders.is_none() && caption.is_none());
+    if off && !HAS_TOUCHED_DWM.load(Relaxed) {
+        return;
+    }
     let mut set = touched_dwm().lock().unwrap_or_else(|e| e.into_inner());
-    if in_game || (borders.is_none() && caption.is_none()) {
+    if off {
         for &h in set.iter() {
             let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
             let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
         }
         set.clear();
+        HAS_TOUCHED_DWM.store(false, Relaxed);
         return;
     }
 
@@ -591,6 +599,7 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
             set.insert(h);
         }
     }
+    HAS_TOUCHED_DWM.store(!set.is_empty(), Relaxed);
 }
 
 /// Reset `DWMWA_BORDER_COLOR` and `DWMWA_CAPTION_COLOR` back to `DWMWA_COLOR_DEFAULT` on every visible
@@ -603,6 +612,7 @@ pub fn reset_all_dwm() {
             let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
         }
         set.clear();
+        HAS_TOUCHED_DWM.store(false, Relaxed);
     }
     unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
         unsafe {

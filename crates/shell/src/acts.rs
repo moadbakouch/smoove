@@ -417,16 +417,24 @@ impl App {
                 }
             }
             Act::Window(h) => {
-                self.close(false);
+                if self.panel() == Some(&What::Switcher) {
+                    self.end_switch();
+                } else {
+                    self.close(false);
+                }
                 if !self.stage_activate_hwnd(h) {
                     wins::activate(h);
                 }
             }
             Act::Pair(a, b) => {
                 let found = self.st.pairs.iter().find(|p| p.same_windows(a, b)).cloned();
-                self.close(false);
+                if self.panel() == Some(&What::Switcher) {
+                    self.end_switch();
+                } else {
+                    self.close(false);
+                }
                 if let Some(p) = found {
-                    wins::restore_pair(p.a, p.rect_a, p.b, p.rect_b, p.last_used);
+                    self.restore_pair_like_workspace(p);
                 }
             }
             Act::Player => self.show_player(),

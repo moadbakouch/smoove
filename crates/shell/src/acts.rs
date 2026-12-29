@@ -28,9 +28,6 @@ pub struct At {
 
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
-        if self.powerboard.is_active() && !matches!(a, Act::Powerboard(_)) {
-            self.powerboard_force_close();
-        }
         if let Act::App(id) | Act::Launch(id) = &a {
             match self.panel() {
                 Some(What::Widget(smooth_core::config::Island::Apps) | What::BarApps) if at.slot == Slot::Pop => self.long(Habit::Box),
@@ -288,7 +285,6 @@ impl App {
                 self.st.quicklook = smooth_platform::preview::quicklook_status();
                 self.dirty |= topic::VIEW;
             }
-            Act::Powerboard(app_only) => self.powerboard_toggle(app_only),
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);

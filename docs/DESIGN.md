@@ -347,4 +347,4 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Replacing Win+Tab and virtual desktops: Powerboard (`Win + Tab`) provides a live GPU-composited window spread per screen with read-only virtual desktop switching and Smoove workspaces; moving windows across Windows virtual desktops remains out of scope where Windows exposes no public interface.
+- Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

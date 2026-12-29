@@ -52,25 +52,12 @@ fn along(c: [f32; 4], x: f32) -> f32 {
     }
     at(c[1], c[3], (lo + hi) / 2.0)
 }
-/// Per-window glide target for Powerboard (coordinates in physical pixels of the host window).
-#[derive(Clone, Copy, Debug)]
-pub struct GlideItem {
-    pub source: isize,
-    pub from: Rect,
-    pub to: Rect,
-    pub opacity: f32,
-}
-
 impl Tree {
     /// The same movement the glass makes, in the words of this other compositor.
     fn curve(&self, c: [f32; 4], from: f32, to: f32, time: Duration) -> Result<IDCompositionAnimation> {
-        self.sampled(|u| along(c, u), from, to, time)
-    }
-    /// Sample an arbitrary easing function `f: [0,1] -> f32` into a 24-segment DWM animation.
-    fn sampled(&self, f: impl Fn(f32) -> f32, from: f32, to: f32, time: Duration) -> Result<IDCompositionAnimation> {
         const STEPS: usize = 24;
         let t = time.as_secs_f32().max(0.001);
-        let v = |i: usize| from + (to - from) * f(i as f32 / STEPS as f32);
+        let v = |i: usize| from + (to - from) * along(c, i as f32 / STEPS as f32);
         unsafe {
             let a = self.dev.CreateAnimation()?;
             for i in 0..STEPS {
@@ -111,7 +98,6 @@ struct Pic {
     id: isize,
     /// Only with rounded corners, which have to be as round at every size.
     page: Option<(IDCompositionVisual2, IDCompositionRectangleClip)>,
-    opacity: f32,
 }
 /// How much smaller it gets, and where it goes, to fit into `at`.
 fn fit(at: Rect, (w, h): (f32, f32)) -> (f32, Rect) {
@@ -198,82 +184,6 @@ impl Thumbs {
             }
         }
     }
-    /// Powerboard: glide every window independently from `from` to `to` on the GPU using DWM
-    /// animations (macOS cosine curve `(1 - cos(pi*t))/2`, zero CPU per frame).
-    /// Existing thumbnails are reused in place so nothing ever flickers.
-    pub fn glide(&mut self, items: &[GlideItem], radius: f32, time: Duration, springy: bool) {
-        if self.out.is_some() {
-            self.clear();
-        }
-        let mut old = std::mem::take(&mut self.shown);
-        let ease = move |u: f32| {
-            let base = 0.5 * (1.0 - (std::f32::consts::PI * u).cos());
-            if springy {
-                (base + (std::f32::consts::PI * u).sin() * u * (1.0 - u) * 0.14).clamp(0.0, 1.035)
-            } else {
-                base
-            }
-        };
-        for item in items {
-            let op = item.opacity.clamp(0.0, 1.0);
-            let existing = old.iter().position(|p| p.source == item.source).map(|i| old.remove(i));
-            let pic = match existing {
-                Some(mut p) => {
-                    let prev_q = p.fills;
-                    let prev_k = p.k;
-                    let prev_op = p.opacity;
-                    let (k1, q1) = fit(item.to, p.size);
-                    p.at = item.to;
-                    p.fills = q1;
-                    p.k = k1;
-                    p.opacity = op;
-                    if let (Some((vis, clip)), Some(t)) = (&p.page, &self.tree) {
-                        let _ = round(clip, radius / k1.max(0.05));
-                        if time.is_zero() || (prev_q == q1 && (prev_k - k1).abs() < 1e-4 && (prev_op - op).abs() < 1e-3) {
-                            let _ = set_static_visual(vis, q1, k1, op);
-                        } else {
-                            let _ = animate_visual(t, vis, (prev_q, q1), (prev_k, k1), (prev_op, op), time, ease);
-                        }
-                    } else {
-                        p.put();
-                    }
-                    Some(p)
-                }
-                None => {
-                    let mut p = match self.add(item.source, item.from, radius) {
-                        Some(p) => p,
-                        None => continue,
-                    };
-                    let (k0, q0) = fit(item.from, p.size);
-                    let (k1, q1) = fit(item.to, p.size);
-                    p.at = item.to;
-                    p.fills = q1;
-                    p.k = k1;
-                    p.opacity = op;
-                    if let (Some((vis, clip)), Some(t)) = (&p.page, &self.tree) {
-                        let _ = round(clip, radius / k1.max(0.05));
-                        if time.is_zero() {
-                            let _ = set_static_visual(vis, q1, k1, op);
-                        } else {
-                            let _ = animate_visual(t, vis, (q0, q1), (k0, k1), (op, op), time, ease);
-                        }
-                    } else {
-                        p.put();
-                    }
-                    Some(p)
-                }
-            };
-            self.shown.extend(pic);
-        }
-        for p in old {
-            self.drop_pic(p);
-        }
-        if let Some(t) = &self.tree {
-            unsafe {
-                let _ = t.dev.Commit();
-            }
-        }
-    }
     /// At once.
     pub fn clear(&mut self) {
         if self.out.take().is_some() {
@@ -329,12 +239,12 @@ impl Thumbs {
                     let v = IUnknown::from_raw(v);
                     if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
                         let _ = DwmUnregisterThumbnail(plain);
-                        return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page), opacity: 1.0 });
+                        return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page) });
                     }
                     let _ = DwmUnregisterThumbnail(id);
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None, opacity: 1.0 };
+            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None };
             p.put();
             Some(p)
         }
@@ -365,34 +275,6 @@ impl Pic {
                 }
             };
         }
-    }
-}
-
-fn set_static_visual(vis: &IDCompositionVisual2, q: Rect, k: f32, opacity: f32) -> Result<()> {
-    unsafe {
-        vis.SetOffsetX2(0.0)?;
-        vis.SetOffsetY2(0.0)?;
-        vis.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: q.x, M32: q.y })?;
-        vis.cast::<IDCompositionVisual3>()?.SetOpacity2(opacity)
-    }
-}
-
-fn animate_visual(t: &Tree, vis: &IDCompositionVisual2, pos: (Rect, Rect), scale: (f32, f32), op: (f32, f32), time: Duration, ease: impl Fn(f32) -> f32 + Copy) -> Result<()> {
-    unsafe {
-        let s = t.dev.CreateScaleTransform()?;
-        s.SetCenterX2(0.0)?;
-        s.SetCenterY2(0.0)?;
-        s.SetScaleX(&t.sampled(ease, scale.0, scale.1, time)?)?;
-        s.SetScaleY(&t.sampled(ease, scale.0, scale.1, time)?)?;
-        vis.SetTransform(&s)?;
-        vis.SetOffsetX(&t.sampled(ease, pos.0.x, pos.1.x, time)?)?;
-        vis.SetOffsetY(&t.sampled(ease, pos.0.y, pos.1.y, time)?)?;
-        if (op.0 - op.1).abs() > 1e-3 {
-            vis.cast::<IDCompositionVisual3>()?.SetOpacity(&t.sampled(ease, op.0, op.1, time)?)?;
-        } else {
-            vis.cast::<IDCompositionVisual3>()?.SetOpacity2(op.1)?;
-        }
-        Ok(())
     }
 }
 

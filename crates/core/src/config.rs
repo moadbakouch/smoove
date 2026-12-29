@@ -91,7 +91,6 @@ pub enum Control {
     Cast,
     Accessibility,
     Clipboard,
-    Powerboard,
     ShowDesktop,
     Settings,
     Tray,
@@ -115,7 +114,6 @@ impl Control {
         Control::Cast,
         Control::Accessibility,
         Control::Clipboard,
-        Control::Powerboard,
         Control::ShowDesktop,
         Control::Settings,
         Control::Tray,
@@ -145,7 +143,6 @@ impl Control {
             Control::Cast => "cast",
             Control::Accessibility => "accessibility",
             Control::Clipboard => "clipboard",
-            Control::Powerboard => "powerboard",
             Control::ShowDesktop => "show-desktop",
             Control::Settings => "settings",
             Control::Tray => "tray",
@@ -170,27 +167,6 @@ choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 choice!(AppsOn { Everywhere, Own, MainAndOwn });
 choice!(ZoneLayout { Halves, Thirds, Quarters, Priority, Focus });
-
-/// 0.9.0: *Powerboard* — macOS Mission Control-style live window spread (`Win + Tab`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PowerboardConfig {
-    /// Master switch: `Win + Tab` and Quick Settings tile open Powerboard.
-    pub enabled: bool,
-    /// Show a Powerboard button on the bar.
-    pub bar_button: bool,
-    /// Trigger Powerboard when moving the pointer into the top-left corner of a screen.
-    pub hot_corner: bool,
-    /// Show minimised windows in a smaller dock row at the bottom.
-    pub show_minimized: bool,
-    /// Group windows of the same app into neat stacks.
-    pub group_by_app: bool,
-}
-impl Default for PowerboardConfig {
-    fn default() -> Self {
-        Self { enabled: true, bar_button: false, hot_corner: false, show_minimized: true, group_by_app: false }
-    }
-}
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -490,8 +466,6 @@ pub struct Bar {
     pub zones: bool,
     /// C6: Layout used for Shift+drag window zones (adapts automatically on upright screens).
     pub zones_layout: ZoneLayout,
-    /// 0.9.0: Powerboard (`Win + Tab`) live window spread settings.
-    pub powerboard: PowerboardConfig,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -753,7 +727,6 @@ impl Default for Bar {
             window_pairs: true,
             zones: false,
             zones_layout: ZoneLayout::Halves,
-            powerboard: PowerboardConfig::default(),
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,

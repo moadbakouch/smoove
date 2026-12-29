@@ -1,44 +1,54 @@
-//! Smoove *Stage Manager* — per-monitor floating 3D-tilted recent stages edge strip.
+//! Smoove *Stage Manager v2* — per-monitor GPU 3D Stage Strip + Full-Monitor Sideways Animator.
 //!
-//! Architecture per monitor (created ONLY when Stage Manager is ON and not in a game):
-//! - `bg_hwnd`: transparent `WS_EX_NOREDIRECTIONBITMAP` popup holding GPU DirectComposition
-//!   3D-tilted live DWM thumbnails (`Thumbs::show_tilted`), floating directly over the desktop.
-//! - `ui_hwnd`: per-pixel alpha layered chrome directly above `bg_hwnd` (and strictly below Smoove's bar)
-//!   drawing card rims, group count badges, app name badges, hover accent highlight, and drag-to-merge hint.
-//! - Zero clicks are stolen outside the card column; completely destroyed when Stage Manager is OFF.
-use smooth_compose::{Thumbs, TiltedThumb};
+//! Architecture per monitor (created ONLY when Stage Manager is ON and never during games):
+//! - `strip_bg_hwnd`: transparent `WS_EX_NOREDIRECTIONBITMAP` popup hosting `StageStripScene`
+//!   (true 3D DirectComposition card subtrees: soft shadow + cropped live DWM thumbnails +
+//!   3D-aligned glass/accent border + floating high-DPI App Icon badge + multi-window count pill).
+//! - `strip_hit_hwnd`: invisible per-pixel alpha hit-test window (`alpha = 1` strictly inside cards,
+//!   `alpha = 0` outside) handling hover, 1-click switch, Shift+click merge, live 3D drag-out,
+//!   right-click menu, and OLE spring-loaded file drag (`IDropTarget`, properly revoked before destroy).
+//! - `fx_hwnd`: full-monitor transparent `WS_EX_NOREDIRECTIONBITMAP` overlay hosting `StageTransitionScene`
+//!   for 60–240Hz GPU 3D sideways fly-in/fly-out transitions & live 3D drag previews.
+//!   **Explicitly `SW_HIDE`-d whenever idle** so Windows DirectFlip / MPO / VRR are 100% untouched at rest!
+use smooth_compose::{Bitmap, DragPreviewSpec, Gfx, StageCardSpec, StageStripScene, StageTransitionScene, TransitionFlight};
 use smooth_core::config::StageSide;
-use smooth_core::{rect, Rect};
+use smooth_core::stage::StripCardLayout;
+use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id, Monitor};
 use smooth_platform::Post;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-/// Logical width of the floating Stage Manager strip along the screen edge.
-pub const STRIP_W: f32 = 188.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageUiEvent {
     Hover { monitor: isize, group_id: Option<u64> },
     Switch { monitor: isize, group_id: u64 },
     Merge { monitor: isize, group_id: u64 },
+    DragMove { monitor: isize, group_id: u64, px: i32, py: i32, ready_to_merge: bool },
+    DragCancel { monitor: isize },
+    SpringSwitch { monitor: isize, group_id: u64 },
     Context { monitor: isize, group_id: u64, px: i32, py: i32 },
     PointerLeft { monitor: isize },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StripCard {
-    pub group_id: u64,
-    /// Up to 3 window handles in this stage (frontmost last, fanned into a mini-stack when > 1).
-    pub windows: Vec<isize>,
-    pub label: String,
+    pub layout: StripCardLayout,
+    /// Up to 3 window handles in this stage (frontmost last) paired with optional visible source insets.
+    pub windows: Vec<smooth_compose::stage3d::WindowThumb>,
     pub count: usize,
+    pub icon: Option<Rc<Bitmap>>,
 }
 
 #[derive(Clone)]
@@ -52,44 +62,126 @@ pub struct MonitorStripSpec {
     pub radius: f32,
     pub reduce_motion: bool,
     pub hovered: Option<u64>,
+    pub anim_dur: Duration,
     pub cards: Vec<StripCard>,
 }
 
 #[derive(Clone)]
 struct HitCard {
+    /// Card rectangle in `strip_hit_hwnd` client coordinates (physical pixels).
     rect: Rect,
     group_id: u64,
 }
 
-struct UiStripState {
+struct HitStripState {
     monitor_id: isize,
     side: StageSide,
     wx: i32,
     wy: i32,
-    ww: i32,
-    wh: i32,
     hits: Vec<HitCard>,
     last_hover: Option<u64>,
     drag_group: Option<u64>,
     drag_start: (i32, i32),
-    dragging_out: bool,
+    dragging_moved: bool,
+    dragging_ready: bool,
+    /// Spring-loaded file drag hover tracking `(group_id, entered_at, fired)`.
+    spring_hover: Option<(u64, Instant, bool)>,
 }
 
 thread_local! {
-    static STRIPS: RefCell<HashMap<isize, UiStripState>> = RefCell::new(HashMap::new());
+    static STRIPS: RefCell<HashMap<isize, HitStripState>> = RefCell::new(HashMap::new());
     static POST: RefCell<Option<Post<StageUiEvent>>> = const { RefCell::new(None) };
 }
 
-struct MonitorStrip {
-    bg_hwnd: isize,
-    ui_hwnd: isize,
-    thumbs: Thumbs,
+#[implement(IDropTarget)]
+struct StripDropTarget {
+    hit_hwnd: isize,
 }
 
-/// Manages all per-monitor floating Stage Manager edge strips.
+impl IDropTarget_Impl for StripDropTarget_Impl {
+    fn DragEnter(&self, _data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.on_drag(pt, effect);
+        Ok(())
+    }
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.on_drag(pt, effect);
+        Ok(())
+    }
+    fn DragLeave(&self) -> Result<()> {
+        STRIPS.with_borrow_mut(|map| {
+            if let Some(st) = map.get_mut(&self.hit_hwnd) {
+                st.spring_hover = None;
+            }
+        });
+        Ok(())
+    }
+    fn Drop(&self, _data: Ref<'_, IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        STRIPS.with_borrow_mut(|map| {
+            if let Some(st) = map.get_mut(&self.hit_hwnd) {
+                st.spring_hover = None;
+            }
+        });
+        if !effect.is_null() {
+            unsafe {
+                *effect = DROPEFFECT_NONE;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl StripDropTarget {
+    fn on_drag(&self, pt: &POINTL, effect: *mut DROPEFFECT) {
+        let mut emit = None;
+        let mut on_card = false;
+        STRIPS.with_borrow_mut(|map| {
+            let Some(st) = map.get_mut(&self.hit_hwnd) else { return };
+            let lx = (pt.x - st.wx) as f32;
+            let ly = (pt.y - st.wy) as f32;
+            let card = st.hits.iter().find(|c| lx >= c.rect.x && lx <= c.rect.right() && ly >= c.rect.y && ly <= c.rect.bottom()).map(|c| c.group_id);
+            match (card, &mut st.spring_hover) {
+                (Some(gid), Some((cur, since, fired))) if *cur == gid => {
+                    on_card = true;
+                    if !*fired && since.elapsed() >= Duration::from_millis(550) {
+                        *fired = true;
+                        emit = Some(StageUiEvent::SpringSwitch { monitor: st.monitor_id, group_id: gid });
+                    }
+                }
+                (Some(gid), slot) => {
+                    on_card = true;
+                    *slot = Some((gid, Instant::now(), false));
+                }
+                (None, slot) => {
+                    *slot = None;
+                }
+            }
+        });
+        if !effect.is_null() {
+            unsafe {
+                *effect = if on_card { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            }
+        }
+        if let Some(ev) = emit {
+            post(ev);
+        }
+    }
+}
+
+struct MonitorStage {
+    strip_bg_hwnd: isize,
+    strip_hit_hwnd: isize,
+    fx_hwnd: isize,
+    strip_scene: StageStripScene,
+    fx_scene: StageTransitionScene,
+    fx_visible: bool,
+    drop_registered: bool,
+    last_mon: (i32, i32, i32, i32),
+}
+
+/// Manages all per-monitor floating GPU 3D Stage Manager strips & full-monitor sideways transition overlays.
 #[derive(Default)]
 pub struct StageStripHost {
-    strips: HashMap<isize, MonitorStrip>,
+    strips: HashMap<isize, MonitorStage>,
 }
 
 impl StageStripHost {
@@ -98,105 +190,164 @@ impl StageStripHost {
     }
 
     pub fn is_own_window(&self, h: isize) -> bool {
-        self.strips.values().any(|s| s.bg_hwnd == h || s.ui_hwnd == h)
+        self.strips.values().any(|s| s.strip_bg_hwnd == h || s.strip_hit_hwnd == h || s.fx_hwnd == h)
     }
 
-    pub fn sync(&mut self, specs: &[MonitorStripSpec]) {
-        let keep: Vec<isize> = specs.iter().filter(|s| s.visible && !s.cards.is_empty()).map(|s| s.monitor.id).collect();
-        let drop_ids: Vec<isize> = self.strips.keys().copied().filter(|id| !keep.contains(id)).collect();
-        for mid in drop_ids {
+    fn ensure_monitor(&mut self, m: &Monitor, side: StageSide, bar_hwnd: isize) -> &mut MonitorStage {
+        let mon_box = (m.x, m.y, m.w, m.h);
+        let entry = self.strips.entry(m.id).or_insert_with(|| create_monitor_stage(m.id, side, mon_box, bar_hwnd));
+        if entry.last_mon != mon_box {
+            entry.last_mon = mon_box;
+            unsafe {
+                let _ = SetWindowPos(hwnd(entry.fx_hwnd), None, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+        }
+        entry
+    }
+
+    pub fn sync(&mut self, gfx: &Gfx, specs: &[MonitorStripSpec]) {
+        let keep_mons: Vec<isize> = specs.iter().map(|s| s.monitor.id).collect();
+        let gone: Vec<isize> = self.strips.keys().copied().filter(|id| !keep_mons.contains(id)).collect();
+        for mid in gone {
             if let Some(mut st) = self.strips.remove(&mid) {
-                destroy_strip(&mut st);
+                destroy_monitor_stage(&mut st);
             }
         }
 
         for spec in specs {
+            let m = &spec.monitor;
             if !spec.visible || spec.cards.is_empty() {
+                if let Some(st) = self.strips.get_mut(&m.id) {
+                    st.strip_scene.clear();
+                    unsafe {
+                        let _ = ShowWindow(hwnd(st.strip_hit_hwnd), SW_HIDE);
+                        let _ = ShowWindow(hwnd(st.strip_bg_hwnd), SW_HIDE);
+                    }
+                    STRIPS.with_borrow_mut(|map| {
+                        if let Some(h) = map.get_mut(&st.strip_hit_hwnd) {
+                            h.hits.clear();
+                            h.last_hover = None;
+                        }
+                    });
+                }
                 continue;
             }
-            let m = &spec.monitor;
+
             let scale = m.scale.max(1.0);
-            let sw = (STRIP_W * scale).round() as i32;
-            let card_h = (104.0 * scale).round() as i32;
-            let gap = (14.0 * scale).round() as i32;
-            let pad_y = (16.0 * scale).round() as i32;
-            let n = spec.cards.len() as i32;
-            let sh = (n * card_h + (n - 1).max(0) * gap + pad_y * 2).min(m.h - (100.0 * scale) as i32).max(card_h + pad_y * 2);
-            let sx = match spec.side {
-                StageSide::Left => m.x + (8.0 * scale).round() as i32,
-                StageSide::Right => m.x + m.w - sw - (8.0 * scale).round() as i32,
-            };
-            let sy = m.y + (m.h - sh) / 2;
+            // Compute tight strip bounding window in screen coords with generous padding for 3D shadow + hover Z-lift!
+            let pad = (44.0 * scale).round() as i32;
+            let min_x = spec.cards.iter().map(|c| c.layout.rect.x).fold(f32::INFINITY, f32::min).floor() as i32;
+            let min_y = spec.cards.iter().map(|c| c.layout.rect.y).fold(f32::INFINITY, f32::min).floor() as i32;
+            let max_x = spec.cards.iter().map(|c| c.layout.rect.right()).fold(0.0f32, f32::max).ceil() as i32;
+            let max_y = spec.cards.iter().map(|c| c.layout.rect.bottom()).fold(0.0f32, f32::max).ceil() as i32;
+            let wx = (m.x + min_x - pad).max(m.x);
+            let wy = (m.y + min_y - pad).max(m.y);
+            let wx2 = (m.x + max_x + pad).min(m.x + m.w);
+            let wy2 = (m.y + max_y + pad).min(m.y + m.h);
+            let ww = (wx2 - wx).max(64);
+            let wh = (wy2 - wy).max(64);
 
-            let host = self.strips.entry(m.id).or_insert_with(|| create_strip(m.id, spec.side, (sx, sy, sw, sh), spec.bar_hwnd));
-
-            // Keep z-order strictly below Smoove's bar when visible, or topmost when bar is hidden.
+            let host = self.ensure_monitor(m, spec.side, spec.bar_hwnd);
+            let below = z_below(spec.bar_hwnd);
             unsafe {
-                let below = if spec.bar_hwnd != 0 && IsWindowVisible(hwnd(spec.bar_hwnd)).as_bool() { Some(hwnd(spec.bar_hwnd)) } else { Some(HWND_TOPMOST) };
-                let _ = SetWindowPos(hwnd(host.ui_hwnd), below, sx, sy, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                let _ = SetWindowPos(hwnd(host.bg_hwnd), Some(hwnd(host.ui_hwnd)), sx, sy, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(hwnd(host.strip_hit_hwnd), below, wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                let _ = SetWindowPos(hwnd(host.strip_bg_hwnd), Some(hwnd(host.strip_hit_hwnd)), wx, wy, ww, wh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
 
-            // Compute stacked card rects & DirectComposition 3D-tilted thumbnails.
-            let pad_x = (12.0 * scale).round() as i32;
-            let base_w = (sw - pad_x * 2) as f32;
-            let eff_card_h = ((sh - pad_y * 2 - (n - 1).max(0) * gap) / n.max(1)).max(64) as f32;
-            let mut thumbs: Vec<TiltedThumb> = Vec::new();
-            let mut hits: Vec<HitCard> = Vec::new();
-            let base_tilt = if spec.reduce_motion {
-                0.0
-            } else {
-                match spec.side {
-                    StageSide::Left => 12.0,
-                    StageSide::Right => -12.0,
-                }
-            };
-
-            let mut cy = pad_y as f32;
-            for card in &spec.cards {
-                let is_hov = spec.hovered == Some(card.group_id);
-                let grow = if is_hov { 4.0 * scale } else { 0.0 };
-                let card_r = rect(pad_x as f32 - grow * 0.5, cy - grow * 0.5, base_w + grow, eff_card_h + grow);
-                let tilt = if is_hov { 0.0 } else { base_tilt };
-
-                // Fan up to 3 windows for bundled multi-window groups (back-to-front).
-                let show_wins: Vec<isize> = card.windows.iter().rev().take(3).rev().copied().collect();
-                let layers = show_wins.len();
-                let fan_x = if layers > 1 { 8.0 * scale } else { 0.0 };
-                let fan_y = if layers > 1 { 6.0 * scale } else { 0.0 };
-                let w_each = (card_r.w - fan_x * (layers - 1) as f32).max(40.0);
-                let h_each = (card_r.h - fan_y * (layers - 1) as f32).max(32.0);
-                for (li, &win_h) in show_wins.iter().enumerate() {
-                    let fx = card_r.x + (li as f32) * fan_x;
-                    let fy = card_r.y + ((layers - 1 - li) as f32) * fan_y;
-                    let op = if li + 1 == layers { 1.0 } else { 0.82 };
-                    thumbs.push(TiltedThumb { source: win_h, at: rect(fx, fy, w_each, h_each), tilt_deg: tilt, opacity: op });
-                }
-                hits.push(HitCard { rect: card_r, group_id: card.group_id });
-                cy += eff_card_h + gap as f32;
+            // Convert monitor-local card rects into strip-window-local coordinates.
+            let ox = (wx - m.x) as f32;
+            let oy = (wy - m.y) as f32;
+            let mut card_specs = Vec::with_capacity(spec.cards.len());
+            let mut hits = Vec::with_capacity(spec.cards.len());
+            for c in &spec.cards {
+                let local_r = Rect { x: c.layout.rect.x - ox, y: c.layout.rect.y - oy, w: c.layout.rect.w, h: c.layout.rect.h };
+                hits.push(HitCard { rect: local_r, group_id: c.layout.group_id });
+                card_specs.push(StageCardSpec {
+                    group_id: c.layout.group_id,
+                    windows: c.windows.clone(),
+                    rect: local_r,
+                    tilt_y_deg: c.layout.tilt_y_deg,
+                    tilt_x_deg: c.layout.tilt_x_deg,
+                    hover_scale: c.layout.scale,
+                    hovered: spec.hovered == Some(c.layout.group_id),
+                    count: c.count,
+                    radius: (spec.radius * scale).clamp(8.0, 16.0),
+                    scale,
+                    dark: spec.dark,
+                    accent: spec.accent,
+                    icon: c.icon.clone(),
+                });
             }
 
-            host.thumbs.show_tilted(&thumbs, (spec.radius * scale).clamp(6.0, 14.0));
-            let dragging_group = STRIPS.with_borrow(|map| map.get(&host.ui_hwnd).filter(|s| s.dragging_out).and_then(|s| s.drag_group));
-            paint_strip_ui(hwnd(host.ui_hwnd), spec, (sx, sy, sw, sh), &hits, dragging_group);
+            let dur = if spec.reduce_motion { Duration::ZERO } else { spec.anim_dur };
+            host.strip_scene.sync(gfx, &card_specs, dur);
+            paint_hit_mask(hwnd(host.strip_hit_hwnd), (wx, wy, ww, wh), &hits);
 
             STRIPS.with_borrow_mut(|map| {
-                if let Some(st) = map.get_mut(&host.ui_hwnd) {
+                if let Some(st) = map.get_mut(&host.strip_hit_hwnd) {
                     st.side = spec.side;
-                    st.wx = sx;
-                    st.wy = sy;
-                    st.ww = sw;
-                    st.wh = sh;
+                    st.wx = wx;
+                    st.wy = wy;
                     st.hits = hits;
                 }
             });
         }
     }
 
+    /// Phase 1 of a zero-flash sideways 3D transition: show `fx_hwnd` strictly below the bar and commit Frame 0!
+    pub fn prepare_transition(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, flights: &[TransitionFlight]) -> bool {
+        let host = self.ensure_monitor(m, side, bar_hwnd);
+        if !host.fx_scene.prepare_frame_zero(gfx, flights) {
+            return false;
+        }
+        let below = z_below(bar_hwnd);
+        unsafe {
+            let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        host.fx_visible = true;
+        true
+    }
+
+    /// Phase 2: Launch the GPU 3D keyframe flight on `monitor_id`.
+    pub fn launch_transition(&mut self, monitor_id: isize, duration: Duration) {
+        if let Some(host) = self.strips.get_mut(&monitor_id) {
+            host.fx_scene.launch_flight(duration);
+        }
+    }
+
+    /// Show live 3D floating card following the cursor while dragging a card out of the strip toward center stage.
+    pub fn show_drag_preview(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, spec: &DragPreviewSpec) {
+        let host = self.ensure_monitor(m, side, bar_hwnd);
+        host.fx_scene.show_drag_card(gfx, spec);
+        if !host.fx_visible {
+            let below = z_below(bar_hwnd);
+            unsafe {
+                let _ = SetWindowPos(hwnd(host.fx_hwnd), below, m.x, m.y, m.w, m.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            host.fx_visible = true;
+        }
+    }
+
+    /// Clear transition/drag visuals and explicitly `SW_HIDE` `fx_hwnd` so DirectFlip/MPO/VRR are 100% restored at rest!
+    pub fn finish_fx(&mut self, monitor_id: Option<isize>) {
+        for (&mid, host) in &mut self.strips {
+            if monitor_id.is_some_and(|want| want != mid) {
+                continue;
+            }
+            host.fx_scene.clear();
+            if host.fx_visible {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
+        }
+    }
+
     pub fn hide_all(&mut self) {
-        let all: Vec<MonitorStrip> = self.strips.drain().map(|(_, s)| s).collect();
+        let all: Vec<MonitorStage> = self.strips.drain().map(|(_, s)| s).collect();
         for mut st in all {
-            destroy_strip(&mut st);
+            destroy_monitor_stage(&mut st);
         }
     }
 }
@@ -207,57 +358,119 @@ impl Drop for StageStripHost {
     }
 }
 
-fn create_strip(monitor_id: isize, side: StageSide, (x, y, w, h): (i32, i32, i32, i32), bar_hwnd: isize) -> MonitorStrip {
+fn z_below(bar_hwnd: isize) -> Option<HWND> {
+    unsafe {
+        if bar_hwnd != 0 && IsWindowVisible(hwnd(bar_hwnd)).as_bool() {
+            Some(hwnd(bar_hwnd))
+        } else {
+            Some(HWND_TOPMOST)
+        }
+    }
+}
+
+fn create_monitor_stage(monitor_id: isize, side: StageSide, mon_box: (i32, i32, i32, i32), bar_hwnd: isize) -> MonitorStage {
+    let (mx, my, mw, mh) = mon_box;
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let bg_cls = w!("SmooveStageBg");
-        let ui_cls = w!("SmooveStageUi");
-        let wc_bg = WNDCLASSW { lpfnWndProc: Some(bg_proc), hInstance: hinst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: bg_cls, ..Default::default() };
-        let wc_ui = WNDCLASSW { lpfnWndProc: Some(ui_proc), hInstance: hinst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: ui_cls, ..Default::default() };
-        RegisterClassW(&wc_bg);
-        RegisterClassW(&wc_ui);
+        let ui_cls = w!("SmooveStageHit");
+        let fx_cls = w!("SmooveStageFx");
+        let cur = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bg_proc), hInstance: hinst.into(), hCursor: cur, lpszClassName: bg_cls, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(hit_proc), hInstance: hinst.into(), hCursor: cur, lpszClassName: ui_cls, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bg_proc), hInstance: hinst.into(), hCursor: cur, lpszClassName: fx_cls, ..Default::default() });
 
-        // `WS_EX_NOREDIRECTIONBITMAP` makes the background host 100% transparent outside DirectComposition thumbnails!
         let bg = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
             bg_cls,
             w!("Smoove Stage"),
             WS_POPUP,
-            x,
-            y,
-            w,
-            h,
+            mx,
+            my,
+            64,
+            64,
             None,
             None,
             Some(hinst.into()),
             None,
         )
         .unwrap_or_default();
-        let ui = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, ui_cls, w!("Smoove Stage UI"), WS_POPUP, x, y, w, h, None, None, Some(hinst.into()), None)
+        let hit = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, ui_cls, w!("Smoove Stage Hit"), WS_POPUP, mx, my, 64, 64, None, None, Some(hinst.into()), None)
             .unwrap_or_default();
+        // `fx_hwnd` starts HIDDEN (`!WS_VISIBLE`) so it never touches DirectFlip/MPO when idle!
+        let fx = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
+            fx_cls,
+            w!("Smoove Stage FX"),
+            WS_POPUP,
+            mx,
+            my,
+            mw,
+            mh,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .unwrap_or_default();
 
-        let (bg_id, ui_id) = (id(bg), id(ui));
+        let (bg_id, hit_id, fx_id) = (id(bg), id(hit), id(fx));
         STRIPS.with_borrow_mut(|map| {
-            map.insert(ui_id, UiStripState { monitor_id, side, wx: x, wy: y, ww: w, wh: h, hits: Vec::new(), last_hover: None, drag_group: None, drag_start: (0, 0), dragging_out: false });
+            map.insert(
+                hit_id,
+                HitStripState {
+                    monitor_id,
+                    side,
+                    wx: mx,
+                    wy: my,
+                    hits: Vec::new(),
+                    last_hover: None,
+                    drag_group: None,
+                    drag_start: (0, 0),
+                    dragging_moved: false,
+                    dragging_ready: false,
+                    spring_hover: None,
+                },
+            );
         });
-        let below = if bar_hwnd != 0 && IsWindowVisible(hwnd(bar_hwnd)).as_bool() { Some(hwnd(bar_hwnd)) } else { Some(HWND_TOPMOST) };
-        let _ = SetWindowPos(ui, below, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = SetWindowPos(bg, Some(ui), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        MonitorStrip { bg_hwnd: bg_id, ui_hwnd: ui_id, thumbs: Thumbs::new(bg_id) }
+        let target: IDropTarget = StripDropTarget { hit_hwnd: hit_id }.into();
+        let drop_registered = RegisterDragDrop(hit, &target).is_ok();
+        let below = z_below(bar_hwnd);
+        let _ = SetWindowPos(hit, below, mx, my, 64, 64, SWP_NOACTIVATE);
+        let _ = SetWindowPos(bg, Some(hit), mx, my, 64, 64, SWP_NOACTIVATE);
+        MonitorStage {
+            strip_bg_hwnd: bg_id,
+            strip_hit_hwnd: hit_id,
+            fx_hwnd: fx_id,
+            strip_scene: StageStripScene::new(bg_id),
+            fx_scene: StageTransitionScene::new(fx_id),
+            fx_visible: false,
+            drop_registered,
+            last_mon: mon_box,
+        }
     }
 }
 
-fn destroy_strip(st: &mut MonitorStrip) {
-    st.thumbs.clear();
+fn destroy_monitor_stage(st: &mut MonitorStage) {
+    st.strip_scene.clear();
+    st.fx_scene.clear();
     STRIPS.with_borrow_mut(|m| {
-        m.remove(&st.ui_hwnd);
+        m.remove(&st.strip_hit_hwnd);
     });
     unsafe {
-        if st.ui_hwnd != 0 {
-            let _ = DestroyWindow(hwnd(st.ui_hwnd));
+        // CRITICAL: Always revoke OLE drop target BEFORE destroying the HWND!
+        if st.drop_registered && st.strip_hit_hwnd != 0 {
+            let _ = RevokeDragDrop(hwnd(st.strip_hit_hwnd));
+            st.drop_registered = false;
         }
-        if st.bg_hwnd != 0 {
-            let _ = DestroyWindow(hwnd(st.bg_hwnd));
+        if st.strip_hit_hwnd != 0 {
+            let _ = DestroyWindow(hwnd(st.strip_hit_hwnd));
+        }
+        if st.strip_bg_hwnd != 0 {
+            let _ = DestroyWindow(hwnd(st.strip_bg_hwnd));
+        }
+        if st.fx_hwnd != 0 {
+            let _ = DestroyWindow(hwnd(st.fx_hwnd));
         }
     }
 }
@@ -274,7 +487,7 @@ unsafe extern "system" fn bg_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     unsafe { DefWindowProcW(h, msg, w, l) }
 }
 
-unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+unsafe extern "system" fn hit_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let hid = id(h);
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -289,15 +502,19 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         StageSide::Left => lx - st.drag_start.0,
                         StageSide::Right => st.drag_start.0 - lx,
                     };
-                    let out = dx > 48;
-                    if out != st.dragging_out {
-                        st.dragging_out = out;
-                        emit = Some(StageUiEvent::Hover { monitor: st.monitor_id, group_id: Some(gid) });
+                    let dy = (ly - st.drag_start.1).abs();
+                    if dx.abs() > 10 || dy > 10 {
+                        st.dragging_moved = true;
                     }
-                    if out {
-                        unsafe {
-                            if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
-                                SetCursor(Some(cur));
+                    if st.dragging_moved {
+                        let ready = dx > 56;
+                        st.dragging_ready = ready;
+                        emit = Some(StageUiEvent::DragMove { monitor: st.monitor_id, group_id: gid, px: st.wx + lx, py: st.wy + ly, ready_to_merge: ready });
+                        if ready {
+                            unsafe {
+                                if let Ok(cur) = LoadCursorW(None, IDC_SIZEALL) {
+                                    SetCursor(Some(cur));
+                                }
                             }
                         }
                     }
@@ -329,7 +546,8 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 if let Some(card) = st.hits.iter().find(|c| lx >= c.rect.x && lx <= c.rect.right() && ly >= c.rect.y && ly <= c.rect.bottom()) {
                     st.drag_group = Some(card.group_id);
                     st.drag_start = (lx as i32, ly as i32);
-                    st.dragging_out = false;
+                    st.dragging_moved = false;
+                    st.dragging_ready = false;
                     captured = true;
                 }
             });
@@ -353,9 +571,16 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                         StageSide::Left => lx - st.drag_start.0,
                         StageSide::Right => st.drag_start.0 - lx,
                     };
-                    let merged = shift || st.dragging_out || dx > 48;
-                    st.dragging_out = false;
-                    emit = Some(if merged { StageUiEvent::Merge { monitor: st.monitor_id, group_id: gid } } else { StageUiEvent::Switch { monitor: st.monitor_id, group_id: gid } });
+                    let moved = std::mem::take(&mut st.dragging_moved);
+                    let ready = std::mem::take(&mut st.dragging_ready);
+                    if shift || ready || dx > 56 {
+                        emit = Some(StageUiEvent::Merge { monitor: st.monitor_id, group_id: gid });
+                    } else if moved {
+                        // User dragged slightly then let go back inside the strip -> cancel drag cleanly.
+                        emit = Some(StageUiEvent::DragCancel { monitor: st.monitor_id });
+                    } else {
+                        emit = Some(StageUiEvent::Switch { monitor: st.monitor_id, group_id: gid });
+                    }
                 }
             });
             if had_cap {
@@ -364,6 +589,22 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 }
             }
             if let Some(ev) = emit {
+                post(ev);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let mut cancel = None;
+            STRIPS.with_borrow_mut(|map| {
+                if let Some(st) = map.get_mut(&hid) {
+                    if st.drag_group.take().is_some() {
+                        st.dragging_moved = false;
+                        st.dragging_ready = false;
+                        cancel = Some(StageUiEvent::DragCancel { monitor: st.monitor_id });
+                    }
+                }
+            });
+            if let Some(ev) = cancel {
                 post(ev);
             }
             LRESULT(0)
@@ -403,9 +644,12 @@ unsafe extern "system" fn ui_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 
-fn paint_strip_ui(h: HWND, spec: &MonitorStripSpec, (wx, wy, ww, wh): (i32, i32, i32, i32), hits: &[HitCard], dragging_group: Option<u64>) {
-    let scale = spec.monitor.scale.max(1.0);
-    let fr = smooth_core::i18n::french();
+/// Paint an invisible 1-alpha hit-test mask strictly inside card rects (0-alpha click-through everywhere else).
+/// All visual rendering (shadows, 3D rims, live thumbnails, App Icons) happens inside DirectComposition 3D!
+fn paint_hit_mask(h: HWND, (wx, wy, ww, wh): (i32, i32, i32, i32), hits: &[HitCard]) {
+    if ww <= 0 || wh <= 0 {
+        return;
+    }
     unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -421,65 +665,20 @@ fn paint_strip_ui(h: HWND, spec: &MonitorStripSpec, (wx, wy, ww, wh): (i32, i32,
         };
         let old_bmp = SelectObject(mem_dc, bmp.into());
         let buf = std::slice::from_raw_parts_mut(bits as *mut u8, (ww as usize) * (wh as usize) * 4);
-        buf.fill(0); // 100% click-through transparent outside card areas!
+        buf.fill(0);
 
-        let (ar, ag, ab) = spec.accent;
-        let pill_bg = if spec.dark { (20u8, 20u8, 26u8, 218u8) } else { (246u8, 246u8, 250u8, 226u8) };
-        let pill_bd = if spec.dark { (255u8, 255u8, 255u8, 46u8) } else { (0u8, 0u8, 0u8, 36u8) };
-        let fg_ref = if spec.dark { 0x00F4_F4F6 } else { 0x0016_161A };
-
-        let ui_font = CreateFontW(-(11.5 * scale).round() as i32, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-        let old_font = SelectObject(mem_dc, ui_font.into());
-        SetBkMode(mem_dc, TRANSPARENT);
-
-        for (hit, card) in hits.iter().zip(spec.cards.iter()) {
-            let r = hit.rect;
-            let (rx, ry, rw, rh) = (r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32);
-            let is_hov = spec.hovered == Some(card.group_id);
-            let is_drag = dragging_group == Some(card.group_id);
-            let rad = (spec.radius * scale).clamp(6.0, 14.0) as i32;
-
-            // Invisible alpha=1 hit surface strictly inside each card rect so clicks/hovers hit the whole thumbnail cleanly.
-            fill_hit_area(buf, (ww, wh), (rx, ry, rw, rh));
-
-            // Crisp border rim (accent when hovered/dragging, subtle glass rim at rest).
-            if is_hov || is_drag {
-                draw_rounded_outline(buf, (ww, wh), (rx - 2, ry - 2, rw + 4, rh + 4), rad + 2, (2.5 * scale).round() as i32, (ar, ag, ab, 240));
-            } else {
-                draw_rounded_outline(buf, (ww, wh), (rx, ry, rw, rh), rad, 1, pill_bd);
-            }
-
-            // Group count pill in top-right when 2+ windows are bundled in this stage.
-            if card.count > 1 {
-                let bsz = (22.0 * scale).round() as i32;
-                let bx = (rx + rw - bsz - (4.0 * scale) as i32).clamp(2, ww - bsz - 2);
-                let by = (ry + (4.0 * scale) as i32).clamp(2, wh - bsz - 2);
-                fill_rounded_rect(buf, (ww, wh), (bx, by, bsz, bsz), bsz / 2, (ar, ag, ab, 238), (255, 255, 255, 90));
-                draw_text_opaque(mem_dc, buf, ww, wh, &card.count.to_string(), RECT { left: bx, top: by, right: bx + bsz, bottom: by + bsz }, 0x0010_1014);
-            }
-
-            // Bottom floating pill: either "+ Add to stage" during outward drag, or app/group name.
-            let label = if is_drag {
-                if fr {
-                    "+ Ajouter à la scène".to_string()
-                } else {
-                    "+ Add to stage".to_string()
+        for c in hits {
+            let x0 = (c.rect.x.floor() as i32 - 4).max(0);
+            let y0 = (c.rect.y.floor() as i32 - 4).max(0);
+            let x1 = (c.rect.right().ceil() as i32 + 4).min(ww);
+            let y1 = (c.rect.bottom().ceil() as i32 + 4).min(wh);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let off = ((y as usize) * (ww as usize) + (x as usize)) * 4;
+                    buf[off + 3] = 1;
                 }
-            } else {
-                truncate(&card.label, 18)
-            };
-            let ph = (22.0 * scale).round() as i32;
-            let pw = ((label.chars().count() as f32 * 6.8 + 18.0) * scale).clamp(56.0 * scale, (rw - 8).max(56) as f32) as i32;
-            let px = (rx + (rw - pw) / 2).clamp(4, (ww - pw - 4).max(4));
-            let py = (ry + rh - ph - (5.0 * scale) as i32).clamp(4, (wh - ph - 4).max(4));
-            let bg = if is_drag { (ar, ag, ab, 240) } else { pill_bg };
-            let txt_col = if is_drag { 0x0010_1014 } else { fg_ref };
-            fill_rounded_rect(buf, (ww, wh), (px, py, pw, ph), ph / 2, bg, pill_bd);
-            draw_text_opaque(mem_dc, buf, ww, wh, &label, RECT { left: px + 6, top: py, right: px + pw - 6, bottom: py + ph }, txt_col);
+            }
         }
-
-        SelectObject(mem_dc, old_font);
-        let _ = DeleteObject(ui_font.into());
 
         let pt_src = POINT { x: 0, y: 0 };
         let pt_dst = POINT { x: wx, y: wy };
@@ -491,182 +690,5 @@ fn paint_strip_ui(h: HWND, spec: &MonitorStripSpec, (wx, wy, ww, wh): (i32, i32,
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem_dc);
         ReleaseDC(None, screen_dc);
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
-
-fn fill_hit_area(buf: &mut [u8], (w, h): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32)) {
-    let x0 = rx.max(0);
-    let y0 = ry.max(0);
-    let x1 = (rx + rw).min(w);
-    let y1 = (ry + rh).min(h);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
-            if buf[off + 3] == 0 {
-                buf[off + 3] = 1;
-            }
-        }
-    }
-}
-
-fn premul((r, g, b, a): (u8, u8, u8, u8)) -> [u8; 4] {
-    let af = a as u16;
-    [((b as u16 * af) / 255) as u8, ((g as u16 * af) / 255) as u8, ((r as u16 * af) / 255) as u8, a]
-}
-
-fn blend_over(dst: &mut [u8], src: [u8; 4]) {
-    let sa = src[3] as u16;
-    if sa == 255 {
-        dst.copy_from_slice(&src);
-        return;
-    }
-    let inv = 255 - sa;
-    dst[0] = (src[0] as u16 + (dst[0] as u16 * inv) / 255).min(255) as u8;
-    dst[1] = (src[1] as u16 + (dst[1] as u16 * inv) / 255).min(255) as u8;
-    dst[2] = (src[2] as u16 + (dst[2] as u16 * inv) / 255).min(255) as u8;
-    dst[3] = (sa + (dst[3] as u16 * inv) / 255).min(255) as u8;
-}
-
-fn fill_rounded_rect(buf: &mut [u8], (w, h): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32), rad: i32, fill: (u8, u8, u8, u8), border: (u8, u8, u8, u8)) {
-    if rw <= 0 || rh <= 0 {
-        return;
-    }
-    let rad = rad.min(rw / 2).min(rh / 2).max(0);
-    let x0 = rx.max(0);
-    let y0 = ry.max(0);
-    let x1 = (rx + rw).min(w);
-    let y1 = (ry + rh).min(h);
-    let pf = premul(fill);
-    let pb = premul(border);
-    let r2 = (rad * rad) as f32;
-    let r_in2 = ((rad - 1).max(0) * (rad - 1).max(0)) as f32;
-    for y in y0..y1 {
-        let ly = y - ry;
-        let cy = if ly < rad {
-            rad - 1 - ly
-        } else if ly >= rh - rad {
-            ly - (rh - rad)
-        } else {
-            0
-        };
-        for x in x0..x1 {
-            let lx = x - rx;
-            let cx = if lx < rad {
-                rad - 1 - lx
-            } else if lx >= rw - rad {
-                lx - (rw - rad)
-            } else {
-                0
-            };
-            let on_edge = lx == 0 || lx == rw - 1 || ly == 0 || ly == rh - 1;
-            let px = if cx > 0 && cy > 0 {
-                let d2 = (cx * cx + cy * cy) as f32;
-                if d2 > r2 {
-                    continue;
-                }
-                if d2 >= r_in2 {
-                    pb
-                } else {
-                    pf
-                }
-            } else if on_edge {
-                pb
-            } else {
-                pf
-            };
-            let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
-            blend_over(&mut buf[off..off + 4], px);
-        }
-    }
-}
-
-fn draw_rounded_outline(buf: &mut [u8], (w, h): (i32, i32), (rx, ry, rw, rh): (i32, i32, i32, i32), rad: i32, thick: i32, col: (u8, u8, u8, u8)) {
-    if rw <= 0 || rh <= 0 || thick <= 0 {
-        return;
-    }
-    let rad = rad.min(rw / 2).min(rh / 2).max(0);
-    let x0 = rx.max(0);
-    let y0 = ry.max(0);
-    let x1 = (rx + rw).min(w);
-    let y1 = (ry + rh).min(h);
-    let pc = premul(col);
-    let r2 = (rad * rad) as f32;
-    let r_in = (rad - thick).max(0);
-    let r_in2 = (r_in * r_in) as f32;
-    for y in y0..y1 {
-        let ly = y - ry;
-        let cy = if ly < rad {
-            rad - 1 - ly
-        } else if ly >= rh - rad {
-            ly - (rh - rad)
-        } else {
-            0
-        };
-        for x in x0..x1 {
-            let lx = x - rx;
-            let cx = if lx < rad {
-                rad - 1 - lx
-            } else if lx >= rw - rad {
-                lx - (rw - rad)
-            } else {
-                0
-            };
-            let inside = if cx > 0 && cy > 0 {
-                let d2 = (cx * cx + cy * cy) as f32;
-                d2 <= r2 && d2 >= r_in2
-            } else {
-                lx < thick || lx >= rw - thick || ly < thick || ly >= rh - thick
-            };
-            if inside {
-                let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
-                buf[off..off + 4].copy_from_slice(&pc);
-            }
-        }
-    }
-}
-
-unsafe fn draw_text_opaque(dc: HDC, buf: &mut [u8], w: i32, h: i32, text: &str, mut rc: RECT, color_ref: u32) {
-    let x0 = rc.left.max(0);
-    let y0 = rc.top.max(0);
-    let x1 = rc.right.min(w);
-    let y1 = rc.bottom.min(h);
-    if x1 <= x0 || y1 <= y0 {
-        return;
-    }
-    let rw = (x1 - x0) as usize;
-    let rh = (y1 - y0) as usize;
-    let mut before = vec![0u8; rw * rh * 4];
-    for row in 0..rh {
-        let src_off = ((y0 as usize + row) * (w as usize) + (x0 as usize)) * 4;
-        before[row * rw * 4..(row + 1) * rw * 4].copy_from_slice(&buf[src_off..src_off + rw * 4]);
-    }
-    unsafe {
-        SetTextColor(dc, COLORREF(color_ref));
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        let _ = DrawTextW(dc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    }
-    for row in 0..rh {
-        let base = ((y0 as usize + row) * (w as usize) + (x0 as usize)) * 4;
-        for col in 0..rw {
-            let off = base + col * 4;
-            let boff = (row * rw + col) * 4;
-            if buf[off..off + 3] != before[boff..boff + 3] {
-                buf[off + 3] = 255;
-            }
-            let a = buf[off + 3];
-            buf[off] = buf[off].min(a);
-            buf[off + 1] = buf[off + 1].min(a);
-            buf[off + 2] = buf[off + 2].min(a);
-        }
     }
 }

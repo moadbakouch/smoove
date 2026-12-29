@@ -1402,6 +1402,32 @@ fn rows(l: &mut List, p: Page) {
                         tr("Right") => StageSide::Right
                     ),
                 );
+                l.tags("stage manager windows grouping all at once one at a time").pick(
+                    tr("Windows of an app"),
+                    "",
+                    picks!(cfg.bar.stage.grouping, bar.stage.grouping;
+                        tr("All at once") => StageGrouping::ByApp,
+                        tr("One at a time") => StageGrouping::SingleWindow
+                    ),
+                );
+                l.tags("stage manager fit maximized fullscreen center").toggle(
+                    tr("Fit maximized windows to center stage"),
+                    tr("Resizes an active maximized window beside the 3D strip and restores it when turned off"),
+                    cfg.bar.stage.fit_maximized,
+                    |c| c.bar.stage.fit_maximized ^= true,
+                );
+                l.tags("stage manager nudge space clear strip").toggle(
+                    tr("Keep space for the side strip"),
+                    tr("Gently nudges floating windows clear of the 3D strip when they fit beside it"),
+                    cfg.bar.stage.nudge_clear,
+                    |c| c.bar.stage.nudge_clear ^= true,
+                );
+                l.tags("stage manager desktop click wallpaper reveal").toggle(
+                    tr("Click desktop to hide stage"),
+                    tr("Clicking empty wallpaper tucks the current stage sideways until you click again"),
+                    cfg.bar.stage.desktop_click,
+                    |c| c.bar.stage.desktop_click ^= true,
+                );
                 for app_id in &cfg.bar.stage.excluded {
                     let k = app_id.clone();
                     l.tags("stage manager excluded floating app").button(

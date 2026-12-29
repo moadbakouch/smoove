@@ -293,6 +293,7 @@ impl App {
             }
             Act::StageToggle => self.stage_toggle(),
             Act::StageMerge(mon, gid) => self.stage_merge(mon, gid),
+            Act::StageSplit(hwnd) => self.stage_split(hwnd),
             Act::StageCloseGroup(gid) => self.stage_close_group(gid),
             Act::StageExclude(app_id) => {
                 if !app_id.is_empty() {

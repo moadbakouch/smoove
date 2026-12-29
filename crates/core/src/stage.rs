@@ -1,20 +1,31 @@
-//! Smoove *Stage Manager* — pure per-monitor window grouping, stage switching,
-//! drag-to-merge / Shift+click bundling, and auto-hide occlusion state machine.
-use crate::config::{StageHide, StageSide};
-use crate::Rect;
-use std::collections::HashMap;
+//! Smoove *Stage Manager* — pure per-monitor window grouping, proportional 3D card layout,
+//! eye-line perspective math, center-stage framing, desktop-reveal, and stage transitions.
+use crate::config::{StageConfig, StageGrouping, StageHide, StageSide};
+use crate::{rect, Rect};
+use std::collections::{HashMap, HashSet};
 
 /// Maximum number of recent inactive stages shown on a monitor's edge strip (matches macOS).
 pub const MAX_STRIP_GROUPS: usize = 5;
 
-/// Snapshot of an eligible top-level window fed into `StageManager::sync_windows`.
+/// Snapshot of an eligible top-level window fed into `StageManager`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageWindow {
     pub hwnd: isize,
     pub app_id: String,
     pub monitor: isize,
     pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub resizable: bool,
+    /// Visible frame in physical screen pixels (from `DWMWA_EXTENDED_FRAME_BOUNDS`).
     pub rect: Rect,
+}
+
+/// Saved original window placement before Stage Manager fitted or nudged a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedPlacement {
+    pub rect: Rect,
+    pub maximized: bool,
 }
 
 /// One stage (either a single app's windows or a user-combined group of multiple apps).
@@ -22,29 +33,173 @@ pub struct StageWindow {
 pub struct StageGroup {
     pub id: u64,
     pub monitor: isize,
-    /// Windows belonging to this stage (front-to-back or insertion order; never empty).
+    /// Windows belonging to this stage (never empty).
     pub windows: Vec<isize>,
     /// Last focused window inside this stage (focused again when switching back).
     pub last_active: isize,
-    /// Monotonic recency counter so the left strip always shows most-recent stages at top.
+    /// Monotonic recency counter so the strip always shows most-recent stages at top.
     pub last_used: u64,
 }
 
-/// Side effects for the shell/platform layer to execute on Windows (`SW_SHOWMINNOACTIVE` / `SW_RESTORE`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Side effects for the shell/platform layer to execute on Windows (`DWMWA_TRANSITIONS_FORCEDISABLED` + silent tuck/restore).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StageActions {
-    /// Windows to restore to center stage (without hiding anything else).
+    /// Windows to restore to center stage (animated sideways from the strip).
     pub restore: Vec<isize>,
     /// Window to bring to the foreground after restoring.
     pub focus: Option<isize>,
     /// Windows to safely tuck onto the strip via `SW_SHOWMINNOACTIVE` (never `SW_HIDE`).
     pub tuck: Vec<isize>,
+    /// Active windows to gently fit/nudge into center stage (`(hwnd, target_visible_rect)`).
+    pub place: Vec<(isize, Rect)>,
 }
 
 impl StageActions {
     pub fn is_empty(&self) -> bool {
-        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty()
+        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty() && self.place.is_empty()
     }
+}
+
+/// Pure monitor-local 3D layout for one card on the Stage Strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripCardLayout {
+    pub group_id: u64,
+    /// Card rectangle in monitor-local physical pixels (`0..mon_w`, `0..mon_h`).
+    pub rect: Rect,
+    /// Y-axis 3D perspective angle in degrees (`+24°` on Left, `-24°` on Right, softens on hover).
+    pub tilt_y_deg: f32,
+    /// Subtle X-axis vertical eye-line pitch (`-5.5°..+5.5°`, top cards pitch down, bottom up).
+    pub tilt_x_deg: f32,
+    /// Hover Z-lift scale (`1.0` at rest, `1.07` when hovered).
+    pub scale: f32,
+}
+
+/// Responsive strip width in physical pixels (big, bold macOS proportions on landscape; compact on portrait).
+pub fn strip_width(mon_w: f32, mon_h: f32, scale: f32) -> f32 {
+    let s = scale.max(1.0);
+    if mon_w >= mon_h {
+        (mon_w * 0.145).clamp(236.0 * s, 286.0 * s).round()
+    } else {
+        (mon_w * 0.20).clamp(176.0 * s, 224.0 * s).round()
+    }
+}
+
+/// Compute aspect-preserving, eye-centered 3D strip card layouts in monitor-local physical pixels.
+/// `items` is `&[(group_id, aspect_ratio_w_over_h)]`.
+pub fn layout_strip_cards(mon_w: f32, mon_h: f32, scale: f32, side: StageSide, items: &[(u64, f32)], hovered: Option<u64>, reduce_motion: bool) -> Vec<StripCardLayout> {
+    if items.is_empty() || mon_w <= 0.0 || mon_h <= 0.0 {
+        return Vec::new();
+    }
+    let s = scale.max(1.0);
+    let sw = strip_width(mon_w, mon_h, s);
+    let edge_margin = (16.0 * s).round();
+    let pad_x = (14.0 * s).round();
+    let card_w = (sw - pad_x * 2.0).max(120.0 * s);
+    let gap = (20.0 * s).round();
+    let top_bot_margin = (76.0 * s).round();
+    let avail_h = (mon_h - top_bot_margin * 2.0).max(140.0 * s);
+
+    // Compute natural aspect-preserving heights for each card, clamped to clean bounds.
+    let min_h = (104.0 * s).round();
+    let max_h = (176.0 * s).round();
+    let mut heights: Vec<f32> = items
+        .iter()
+        .map(|&(_, aspect)| {
+            let a = if aspect.is_finite() && aspect > 0.1 { aspect.clamp(0.75, 2.0) } else { 16.0 / 9.0 };
+            (card_w / a).clamp(min_h, max_h).round()
+        })
+        .collect();
+
+    // Scale heights uniformly if stacked total exceeds available vertical space.
+    let total_gaps = gap * (items.len().saturating_sub(1) as f32);
+    let sum_h: f32 = heights.iter().sum();
+    if sum_h + total_gaps > avail_h && sum_h > 1.0 {
+        let k = ((avail_h - total_gaps) / sum_h).clamp(0.5, 1.0);
+        for h in &mut heights {
+            *h = (*h * k).max(76.0 * s).round();
+        }
+    }
+
+    let final_total: f32 = heights.iter().sum::<f32>() + total_gaps;
+    let mut y = ((mon_h - final_total) * 0.5).max(top_bot_margin * 0.6).round();
+    let x = match side {
+        StageSide::Left => edge_margin + pad_x,
+        StageSide::Right => (mon_w - edge_margin - pad_x - card_w).max(edge_margin),
+    };
+    let mon_cy = mon_h * 0.5;
+    let base_y_tilt = match side {
+        StageSide::Left => 24.0,
+        StageSide::Right => -24.0,
+    };
+
+    let mut out = Vec::with_capacity(items.len());
+    for (&(gid, _), &h) in items.iter().zip(heights.iter()) {
+        let is_hov = hovered == Some(gid);
+        let r = rect(x, y, card_w, h);
+        let norm_y = ((r.cy() - mon_cy) / (mon_h * 0.5).max(1.0)).clamp(-1.0, 1.0);
+        let (tilt_y_deg, tilt_x_deg, hover_scale) = if reduce_motion {
+            (0.0, 0.0, if is_hov { 1.04 } else { 1.0 })
+        } else if is_hov {
+            // Smooth partial straighten + Z-lift forward on hover (macOS feel).
+            (base_y_tilt * 0.22, -norm_y * 1.5, 1.07)
+        } else {
+            // Eye-line fan: top cards pitch slightly downward, bottom cards slightly upward.
+            (base_y_tilt, -norm_y * 5.5, 1.0)
+        };
+        out.push(StripCardLayout { group_id: gid, rect: r, tilt_y_deg, tilt_x_deg, scale: hover_scale });
+        y += h + gap;
+    }
+    out
+}
+
+/// Compute a gentle center-stage placement for an active window so the big 3D strip stays visible:
+/// - If `was_maximized && fit_maximized && resizable`: fits into the center-stage work area beside the strip.
+/// - If `!was_maximized && nudge_clear && resizable`: nudges the window clear of the strip ONLY if it fits.
+///
+/// Returns `None` when the window should keep its current rect untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_stage_rect(mon_work: Rect, side: StageSide, strip_w: f32, scale: f32, win_rect: Rect, was_maximized: bool, resizable: bool, fit_maximized: bool, nudge_clear: bool) -> Option<Rect> {
+    if !resizable || mon_work.w < 400.0 || mon_work.h < 300.0 {
+        return None;
+    }
+    let s = scale.max(1.0);
+    let pad = (18.0 * s).round();
+    let strip_band = strip_w + (24.0 * s).round();
+    let avail_w = (mon_work.w - strip_band - pad).max(320.0);
+    let avail_h = (mon_work.h - pad * 2.0).max(240.0);
+    let stage_x = match side {
+        StageSide::Left => mon_work.x + strip_band,
+        StageSide::Right => mon_work.x + pad,
+    };
+    let stage_y = mon_work.y + pad;
+
+    if was_maximized {
+        if !fit_maximized {
+            return None;
+        }
+        return Some(rect(stage_x.round(), stage_y.round(), avail_w.round(), avail_h.round()));
+    }
+
+    if !nudge_clear || win_rect.w <= 10.0 || win_rect.h <= 10.0 {
+        return None;
+    }
+    // Only nudge if the window currently overlaps the strip band AND fits comfortably beside it.
+    let overlaps = match side {
+        StageSide::Left => win_rect.x < mon_work.x + strip_band - 6.0,
+        StageSide::Right => win_rect.right() > mon_work.right() - strip_band + 6.0,
+    };
+    if !overlaps || win_rect.w > avail_w + 12.0 {
+        return None;
+    }
+    let nx = match side {
+        StageSide::Left => stage_x.min(mon_work.right() - win_rect.w - pad * 0.5),
+        StageSide::Right => (mon_work.right() - strip_band - win_rect.w).max(mon_work.x + pad * 0.5),
+    };
+    if (nx - win_rect.x).abs() < 6.0 {
+        return None;
+    }
+    let ny = win_rect.y.clamp(mon_work.y, (mon_work.bottom() - win_rect.h).max(mon_work.y));
+    Some(rect(nx.round(), ny.round(), win_rect.w.round(), win_rect.h.round()))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,8 +207,18 @@ pub struct StageManager {
     groups: Vec<StageGroup>,
     /// Currently active stage group id per monitor.
     active: HashMap<isize, u64>,
-    /// Windows tucked by Stage Manager itself (so disabling Stage Manager restores them cleanly).
+    /// Windows tucked by Stage Manager itself (restored cleanly when disabling Stage Manager).
     tucked_by_us: Vec<isize>,
+    /// Original placement before Stage Manager fitted/nudged a window (restored on disable).
+    saved_rects: HashMap<isize, SavedPlacement>,
+    /// Windows that the user manually moved/resized while Stage Manager was ON (don't fight them!).
+    user_positioned: HashSet<isize>,
+    /// Windows refused by UIPI (elevated admin windows) — treated as floating/unmanaged for this session.
+    unmanaged: HashSet<isize>,
+    /// Last known valid aspect ratio (`w / h`) per window so minimized/UWP cards keep true proportions.
+    aspects: HashMap<isize, f32>,
+    /// Monitor -> group id temporarily tucked by clicking empty desktop ("Reveal Desktop").
+    desktop_revealed: HashMap<isize, u64>,
     next_id: u64,
     clock: u64,
 }
@@ -73,8 +238,8 @@ impl StageManager {
         self.next_id
     }
 
-    fn is_excluded(app_id: &str, excluded: &[String]) -> bool {
-        !app_id.is_empty() && excluded.iter().any(|e| e.eq_ignore_ascii_case(app_id))
+    fn is_excluded(&self, hwnd: isize, app_id: &str, excluded: &[String]) -> bool {
+        self.unmanaged.contains(&hwnd) || (!app_id.is_empty() && excluded.iter().any(|e| e.eq_ignore_ascii_case(app_id)))
     }
 
     pub fn active_group_id(&self, monitor: isize) -> Option<u64> {
@@ -90,42 +255,73 @@ impl StageManager {
         self.groups.iter().find(|g| g.id == group_id)
     }
 
+    pub fn aspect_of(&self, group: &StageGroup) -> f32 {
+        group.windows.iter().rev().find_map(|h| self.aspects.get(h).copied()).filter(|a| a.is_finite() && *a > 0.1).unwrap_or(16.0 / 9.0)
+    }
+
+    pub fn is_desktop_revealed(&self, monitor: isize) -> bool {
+        self.desktop_revealed.contains_key(&monitor)
+    }
+
+    /// Mark an elevated/UIPI-protected window as unmanaged so Stage Manager never creates a phantom strip card.
+    pub fn mark_unmanaged(&mut self, hwnd: isize) {
+        self.unmanaged.insert(hwnd);
+        for g in &mut self.groups {
+            g.windows.retain(|&h| h != hwnd);
+            if g.last_active == hwnd {
+                g.last_active = g.windows.first().copied().unwrap_or(0);
+            }
+        }
+        self.groups.retain(|g| !g.windows.is_empty());
+        self.tucked_by_us.retain(|&h| h != hwnd);
+        self.saved_rects.remove(&hwnd);
+        self.active.retain(|&mon, &mut gid| self.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+    }
+
+    /// Remember that the user manually moved or resized `hwnd` during Stage Manager so we don't fight them.
+    pub fn mark_user_positioned(&mut self, hwnd: isize) {
+        self.user_positioned.insert(hwnd);
+    }
+
     /// Up to `MAX_STRIP_GROUPS` (5) most-recently-used inactive groups on `monitor`.
     pub fn strip_groups(&self, monitor: isize) -> Vec<&StageGroup> {
         let active_id = self.active.get(&monitor).copied();
-        let mut list: Vec<&StageGroup> = self.groups.iter().filter(|g| g.monitor == monitor && Some(g.id) != active_id && !g.windows.is_empty()).collect();
+        let revealed = self.desktop_revealed.contains_key(&monitor);
+        let mut list: Vec<&StageGroup> = self.groups.iter().filter(|g| g.monitor == monitor && (revealed || Some(g.id) != active_id) && !g.windows.is_empty()).collect();
         list.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| b.id.cmp(&a.id)));
         list.truncate(MAX_STRIP_GROUPS);
         list
     }
 
-    /// Synchronize tracked groups with the live list of open windows.
-    /// - Removes closed or excluded windows and prunes empty groups.
-    /// - Migrates windows that moved to a different monitor.
-    /// - Places brand-new windows into a matching same-app group on that monitor, or a new stage.
-    pub fn sync_windows(&mut self, wins: &[StageWindow], excluded: &[String]) {
-        let live: HashMap<isize, &StageWindow> = wins.iter().filter(|w| !Self::is_excluded(&w.app_id, excluded)).map(|w| (w.hwnd, w)).collect();
+    /// All currently managed window HWNDs (used to maintain `DWMWA_TRANSITIONS_FORCEDISABLED` cleanly).
+    pub fn managed_hwnds(&self) -> Vec<isize> {
+        self.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()
+    }
 
-        // 1. Prune closed/excluded windows and windows that moved to another monitor.
-        let mut moved: Vec<isize> = Vec::new();
+    /// Synchronize tracked groups with the live list of open windows.
+    pub fn sync_windows(&mut self, wins: &[StageWindow], excluded: &[String], grouping: StageGrouping) {
+        for w in wins {
+            if !w.minimized && w.rect.w > 40.0 && w.rect.h > 40.0 {
+                self.aspects.insert(w.hwnd, (w.rect.w / w.rect.h).clamp(0.5, 2.5));
+            }
+        }
+        let live: HashMap<isize, &StageWindow> = wins.iter().filter(|w| !self.is_excluded(w.hwnd, &w.app_id, excluded)).map(|w| (w.hwnd, w)).collect();
+
+        // 1. Prune closed, excluded, or monitor-migrated windows.
         for g in &mut self.groups {
-            g.windows.retain(|&h| match live.get(&h) {
-                Some(w) if w.monitor == g.monitor => true,
-                Some(_) => {
-                    moved.push(h);
-                    false
-                }
-                None => false,
-            });
+            g.windows.retain(|&h| live.get(&h).is_some_and(|w| w.monitor == g.monitor));
             if !g.windows.contains(&g.last_active) {
                 g.last_active = g.windows.first().copied().unwrap_or(0);
             }
         }
         self.groups.retain(|g| !g.windows.is_empty());
         self.tucked_by_us.retain(|h| live.contains_key(h));
-
-        // Ensure active pointers still reference valid groups on the right monitor.
+        self.saved_rects.retain(|h, _| live.contains_key(h));
+        self.user_positioned.retain(|h| live.contains_key(h));
+        self.aspects.retain(|h, _| wins.iter().any(|w| w.hwnd == *h));
+        self.unmanaged.retain(|h| wins.iter().any(|w| w.hwnd == *h));
         self.active.retain(|&mon, &mut gid| self.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+        self.desktop_revealed.retain(|&mon, &mut gid| self.groups.iter().any(|g| g.id == gid && g.monitor == mon));
 
         // 2. Register any newly seen or monitor-migrated window.
         for w in wins {
@@ -135,8 +331,8 @@ impl StageManager {
             if self.groups.iter().any(|g| g.windows.contains(&w.hwnd)) {
                 continue;
             }
-            // Prefer joining an existing group on the same monitor that already contains this app.
-            let same_app = !w.app_id.is_empty()
+            let joined_same_app = grouping == StageGrouping::ByApp
+                && !w.app_id.is_empty()
                 && self
                     .groups
                     .iter()
@@ -151,14 +347,13 @@ impl StageManager {
                         }
                     })
                     .is_some();
-            if same_app {
+            if joined_same_app {
                 continue;
             }
             let id = self.alloc_id();
             let ts = self.tick();
             self.groups.push(StageGroup { id, monitor: w.monitor, windows: vec![w.hwnd], last_active: w.hwnd, last_used: ts });
-            // If this monitor has no active stage yet and the window is visible, make it active.
-            if !w.minimized && !self.active.contains_key(&w.monitor) {
+            if !w.minimized && !self.active.contains_key(&w.monitor) && !self.desktop_revealed.contains_key(&w.monitor) {
                 self.active.insert(w.monitor, id);
             }
         }
@@ -166,7 +361,7 @@ impl StageManager {
         // If a monitor's active group closed, promote the most recent remaining visible group (if any).
         let mons: Vec<isize> = self.groups.iter().map(|g| g.monitor).collect();
         for mon in mons {
-            if !self.active.contains_key(&mon) {
+            if !self.active.contains_key(&mon) && !self.desktop_revealed.contains_key(&mon) {
                 if let Some(best) = self.groups.iter().filter(|g| g.monitor == mon && g.windows.iter().any(|h| live.get(h).is_some_and(|w| !w.minimized))).max_by_key(|g| g.last_used).map(|g| g.id) {
                     self.active.insert(mon, best);
                 }
@@ -174,12 +369,35 @@ impl StageManager {
         }
     }
 
-    /// Activate Stage Manager on current windows: keep the focused window's group on center stage
-    /// on each monitor, and tuck every other non-minimized window safely onto the strip.
-    pub fn engage(&mut self, wins: &[StageWindow], focused: isize, excluded: &[String]) -> StageActions {
-        self.sync_windows(wins, excluded);
+    /// Compute optional center-stage fitting/nudging for the active stage's windows on `monitor`.
+    fn plan_framing(&mut self, monitor: isize, wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
+        let Some((work, scale)) = mon_work else { return };
+        let Some(active) = self.active_group(monitor).cloned() else { return };
+        let sw = strip_width(work.w, work.h, scale);
+        for &h in &active.windows {
+            if self.user_positioned.contains(&h) {
+                continue;
+            }
+            let Some(w) = wins.iter().find(|x| x.hwnd == h) else { continue };
+            if w.minimized || w.fullscreen {
+                continue;
+            }
+            if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, w.rect, w.maximized, w.resizable, cfg.fit_maximized, cfg.nudge_clear) {
+                self.saved_rects.entry(h).or_insert(SavedPlacement { rect: w.rect, maximized: w.maximized });
+                out_place.push((h, target));
+            }
+        }
+    }
+
+    /// Activate Stage Manager on current windows:
+    /// - Keeps the focused window's group on center stage on each monitor (fitting maximized if enabled).
+    /// - Minimizes/tucks every other non-minimized window (including inactive fullscreen & maximized apps!) silently onto the strip.
+    /// - Non-game borderless fullscreen windows (`F11`) are also tucked cleanly so Stage Manager is immediately usable.
+    pub fn engage(&mut self, wins: &[StageWindow], focused: isize, cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+        self.sync_windows(wins, &cfg.excluded, cfg.grouping);
+        self.desktop_revealed.clear();
         let mut fx = StageActions::default();
-        // If `focused` belongs to a group, make that group active on its monitor.
+
         if let Some(idx) = self.groups.iter().position(|g| g.windows.contains(&focused)) {
             let (gid, mon) = (self.groups[idx].id, self.groups[idx].monitor);
             let ts = self.tick();
@@ -187,68 +405,82 @@ impl StageManager {
             self.groups[idx].last_used = ts;
             self.active.insert(mon, gid);
         }
-        let live_visible: HashMap<isize, bool> = wins.iter().map(|w| (w.hwnd, !w.minimized)).collect();
+
+        let live_map: HashMap<isize, &StageWindow> = wins.iter().map(|w| (w.hwnd, w)).collect();
         for g in &self.groups {
             let is_active = self.active.get(&g.monitor).copied() == Some(g.id);
-            if !is_active {
-                for &h in &g.windows {
-                    if live_visible.get(&h).copied().unwrap_or(false) {
-                        fx.tuck.push(h);
-                        if !self.tucked_by_us.contains(&h) {
-                            self.tucked_by_us.push(h);
-                        }
+            for &h in &g.windows {
+                let Some(w) = live_map.get(&h) else { continue };
+                if w.minimized {
+                    continue;
+                }
+                // Tuck every inactive window AND any borderless-fullscreen non-game window so Stage Manager is never blocked.
+                if !is_active || w.fullscreen {
+                    fx.tuck.push(h);
+                    if !self.tucked_by_us.contains(&h) {
+                        self.tucked_by_us.push(h);
                     }
                 }
             }
+        }
+        // If the active group on a monitor was solely a borderless-fullscreen window we just tucked, clear active for that monitor so it sits on the strip.
+        let tucked_set: HashSet<isize> = fx.tuck.iter().copied().collect();
+        self.active.retain(|_, &mut gid| self.groups.iter().find(|g| g.id == gid).is_some_and(|g| g.windows.iter().any(|h| !tucked_set.contains(h))));
+
+        let mons: Vec<isize> = self.active.keys().copied().collect();
+        for mon in mons {
+            self.plan_framing(mon, wins, work_areas.get(&mon).copied(), cfg, &mut fx.place);
         }
         fx
     }
 
     /// Called when an external window gains foreground focus while Stage Manager is active.
-    /// Automatically switches that window's stage to center stage and tucks the previous stage.
-    pub fn on_focus(&mut self, hwnd: isize, wins: &[StageWindow], excluded: &[String]) -> StageActions {
-        self.sync_windows(wins, excluded);
+    pub fn on_focus(&mut self, hwnd: isize, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+        self.sync_windows(wins, &cfg.excluded, cfg.grouping);
         let Some(idx) = self.groups.iter().position(|g| g.windows.contains(&hwnd)) else {
             return StageActions::default();
         };
         let (gid, mon) = (self.groups[idx].id, self.groups[idx].monitor);
+        self.desktop_revealed.remove(&mon);
         if self.active.get(&mon).copied() == Some(gid) {
             let ts = self.tick();
             self.groups[idx].last_active = hwnd;
             self.groups[idx].last_used = ts;
             return StageActions::default();
         }
-        let mut fx = self.switch_to_inner(mon, gid, Some(hwnd));
-        // `hwnd` already has focus; only restore its sibling windows in the group.
+        let mut fx = self.switch_to_inner(mon, gid, Some(hwnd), wins, cfg, work_areas);
         fx.restore.retain(|&h| h != hwnd);
         fx.focus = None;
         fx
     }
 
-    /// 1-click switch to `group_id` on `monitor`: tucks previous active stage and restores every window in `group_id`.
-    pub fn switch_to(&mut self, monitor: isize, group_id: u64) -> StageActions {
-        self.switch_to_inner(monitor, group_id, None)
+    /// 1-click switch to `group_id` on `monitor`: tucks previous active stage sideways and restores every window in `group_id`.
+    pub fn switch_to(&mut self, monitor: isize, group_id: u64, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
+        self.desktop_revealed.remove(&monitor);
+        self.switch_to_inner(monitor, group_id, None, wins, cfg, work_areas)
     }
 
-    fn switch_to_inner(&mut self, monitor: isize, group_id: u64, prefer_focus: Option<isize>) -> StageActions {
+    fn switch_to_inner(&mut self, monitor: isize, group_id: u64, prefer_focus: Option<isize>, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
         let mut fx = StageActions::default();
         let Some(target_idx) = self.groups.iter().position(|g| g.id == group_id && g.monitor == monitor) else {
             return fx;
         };
         let prev_id = self.active.get(&monitor).copied();
-        if prev_id == Some(group_id) {
+        if prev_id == Some(group_id) && !self.desktop_revealed.contains_key(&monitor) {
             let focus = prefer_focus.unwrap_or(self.groups[target_idx].last_active);
             fx.focus = (focus != 0).then_some(focus);
             return fx;
         }
 
-        // Tuck every window in the previous active stage on this monitor.
+        // Tuck every window in the previous active stage on this monitor (including maximized/fullscreen!).
         if let Some(pid) = prev_id {
-            if let Some(prev) = self.groups.iter().find(|g| g.id == pid) {
-                for &h in &prev.windows {
-                    fx.tuck.push(h);
-                    if !self.tucked_by_us.contains(&h) {
-                        self.tucked_by_us.push(h);
+            if pid != group_id {
+                if let Some(prev) = self.groups.iter().find(|g| g.id == pid) {
+                    for &h in &prev.windows {
+                        fx.tuck.push(h);
+                        if !self.tucked_by_us.contains(&h) {
+                            self.tucked_by_us.push(h);
+                        }
                     }
                 }
             }
@@ -268,15 +500,17 @@ impl StageManager {
         fx.focus = (focus != 0).then_some(focus);
         self.tucked_by_us.retain(|h| !fx.restore.contains(h));
         self.active.insert(monitor, group_id);
+        self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, &mut fx.place);
         fx
     }
 
-    /// Drag from left strip into center stage (or `Shift + click`): merges all windows of `group_id`
+    /// Drag from strip into center stage (or `Shift + click`): merges all windows of `group_id`
     /// into the currently active stage on `monitor` so they stay bundled together!
-    pub fn merge_into_active(&mut self, monitor: isize, group_id: u64) -> StageActions {
+    pub fn merge_into_active(&mut self, monitor: isize, group_id: u64, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
         let mut fx = StageActions::default();
+        self.desktop_revealed.remove(&monitor);
         let Some(active_id) = self.active.get(&monitor).copied() else {
-            return self.switch_to(monitor, group_id);
+            return self.switch_to(monitor, group_id, wins, cfg, work_areas);
         };
         if active_id == group_id {
             return fx;
@@ -286,7 +520,6 @@ impl StageManager {
         };
         let src = self.groups.remove(src_pos);
         let Some(dst) = self.groups.iter_mut().find(|g| g.id == active_id && g.monitor == monitor) else {
-            // Shouldn't happen, but recover safely by reinserting.
             self.groups.push(src);
             return fx;
         };
@@ -307,7 +540,7 @@ impl StageManager {
         fx
     }
 
-    /// Split a single window out of a multi-window active stage back onto the left strip.
+    /// Split a single window out of a multi-window active stage back onto the side strip.
     pub fn split_window(&mut self, hwnd: isize) -> StageActions {
         let mut fx = StageActions::default();
         let Some(pos) = self.groups.iter().position(|g| g.windows.contains(&hwnd)) else {
@@ -331,12 +564,44 @@ impl StageManager {
         fx
     }
 
-    /// Turn Stage Manager OFF: return all windows tucked by Stage Manager so they can be restored cleanly.
-    pub fn disengage(&mut self) -> Vec<isize> {
-        let out = std::mem::take(&mut self.tucked_by_us);
+    /// Click empty desktop wallpaper: tuck the active stage sideways to reveal desktop icons,
+    /// or restore it on the next click.
+    pub fn toggle_desktop_reveal(&mut self, monitor: isize) -> StageActions {
+        let mut fx = StageActions::default();
+        if let Some(prev_gid) = self.desktop_revealed.remove(&monitor) {
+            if let Some(g) = self.groups.iter().find(|g| g.id == prev_gid && g.monitor == monitor) {
+                fx.restore = g.windows.clone();
+                fx.focus = (g.last_active != 0).then_some(g.last_active).or_else(|| g.windows.first().copied());
+                self.tucked_by_us.retain(|h| !fx.restore.contains(h));
+                self.active.insert(monitor, prev_gid);
+            }
+            return fx;
+        }
+        let Some(active_id) = self.active.get(&monitor).copied() else {
+            return fx;
+        };
+        if let Some(g) = self.groups.iter().find(|g| g.id == active_id && g.monitor == monitor) {
+            for &h in &g.windows {
+                fx.tuck.push(h);
+                if !self.tucked_by_us.contains(&h) {
+                    self.tucked_by_us.push(h);
+                }
+            }
+            self.desktop_revealed.insert(monitor, active_id);
+        }
+        fx
+    }
+
+    /// Turn Stage Manager OFF: return all tucked windows AND all saved original window placements to restore cleanly.
+    pub fn disengage(&mut self) -> (Vec<isize>, Vec<(isize, SavedPlacement)>) {
+        let tucked = std::mem::take(&mut self.tucked_by_us);
+        let saved: Vec<(isize, SavedPlacement)> = self.saved_rects.drain().collect();
         self.groups.clear();
         self.active.clear();
-        out
+        self.user_positioned.clear();
+        self.unmanaged.clear();
+        self.desktop_revealed.clear();
+        (tucked, saved)
     }
 }
 
@@ -361,51 +626,140 @@ mod tests {
     use crate::rect;
 
     fn win(hwnd: isize, app: &str, monitor: isize, minimized: bool) -> StageWindow {
-        StageWindow { hwnd, app_id: app.into(), monitor, minimized, rect: rect(300.0, 100.0, 1000.0, 700.0) }
+        StageWindow { hwnd, app_id: app.into(), monitor, minimized, maximized: false, fullscreen: false, resizable: true, rect: rect(300.0, 100.0, 1000.0, 700.0) }
+    }
+
+    fn cfg() -> StageConfig {
+        StageConfig { enabled: true, ..Default::default() }
     }
 
     #[test]
     fn drag_or_shift_click_merges_two_apps_and_keeps_them_bundled_on_switch() {
         let mut sm = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
         let wins = vec![win(1, "vscode", 1, false), win(2, "brave", 1, false), win(3, "discord", 1, false)];
-        let fx = sm.engage(&wins, 1, &[]);
+        let fx = sm.engage(&wins, 1, &c, &work);
         assert_eq!(fx.tuck, vec![2, 3]);
         assert_eq!(sm.strip_groups(1).len(), 2);
 
-        // Drag Brave (hwnd 2) from the left strip into the active VS Code stage!
         let brave_gid = sm.strip_groups(1).iter().find(|g| g.windows.contains(&2)).unwrap().id;
-        let mfx = sm.merge_into_active(1, brave_gid);
+        let mfx = sm.merge_into_active(1, brave_gid, &wins, &c, &work);
         assert_eq!(mfx.restore, vec![2]);
         assert_eq!(mfx.focus, Some(2));
         assert!(mfx.tuck.is_empty());
-        // Active group now bundles BOTH VS Code (1) and Brave (2)!
-        let active = sm.active_group(1).unwrap();
-        assert_eq!(active.windows, vec![1, 2]);
-        // Only Discord (3) remains on the left strip.
+        assert_eq!(sm.active_group(1).unwrap().windows, vec![1, 2]);
         assert_eq!(sm.strip_groups(1).len(), 1);
 
-        // Click Discord (3) on the left strip -> BOTH VS Code and Brave tuck together into one group!
         let disc_gid = sm.strip_groups(1)[0].id;
-        let sfx = sm.switch_to(1, disc_gid);
+        let sfx = sm.switch_to(1, disc_gid, &wins, &c, &work);
         assert_eq!(sfx.tuck, vec![1, 2]);
         assert_eq!(sfx.restore, vec![3]);
         assert_eq!(sfx.focus, Some(3));
 
-        // Click the bundled VS Code + Brave card on the strip -> BOTH come back together!
         let bundle_gid = sm.strip_groups(1)[0].id;
-        let bfx = sm.switch_to(1, bundle_gid);
+        let bfx = sm.switch_to(1, bundle_gid, &wins, &c, &work);
         assert_eq!(bfx.tuck, vec![3]);
         assert_eq!(bfx.restore, vec![1, 2]);
         assert_eq!(bfx.focus, Some(2));
     }
 
     #[test]
+    fn proportional_card_layout_preserves_aspect_and_eye_line_fan() {
+        // Landscape 1920x1080 @ 1.0x
+        let items = vec![(1, 16.0 / 9.0), (2, 1.0), (3, 16.0 / 10.0), (4, 0.8), (5, 16.0 / 9.0)];
+        let cards = layout_strip_cards(1920.0, 1080.0, 1.0, StageSide::Left, &items, Some(3), false);
+        assert_eq!(cards.len(), 5);
+        // Strip is significantly wider than v1's 188px.
+        assert!(cards[0].rect.w >= 200.0);
+        // Square/tall window (2 & 4) gets a taller card than wide 16:9 window (1).
+        assert!(cards[1].rect.h > cards[0].rect.h);
+        // Top card pitches downward (>0) while bottom card pitches upward (<0) for eye-line convergence.
+        assert!(cards[0].tilt_x_deg > 0.0 && cards[4].tilt_x_deg < 0.0);
+        // Hovered card (3) straightens and lifts forward.
+        assert!(cards[2].tilt_y_deg.abs() < cards[0].tilt_y_deg.abs());
+        assert!(cards[2].scale > 1.05);
+        // Cards never overlap or leave the monitor.
+        for w in cards.windows(2) {
+            assert!(w[0].rect.bottom() < w[1].rect.y);
+        }
+        assert!(cards[0].rect.y >= 0.0 && cards[4].rect.bottom() <= 1080.0);
+
+        // Portrait 1080x1920 second monitor stays compact and inside bounds.
+        let pcards = layout_strip_cards(1080.0, 1920.0, 1.0, StageSide::Right, &items, None, false);
+        assert!(pcards[0].rect.right() <= 1080.0 && pcards[0].tilt_y_deg < 0.0);
+    }
+
+    #[test]
+    fn fullscreen_and_maximized_apps_tuck_and_restore_placements() {
+        let mut sm = StageManager::new();
+        let c = cfg();
+        let mut work = HashMap::new();
+        work.insert(1, (rect(0.0, 0.0, 1920.0, 1040.0), 1.0));
+
+        let mut max_win = win(1, "vscode", 1, false);
+        max_win.maximized = true;
+        max_win.rect = rect(0.0, 0.0, 1920.0, 1040.0);
+        let mut fs_win = win(2, "brave", 1, false);
+        fs_win.fullscreen = true;
+        fs_win.rect = rect(0.0, 0.0, 1920.0, 1080.0);
+
+        let fx = sm.engage(&[max_win.clone(), fs_win.clone()], 1, &c, &work);
+        // Fullscreen inactive app is tucked; active maximized app is fitted into center stage!
+        assert_eq!(fx.tuck, vec![2]);
+        assert_eq!(fx.place.len(), 1);
+        assert_eq!(fx.place[0].0, 1);
+        assert!(fx.place[0].1.x >= strip_width(1920.0, 1040.0, 1.0));
+
+        // Active fullscreen window on engage is also tucked cleanly so Stage Manager isn't hidden.
+        let mut sm2 = StageManager::new();
+        let fx2 = sm2.engage(&[fs_win], 2, &c, &work);
+        assert_eq!(fx2.tuck, vec![2]);
+
+        // Disengaging restores both tucked windows AND original maximized placement!
+        let (tucked, saved) = sm.disengage();
+        assert_eq!(tucked, vec![2]);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, 1);
+        assert!(saved[0].1.maximized);
+    }
+
+    #[test]
+    fn single_window_grouping_desktop_reveal_and_unmanaged_work_cleanly() {
+        let mut sm = StageManager::new();
+        let mut c = cfg();
+        c.grouping = StageGrouping::SingleWindow;
+        let work = HashMap::new();
+        let wins = vec![win(1, "brave", 1, false), win(2, "brave", 1, false)];
+        let fx = sm.engage(&wins, 1, &c, &work);
+        // Same app in SingleWindow mode gets separate stages!
+        assert_eq!(fx.tuck, vec![2]);
+        assert_eq!(sm.strip_groups(1).len(), 1);
+
+        // Desktop reveal tucks active stage sideways, then restores on second click.
+        let r1 = sm.toggle_desktop_reveal(1);
+        assert_eq!(r1.tuck, vec![1]);
+        assert!(sm.is_desktop_revealed(1));
+        assert_eq!(sm.strip_groups(1).len(), 2);
+
+        let r2 = sm.toggle_desktop_reveal(1);
+        assert_eq!(r2.restore, vec![1]);
+        assert!(!sm.is_desktop_revealed(1));
+
+        // Marking an elevated window unmanaged removes it cleanly without phantom cards.
+        sm.mark_unmanaged(2);
+        assert!(sm.strip_groups(1).is_empty());
+    }
+
+    #[test]
     fn split_window_and_disengage_restore_cleanly() {
         let mut sm = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
         let wins = vec![win(10, "a", 1, false), win(20, "b", 1, false)];
-        sm.engage(&wins, 10, &[]);
+        sm.engage(&wins, 10, &c, &work);
         let b_gid = sm.strip_groups(1)[0].id;
-        sm.merge_into_active(1, b_gid);
+        sm.merge_into_active(1, b_gid, &wins, &c, &work);
         assert_eq!(sm.active_group(1).unwrap().windows, vec![10, 20]);
 
         let sp = sm.split_window(20);
@@ -413,7 +767,7 @@ mod tests {
         assert_eq!(sm.active_group(1).unwrap().windows, vec![10]);
         assert_eq!(sm.strip_groups(1).len(), 1);
 
-        let restored = sm.disengage();
+        let (restored, _) = sm.disengage();
         assert_eq!(restored, vec![20]);
         assert!(sm.strip_groups(1).is_empty());
     }
@@ -421,12 +775,12 @@ mod tests {
     #[test]
     fn auto_hide_detects_left_and_right_strip_occlusion() {
         let mon = rect(0.0, 0.0, 1920.0, 1080.0);
-        let centered = [rect(240.0, 80.0, 1440.0, 900.0)];
+        let centered = [rect(300.0, 80.0, 1440.0, 900.0)];
         let covering_left = [rect(0.0, 0.0, 1920.0, 1040.0)];
-        assert!(!strip_occluded(StageHide::Auto, StageSide::Left, mon, 180.0, &centered));
-        assert!(strip_occluded(StageHide::Auto, StageSide::Left, mon, 180.0, &covering_left));
-        assert!(!strip_occluded(StageHide::Always, StageSide::Left, mon, 180.0, &covering_left));
-        assert!(strip_occluded(StageHide::EdgeOnly, StageSide::Left, mon, 180.0, &centered));
+        assert!(!strip_occluded(StageHide::Auto, StageSide::Left, mon, 260.0, &centered));
+        assert!(strip_occluded(StageHide::Auto, StageSide::Left, mon, 260.0, &covering_left));
+        assert!(!strip_occluded(StageHide::Always, StageSide::Left, mon, 260.0, &covering_left));
+        assert!(strip_occluded(StageHide::EdgeOnly, StageSide::Left, mon, 260.0, &centered));
     }
 
     #[test]
@@ -437,43 +791,45 @@ mod tests {
             seed
         };
         let mut sm = StageManager::new();
+        let c = cfg();
+        let work = HashMap::new();
         let mut live: Vec<StageWindow> = (1..=8).map(|i| win(i, &format!("app{}", i % 5), (i % 2) + 1, false)).collect();
-        sm.engage(&live, 1, &["excluded_app".into()]);
+        sm.engage(&live, 1, &c, &work);
 
         for _ in 0..10_000 {
-            match (next() % 7) as u8 {
+            match (next() % 8) as u8 {
                 0 => {
                     let h = ((next() % 12) + 1) as isize;
                     if !live.iter().any(|w| w.hwnd == h) {
                         live.push(win(h, &format!("app{}", h % 5), ((next() % 2) + 1) as isize, false));
                     }
-                    sm.sync_windows(&live, &[]);
+                    sm.sync_windows(&live, &[], c.grouping);
                 }
                 1 => {
                     if live.len() > 1 {
                         let idx = (next() as usize) % live.len();
                         live.remove(idx);
-                        sm.sync_windows(&live, &[]);
+                        sm.sync_windows(&live, &[], c.grouping);
                     }
                 }
                 2 => {
                     if !live.is_empty() {
                         let h = live[(next() as usize) % live.len()].hwnd;
-                        let _ = sm.on_focus(h, &live, &[]);
+                        let _ = sm.on_focus(h, &live, &c, &work);
                     }
                 }
                 3 => {
                     let mon = ((next() % 2) + 1) as isize;
                     let gids: Vec<u64> = sm.strip_groups(mon).iter().map(|g| g.id).collect();
                     if let Some(&gid) = gids.first() {
-                        let _ = sm.switch_to(mon, gid);
+                        let _ = sm.switch_to(mon, gid, &live, &c, &work);
                     }
                 }
                 4 => {
                     let mon = ((next() % 2) + 1) as isize;
                     let gids: Vec<u64> = sm.strip_groups(mon).iter().map(|g| g.id).collect();
                     if let Some(&gid) = gids.first() {
-                        let _ = sm.merge_into_active(mon, gid);
+                        let _ = sm.merge_into_active(mon, gid, &live, &c, &work);
                     }
                 }
                 5 => {
@@ -482,17 +838,19 @@ mod tests {
                         let _ = sm.split_window(h);
                     }
                 }
+                6 => {
+                    let mon = ((next() % 2) + 1) as isize;
+                    let _ = sm.toggle_desktop_reveal(mon);
+                }
                 _ => {
-                    // Move a window to the other monitor.
                     if !live.is_empty() {
                         let idx = (next() as usize) % live.len();
                         live[idx].monitor = if live[idx].monitor == 1 { 2 } else { 1 };
-                        sm.sync_windows(&live, &[]);
+                        sm.sync_windows(&live, &[], c.grouping);
                     }
                 }
             }
-            // Invariant: every tracked hwnd appears in AT MOST ONE group and exists in `live`.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             for g in &sm.groups {
                 assert!(!g.windows.is_empty());
                 for &h in &g.windows {

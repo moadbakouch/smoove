@@ -172,6 +172,7 @@ choice!(AppsOn { Everywhere, Own, MainAndOwn });
 choice!(ZoneLayout { Halves, Thirds, Quarters, Priority, Focus });
 choice!(StageHide { Auto, Always, EdgeOnly });
 choice!(StageSide { Left, Right });
+choice!(StageGrouping { ByApp, SingleWindow });
 
 /// Stage Manager (macOS-style focus stages + 3D tilted recent strip along the screen edge).
 /// Toggled from Quick Settings (Control Center) or `Ctrl + Alt + S`. Never hooks `Win + Tab`.
@@ -183,12 +184,30 @@ pub struct StageConfig {
     pub shortcut: bool,
     pub hide: StageHide,
     pub side: StageSide,
+    /// Whether windows of the same app group together or open one at a time.
+    pub grouping: StageGrouping,
+    /// Fit an active maximized window cleanly into center stage beside the 3D strip (restored on disable).
+    pub fit_maximized: bool,
+    /// Gently nudge floating windows clear of the 3D side strip when they fit beside it.
+    pub nudge_clear: bool,
+    /// Click empty desktop wallpaper to tuck the active stage sideways and reveal the desktop.
+    pub desktop_click: bool,
     /// App IDs that float across all stages without being tucked.
     pub excluded: Vec<String>,
 }
 impl Default for StageConfig {
     fn default() -> Self {
-        Self { enabled: false, shortcut: true, hide: StageHide::Auto, side: StageSide::Left, excluded: Vec::new() }
+        Self {
+            enabled: false,
+            shortcut: true,
+            hide: StageHide::Auto,
+            side: StageSide::Left,
+            grouping: StageGrouping::ByApp,
+            fit_maximized: true,
+            nudge_clear: true,
+            desktop_click: true,
+            excluded: Vec::new(),
+        }
     }
 }
 

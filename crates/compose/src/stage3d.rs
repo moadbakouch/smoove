@@ -1,0 +1,978 @@
+//! DirectComposition 3D Stage Manager compositor:
+//! - True 2-axis eye-centered 3D perspective (`IDCompositionTransform3DGroup` on GPU inside `dwm.exe`).
+//! - Per-card 3D visual subtrees: soft ambient shadow + rounded live DWM thumbnails (with exact
+//!   visible-frame source crop) + 3D-aligned glass/accent border + high-DPI floating App Icon badge
+//!   + frosted-glass fallback whenever a minimized/UWP window has no live DWM frame.
+//! - Full-monitor GPU 3D sideways transition animator (`prepare_frame_zero` -> `launch_flight`)
+//!   and live 3D drag-to-merge card preview.
+use crate::gfx::Gfx;
+use crate::painter::Bitmap;
+use smooth_shapes::{rect, Rect};
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::time::Duration;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::System::LibraryLoader::*;
+use windows_numerics::{Matrix3x2, Matrix4x4};
+
+type SharedThumbFn = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
+
+fn shared_thumb_fn() -> Option<SharedThumbFn> {
+    unsafe {
+        let f = GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(147 as _))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, SharedThumbFn>(f))
+    }
+}
+
+/// Smooth macOS-like deceleration curve (`ease-out` quintic/cubic feel).
+const STAGE_EASE: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
+
+fn bezier_along(c: [f32; 4], x: f32) -> f32 {
+    let at = |a: f32, b: f32, t: f32| 3.0 * a * t * (1.0 - t) * (1.0 - t) + 3.0 * b * t * t * (1.0 - t) + t * t * t;
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..18 {
+        let mid = (lo + hi) * 0.5;
+        if at(c[0], c[2], mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(c[1], c[3], (lo + hi) * 0.5)
+}
+
+/// Optional invisible DWM border insets `(left, top, right, bottom)` to crop off the raw thumbnail source.
+pub type SourceCrop = (i32, i32, i32, i32);
+/// Window handle paired with its optional visible source crop.
+pub type WindowThumb = (isize, Option<SourceCrop>);
+
+/// Specification for one 3D card on a monitor's persistent Stage Strip.
+#[derive(Clone)]
+pub struct StageCardSpec {
+    pub group_id: u64,
+    /// Up to 3 window handles in this stage (frontmost last) paired with optional visible source crop.
+    pub windows: Vec<WindowThumb>,
+    /// Card rectangle in monitor-local physical pixels (relative to the strip window origin!).
+    pub rect: Rect,
+    pub tilt_y_deg: f32,
+    pub tilt_x_deg: f32,
+    pub hover_scale: f32,
+    pub hovered: bool,
+    pub count: usize,
+    pub radius: f32,
+    pub scale: f32,
+    pub dark: bool,
+    pub accent: (u8, u8, u8),
+    pub icon: Option<Rc<Bitmap>>,
+}
+
+/// Specification for one window flying sideways in 3D across the full-monitor transition overlay.
+#[derive(Clone)]
+pub struct TransitionFlight {
+    pub source_hwnd: isize,
+    pub crop: Option<(i32, i32, i32, i32)>,
+    pub from_rect: Rect,
+    pub to_rect: Rect,
+    pub from_tilt_y: f32,
+    pub to_tilt_y: f32,
+    pub from_tilt_x: f32,
+    pub to_tilt_x: f32,
+    pub radius: f32,
+    pub from_opacity: f32,
+    pub to_opacity: f32,
+    pub dark: bool,
+    pub accent: (u8, u8, u8),
+    pub icon: Option<Rc<Bitmap>>,
+}
+
+/// Specification for a live 3D card being dragged out of the strip toward center stage.
+#[derive(Clone)]
+pub struct DragPreviewSpec {
+    pub source_hwnd: isize,
+    pub crop: Option<(i32, i32, i32, i32)>,
+    pub rect: Rect,
+    pub tilt_y_deg: f32,
+    pub ready_to_merge: bool,
+    pub radius: f32,
+    pub scale: f32,
+    pub dark: bool,
+    pub accent: (u8, u8, u8),
+    pub icon: Option<Rc<Bitmap>>,
+}
+
+struct DCompTree {
+    dev: IDCompositionDesktopDevice,
+    root: IDCompositionVisual2,
+    _target: IDCompositionTarget,
+    generation: u64,
+    has_d2d: bool,
+}
+
+impl DCompTree {
+    fn new(win: HWND, gfx: &Gfx) -> Option<Self> {
+        unsafe {
+            let d2d = gfx.d2d_device();
+            let (dev, has_d2d) = match DCompositionCreateDevice2::<_, IDCompositionDesktopDevice>(&d2d) {
+                Ok(d) => (d, true),
+                Err(_) => (DCompositionCreateDevice2(None).ok()?, false),
+            };
+            let _target = dev.CreateTargetForHwnd(win, true).ok()?;
+            let root = dev.CreateVisual().ok()?;
+            _target.SetRoot(&root).ok()?;
+            Some(Self { dev, root, _target, generation: gfx.generation(), has_d2d })
+        }
+    }
+
+    fn curve(&self, from: f32, to: f32, dur: Duration) -> Result<IDCompositionAnimation> {
+        const STEPS: usize = 20;
+        let t = dur.as_secs_f32().max(0.001);
+        let v = |i: usize| from + (to - from) * bezier_along(STAGE_EASE, i as f32 / STEPS as f32);
+        unsafe {
+            let a = self.dev.CreateAnimation()?;
+            for i in 0..STEPS {
+                a.AddCubic((t * i as f32 / STEPS as f32) as f64, v(i), (v(i + 1) - v(i)) / (t / STEPS as f32), 0.0, 0.0)?;
+            }
+            a.End(t as f64, to)?;
+            Ok(a)
+        }
+    }
+
+    fn create_surface(&self, w: u32, h: u32, draw: impl FnOnce(&ID2D1DeviceContext)) -> Result<IDCompositionSurface> {
+        unsafe {
+            let surf = self.dev.CreateSurface(w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = surf.BeginDraw(None, &mut off)?;
+            dc.SetDpi(96.0, 96.0);
+            dc.SetTransform(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: off.x as f32, M32: off.y as f32 });
+            dc.Clear(None);
+            draw(&dc);
+            surf.EndDraw()?;
+            Ok(surf)
+        }
+    }
+}
+
+/// Build an animated or static DirectComposition 3D transform group:
+/// `Translate(-cx,-cy) -> Scale(sx,sy) -> RotateX(tx) -> RotateY(ty) -> Perspective(d) -> Translate(dest_cx, dest_cy)`.
+#[allow(clippy::too_many_arguments)]
+fn build_3d_transform(
+    tree: &DCompTree,
+    local_size: (f32, f32),
+    from_pos: (f32, f32),
+    to_pos: (f32, f32),
+    from_scale: (f32, f32),
+    to_scale: (f32, f32),
+    from_ty: f32,
+    to_ty: f32,
+    from_tx: f32,
+    to_tx: f32,
+    dur: Duration,
+) -> Result<IDCompositionTransform3D> {
+    unsafe {
+        let (lw, lh) = (local_size.0.max(1.0), local_size.1.max(1.0));
+        let (cx, cy) = (lw * 0.5, lh * 0.5);
+        let animate = !dur.is_zero();
+
+        // 1. Shift local center to origin.
+        let t0 = tree.dev.CreateTranslateTransform3D()?;
+        t0.SetOffsetX2(-cx)?;
+        t0.SetOffsetY2(-cy)?;
+
+        // 2. Scale (handles both hover Z-lift and full-screen <-> card-size morphing!).
+        let sc = tree.dev.CreateScaleTransform3D()?;
+        if animate && ((from_scale.0 - to_scale.0).abs() > 1e-3 || (from_scale.1 - to_scale.1).abs() > 1e-3) {
+            sc.SetScaleX(&tree.curve(from_scale.0, to_scale.0, dur)?)?;
+            sc.SetScaleY(&tree.curve(from_scale.1, to_scale.1, dur)?)?;
+        } else {
+            sc.SetScaleX2(to_scale.0)?;
+            sc.SetScaleY2(to_scale.1)?;
+        }
+
+        // 3. Eye-line vertical X-axis pitch.
+        let rx = tree.dev.CreateRotateTransform3D()?;
+        rx.SetAxisX2(1.0)?;
+        rx.SetAxisY2(0.0)?;
+        rx.SetAxisZ2(0.0)?;
+        if animate && (from_tx - to_tx).abs() > 0.05 {
+            rx.SetAngle(&tree.curve(from_tx, to_tx, dur)?)?;
+        } else {
+            rx.SetAngle2(to_tx)?;
+        }
+
+        // 4. Stage Manager Y-axis perspective rotation.
+        let ry = tree.dev.CreateRotateTransform3D()?;
+        ry.SetAxisX2(0.0)?;
+        ry.SetAxisY2(1.0)?;
+        ry.SetAxisZ2(0.0)?;
+        if animate && (from_ty - to_ty).abs() > 0.05 {
+            ry.SetAngle(&tree.curve(from_ty, to_ty, dur)?)?;
+        } else {
+            ry.SetAngle2(to_ty)?;
+        }
+
+        // 5. Perspective projection (`M34 = -1/d` where `d` scales with visual extent for natural depth).
+        let span = (lw * to_scale.0.max(from_scale.0)).max(lh * to_scale.1.max(from_scale.1)).max(340.0);
+        let d = span * 2.55;
+        let persp = tree.dev.CreateMatrixTransform3D()?;
+        persp.SetMatrix(&Matrix4x4 {
+            M11: 1.0,
+            M12: 0.0,
+            M13: 0.0,
+            M14: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M23: 0.0,
+            M24: 0.0,
+            M31: 0.0,
+            M32: 0.0,
+            M33: 1.0,
+            M34: -1.0 / d,
+            M41: 0.0,
+            M42: 0.0,
+            M43: 0.0,
+            M44: 1.0,
+        })?;
+
+        // 6. Translate to destination screen center.
+        let t1 = tree.dev.CreateTranslateTransform3D()?;
+        if animate && ((from_pos.0 - to_pos.0).abs() > 0.5 || (from_pos.1 - to_pos.1).abs() > 0.5) {
+            t1.SetOffsetX(&tree.curve(from_pos.0, to_pos.0, dur)?)?;
+            t1.SetOffsetY(&tree.curve(from_pos.1, to_pos.1, dur)?)?;
+        } else {
+            t1.SetOffsetX2(to_pos.0)?;
+            t1.SetOffsetY2(to_pos.1)?;
+        }
+
+        let arr: [Option<IDCompositionTransform3D>; 6] = [Some(t0.cast()?), Some(sc.cast()?), Some(rx.cast()?), Some(ry.cast()?), Some(persp.cast()?), Some(t1.cast()?)];
+        tree.dev.CreateTransform3DGroup(&arr)
+    }
+}
+
+/// Pure 2-axis perspective projection helper (mirrors `build_3d_transform` for unit tests & verification).
+pub fn project_2axis_3d((w, h): (f32, f32), (px, py): (f32, f32), tilt_y_deg: f32, tilt_x_deg: f32) -> (f32, f32) {
+    let (cx, cy) = (w * 0.5, h * 0.5);
+    let (x0, y0) = (px - cx, py - cy);
+    let rx = tilt_x_deg.to_radians();
+    let (sx, cxr) = (rx.sin(), rx.cos());
+    let (x1, y1, z1) = (x0, y0 * cxr, y0 * sx);
+    let ry = tilt_y_deg.to_radians();
+    let (sy, cyr) = (ry.sin(), ry.cos());
+    let (x2, y2, z2) = (x1 * cyr + z1 * sy, y1, -x1 * sy + z1 * cyr);
+    let d = w.max(h).max(340.0) * 2.55;
+    let w_proj = (1.0 - z2 / d).max(0.1);
+    (x2 / w_proj + cx, y2 / w_proj + cy)
+}
+
+fn d2d_color(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a.clamp(0.0, 1.0) }
+}
+
+fn draw_bitmap_on(dc: &ID2D1DeviceContext, bmp: &Bitmap, dst: D2D_RECT_F) {
+    unsafe {
+        let props =
+            D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        if let Ok(d2b) = dc.CreateBitmap(D2D_SIZE_U { width: bmp.w, height: bmp.h }, Some(bmp.bgra.as_ptr() as _), bmp.w * 4, &props) {
+            dc.DrawBitmap(&d2b, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        }
+    }
+}
+
+/// Paint soft multi-layer ambient drop shadow onto a DirectComposition surface (tilts in 3D with the card!).
+fn make_shadow_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, pad: f32, hovered: bool) -> Result<IDCompositionSurface> {
+    let sw = (cw + pad * 2.0).ceil() as u32;
+    let sh = (ch + pad * 2.0).ceil() as u32;
+    tree.create_surface(sw, sh, |dc| unsafe {
+        let rings: [(f32, f32, f32); 4] = if hovered {
+            [(pad * 0.85, 8.0, 0.14), (pad * 0.55, 5.0, 0.18), (pad * 0.30, 3.0, 0.22), (pad * 0.12, 1.5, 0.26)]
+        } else {
+            [(pad * 0.72, 6.0, 0.10), (pad * 0.45, 4.0, 0.14), (pad * 0.24, 2.0, 0.18), (pad * 0.10, 1.0, 0.22)]
+        };
+        for (spread, dy, alpha) in rings {
+            if let Ok(brush) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, alpha), None) {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: pad - spread, top: pad - spread + dy, right: pad + cw + spread, bottom: pad + ch + spread + dy },
+                    radiusX: rad + spread * 0.6,
+                    radiusY: rad + spread * 0.6,
+                };
+                dc.FillRoundedRectangle(&rr, &brush);
+            }
+        }
+    })
+}
+
+/// Paint 3D-aligned glass rim, hover accent highlight, floating high-DPI App Icon badge, and optional count badge.
+#[allow(clippy::too_many_arguments)]
+fn make_chrome_surface(
+    tree: &DCompTree,
+    cw: f32,
+    ch: f32,
+    rad: f32,
+    scale: f32,
+    dark: bool,
+    accent: (u8, u8, u8),
+    hovered: bool,
+    count: usize,
+    icon: Option<&Bitmap>,
+    fallback_fill: bool,
+) -> Result<IDCompositionSurface> {
+    let icon_overhang = (10.0 * scale).round();
+    let sw = (cw + icon_overhang * 2.0).ceil() as u32;
+    let sh = (ch + icon_overhang * 2.0).ceil() as u32;
+    let ox = icon_overhang;
+    let oy = icon_overhang;
+    tree.create_surface(sw, sh, |dc| unsafe {
+        // Optional frosted-glass card fill if DWM had no live thumbnail (pre-minimized / suspended UWP).
+        if fallback_fill {
+            let fill = if dark { d2d_color(28, 30, 38, 0.90) } else { d2d_color(244, 245, 250, 0.92) };
+            if let Ok(b) = dc.CreateSolidColorBrush(&fill, None) {
+                let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox, top: oy, right: ox + cw, bottom: oy + ch }, radiusX: rad, radiusY: rad };
+                dc.FillRoundedRectangle(&rr, &b);
+            }
+            if let Some(bmp) = icon {
+                let isz = (52.0 * scale).min(cw * 0.4).min(ch * 0.45);
+                let cx = ox + cw * 0.5;
+                let cy = oy + ch * 0.5;
+                draw_bitmap_on(dc, bmp, D2D_RECT_F { left: cx - isz * 0.5, top: cy - isz * 0.5, right: cx + isz * 0.5, bottom: cy + isz * 0.5 });
+            }
+        }
+
+        // Crisp 3D-aligned glass border (subtle edge highlight at rest, glowing accent ring on hover).
+        let (stroke_col, stroke_w) = if hovered {
+            (d2d_color(accent.0, accent.1, accent.2, 0.96), (2.4 * scale).max(2.0))
+        } else if dark {
+            (d2d_color(255, 255, 255, 0.24), (1.25 * scale).max(1.0))
+        } else {
+            (d2d_color(0, 0, 0, 0.16), (1.25 * scale).max(1.0))
+        };
+        if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
+            let inset = stroke_w * 0.5;
+            let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + inset, top: oy + inset, right: ox + cw - inset, bottom: oy + ch - inset }, radiusX: rad, radiusY: rad };
+            dc.DrawRoundedRectangle(&rr, &brush, stroke_w, None);
+        }
+
+        // Floating high-DPI App Icon overlapping the bottom-left corner (macOS Stage Manager signature!).
+        if !fallback_fill {
+            if let Some(bmp) = icon {
+                let isz = (36.0 * scale).clamp(30.0, (ch * 0.34).max(30.0));
+                let ix = ox + (8.0 * scale);
+                let iy = oy + ch - isz + (4.0 * scale);
+                // Soft shadow behind the floating icon badge.
+                if let Ok(sh_b) = dc.CreateSolidColorBrush(&d2d_color(0, 0, 0, 0.38), None) {
+                    let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 2.0, top: iy, right: ix + isz + 2.0, bottom: iy + isz + 4.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
+                    dc.FillRoundedRectangle(&srr, &sh_b);
+                }
+                // Subtle glass plate behind icon so transparent icons stay crisp on any wallpaper.
+                let plate = if dark { d2d_color(24, 24, 30, 0.86) } else { d2d_color(250, 250, 253, 0.90) };
+                if let Ok(pb) = dc.CreateSolidColorBrush(&plate, None) {
+                    let prr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 3.0, top: iy - 3.0, right: ix + isz + 3.0, bottom: iy + isz + 3.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
+                    dc.FillRoundedRectangle(&prr, &pb);
+                }
+                draw_bitmap_on(dc, bmp, D2D_RECT_F { left: ix, top: iy, right: ix + isz, bottom: iy + isz });
+            }
+        }
+
+        // Multi-window bundle indicator dots/pill in top-right when 2+ windows are grouped in one stage.
+        if count > 1 {
+            let bsz = (22.0 * scale).round();
+            let bx = ox + cw - bsz - (6.0 * scale);
+            let by = oy + (6.0 * scale);
+            if let Ok(ab) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.95), None) {
+                let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: bx, top: by, right: bx + bsz, bottom: by + bsz }, radiusX: bsz * 0.5, radiusY: bsz * 0.5 };
+                dc.FillRoundedRectangle(&rr, &ab);
+            }
+            // Crisp stacked-window mini glyph inside the count pill (clean, font-independent, scales to any DPI).
+            if let Ok(fb) = dc.CreateSolidColorBrush(&d2d_color(18, 18, 22, 0.95), None) {
+                let u = bsz * 0.19;
+                let cx = bx + bsz * 0.5;
+                let cy = by + bsz * 0.5;
+                let back = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - u * 1.1, top: cy - u * 1.2, right: cx + u * 0.7, bottom: cy + u * 0.6 }, radiusX: 1.5, radiusY: 1.5 };
+                let front = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - u * 0.5, top: cy - u * 0.5, right: cx + u * 1.3, bottom: cy + u * 1.3 }, radiusX: 1.5, radiusY: 1.5 };
+                dc.DrawRoundedRectangle(&back, &fb, (1.4 * scale).max(1.2), None);
+                dc.FillRoundedRectangle(&front, &fb);
+            }
+        }
+    })
+}
+
+fn round_clip(clip: &IDCompositionRectangleClip, q: f32) -> Result<()> {
+    unsafe {
+        clip.SetTopLeftRadiusX2(q)?;
+        clip.SetTopLeftRadiusY2(q)?;
+        clip.SetTopRightRadiusX2(q)?;
+        clip.SetTopRightRadiusY2(q)?;
+        clip.SetBottomLeftRadiusX2(q)?;
+        clip.SetBottomLeftRadiusY2(q)?;
+        clip.SetBottomRightRadiusX2(q)?;
+        clip.SetBottomRightRadiusY2(q)
+    }
+}
+
+struct RegisteredThumb {
+    id: isize,
+    vis: IDCompositionVisual2,
+}
+
+/// Register a shared DWM thumbnail cropped cleanly to its visible frame (zero 8px resize-shadow overhang)
+/// and fitted into `local_rect` inside `parent`.
+#[allow(clippy::too_many_arguments)]
+fn attach_cropped_thumb(win: HWND, tree: &DCompTree, parent: &IDCompositionVisual2, src_hwnd: isize, crop: Option<SourceCrop>, local_rect: Rect, radius: f32, opacity: f32) -> Option<RegisteredThumb> {
+    let f = shared_thumb_fn()?;
+    let source = HWND(src_hwnd as _);
+    unsafe {
+        let probe = DwmRegisterThumbnail(win, source).ok()?;
+        let size = DwmQueryThumbnailSourceSize(probe).unwrap_or_default();
+        let _ = DwmUnregisterThumbnail(probe);
+        if size.cx <= 2 || size.cy <= 2 {
+            return None;
+        }
+        let (dl, dt, dr, db) = crop.unwrap_or((0, 0, 0, 0));
+        let sl = dl.clamp(0, size.cx / 4);
+        let st = dt.clamp(0, size.cy / 4);
+        let sr = (size.cx - dr.clamp(0, size.cx / 4)).max(sl + 1);
+        let sb = (size.cy - db.clamp(0, size.cy / 4)).max(st + 1);
+        let (sw, sh) = ((sr - sl) as f32, (sb - st) as f32);
+
+        const ENABLE_3D: u32 = 0x400_0000;
+        let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
+            rcDestination: whole,
+            rcSource: whole,
+            opacity: 255,
+            fVisible: true.into(),
+            ..Default::default()
+        };
+        let (mut raw_v, mut tid) = (std::ptr::null_mut(), 0isize);
+        if f(win, source, 2, &props, tree.dev.as_raw(), &mut raw_v, &mut tid).is_err() || raw_v.is_null() {
+            return None;
+        }
+        let thumb_vis: IDCompositionVisual2 = IUnknown::from_raw(raw_v).cast().ok()?;
+        // Fill `local_rect` accurately while cropping invisible DWM borders.
+        let sx = local_rect.w / sw;
+        let sy = local_rect.h / sh;
+        let wrap = tree.dev.CreateVisual().ok()?;
+        let clip = tree.dev.CreateRectangleClip().ok()?;
+        clip.SetLeft2(sl as f32).ok()?;
+        clip.SetTop2(st as f32).ok()?;
+        clip.SetRight2(sr as f32).ok()?;
+        clip.SetBottom2(sb as f32).ok()?;
+        let rx = (radius / sx.max(0.05)).min(sw * 0.45);
+        let ry = (radius / sy.max(0.05)).min(sh * 0.45);
+        let _ = round_clip(&clip, rx.min(ry));
+        wrap.SetClip(&clip).ok()?;
+        wrap.SetTransform2(&Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: local_rect.x - (sl as f32) * sx, M32: local_rect.y - (st as f32) * sy }).ok()?;
+        if opacity < 0.99 {
+            let _ = wrap.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity2(opacity));
+        }
+        wrap.AddVisual(&thumb_vis, false, None).ok()?;
+        parent.AddVisual(&wrap, false, None).ok()?;
+        Some(RegisteredThumb { id: tid, vis: wrap })
+    }
+}
+
+struct StripCardNode {
+    group_id: u64,
+    windows_key: Vec<isize>,
+    root: IDCompositionVisual2,
+    thumbs: Vec<RegisteredThumb>,
+    /// Last committed card geometry/angles so hover & reorder animate smoothly from previous pose.
+    rect: Rect,
+    tilt_y: f32,
+    tilt_x: f32,
+    scale: f32,
+    hovered: bool,
+    count: usize,
+    dark: bool,
+    accent: (u8, u8, u8),
+}
+
+/// Persistent GPU 3D Stage Strip scene attached to one monitor's `strip_bg_hwnd`.
+pub struct StageStripScene {
+    win: HWND,
+    tree: Option<DCompTree>,
+    nodes: Vec<StripCardNode>,
+}
+
+impl StageStripScene {
+    pub fn new(win_id: isize) -> Self {
+        Self { win: HWND(win_id as _), tree: None, nodes: Vec::new() }
+    }
+
+    fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
+        if self.tree.as_ref().is_some_and(|t| t.generation == gfx.generation()) {
+            return true;
+        }
+        self.clear();
+        self.tree = DCompTree::new(self.win, gfx);
+        self.tree.is_some()
+    }
+
+    pub fn sync(&mut self, gfx: &Gfx, specs: &[StageCardSpec], anim_dur: Duration) {
+        if !self.ensure_tree(gfx) {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.nodes);
+        let mut next_nodes = Vec::with_capacity(specs.len());
+
+        for spec in specs {
+            let wkey: Vec<isize> = spec.windows.iter().map(|w| w.0).collect();
+            let existing = old.iter().position(|n| n.group_id == spec.group_id).map(|i| old.remove(i));
+            let same_content = existing.as_ref().is_some_and(|n| {
+                n.windows_key == wkey
+                    && (n.rect.w - spec.rect.w).abs() < 2.0
+                    && (n.rect.h - spec.rect.h).abs() < 2.0
+                    && n.hovered == spec.hovered
+                    && n.count == spec.count
+                    && n.dark == spec.dark
+                    && n.accent == spec.accent
+            });
+
+            match (existing, same_content) {
+                (Some(mut node), true) => {
+                    let pose_changed = (node.rect.cx() - spec.rect.cx()).abs() > 0.5
+                        || (node.rect.cy() - spec.rect.cy()).abs() > 0.5
+                        || (node.tilt_y - spec.tilt_y_deg).abs() > 0.1
+                        || (node.tilt_x - spec.tilt_x_deg).abs() > 0.1
+                        || (node.scale - spec.hover_scale).abs() > 0.005;
+                    if pose_changed {
+                        if let Some(tree) = &self.tree {
+                            if let Ok(t3d) = build_3d_transform(
+                                tree,
+                                (node.rect.w, node.rect.h),
+                                (node.rect.cx(), node.rect.cy()),
+                                (spec.rect.cx(), spec.rect.cy()),
+                                (node.scale, node.scale),
+                                (spec.hover_scale, spec.hover_scale),
+                                node.tilt_y,
+                                spec.tilt_y_deg,
+                                node.tilt_x,
+                                spec.tilt_x_deg,
+                                anim_dur,
+                            ) {
+                                unsafe {
+                                    let _ = node.root.SetEffect(&t3d);
+                                }
+                            }
+                        }
+                        node.rect = spec.rect;
+                        node.tilt_y = spec.tilt_y_deg;
+                        node.tilt_x = spec.tilt_x_deg;
+                        node.scale = spec.hover_scale;
+                    }
+                    next_nodes.push(node);
+                }
+                (existing, _) => {
+                    // Capture previous pose before rebuilding chrome (e.g. hover glow toggle) so 3D tilt animates smoothly!
+                    let prev_pose = existing.as_ref().map(|n| (n.rect, n.tilt_y, n.tilt_x, n.scale));
+                    if let Some(stale) = existing {
+                        self.drop_node(stale);
+                    }
+                    if let Some(node) = self.build_card_node(spec, prev_pose, anim_dur) {
+                        next_nodes.push(node);
+                    }
+                }
+            }
+        }
+
+        for stale in old {
+            self.drop_node(stale);
+        }
+        self.nodes = next_nodes;
+        if let Some(tree) = &self.tree {
+            unsafe {
+                let _ = tree.dev.Commit();
+            }
+        }
+    }
+
+    fn build_card_node(&self, spec: &StageCardSpec, prev_pose: Option<(Rect, f32, f32, f32)>, anim_dur: Duration) -> Option<StripCardNode> {
+        let tree = self.tree.as_ref()?;
+        let (cw, ch) = (spec.rect.w.max(40.0), spec.rect.h.max(32.0));
+        let root = unsafe { tree.dev.CreateVisual().ok()? };
+
+        // 1. Soft 3D ambient drop shadow (inside `root` so it rotates in 3D with the card!).
+        if tree.has_d2d {
+            let pad = (20.0 * spec.scale).round();
+            if let (Ok(sh_vis), Ok(sh_surf)) = (unsafe { tree.dev.CreateVisual() }, make_shadow_surface(tree, cw, ch, spec.radius, pad, spec.hovered)) {
+                unsafe {
+                    let _ = sh_vis.SetContent(&sh_surf);
+                    let _ = sh_vis.SetOffsetX2(-pad);
+                    let _ = sh_vis.SetOffsetY2(-pad);
+                    let _ = root.AddVisual(&sh_vis, false, None);
+                }
+            }
+        }
+
+        // 2. Live DWM shared thumbnails (fanned in a 3D stack for multi-window bundles, widening on hover!).
+        let show_wins: Vec<WindowThumb> = spec.windows.iter().rev().take(3).rev().copied().collect();
+        let layers = show_wins.len();
+        let fan_x = if layers > 1 { (if spec.hovered { 16.0 } else { 10.0 }) * spec.scale } else { 0.0 };
+        let fan_y = if layers > 1 { (if spec.hovered { 10.0 } else { 7.0 }) * spec.scale } else { 0.0 };
+        let w_each = (cw - fan_x * (layers.saturating_sub(1) as f32)).max(40.0);
+        let h_each = (ch - fan_y * (layers.saturating_sub(1) as f32)).max(32.0);
+        let mut thumbs = Vec::new();
+        for (li, &(wh, crop)) in show_wins.iter().enumerate() {
+            let fx = (li as f32) * fan_x;
+            let fy = ((layers - 1 - li) as f32) * fan_y;
+            let op = if li + 1 == layers { 1.0 } else { 0.86 };
+            if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, rect(fx, fy, w_each, h_each), spec.radius, op) {
+                thumbs.push(t);
+            }
+        }
+
+        // 3. 3D-aligned glass rim, hover accent highlight, high-DPI floating App Icon badge & fallback fill.
+        let fallback_fill = thumbs.is_empty();
+        if tree.has_d2d {
+            let overhang = (10.0 * spec.scale).round();
+            if let (Ok(ch_vis), Ok(ch_surf)) =
+                (unsafe { tree.dev.CreateVisual() }, make_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.hovered, spec.count, spec.icon.as_deref(), fallback_fill))
+            {
+                unsafe {
+                    let _ = ch_vis.SetContent(&ch_surf);
+                    let _ = ch_vis.SetOffsetX2(-overhang);
+                    let _ = ch_vis.SetOffsetY2(-overhang);
+                    let _ = root.AddVisual(&ch_vis, false, None);
+                }
+            }
+        }
+
+        // 4. Attach GPU 3D perspective transform (animating from `prev_pose` if card was already on strip).
+        let (from_pos, from_ty, from_tx, from_sc, dur) = match prev_pose {
+            Some((pr, pty, ptx, psc)) => ((pr.cx(), pr.cy()), pty, ptx, psc, anim_dur),
+            None => ((spec.rect.cx(), spec.rect.cy()), spec.tilt_y_deg, spec.tilt_x_deg, spec.hover_scale, Duration::ZERO),
+        };
+        if let Ok(t3d) = build_3d_transform(
+            tree,
+            (cw, ch),
+            from_pos,
+            (spec.rect.cx(), spec.rect.cy()),
+            (from_sc, from_sc),
+            (spec.hover_scale, spec.hover_scale),
+            from_ty,
+            spec.tilt_y_deg,
+            from_tx,
+            spec.tilt_x_deg,
+            dur,
+        ) {
+            unsafe {
+                let _ = root.SetEffect(&t3d);
+            }
+        }
+        unsafe {
+            let _ = tree.root.AddVisual(&root, false, None);
+        }
+        Some(StripCardNode {
+            group_id: spec.group_id,
+            windows_key: spec.windows.iter().map(|w| w.0).collect(),
+            root,
+            thumbs,
+            rect: spec.rect,
+            tilt_y: spec.tilt_y_deg,
+            tilt_x: spec.tilt_x_deg,
+            scale: spec.hover_scale,
+            hovered: spec.hovered,
+            count: spec.count,
+            dark: spec.dark,
+            accent: spec.accent,
+        })
+    }
+
+    fn drop_node(&self, node: StripCardNode) {
+        unsafe {
+            for t in node.thumbs {
+                let _ = DwmUnregisterThumbnail(t.id);
+                let _ = node.root.RemoveVisual(&t.vis);
+            }
+            if let Some(tree) = &self.tree {
+                let _ = tree.root.RemoveVisual(&node.root);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for n in std::mem::take(&mut self.nodes) {
+            self.drop_node(n);
+        }
+        if let Some(tree) = &self.tree {
+            unsafe {
+                let _ = tree.dev.Commit();
+            }
+        }
+    }
+}
+
+impl Drop for StageStripScene {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+struct FlightNode {
+    root: IDCompositionVisual2,
+    thumb: Option<RegisteredThumb>,
+    flight: TransitionFlight,
+    base_size: (f32, f32),
+}
+
+/// Full-monitor GPU 3D sideways transition & live 3D drag preview compositor (`fx_hwnd`).
+pub struct StageTransitionScene {
+    win: HWND,
+    tree: Option<DCompTree>,
+    flights: Vec<FlightNode>,
+    drag_node: Option<(IDCompositionVisual2, Option<RegisteredThumb>)>,
+}
+
+impl StageTransitionScene {
+    pub fn new(win_id: isize) -> Self {
+        Self { win: HWND(win_id as _), tree: None, flights: Vec::new(), drag_node: None }
+    }
+
+    fn ensure_tree(&mut self, gfx: &Gfx) -> bool {
+        if self.tree.as_ref().is_some_and(|t| t.generation == gfx.generation()) {
+            return true;
+        }
+        self.clear();
+        self.tree = DCompTree::new(self.win, gfx);
+        self.tree.is_some()
+    }
+
+    /// Phase 1 (Frame 0): Place all outgoing & incoming thumbnails at their exact starting rects/tilts
+    /// and commit BEFORE tucking real windows so there is zero flash!
+    pub fn prepare_frame_zero(&mut self, gfx: &Gfx, items: &[TransitionFlight]) -> bool {
+        self.clear();
+        if !self.ensure_tree(gfx) || items.is_empty() {
+            return false;
+        }
+        let Some(tree) = self.tree.as_ref() else { return false };
+
+        for f in items {
+            let base_w = f.from_rect.w.max(f.to_rect.w).max(64.0);
+            let base_h = f.from_rect.h.max(f.to_rect.h).max(48.0);
+            let Ok(root) = (unsafe { tree.dev.CreateVisual() }) else { continue };
+
+            // Soft shadow + live cropped DWM thumbnail at base resolution (so scaling never blurs!).
+            if tree.has_d2d {
+                let pad = 22.0;
+                if let (Ok(sv), Ok(ss)) = (unsafe { tree.dev.CreateVisual() }, make_shadow_surface(tree, base_w, base_h, f.radius, pad, false)) {
+                    unsafe {
+                        let _ = sv.SetContent(&ss);
+                        let _ = sv.SetOffsetX2(-pad);
+                        let _ = sv.SetOffsetY2(-pad);
+                        let _ = root.AddVisual(&sv, false, None);
+                    }
+                }
+            }
+            let thumb = attach_cropped_thumb(self.win, tree, &root, f.source_hwnd, f.crop, rect(0.0, 0.0, base_w, base_h), f.radius, 1.0);
+            if thumb.is_none() && tree.has_d2d {
+                if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, false, 1, f.icon.as_deref(), true)) {
+                    unsafe {
+                        let _ = cv.SetContent(&cs);
+                        let _ = cv.SetOffsetX2(-10.0);
+                        let _ = cv.SetOffsetY2(-10.0);
+                        let _ = root.AddVisual(&cv, false, None);
+                    }
+                }
+            }
+
+            let sx0 = f.from_rect.w / base_w;
+            let sy0 = f.from_rect.h / base_h;
+            if let Ok(t3d) = build_3d_transform(
+                tree,
+                (base_w, base_h),
+                (f.from_rect.cx(), f.from_rect.cy()),
+                (f.from_rect.cx(), f.from_rect.cy()),
+                (sx0, sy0),
+                (sx0, sy0),
+                f.from_tilt_y,
+                f.from_tilt_y,
+                f.from_tilt_x,
+                f.from_tilt_x,
+                Duration::ZERO,
+            ) {
+                unsafe {
+                    let _ = root.SetEffect(&t3d);
+                    let _ = root.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity2(f.from_opacity));
+                    let _ = tree.root.AddVisual(&root, false, None);
+                }
+            }
+            self.flights.push(FlightNode { root, thumb, flight: f.clone(), base_size: (base_w, base_h) });
+        }
+        unsafe {
+            let _ = tree.dev.Commit();
+        }
+        !self.flights.is_empty()
+    }
+
+    /// Phase 2: Launch the GPU 60–240Hz 3D sideways fly-out & fly-in animation (`from -> to`).
+    pub fn launch_flight(&mut self, duration: Duration) {
+        let Some(tree) = self.tree.as_ref() else { return };
+        for node in &self.flights {
+            let f = &node.flight;
+            let (bw, bh) = node.base_size;
+            let sx0 = f.from_rect.w / bw;
+            let sy0 = f.from_rect.h / bh;
+            let sx1 = f.to_rect.w / bw;
+            let sy1 = f.to_rect.h / bh;
+            if let Ok(t3d) = build_3d_transform(
+                tree,
+                (bw, bh),
+                (f.from_rect.cx(), f.from_rect.cy()),
+                (f.to_rect.cx(), f.to_rect.cy()),
+                (sx0, sy0),
+                (sx1, sy1),
+                f.from_tilt_y,
+                f.to_tilt_y,
+                f.from_tilt_x,
+                f.to_tilt_x,
+                duration,
+            ) {
+                unsafe {
+                    let _ = node.root.SetEffect(&t3d);
+                    if (f.from_opacity - f.to_opacity).abs() > 0.01 && !duration.is_zero() {
+                        if let Ok(op_anim) = tree.curve(f.from_opacity, f.to_opacity, duration) {
+                            let _ = node.root.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity(&op_anim));
+                        }
+                    } else {
+                        let _ = node.root.cast::<IDCompositionVisual3>().and_then(|v3| v3.SetOpacity2(f.to_opacity));
+                    }
+                }
+            }
+        }
+        unsafe {
+            let _ = tree.dev.Commit();
+        }
+    }
+
+    /// Live 3D floating card preview while dragging a card out of the side strip toward center stage!
+    pub fn show_drag_card(&mut self, gfx: &Gfx, spec: &DragPreviewSpec) {
+        self.clear_drag();
+        if !self.ensure_tree(gfx) {
+            return;
+        }
+        let Some(tree) = self.tree.as_ref() else { return };
+        let (cw, ch) = (spec.rect.w.max(60.0), spec.rect.h.max(44.0));
+        let Ok(root) = (unsafe { tree.dev.CreateVisual() }) else { return };
+
+        if tree.has_d2d {
+            let pad = (24.0 * spec.scale).round();
+            if let (Ok(sv), Ok(ss)) = (unsafe { tree.dev.CreateVisual() }, make_shadow_surface(tree, cw, ch, spec.radius, pad, true)) {
+                unsafe {
+                    let _ = sv.SetContent(&ss);
+                    let _ = sv.SetOffsetX2(-pad);
+                    let _ = sv.SetOffsetY2(-pad);
+                    let _ = root.AddVisual(&sv, false, None);
+                }
+            }
+        }
+        let thumb = attach_cropped_thumb(self.win, tree, &root, spec.source_hwnd, spec.crop, rect(0.0, 0.0, cw, ch), spec.radius, 0.96);
+        if tree.has_d2d {
+            let overhang = (10.0 * spec.scale).round();
+            if let (Ok(cv), Ok(cs)) =
+                (unsafe { tree.dev.CreateVisual() }, make_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.ready_to_merge, 1, spec.icon.as_deref(), thumb.is_none()))
+            {
+                unsafe {
+                    let _ = cv.SetContent(&cs);
+                    let _ = cv.SetOffsetX2(-overhang);
+                    let _ = cv.SetOffsetY2(-overhang);
+                    let _ = root.AddVisual(&cv, false, None);
+                }
+            }
+        }
+        let lift = if spec.ready_to_merge { 1.08 } else { 1.03 };
+        if let Ok(t3d) = build_3d_transform(
+            tree,
+            (cw, ch),
+            (spec.rect.cx(), spec.rect.cy()),
+            (spec.rect.cx(), spec.rect.cy()),
+            (lift, lift),
+            (lift, lift),
+            spec.tilt_y_deg,
+            spec.tilt_y_deg,
+            0.0,
+            0.0,
+            Duration::ZERO,
+        ) {
+            unsafe {
+                let _ = root.SetEffect(&t3d);
+                let _ = tree.root.AddVisual(&root, false, None);
+                let _ = tree.dev.Commit();
+            }
+        }
+        self.drag_node = Some((root, thumb));
+    }
+
+    pub fn clear_drag(&mut self) {
+        if let Some((root, thumb)) = self.drag_node.take() {
+            unsafe {
+                if let Some(t) = thumb {
+                    let _ = DwmUnregisterThumbnail(t.id);
+                    let _ = root.RemoveVisual(&t.vis);
+                }
+                if let Some(tree) = &self.tree {
+                    let _ = tree.root.RemoveVisual(&root);
+                    let _ = tree.dev.Commit();
+                }
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_drag();
+        for node in std::mem::take(&mut self.flights) {
+            unsafe {
+                if let Some(t) = node.thumb {
+                    let _ = DwmUnregisterThumbnail(t.id);
+                    let _ = node.root.RemoveVisual(&t.vis);
+                }
+                if let Some(tree) = &self.tree {
+                    let _ = tree.root.RemoveVisual(&node.root);
+                }
+            }
+        }
+        if let Some(tree) = &self.tree {
+            unsafe {
+                let _ = tree.dev.Commit();
+            }
+        }
+    }
+}
+
+impl Drop for StageTransitionScene {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_axis_perspective_projects_trapezoid_and_eye_fan() {
+        let sz = (260.0, 150.0);
+        // Zero tilt keeps corners unchanged.
+        let (x, y) = project_2axis_3d(sz, (260.0, 150.0), 0.0, 0.0);
+        assert!((x - 260.0).abs() < 0.01 && (y - 150.0).abs() < 0.01);
+
+        // Positive Y tilt (+24° on Left strip): left edge appears taller than receding right edge.
+        let left_h = project_2axis_3d(sz, (0.0, 150.0), 24.0, 0.0).1 - project_2axis_3d(sz, (0.0, 0.0), 24.0, 0.0).1;
+        let right_h = project_2axis_3d(sz, (260.0, 150.0), 24.0, 0.0).1 - project_2axis_3d(sz, (260.0, 0.0), 24.0, 0.0).1;
+        assert!(left_h > right_h * 1.05, "left_h={left_h} should be noticeably taller than right_h={right_h}");
+
+        // Negative Y tilt (-24° on Right strip): right edge appears taller than receding left edge.
+        let r_left_h = project_2axis_3d(sz, (0.0, 150.0), -24.0, 0.0).1 - project_2axis_3d(sz, (0.0, 0.0), -24.0, 0.0).1;
+        let r_right_h = project_2axis_3d(sz, (260.0, 150.0), -24.0, 0.0).1 - project_2axis_3d(sz, (260.0, 0.0), -24.0, 0.0).1;
+        assert!(r_right_h > r_left_h * 1.05);
+
+        // Positive X pitch (top card pitching down toward eye line): bottom edge wider than receding top edge.
+        let top_w = project_2axis_3d(sz, (260.0, 0.0), 0.0, 5.5).0 - project_2axis_3d(sz, (0.0, 0.0), 0.0, 5.5).0;
+        let bot_w = project_2axis_3d(sz, (260.0, 150.0), 0.0, 5.5).0 - project_2axis_3d(sz, (0.0, 150.0), 0.0, 5.5).0;
+        assert!(bot_w > top_w, "bot_w={bot_w} should exceed top_w={top_w} under positive eye-line pitch");
+    }
+}

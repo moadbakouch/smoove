@@ -6,7 +6,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -619,29 +619,247 @@ pub fn close(h: isize) {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
     }
 }
-/// Safely tuck a window onto Stage Manager's strip without stealing focus or using `SW_HIDE`
-/// (crash-safe: Windows taskbar and Alt+Tab always retain the window).
-pub fn tuck(h: isize) {
+fn stage_transitions() -> &'static Mutex<HashSet<isize>> {
+    static SET: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Enable or disable native Windows DWM minimize/restore transitions on a single window.
+/// Zero registry changes, zero injection. Returns `false` if UIPI blocks an elevated window.
+pub fn set_transitions_disabled(h: isize, disabled: bool) -> bool {
+    if h == 0 {
+        return false;
+    }
     unsafe {
         let w = hwnd(h);
-        if IsWindow(Some(w)).as_bool() && !IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_SHOWMINNOACTIVE).as_bool() {
-            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let val: u32 = u32::from(disabled);
+        let ok = DwmSetWindowAttribute(w, DWMWA_TRANSITIONS_FORCEDISABLED, &val as *const u32 as _, size_of::<u32>() as u32).is_ok();
+        if let Ok(mut set) = stage_transitions().lock() {
+            if disabled && ok {
+                set.insert(h);
+            } else if !disabled {
+                set.remove(&h);
+            }
+        }
+        ok
+    }
+}
+
+/// Keep `DWMWA_TRANSITIONS_FORCEDISABLED = TRUE` on tracked Stage Manager windows while active
+/// (eliminating `ShowWindowAsync` timing races) and restore `FALSE` on every other window.
+pub fn sync_stage_transitions(hwnds: &[isize], active: bool) {
+    if !active {
+        reset_all_stage_transitions();
+        return;
+    }
+    let want: HashSet<isize> = hwnds.iter().copied().collect();
+    let stale: Vec<isize> = stage_transitions().lock().map(|s| s.iter().copied().filter(|h| !want.contains(h)).collect()).unwrap_or_default();
+    for h in stale {
+        let _ = set_transitions_disabled(h, false);
+    }
+    for &h in &want {
+        let already = stage_transitions().lock().is_ok_and(|s| s.contains(&h));
+        if !already {
+            let _ = set_transitions_disabled(h, true);
         }
     }
 }
-/// Restore a tucked window while preserving maximized state (used when bringing sibling windows of a stage group back).
-pub fn restore_no_focus(h: isize) {
-    unsafe {
-        let w = hwnd(h);
-        if !IsWindow(Some(w)).as_bool() || !IsIconic(w).as_bool() {
-            return;
-        }
-        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let cmd = if GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED) { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE };
-        if !ShowWindowAsync(w, cmd).as_bool() {
-            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+
+/// Reset `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` on every tracked window and all top-level windows.
+/// Also called by `match_win::reset_all_dwm()` on clean quit and by `guard.rs` after a crash.
+pub fn reset_all_stage_transitions() {
+    let tracked: Vec<isize> = stage_transitions().lock().map(|mut s| s.drain().collect()).unwrap_or_default();
+    for h in tracked {
+        unsafe {
+            let w = hwnd(h);
+            if IsWindow(Some(w)).as_bool() {
+                let off = 0u32;
+                let _ = DwmSetWindowAttribute(w, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const u32 as _, 4);
+            }
         }
     }
+    unsafe extern "system" fn clear_each(h: HWND, _: LPARAM) -> BOOL {
+        unsafe {
+            let off = 0u32;
+            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const u32 as _, 4);
+            true.into()
+        }
+    }
+    unsafe {
+        let _ = EnumWindows(Some(clear_each), LPARAM(0));
+    }
+}
+
+/// Compute the invisible DWM border insets `(left, top, right, bottom)` for a window
+/// (e.g. `(7, 0, 7, 7)` for normal Windows 11 frames, `(8, 8, 8, 8)` for maximized windows)
+/// so DWM thumbnails crop cleanly to `DWMWA_EXTENDED_FRAME_BOUNDS` with zero jump.
+pub fn visible_source_insets(h: isize) -> Option<(i32, i32, i32, i32)> {
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
+            return None;
+        }
+        let (mut wr, mut vf) = (RECT::default(), RECT::default());
+        if GetWindowRect(w, &mut wr).is_err() || DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            return None;
+        }
+        let dl = (vf.left - wr.left).clamp(0, 32);
+        let dt = (vf.top - wr.top).clamp(0, 32);
+        let dr = (wr.right - vf.right).clamp(0, 32);
+        let db = (wr.bottom - vf.bottom).clamp(0, 32);
+        Some((dl, dt, dr, db))
+    }
+}
+
+/// Predict the exact visible screen rectangle a window will occupy after restoring from minimized,
+/// along with whether it will restore maximized (`(rect, will_maximize)`).
+pub fn target_restore_rect(h: isize, mon_work: Rect) -> (Rect, bool) {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return (mon_work, false);
+        }
+        if !IsIconic(w).as_bool() {
+            if let Some((r, max)) = frame_info(h) {
+                return (r, max);
+            }
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(w, &mut p).is_ok() {
+            let max = p.flags.contains(WPF_RESTORETOMAXIMIZED) || p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+            if max {
+                return (mon_work, true);
+            }
+            let nr = from(p.rcNormalPosition);
+            if nr.w > 40.0 && nr.h > 40.0 {
+                // `rcNormalPosition` is in workspace coordinates relative to the monitor's work area origin.
+                let shifted = rect(nr.x + mon_work.x, nr.y + mon_work.y, nr.w, nr.h);
+                // If `nr` already appears to be in monitor coordinates (multi-monitor offsets), pick whichever intersects `mon_work`.
+                let fits = |r: Rect| r.cx() >= mon_work.x && r.cx() <= mon_work.right() && r.cy() >= mon_work.y && r.cy() <= mon_work.bottom();
+                return (
+                    if fits(shifted) {
+                        shifted
+                    } else if fits(nr) {
+                        nr
+                    } else {
+                        mon_work
+                    },
+                    false,
+                );
+            }
+        }
+        (mon_work, false)
+    }
+}
+
+/// True when `h` is an owned dialog/modal popup rather than a primary top-level stage window.
+pub fn is_owned_dialog(h: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+    }
+}
+
+/// Move/size a window so its **visible** frame matches `vis` (compensating for invisible DWM borders),
+/// or re-maximize it if `maximize` is `true`.
+pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        if maximize {
+            if !IsZoomed(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_SHOWMAXIMIZED);
+            }
+            return true;
+        }
+        if IsZoomed(w).as_bool() || IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        let (mut wr, mut vf) = (RECT::default(), RECT::default());
+        let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+            ((vf.left - wr.left).clamp(0, 24), (vf.top - wr.top).clamp(0, 24), (wr.right - vf.right).clamp(0, 24), (wr.bottom - vf.bottom).clamp(0, 24))
+        } else {
+            (7, 0, 7, 7)
+        };
+        let x = vis.x.round() as i32 - dl;
+        let y = vis.y.round() as i32 - dt;
+        let width = (vis.w.round() as i32 + dl + dr).max(120);
+        let height = (vis.h.round() as i32 + dt + db).max(90);
+        SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok()
+    }
+}
+
+/// Safely tuck a window onto Stage Manager's strip with DWM native minimize animation suppressed.
+/// Returns `false` if Windows UIPI refuses an elevated (admin) window so Stage Manager marks it floating.
+pub fn tuck_silent(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        if IsIconic(w).as_bool() {
+            return true;
+        }
+        let _ = set_transitions_disabled(h, true);
+        if ShowWindowAsync(w, SW_SHOWMINNOACTIVE).as_bool() {
+            return true;
+        }
+        // Fallback: if UIPI blocks an elevated window, `PostMessageW` also fails with `ERROR_ACCESS_DENIED`.
+        PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0)).is_ok()
+    }
+}
+
+/// Restore a tucked window with DWM native restore animation suppressed, optionally placing at `target_rect` and focusing.
+pub fn restore_silent(h: isize, activate_focus: bool, target_rect: Option<Rect>) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let _ = set_transitions_disabled(h, true);
+        if let Some(vis) = target_rect {
+            if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_RESTORE);
+            }
+            let _ = place_visible_rect(h, vis, false);
+        } else if IsIconic(w).as_bool() {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            let cmd = if GetWindowPlacement(w, &mut p).is_ok() && p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+                SW_SHOWMAXIMIZED
+            } else if activate_focus {
+                SW_RESTORE
+            } else {
+                SW_SHOWNOACTIVATE
+            };
+            if !ShowWindowAsync(w, cmd).as_bool() {
+                let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+            }
+        }
+        if activate_focus {
+            front(h);
+        }
+        true
+    }
+}
+
+/// Safely tuck a window onto Stage Manager's strip without stealing focus or using `SW_HIDE`.
+pub fn tuck(h: isize) {
+    let _ = tuck_silent(h);
+}
+/// Restore a tucked window while preserving maximized state (used when bringing sibling windows of a stage group back).
+pub fn restore_no_focus(h: isize) {
+    let _ = restore_silent(h, false, None);
 }
 /// What a window lets one do with it, as its own menu would say.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1204,5 +1422,17 @@ mod tests {
         assert!(overlay_style(WS_EX_NOACTIVATE));
         assert!(!overlay_style(WS_EX_TOOLWINDOW));
         assert!(!overlay_style(WS_EX_TOPMOST));
+    }
+    #[test]
+    fn dwm_transition_suppression_sets_and_resets_cleanly() {
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("smoove-test-dwm"), WS_OVERLAPPEDWINDOW, 0, 0, 200, 150, None, None, None, None).unwrap();
+            let hid = id(h);
+            assert!(set_transitions_disabled(hid, true));
+            assert!(stage_transitions().lock().unwrap().contains(&hid));
+            assert!(set_transitions_disabled(hid, false));
+            assert!(!stage_transitions().lock().unwrap().contains(&hid));
+            let _ = DestroyWindow(h);
+        }
     }
 }

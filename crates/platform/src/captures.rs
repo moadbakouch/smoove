@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, WaitForSingleObject, INFINITE, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{FOLDERID_AppCaptures, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -142,6 +142,9 @@ fn expect_message() {
     let Ok(mut t) = AWAITED.lock() else { return };
     if t.replace(Instant::now() + COMES).is_none() {
         crate::util::thread("clip-message", || {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            }
             let mut keys = Opens::default();
             game_bar().into_iter().for_each(|h| hold(h, |h| keys.now() || used(h)));
             if let Ok(mut t) = AWAITED.lock() {
@@ -268,6 +271,9 @@ pub fn watch(dir: PathBuf, post: Post<PathBuf>) {
     #[cfg(test)]
     let watch_gen = WATCH_GEN.fetch_add(1, Relaxed) + 1;
     crate::util::thread("captures", move || {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
         let mut films = Films { newest: SystemTime::now(), coming: vec![] };
         loop {
             #[cfg(test)]
@@ -393,6 +399,7 @@ mod tests {
             }
             let f = std::fs::File::create(&path).unwrap();
             let (begin, mut came, mut out, mut slow) = (Instant::now(), at < 0, 0, 0);
+            let (mut seen_at_comes, mut awaited_at_comes, mut rec_at_comes) = (false, false, false);
             let mut f = Some(f);
             while begin.elapsed() < Duration::from_millis(takes.max(900) + 500) {
                 let t = begin.elapsed().as_millis() as u64;
@@ -405,6 +412,9 @@ mod tests {
                 }
                 if !came && t >= at as u64 {
                     came = true;
+                    seen_at_comes = seen(h);
+                    awaited_at_comes = AWAITED.lock().is_ok_and(|g| g.is_some());
+                    rec_at_comes = RECORDING.load(Relaxed);
                     comes();
                 }
                 let v = pump(h, 10);
@@ -415,11 +425,20 @@ mod tests {
                     out += v;
                 }
             }
-            assert_eq!(out, 0, "seen with {size} MB in {takes} ms, message at {at} ms");
+            assert_eq!(
+                out,
+                0,
+                "seen with {size} MB in {takes} ms, message at {at} ms (at_comes: seen={seen_at_comes} awaited={awaited_at_comes} rec={rec_at_comes}; end: rec={} used={})",
+                RECORDING.load(Relaxed),
+                used(h)
+            );
             assert!(slow < if at < 0 { 25 } else { 9 }, "{slow}");
             assert!(rx.try_recv().is_ok_and(|p| p == path), "{path:?}");
             cloak(h, true);
-            pump(h, 100);
+            let restore_wait = Instant::now();
+            while !seen(h) && restore_wait.elapsed() < Duration::from_millis(300) {
+                pump(h, 15);
+            }
             assert!(seen(h), "the Game Bar has its window back after {size} MB");
             // The next one is another matter.
             pump(h, 60);

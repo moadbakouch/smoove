@@ -896,12 +896,13 @@ impl App {
                 }
             }
         }
-        // Only run the edge-watcher on desktop auto-hide screens (or occluded Stage Manager edges) —
-        // never on fullscreen monitors (native Windows taskbar never pops up on mouse hover during fullscreen apps/games).
+        // Run the edge-watcher on desktop auto-hide screens, non-focused fullscreen screens (e.g. a borderless game
+        // sitting in the background while another monitor is focused), or occluded StageFlow edges — never while
+        // a game is actively focused (`self.game` or `self.played`).
         let hidden_edge = self.visible
             && !self.game
             && !self.run.hands_off
-            && ((!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch());
+            && ((!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch());
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.watch_edge();
         } else if !hidden_edge {
@@ -1033,7 +1034,7 @@ impl App {
                         None
                     } else {
                         self.screens.iter().find_map(|s| {
-                            if s.side == Side::Here || self.covered.contains(&s.m.id) || self.played.contains(&s.m.id) || !self.at_edge(s) {
+                            if s.side == Side::Here || self.played.contains(&s.m.id) || !self.at_edge(s) {
                                 return None;
                             }
                             let (ux, uy) = s.point(cx - s.m.x, cy - s.m.y);
@@ -1046,8 +1047,7 @@ impl App {
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
                     }
-                    let want_more = (!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && !self.played.contains(&s.m.id)))
-                        || self.stage_needs_edge_watch();
+                    let want_more = (!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch();
                     if want_more && hit_id.is_none() {
                         self.watch_edge();
                     }
@@ -2579,15 +2579,37 @@ impl App {
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
-            // What is in front on that screen decides, not only what has the keyboard.
-            // Also scan past small always-on-top overlays/PiP windows so a borderless fullscreen game behind one stays protected!
-            let full_h =
-                std::iter::once(front).chain(self.st.wins.iter().filter(|w| w.monitor == s.m.id && !w.minimized).take(8).map(|w| w.hwnd)).find(|&h| h != 0 && wins::fullscreen(h) == Some(s.m.id));
+            // Determine whether a fullscreen window is genuinely ON TOP of this screen (never let a borderless
+            // fullscreen game sitting in the background behind a desktop window block the taskbar!).
+            let full_h = if front != 0 && wins::monitor_of(front) == s.m.id {
+                (wins::fullscreen(front) == Some(s.m.id)).then_some(front)
+            } else {
+                let mon_area = (s.m.w as f32 * s.m.h as f32).max(1.0);
+                let mut found = None;
+                for w in self.st.wins.iter().filter(|w| w.monitor == s.m.id && !w.minimized).take(8) {
+                    if wins::fullscreen(w.hwnd) == Some(s.m.id) {
+                        found = Some(w.hwnd);
+                        break;
+                    }
+                    // Stop at the first normal-sized desktop window covering this monitor so a background
+                    // borderless game underneath it is never mistaken for being on top.
+                    if let Some((r, max)) = wins::frame_info(w.hwnd) {
+                        if max || (r.w * r.h) >= mon_area * 0.25 {
+                            break;
+                        }
+                    }
+                }
+                found
+            };
             if let Some(h) = full_h {
                 covered.push(s.m.id);
-                let (exe, class, game) = self.plays(h, true);
-                if self.st.cfg.games.step_aside && smooth_core::anticheat::keeps_the_edge(&exe, &class, game) {
-                    played.push(s.m.id);
+                // Only block mouse-at-edge reveal (`played`) when the game actually has foreground focus (`h == front`).
+                // When a borderless fullscreen game is in the background, moving the mouse to the screen bezel still reveals the bar!
+                if h == front {
+                    let (exe, class, game) = self.plays(h, true);
+                    if self.st.cfg.games.step_aside && smooth_core::anticheat::keeps_the_edge(&exe, &class, game) {
+                        played.push(s.m.id);
+                    }
                 }
             }
         }
@@ -2805,7 +2827,7 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
             let side = Side::of(Scene {
                 away,
-                revealed: !full && !floating && self.revealed == Some(id),
+                revealed: !played && !self.game && !floating && self.revealed == Some(id),
                 used: self.shown.ring.is_some_and(|r| r.0 == id)
                     || panel == Some(false) && !shot
                     || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),

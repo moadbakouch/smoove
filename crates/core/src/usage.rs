@@ -85,8 +85,8 @@ impl Plan {
     }
 }
 
-/// Where each account is shown. Unless told otherwise, the first account of each of the first three
-/// services is on the bar.
+/// Where each account is shown. Unless told otherwise, the first account of each enabled service
+/// (Claude, Antigravity/Gemini, Codex, and custom sources) is shown on the bar.
 pub fn seats(cfg: &Ai, plans: &[Plan]) -> Vec<Seat> {
     let mut makers: Vec<&str> = vec![];
     plans
@@ -96,7 +96,7 @@ pub fn seats(cfg: &Ai, plans: &[Plan]) -> Vec<Seat> {
             if first {
                 makers.push(&p.maker);
             }
-            cfg.accounts.get(&p.id).copied().unwrap_or(if first && makers.len() <= 3 { Seat::Bar } else { Seat::Panel })
+            cfg.accounts.get(&p.id).copied().unwrap_or(if first { Seat::Bar } else { Seat::Panel })
         })
         .collect()
 }
@@ -355,7 +355,7 @@ mod tests {
         let p = |id: &str, maker: &str| Plan { id: id.into(), maker: maker.into(), ..Default::default() };
         let all = [p("a", "A"), p("a2", "A"), p("b", "B"), p("c", "C"), p("d", "D")];
         let mut cfg = Ai::default();
-        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Panel, Seat::Bar, Seat::Bar, Seat::Panel]);
+        assert_eq!(seats(&cfg, &all), [Seat::Bar, Seat::Panel, Seat::Bar, Seat::Bar, Seat::Bar]);
         cfg.accounts = [("a".to_string(), Seat::Hidden), ("a2".to_string(), Seat::Bar)].into();
         assert_eq!(seats(&cfg, &all)[..2], [Seat::Hidden, Seat::Bar]);
     }

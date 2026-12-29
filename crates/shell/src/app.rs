@@ -177,6 +177,7 @@ pub struct Unsaved {
     pub talks: bool,
     pub models: bool,
     pub habits: bool,
+    pub run: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -425,6 +426,7 @@ impl App {
         // Older versions wrote login codes down.
         let codes = st.stash.forget_codes();
         st.screen = store::load(&file("screen.json"));
+        st.run_history = store::load(&file("run.json"));
         st.battery = power::battery();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -729,7 +731,7 @@ impl App {
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
-    fn demand(&mut self) {
+    pub(crate) fn demand(&mut self) {
         let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
@@ -776,7 +778,7 @@ impl App {
         }
         // When does something shown for a moment run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.app_mixer.as_ref().map(|m| m.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)]
+        let ends = [self.st.volume_until, self.st.lock_pill.map(|(_, _, t)| t), self.st.app_mixer.as_ref().map(|m| m.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)]
             .into_iter()
             .flatten()
             .chain(self.st.toasts.iter().map(|t| t.until));
@@ -876,6 +878,9 @@ impl App {
                         self.st.app_mixer = None;
                         self.dirty |= topic::VIEW;
                     }
+                }
+                if self.st.lock_pill.is_some_and(|(_, _, t)| t <= now) {
+                    self.st.lock_pill = None;
                 }
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
@@ -2048,6 +2053,9 @@ impl App {
             keys::VOLUME.store(false, Relaxed);
             keys::CLIPS.store(false, Relaxed);
             keys::FOLD.store(false, Relaxed);
+            keys::WIN_X.store(false, Relaxed);
+            keys::RUN.store(false, Relaxed);
+            keys::LOCK_KEYS.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2061,7 +2069,10 @@ impl App {
             keys::CLIPS.store(on && clips, Relaxed);
             let fold = g.fold_key && self.st.floating();
             keys::FOLD.store(on && fold, Relaxed);
-            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || games.win_lock_key || locked) {
+            keys::WIN_X.store(on && g.win_x_key, Relaxed);
+            keys::RUN.store(on && g.run_key, Relaxed);
+            keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
+            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || games.win_lock_key || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2921,6 +2932,12 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Run => {
+                self.st.drafts.insert(Field::Run, TextBox::default());
+                self.st.run_selected = 0;
+                self.st.run_error.clear();
+                self.set_field(Some(Field::Run));
+            }
             What::Widget(Island::Spaces) => {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);
                 self.st.drafts.insert(Field::SpaceName, TextBox::default());
@@ -3160,6 +3177,33 @@ impl App {
                     win::focus(h);
                 }
             }
+        }
+    }
+    /// Open a context menu anchored near the Start button (or bottom-left of the screen) for `Win + X`.
+    pub fn open_menu_at_start(&mut self, menu: Menu, monitor: isize) {
+        let (x, y) = if let Some(s) = self.screens.number_of(monitor).map(|n| &self.screens[n]) {
+            let edge_y = if self.st.cfg.bar.edge == Edge::Top { 64.0 } else { (s.m.h as f32 / s.scale) - 64.0 };
+            (28.0, edge_y)
+        } else {
+            (28.0, 600.0)
+        };
+        self.open_menu(What::Menu(menu), monitor, x, y);
+    }
+    /// Execute a C2 *Run* command, recording it in local history (`run.json`) on success or showing an inline error.
+    pub fn execute_run_cmd(&mut self, cmd: String, admin: bool) {
+        let cmd = cmd.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        if smooth_platform::winx::execute_run(&cmd, admin) {
+            self.st.run_history.record(&cmd);
+            self.unsaved.run = true;
+            self.after(Tick::Save, 500);
+            self.st.run_error.clear();
+            self.close(false);
+        } else {
+            self.st.run_error = tr("Could not run that command").into();
+            self.dirty |= topic::VIEW;
         }
     }
     /// Whether this is already open, in any of its variants.
@@ -4059,6 +4103,9 @@ impl App {
         }
         if u.models {
             ok &= store::save(&file("ai-models.json"), &st.models).is_ok();
+        }
+        if u.run {
+            ok &= store::save(&file("run.json"), &st.run_history).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

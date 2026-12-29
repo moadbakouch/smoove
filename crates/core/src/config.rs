@@ -282,6 +282,12 @@ pub struct General {
     pub clips_key: bool,
     /// Ctrl+Alt+B folds a floating bar and brings it back.
     pub fold_key: bool,
+    /// Win+X opens Smoove's power-user menu.
+    pub win_x_key: bool,
+    /// Win+R opens Smoove's Run dialog.
+    pub run_key: bool,
+    /// Show a brief Caps Lock / Num Lock indicator in the pill.
+    pub lock_keys: bool,
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
@@ -574,6 +580,9 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             fold_key: true,
+            win_x_key: false,
+            run_key: false,
+            lock_keys: false,
             clock: Clock::Auto,
             seconds: false,
             clock_calendar: true,

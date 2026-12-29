@@ -27,6 +27,7 @@ pub mod quiet;
 pub mod release;
 pub mod removal;
 pub mod reports;
+pub mod run;
 pub mod search;
 pub mod shutdown;
 pub mod spaces;

@@ -314,7 +314,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     vec![go, i(g::STOP, tr("End"), Act::TimerStop)]
                 }),
                 Pill::Shutdown => vec![i(g::TIMER, tr("Change the time…"), Act::Open(What::Shutdown)), i(g::CLOSE, tr("Cancel the shutdown"), Act::ShutdownStop)],
-                Pill::Volume => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
+                Pill::Volume | Pill::Lock => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
                 Pill::Code => vec![i(g::COPY, tr("Copy"), Act::CopyCode)],
                 Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
@@ -448,6 +448,46 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::RESTART, tr("Reset icon"), Act::FolderItemResetIcon(*fid, *iid)));
             }
             v.push(bad(g::DELETE, tr("Remove"), Act::FolderItemRemove(*fid, *iid)));
+            v
+        }
+        Menu::WinX => {
+            let mut v = vec![];
+            for (gi, group) in st.winx.iter().enumerate() {
+                if gi > 0 {
+                    v.push(None);
+                }
+                for entry in group {
+                    let low = entry.label.to_ascii_lowercase();
+                    if low.contains("shut down") || low.contains("arrêter") || low.contains("sign out") {
+                        continue;
+                    }
+                    let glyph = if low.contains("terminal") || low.contains("powershell") || low.contains("command") {
+                        g::BOLT
+                    } else if low.contains("settings") || low.contains("paramètres") || low.contains("system") {
+                        g::SETTINGS
+                    } else if low.contains("explorer") || low.contains("explorateur") {
+                        g::FOLDER
+                    } else if low.contains("task manager") || low.contains("gestionnaire") {
+                        g::SPEED
+                    } else if low.contains("run") || low.contains("exécuter") {
+                        g::PLAY
+                    } else if low.contains("search") || low.contains("rechercher") {
+                        g::SEARCH
+                    } else {
+                        g::WINDOW
+                    };
+                    let act = if low == "run" || low == "exécuter" {
+                        Act::Open(What::Run)
+                    } else if low == "desktop" || low == "bureau" {
+                        Act::ShowDesktop
+                    } else {
+                        Act::Url(entry.path.clone())
+                    };
+                    v.push(i(glyph, &entry.label, act));
+                }
+            }
+            v.push(None);
+            v.push(i(g::POWER, tr("Shut down or sign out…"), Act::Open(What::Menu(Menu::Power))));
             v
         }
         Menu::Home | Menu::Power => {

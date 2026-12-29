@@ -1529,6 +1529,16 @@ fn rows(l: &mut List, p: Page) {
                     cfg.general.clips_key,
                     |c| c.general.clips_key ^= true,
                 );
+                l.tags("win+x power user menu system tools shortcut hotkey")
+                    .toggle("Win+X", tr("Power-user menu with Windows tools and shutdown options"), cfg.general.win_x_key, |c| c.general.win_x_key ^= true);
+                l.tags("win+r run command dialog admin shortcut hotkey").toggle(
+                    "Win+R",
+                    tr("Run dialog with suggestions, history, and Ctrl + Shift + Enter as administrator"),
+                    cfg.general.run_key,
+                    |c| c.general.run_key ^= true,
+                );
+                l.tags("caps lock num lock indicator pill keyboard key")
+                    .toggle(tr("Caps Lock and Num Lock"), tr("Shows a brief word in the pill when pressed"), cfg.general.lock_keys, |c| c.general.lock_keys ^= true);
             });
             l.group(tr("Bar"), |l| {
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(

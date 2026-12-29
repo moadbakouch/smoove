@@ -40,6 +40,8 @@ pub enum What {
     Code,
     /// What was copied, to choose from.
     Clips,
+    /// Run a command, file, or URL (Win + R).
+    Run,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -133,6 +135,8 @@ pub enum Menu {
     FolderItem(u64, u64),
     /// What the home icon offers: everything about Smoove and Windows as a whole, and everything of `Power`.
     Home,
+    /// Windows' Win + X power-user menu.
+    WinX,
     Power,
     Stash(u64),
     Note(u64),
@@ -217,6 +221,7 @@ impl Page {
             Page::Keys => {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
                 (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
+                (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -300,6 +305,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The command line in the Run dialog (Win + R).
+    Run,
     SettingsSearch,
     /// The name for a new workspace, and another one for an old.
     SpaceName,
@@ -414,6 +421,10 @@ pub enum Act {
     MatchFolderPick,
     /// Restore all themed folder icons back to Windows defaults (A8).
     MatchFoldersUndo,
+    /// Execute the current Run dialog input (`true` = run as administrator).
+    RunExec(bool),
+    /// Pick and run a suggestion from the Run dialog (`cmd`, `admin`).
+    RunPick(String, bool),
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -897,6 +908,7 @@ pub struct Shot {
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
+    Lock,
     Volume,
     Toast,
     Shot,
@@ -965,6 +977,14 @@ pub struct State {
     /// A game is in front.
     pub playing: bool,
     pub volume_until: Option<Instant>,
+    /// Brief Caps Lock / Num Lock pill indicator: `(is_caps, is_on, until)`.
+    pub lock_pill: Option<(bool, bool, Instant)>,
+    /// Loaded Win + X power-user shortcut groups.
+    pub winx: Vec<Vec<os::winx::WinXEntry>>,
+    /// Run dialog (Win + R) history, selection, and last error.
+    pub run_history: smooth_core::run::RunHistory,
+    pub run_selected: usize,
+    pub run_error: String,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     /// Tasks and recent files loaded for the open right-click menu of an app.
@@ -1183,6 +1203,11 @@ impl State {
             shot: None,
             playing: false,
             volume_until: None,
+            lock_pill: None,
+            winx: Vec::new(),
+            run_history: Default::default(),
+            run_selected: 0,
+            run_error: String::new(),
             app_mixer: None,
             app_mixer_pending: None,
             jump_list: None,
@@ -1564,7 +1589,9 @@ impl State {
         let now = Instant::now();
         let toast = self.pill_toast().map(|t| t.until);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if self.lock_pill.is_some_and(|(_, _, t)| t > now) {
+            Pill::Lock
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -1720,6 +1747,9 @@ alt_tab = false
 media_keys = false
 clips_key = false
 fold_key = false
+win_x_key = true
+run_key = true
+lock_keys = true
 clock = "h12"
 seconds = true
 clock_calendar = false

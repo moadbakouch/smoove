@@ -229,6 +229,40 @@ pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
 
+/// Best-effort check for whether the currently focused control is a password input.
+/// Uses `GetGUIThreadInfo` + `ES_PASSWORD` / `EM_GETPASSWORDCHAR` with a short timeout so it never stalls.
+pub fn is_password_focus() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        if tid == 0 {
+            return false;
+        }
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(tid, &mut info).is_err() || info.hwndFocus.is_invalid() {
+            return false;
+        }
+        let focus = info.hwndFocus;
+        let style = GetWindowLongW(focus, GWL_STYLE) as u32;
+        const ES_PASSWORD: u32 = 0x0020;
+        const EM_GETPASSWORDCHAR: u32 = 0x00D2;
+        let cls = class(focus).to_ascii_lowercase();
+        if (cls.contains("edit") || cls.contains("textbox") || cls.contains("password")) && (style & ES_PASSWORD != 0) {
+            return true;
+        }
+        if cls.contains("edit") {
+            let mut ch = 0usize;
+            if SendMessageTimeoutW(focus, EM_GETPASSWORDCHAR, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 30, Some(&mut ch)).0 != 0 && ch != 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// Work area (`rcWork`) of a monitor handle in physical screen pixels.
 pub fn work_area(monitor: isize) -> Option<Rect> {
     if monitor == 0 {

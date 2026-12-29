@@ -76,7 +76,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(st: &State, w: &What) -> bool {
-    matches!(w, What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Switcher) || (matches!(w, What::Start | What::StartApps | What::Clips) && st.start_style() == StartStyle::Pill)
+    matches!(w, What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Switcher | What::Run) || (matches!(w, What::Start | What::StartApps | What::Clips) && st.start_style() == StartStyle::Pill)
 }
 
 /// Whether a panel keeps to itself in the middle and leaves the bar where it is. Over a game and whatever else is full

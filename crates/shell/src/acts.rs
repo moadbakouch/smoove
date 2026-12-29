@@ -137,6 +137,12 @@ impl App {
             Act::MatchRevert => self.revert_match_try(),
             Act::MatchFolderPick => jobs::pick_match_folder(&self.link),
             Act::MatchFoldersUndo => self.undo_match_folders(),
+            Act::RunExec(admin) => {
+                let raw = self.st.draft(Field::Run).trim().to_string();
+                let cmd = if raw.is_empty() { crate::views::run::suggestions(&self.st).get(self.st.run_selected).cloned().unwrap_or_default() } else { raw };
+                self.execute_run_cmd(cmd, admin);
+            }
+            Act::RunPick(cmd, admin) => self.execute_run_cmd(cmd, admin),
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);
@@ -1466,7 +1472,11 @@ impl App {
                 self.st.folders.clear();
                 self.folders_changed();
             }
-            Wipe::Habits => self.forget_habits(),
+            Wipe::Habits => {
+                self.forget_habits();
+                self.st.run_history.clear();
+                self.unsaved.run = true;
+            }
             Wipe::Faults => {
                 for f in ["crash.txt", "winkey.txt"] {
                     let _ = std::fs::remove_file(crate::app::file(f));
@@ -1499,7 +1509,7 @@ impl App {
             Field::Search if self.st.chatting => self.ask_enter(&text),
             Field::ReportName => self.set_field(Some(Field::ReportText)),
             Field::ReportText => self.send_report(),
-            Field::Search | Field::Filter | Field::Clips | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {
                     let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());

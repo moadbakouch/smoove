@@ -345,6 +345,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
+        "run" => {
+            st.run_history.record("wt");
+            st.run_history.record("ms-settings:display");
+            st.run_history.record("notepad");
+            st.drafts.insert(Field::Run, TextBox::default());
+            st.field = Some(Field::Run);
+            What::Run
+        }
         "about" => {
             st.update = new_version(true);
             What::Settings(Page::About)

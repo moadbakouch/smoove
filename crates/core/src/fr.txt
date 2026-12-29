@@ -1248,3 +1248,16 @@ Choose folder… = Choisir un dossier…
 Themed folders = Dossiers personnalisés
 {} folders styled by Smoove = {} dossiers stylisés par Smoove
 Restore all = Tout rétablir
+
+Run = Exécuter
+Type a program, folder, or address = Tapez un programme, un dossier ou une adresse
+Caps Lock = Verr. Maj
+Num Lock = Verr. Num
+Shut down or sign out… = Arrêter ou se déconnecter…
+Power-user menu = Menu utilisateur avancé
+Run a command or app = Exécuter une commande ou une appli
+Power-user menu with Windows tools and shutdown options = Menu utilisateur avancé avec les outils Windows et l’arrêt
+Run dialog with suggestions, history, and Ctrl + Shift + Enter as administrator = Boîte Exécuter avec suggestions, historique et Ctrl + Maj + Entrée en administrateur
+Caps Lock and Num Lock = Verr. Maj et Verr. Num
+Shows a brief word in the pill when pressed = Affiche un mot bref dans la pilule à l’appui
+Could not run that command = Impossible d’exécuter cette commande

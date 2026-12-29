@@ -43,6 +43,14 @@ pub enum Key {
     WinLock(bool),
     /// Ctrl+Alt+B: fold the bar, or bring it back.
     Fold,
+    /// B1: Win+X power user menu.
+    WinX,
+    /// C2: Win+R Run dialog.
+    Run,
+    /// C1: Caps Lock toggled (bool = new active state). Never swallowed.
+    CapsLock(bool),
+    /// C1: Num Lock toggled (bool = new active state). Never swallowed.
+    NumLock(bool),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -52,6 +60,9 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static FOLD: AtomicBool = AtomicBool::new(false);
+pub static WIN_X: AtomicBool = AtomicBool::new(false);
+pub static RUN: AtomicBool = AtomicBool::new(false);
+pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
 pub static WIN_LOCK_KEY: AtomicBool = AtomicBool::new(false);
 /// When true, plain Windows key presses are swallowed (zero SendInput).
@@ -104,6 +115,7 @@ struct Verdict {
     mask: bool,
     key: Option<Key>,
 }
+#[derive(Default)]
 struct On {
     win: bool,
     start: bool,
@@ -111,6 +123,9 @@ struct On {
     volume: bool,
     clips: bool,
     fold: bool,
+    win_x: bool,
+    run: bool,
+    lock_keys: bool,
     switching: bool,
     staying: bool,
     win_lock_key: bool,
@@ -249,6 +264,16 @@ impl Machine {
                 return Verdict { swallow: true, mask: false, key: (down && !(was && k == Key::Mute)).then_some(k) };
             }
         }
+        if on.lock_keys && down && !was && !self.win && !self.alt {
+            if v == VK_CAPITAL {
+                let active = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 };
+                return Verdict { swallow: false, mask: false, key: Some(Key::CapsLock(!active)) };
+            }
+            if v == VK_NUMLOCK {
+                let active = unsafe { GetKeyState(VK_NUMLOCK.0 as i32) & 1 != 0 };
+                return Verdict { swallow: false, mask: false, key: Some(Key::NumLock(!active)) };
+            }
+        }
         let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
         let right = self.down[VK_RMENU.0 as usize];
         if v == VK_TAB && self.alt && ctrl && !right && !self.win && on.alt_tab && !on.switching {
@@ -288,6 +313,8 @@ impl Machine {
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x58 if on.win_x && !self.shift => Some(Key::WinX),
+                    0x52 if on.run && !self.shift => Some(Key::Run),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -373,6 +400,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     fold: FOLD.load(Relaxed),
+                    win_x: WIN_X.load(Relaxed),
+                    run: RUN.load(Relaxed),
+                    lock_keys: LOCK_KEYS.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     staying: STAYING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
@@ -476,7 +506,21 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, start: false, alt_tab: true, volume: true, clips: true, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+    const ALL: On = On {
+        win: true,
+        start: false,
+        alt_tab: true,
+        volume: true,
+        clips: true,
+        fold: false,
+        win_x: false,
+        run: false,
+        lock_keys: false,
+        switching: false,
+        staying: false,
+        win_lock_key: false,
+        win_locked: false,
+    };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -710,7 +754,21 @@ mod tests {
     }
     #[test]
     fn a_win_key_that_went_down_unseen() {
-        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+        const GAME: On = On {
+            win: false,
+            start: true,
+            alt_tab: false,
+            volume: false,
+            clips: false,
+            fold: false,
+            win_x: false,
+            run: false,
+            lock_keys: false,
+            switching: false,
+            staying: false,
+            win_lock_key: false,
+            win_locked: false,
+        };
         let win = Held { win: true, alt: false, shift: false, ctrl: false };
         for on in [ALL, GAME] {
             for vk in [LWIN, VK_RWIN.0] {
@@ -740,7 +798,21 @@ mod tests {
     }
     #[test]
     fn in_a_game_only_the_windows_key_alone_is_ours() {
-        const GAME: On = On { win: false, start: true, alt_tab: false, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+        const GAME: On = On {
+            win: false,
+            start: true,
+            alt_tab: false,
+            volume: false,
+            clips: false,
+            fold: false,
+            win_x: false,
+            run: false,
+            lock_keys: false,
+            switching: false,
+            staying: false,
+            win_lock_key: false,
+            win_locked: false,
+        };
         let mut m = Machine::default();
         assert_eq!(run(&mut m, &GAME, &[(LWIN, true), (LWIN, false)])[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
         // Win+1, Win+A, Win+G and Win+V, Alt+Tab, the volume and the keys of the game itself.
@@ -754,7 +826,21 @@ mod tests {
     }
     #[test]
     fn in_a_game_alt_tab_works_when_enabled() {
-        const GAME_ALT_TAB: On = On { win: false, start: true, alt_tab: true, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+        const GAME_ALT_TAB: On = On {
+            win: false,
+            start: true,
+            alt_tab: true,
+            volume: false,
+            clips: false,
+            fold: false,
+            win_x: false,
+            run: false,
+            lock_keys: false,
+            switching: false,
+            staying: false,
+            win_lock_key: false,
+            win_locked: false,
+        };
         let mut m = Machine::default();
         // Alt+Tab triggers our switcher and masks Alt release.
         let v = run(&mut m, &GAME_ALT_TAB, &[(ALT, true), (TAB, true)]);
@@ -768,7 +854,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, start: false, alt_tab: false, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: false, win_locked: false };
+        let off = On::default();
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
@@ -776,7 +862,7 @@ mod tests {
     fn ctrl_alt_win_toggles_win_lock_and_swallows_win_keys() {
         const CTRL: u16 = VK_LCONTROL.0;
         let mut m = Machine::default();
-        let mut on = On { win: false, start: false, alt_tab: false, volume: false, clips: false, fold: false, switching: false, staying: false, win_lock_key: true, win_locked: false };
+        let mut on = On { win_lock_key: true, ..On::default() };
         // Hold Ctrl + Alt and tap Win -> toggles Win lock ON without letting Win through.
         let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, true), (CTRL, false), (ALT, false), (LWIN, false)]);
         assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(true)) });
@@ -790,5 +876,28 @@ mod tests {
         let v = run(&mut m, &on, &[(CTRL, true), (ALT, true), (LWIN, true), (LWIN, false), (ALT, false), (CTRL, false)]);
         assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::WinLock(false)) });
         assert!(v[3].swallow);
+    }
+    #[test]
+    fn win_x_run_and_lock_keys_work_only_when_enabled() {
+        const X: u16 = 0x58;
+        const R: u16 = 0x52;
+        let on = On { win_x: true, run: true, lock_keys: true, ..On::default() };
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (X, true), (X, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::WinX) });
+        assert!(v[3].mask && !v[3].swallow);
+
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (R, true), (R, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Run) });
+        assert!(v[3].mask && !v[3].swallow);
+
+        // When disabled, Win+X and Win+R pass straight through to Windows.
+        let off = On::default();
+        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (X, true), (X, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
+        assert!(run(&mut Machine::default(), &off, &[(LWIN, true), (R, true), (R, false), (LWIN, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
+
+        // Caps Lock & Num Lock are NEVER swallowed, only observed.
+        let v = run(&mut Machine::default(), &on, &[(VK_CAPITAL.0, true), (VK_CAPITAL.0, false), (VK_NUMLOCK.0, true), (VK_NUMLOCK.0, false)]);
+        assert!(!v[0].swallow && matches!(v[0].key, Some(Key::CapsLock(_))));
+        assert!(!v[2].swallow && matches!(v[2].key, Some(Key::NumLock(_))));
     }
 }

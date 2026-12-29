@@ -704,6 +704,9 @@ pub struct Talk {
     pub model: String,
     /// The last answer, in seconds since 1970.
     pub at: i64,
+    /// Pinned conversations stay at the top and survive history trimming.
+    #[serde(default)]
+    pub pinned: bool,
     pub turns: Vec<Turn>,
 }
 impl Talk {
@@ -732,44 +735,66 @@ impl Talks {
         if turns.is_empty() {
             return id;
         }
+        let pinned = id != 0 && self.get(id).is_some_and(|t| t.pinned);
         let id = if id == 0 { self.all.iter().map(|t| t.id).max().unwrap_or(0) + 1 } else { id };
         self.all.retain(|t| t.id != id);
         let from = turns.len().saturating_sub(TURNS);
-        self.all.insert(0, Talk { id, tool: who.tool, model: who.model.clone(), at, turns: turns[from..].to_vec() });
+        self.all.insert(0, Talk { id, tool: who.tool, model: who.model.clone(), at, pinned, turns: turns[from..].to_vec() });
         self.trim();
         id
     }
+    /// Toggle whether a conversation is pinned. Returns its new pinned state.
+    pub fn pin(&mut self, id: u64) -> bool {
+        let Some(t) = self.all.iter_mut().find(|t| t.id == id) else { return false };
+        t.pinned = !t.pinned;
+        t.pinned
+    }
+    /// Conversations in display order: pinned first, then newest.
+    pub fn ordered(&self) -> Vec<&Talk> {
+        let mut v: Vec<&Talk> = self.all.iter().collect();
+        v.sort_by_key(|t| !t.pinned);
+        v
+    }
     pub fn trim(&mut self) {
         self.all.retain(|t| !t.turns.is_empty());
-        self.all.truncate(TALKS);
-        let mut room = TEXT;
-        let mut n = 0;
-        for t in &self.all {
-            let size: usize = t.turns.iter().map(|t| t.question.len() + t.answer.len()).sum();
-            // The newest stays, however long it is.
-            if n > 0 && size > room {
-                break;
+        let mut unpinned_count = 0usize;
+        let mut unpinned_bytes = 0usize;
+        let mut kept = Vec::with_capacity(self.all.len());
+        let mut first_unpinned = true;
+        for t in std::mem::take(&mut self.all) {
+            if t.pinned {
+                kept.push(t);
+                continue;
             }
-            room = room.saturating_sub(size);
-            n += 1;
+            let size: usize = t.turns.iter().map(|turn| turn.question.len() + turn.answer.len()).sum();
+            // The newest unpinned conversation stays, however long it is.
+            if first_unpinned || (unpinned_count < TALKS && unpinned_bytes + size <= TEXT) {
+                first_unpinned = false;
+                unpinned_count += 1;
+                unpinned_bytes = unpinned_bytes.saturating_add(size);
+                kept.push(t);
+            }
         }
-        self.all.truncate(n);
+        self.all = kept;
     }
     pub fn get(&self, id: u64) -> Option<&Talk> {
         self.all.iter().find(|t| t.id == id)
     }
-    /// Those in which all these words were said, the ones that were asked for first.
+    /// Those in which all these words were said, pinned first, then those asked for first.
     pub fn find(&self, query: &str, most: usize) -> Vec<&Talk> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let ordered = self.ordered();
         if words.is_empty() {
-            return self.all.iter().take(most).collect();
+            return ordered.into_iter().take(most).collect();
         }
         let has = |s: &str| {
             let s = s.to_lowercase();
             words.iter().all(|w| s.contains(w))
         };
-        let (asked, rest): (Vec<&Talk>, Vec<&Talk>) = self.all.iter().partition(|t| t.turns.iter().any(|t| has(&t.question)));
-        asked.into_iter().chain(rest.into_iter().filter(|t| t.turns.iter().any(|t| has(&t.answer)))).take(most).collect()
+        let (asked, rest): (Vec<&Talk>, Vec<&Talk>) = ordered.into_iter().partition(|t| t.turns.iter().any(|t| has(&t.question)));
+        let mut out: Vec<&Talk> = asked.into_iter().chain(rest.into_iter().filter(|t| t.turns.iter().any(|t| has(&t.answer)))).collect();
+        out.sort_by_key(|t| !t.pinned);
+        out.into_iter().take(most).collect()
     }
 }
 
@@ -1095,5 +1120,29 @@ mod tests {
         k.keep(0, &Who::of(Ollama, "m:1b"), 9, &[t("q", "a")]);
         let again: Talks = serde_json::from_str(&serde_json::to_string(&k).unwrap()).unwrap();
         assert_eq!(again.all[0].who(), Who::of(Ollama, "m:1b"));
+    }
+
+    #[test]
+    fn pinned_talks_stay_first_and_survive_trimming() {
+        let t = |q: &str, a: &str| Turn { question: q.into(), answer: a.into() };
+        let mut k = Talks::default();
+        let first = k.keep(0, &Codex.into(), 1, &[t("first question", "answer")]);
+        let second = k.keep(0, &Claude.into(), 2, &[t("second question", "answer")]);
+        assert!(k.pin(first));
+        assert_eq!(k.ordered()[0].id, first);
+        assert_eq!(k.ordered()[1].id, second);
+        // Continuing a pinned conversation keeps it pinned.
+        k.keep(first, &Codex.into(), 3, &[t("first question", "answer"), t("follow up", "more")]);
+        assert!(k.get(first).unwrap().pinned);
+        // Trimming drops old unpinned conversations while keeping pinned ones.
+        for n in 0..(TALKS + 10) {
+            k.keep(0, &Codex.into(), n as i64 + 10, &[t("noise", "ok")]);
+        }
+        assert!(k.get(first).is_some(), "pinned conversation survives trim");
+        assert_eq!(k.ordered()[0].id, first);
+        assert_eq!(k.find("", 4)[0].id, first);
+        // Unpinning works cleanly.
+        assert!(!k.pin(first));
+        assert!(!k.get(first).unwrap().pinned);
     }
 }

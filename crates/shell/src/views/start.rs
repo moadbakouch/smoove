@@ -277,14 +277,25 @@ pub fn body(ui: &mut Ui) {
         ui.center(more, q, 12.5, 600, c.accent);
         ui.spot(q, more, 9.0, Act::AskPast).detail = tr("Asked before").into();
         ui.text(tr("Asked before"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
-        for row in st.talks.all[..asked(st)].chunks(2) {
+        let ordered = st.talks.ordered();
+        for row in ordered[..asked(st)].chunks(2) {
             for (t, mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
                 let q = &t.turns[0].question;
-                ui.spot(r, q, 12.0, Act::AskTalk(t.id)).detail = t.who().name().into();
+                let s = ui.spot(r, q, 12.0, Act::AskTalk(t.id));
+                s.detail = t.who().name().into();
+                s.alt = Act::Open(What::Menu(Menu::Talk(t.id)));
                 r.cut_left(8.0);
-                ui.p.icon(g::HISTORY, r.cut_left(28.0), 15.0, c.dim);
+                ui.p.icon(g::HISTORY, r.cut_left(28.0), 15.0, if t.pinned { c.accent } else { c.dim });
                 r.cut_left(10.0);
+                let del_r = r.cut_right(26.0).center(24.0, 24.0);
+                ui.p.icon(g::CLOSE, del_r, 12.0, c.faint);
+                ui.spot(del_r, tr("Delete"), 12.0, Act::AskForget(t.id)).tip = Some(tr("Delete").into());
+                let pin_r = r.cut_right(26.0).center(24.0, 24.0);
+                let (pin_gl, pin_lbl, pin_col) = if t.pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Pin"), c.faint) };
+                ui.p.icon(pin_gl, pin_r, 12.0, pin_col);
+                ui.spot(pin_r, pin_lbl, 12.0, Act::AskPin(t.id)).tip = Some(pin_lbl.into());
+                r.cut_right(4.0);
                 ui.text(q, r, 12.5, 400, c.text);
             }
         }
@@ -545,9 +556,15 @@ fn past_body(ui: &mut Ui) {
             ui.out.ring = Some((q, 13.0));
         }
         let mut r = q;
-        let bin = r.cut_right(42.0).center(32.0, 32.0);
+        let bin = r.cut_right(38.0).center(32.0, 32.0);
+        let pin = r.cut_right(38.0).center(32.0, 32.0);
         let asked = &t.turns[0].question;
-        ui.spot(r, asked, 13.0, Act::AskTalk(t.id)).role = Role::Radio(i == st.selected);
+        let s = ui.spot(r, asked, 13.0, Act::AskTalk(t.id));
+        s.role = Role::Radio(i == st.selected);
+        s.alt = Act::Open(What::Menu(Menu::Talk(t.id)));
+        let (pin_gl, pin_lbl, pin_col) = if t.pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Pin"), c.dim) };
+        ui.p.icon(pin_gl, pin, 14.0, pin_col);
+        ui.spot(pin, pin_lbl, pin.h / 2.0, Act::AskPin(t.id)).tip = Some(pin_lbl.into());
         ui.icon_button(bin, g::DELETE, tr("Delete"), Act::AskForget(t.id)).detail = asked.clone();
         let r = r.inset(12.0, 0.0);
         ui.text(asked, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);

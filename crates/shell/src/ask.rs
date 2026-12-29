@@ -164,6 +164,10 @@ impl App {
         self.st.drafts.insert(Field::Search, TextBox::default());
         self.ask_view(AskView::Talk);
     }
+    pub fn ask_pin(&mut self, id: u64) {
+        self.st.talks.pin(id);
+        self.talks_changed();
+    }
     pub fn ask_forget(&mut self, id: u64) {
         self.st.talks.all.retain(|t| t.id != id);
         if let Some(c) = self.st.chat.as_mut().filter(|c| c.id == id) {

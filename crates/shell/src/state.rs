@@ -108,6 +108,8 @@ pub enum Menu {
     File(String),
     /// A recent file shown in Start (can also be pinned or removed from recent).
     RecentFile(String),
+    /// A past AI conversation shown under Asked before.
+    Talk(u64),
     /// What fits this pill, and its own settings.
     Pill(Island),
     /// The button of a folded bar.
@@ -509,6 +511,7 @@ pub enum Act {
     /// What was asked before, one of these, and to forget it.
     AskPast,
     AskTalk(u64),
+    AskPin(u64),
     AskForget(u64),
     /// All of it; `true` once that has been asked.
     AskForgetAll(bool),

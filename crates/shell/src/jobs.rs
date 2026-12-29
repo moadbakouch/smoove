@@ -45,8 +45,10 @@ pub enum Msg {
     MouseMenu(os::shell_menu::MouseHit),
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
-    /// C4: Async selection probe for Explorer & third-party file managers (e.g. RustyFiles).
-    PreviewProbe(u64, Vec<String>),
+    /// C4: Async selection probe for Explorer & third-party file managers (e.g. RustyFiles): `(seq, selected, precomputed_siblings)`.
+    PreviewProbe(u64, Vec<String>, Vec<String>),
+    /// C4: Async sibling list update for previews opened directly from Smoove Search / Screenshots.
+    PreviewSiblings(u64, String, Vec<String>),
     /// C4: Live inline video frame & audio playback progress update.
     PreviewMedia(os::preview_media::MediaUpdate),
     /// D: Desktop widget moved/resized or playback button clicked.
@@ -94,7 +96,7 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Limits(Vec<Plan>, Found),
-    Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
+    Schemes((u64, Option<os::power::Mode>, Vec<os::power::Plan>)),
     Release(crate::update::Answer),
     /// A soft patch for the version that is running.
     Patch(smooth_core::release::Release),

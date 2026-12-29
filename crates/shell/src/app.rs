@@ -263,6 +263,8 @@ pub struct App {
     pub slid: Option<Instant>,
     /// What was reported of the sound while a slider was held.
     heard: Option<audio::Sound>,
+    /// Monotonic generation for async power scheme / overlay updates so stale refreshes never snap back.
+    pub power_gen: u64,
     /// The song that was just moved to another place.
     pub sought: Option<String>,
     pub hover: Option<(isize, Slot, Option<Place>)>,
@@ -500,6 +502,7 @@ impl App {
         if !st.cfg.home.media_disabled.is_empty() {
             let _ = to.media.send(media::Cmd::Ignore(st.cfg.home.media_disabled.clone()));
         }
+        let _ = to.power.send(power::Pick::Refresh(0));
         let mut a = App {
             gfx,
             st,
@@ -519,6 +522,7 @@ impl App {
             used_up: HashMap::new(),
             slid: None,
             heard: None,
+            power_gen: 0,
             sought: None,
             hover: None,
             pointer: None,
@@ -1609,7 +1613,10 @@ impl App {
                 }
                 self.dirty |= topic::MEDIA | if sources_changed { topic::VIEW } else { 0 };
             }
-            Msg::Schemes((mode, plans)) => {
+            Msg::Schemes((gen_id, mode, plans)) => {
+                if gen_id < self.power_gen {
+                    return;
+                }
                 if (st.mode, &st.plans) != (mode, &plans) {
                     (st.mode, st.plans) = (mode, plans);
                     self.dirty |= topic::POWER;
@@ -1754,7 +1761,15 @@ impl App {
                     self.dirty |= topic::VIEW | topic::ICONS;
                 }
             }
-            Msg::PreviewProbe(seq, selected) => self.preview_probe_done(seq, selected),
+            Msg::PreviewProbe(seq, selected, siblings) => self.preview_probe_done(seq, selected, siblings),
+            Msg::PreviewSiblings(seq, path, list) => {
+                if seq == self.preview_probe_seq && self.panel() == Some(&What::Preview) && self.st.preview_list.get(self.st.preview_idx).is_some_and(|p| p.eq_ignore_ascii_case(&path)) {
+                    let idx = list.iter().position(|x| x.eq_ignore_ascii_case(&path)).unwrap_or(0);
+                    self.st.preview_list = list;
+                    self.st.preview_idx = idx;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::PreviewMedia(u) => {
                 if u.seq == self.preview_seq && self.panel() == Some(&What::Preview) {
                     if let Some(px) = u.frame {
@@ -2872,6 +2887,7 @@ impl App {
             self.st.battery = b;
             self.dirty |= topic::POWER;
         }
+        let _ = self.to.power.send(power::Pick::Refresh(self.power_gen));
     }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
@@ -2977,7 +2993,7 @@ impl App {
         }
         if let Desk::Settings(page) = desk {
             (self.st.reset_ask, self.st.talks_doomed, self.st.wipe) = (None, false, None);
-            if page == Page::Ask {
+            if page == Page::Ai {
                 self.ask_look();
             }
             if page == Page::Users {
@@ -3346,7 +3362,7 @@ impl App {
                 self.st.now = util::local_now();
             }
             What::Quick(q) => {
-                let _ = self.to.power.send(power::Pick::Refresh);
+                let _ = self.to.power.send(power::Pick::Refresh(self.power_gen));
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
@@ -3654,13 +3670,18 @@ impl App {
             self.end_zones();
             return;
         }
-        if !win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) {
+        if !win::primary_mouse_down() {
             // Mouse was released before EVENT_SYSTEM_MOVESIZEEND arrived: commit cleanly!
             self.zone_drag_end(h);
             return;
         }
         let (cx, cy) = self.pointer();
         let shift = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT);
+        let is_resize = self
+            .stage_win_drag
+            .as_ref()
+            .and_then(|(_, pre, _)| *pre)
+            .is_some_and(|pre| wins::frame_info(h).is_some_and(|(cur, _)| (cur.w - pre.rect.w).abs() > 2.0 || (cur.h - pre.rect.h).abs() > 2.0));
         if want_zones && shift {
             if let Some(s) = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h) {
                 if let Some(work) = wins::work_area(s.m.id) {
@@ -3678,8 +3699,8 @@ impl App {
             self.zone_overlay.hide();
         }
         // Stage Manager live drag-back-to-strip feedback (auto-reveals occluded strip + glowing drop zone!).
-        // Never draw drop-zone overlay or reveal strip over a monitor running a fullscreen/borderless game!
-        if want_stage && !shift {
+        // Never draw drop-zone overlay or reveal strip during a border resize or over a fullscreen/borderless game!
+        if want_stage && !shift && !is_resize {
             let side = self.st.cfg.bar.stage.side;
             let hit = self
                 .screens
@@ -3724,10 +3745,19 @@ impl App {
                     *hov_m = None;
                 }
             }
+        } else if self.stage_win_drag.as_ref().is_some_and(|(_, _, m)| m.is_some()) {
+            self.stage_host.clear_drop_zone();
+            if let Some((_, _, ref mut hov_m)) = self.stage_win_drag {
+                *hov_m = None;
+            }
         }
         self.later(Tick::Zones, 16);
     }
     fn zone_drag_end(&mut self, h: isize) {
+        // Guard against double-invocation when `step_zones` already committed before `EVENT_SYSTEM_MOVESIZEEND` arrives.
+        if self.zone_drag.is_none() && self.stage_win_drag.is_none() {
+            return;
+        }
         let dragged = self.zone_drag.take();
         let target = self.zone_target.take();
         let stage_drag = self.stage_win_drag.take();
@@ -3748,26 +3778,31 @@ impl App {
         }
         // Stage Manager: dragging ANY active window (single or bundled) onto the Stage Manager strip parks it there!
         let wh = if h != 0 { h } else { dragged.unwrap_or(0) };
+        let is_resize = stage_drag
+            .as_ref()
+            .and_then(|(_, pre, _)| *pre)
+            .is_some_and(|pre| wh != 0 && wins::frame_info(wh).is_some_and(|(cur, _)| (cur.w - pre.rect.w).abs() > 2.0 || (cur.h - pre.rect.h).abs() > 2.0));
         if !snapped && self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off && wh != 0 {
             let (cx, cy) = self.pointer();
-            let dropped_on_strip = self
-                .screens
-                .iter()
-                .find(|s| {
-                    cx >= s.m.x
-                        && cx < s.m.x + s.m.w
-                        && cy >= s.m.y
-                        && cy < s.m.y + s.m.h
-                        && !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
-                })
-                .is_some_and(|s| {
-                    let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-                    let dist = match self.st.cfg.bar.stage.side {
-                        smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
-                        smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
-                    };
-                    dist <= sw
-                });
+            let dropped_on_strip = !is_resize
+                && self
+                    .screens
+                    .iter()
+                    .find(|s| {
+                        cx >= s.m.x
+                            && cx < s.m.x + s.m.w
+                            && cy >= s.m.y
+                            && cy < s.m.y + s.m.h
+                            && !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
+                    })
+                    .is_some_and(|s| {
+                        let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
+                        let dist = match self.st.cfg.bar.stage.side {
+                            smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
+                            smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
+                        };
+                        dist <= sw
+                    });
             let is_active_win = self.screens.iter().any(|s| self.stage_mgr.active_group(s.m.id).is_some_and(|g| g.windows.contains(&wh)));
             if dropped_on_strip && is_active_win {
                 self.stage_park(wh);
@@ -3807,14 +3842,15 @@ impl App {
                 let link = self.link.clone();
                 util::thread("preview-probe", move || {
                     let selected = os::preview::selected_files_any(fg, host);
-                    link.send(Msg::PreviewProbe(seq, selected));
+                    let siblings = if selected.len() == 1 { os::preview::sibling_files(&selected[0]) } else { Vec::new() };
+                    link.send(Msg::PreviewProbe(seq, selected, siblings));
                 });
             }
             smooth_core::preview::PreviewAction::Close => self.close_preview(),
             smooth_core::preview::PreviewAction::None => {}
         }
     }
-    fn preview_probe_done(&mut self, seq: u64, selected: Vec<String>) {
+    fn preview_probe_done(&mut self, seq: u64, selected: Vec<String>, siblings: Vec<String>) {
         if seq != self.preview_probe_seq {
             return;
         }
@@ -3828,7 +3864,13 @@ impl App {
             return;
         }
         let first = selected[0].clone();
-        let list = if selected.len() > 1 { selected } else { os::preview::sibling_files(&first) };
+        let list = if selected.len() > 1 {
+            selected
+        } else if !siblings.is_empty() {
+            siblings
+        } else {
+            vec![first.clone()]
+        };
         let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&first)).unwrap_or(0);
         self.st.preview_list = list;
         self.st.preview_idx = start_idx;
@@ -3884,10 +3926,16 @@ impl App {
         }
     }
     pub fn open_preview_for(&mut self, path: String, monitor: isize) {
-        let list = os::preview::sibling_files(&path);
-        let start_idx = list.iter().position(|x| x.eq_ignore_ascii_case(&path)).unwrap_or(0);
-        self.st.preview_list = list;
-        self.st.preview_idx = start_idx;
+        self.preview_probe_seq += 1;
+        let seq = self.preview_probe_seq;
+        let link = self.link.clone();
+        let path_bg = path.clone();
+        util::thread("preview-siblings", move || {
+            let list = os::preview::sibling_files(&path_bg);
+            link.send(Msg::PreviewSiblings(seq, path_bg, list));
+        });
+        self.st.preview_list = vec![path];
+        self.st.preview_idx = 0;
         self.st.preview_zoom = 1.0;
         self.st.preview_pinned = false;
         self.st.preview_playing = false;
@@ -3897,7 +3945,7 @@ impl App {
         keys::PREVIEW_OPEN.store(true, Relaxed);
         let mon = if monitor != 0 { monitor } else { self.here() };
         self.open(What::Preview, Some(mon), None);
-        self.load_preview_at(start_idx);
+        self.load_preview_at(0);
     }
     pub fn preview_media_send(&mut self, cmd: os::preview_media::MediaCmd) {
         if matches!(cmd, os::preview_media::MediaCmd::Stop) {
@@ -5391,6 +5439,14 @@ impl App {
     }
 
     fn stage_disengage(&mut self) {
+        // Snapshot live StageFlow geometry of currently visible managed windows before restoring pre-StageFlow rects,
+        // so turning StageFlow back ON remembers every window's chosen windowed/maximized state.
+        for h in self.stage_mgr.managed_hwnds() {
+            if let Some((vis_r, maximized)) = wins::frame_info(h) {
+                let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
+                self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
+            }
+        }
         (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
         self.stage_flying_out.clear();
         self.stage_snapshots.clear();

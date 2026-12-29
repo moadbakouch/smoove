@@ -370,6 +370,8 @@ mod tests {
         }
         let _ = ctl.send(MediaCmd::Stop);
         drop(ctl);
+        // Wait for the `preview-media` worker to finish `old.close()` and drop its `MediaPlayer` + D3D11 device cleanly.
+        while rx_u.recv_timeout(Duration::from_secs(2)).is_ok() {}
         assert!(got_dur, "MediaPlayer should report duration > 0 for {}", mp4.display());
         assert!(got_frame, "VideoFrameServer should decode real non-black video frames for {}", mp4.display());
     }

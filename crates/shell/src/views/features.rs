@@ -148,7 +148,7 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("pill", 0, g::HOME, tr("Click the pill in the middle"), tr("It opens with your music, timer, clipboard, lists and calendar. At rest it shows what matters right now."), Scene::Open(true))
             .short()
             .real(Pill)
-            .page(Page::Home)
+            .page(Page::Bar)
             .keys(&["Esc"]),
         f(
             "search",
@@ -220,7 +220,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             .real(Apps)
             .page(Page::Search)
             .keys(&["Ctrl + 1…4"]),
-        f("ask", 2, g::AI, tr("Ask an AI"), &ask, Scene::Type(tr("Why is the sky blue?"), tr("Because blue light is scattered most."))).short().page(Page::Ask).keys(&["Shift + ↵"]),
+        f("ask", 2, g::AI, tr("Ask an AI"), &ask, Scene::Type(tr("Why is the sky blue?"), tr("Because blue light is scattered most."))).short().page(Page::Ai).keys(&["Shift + ↵"]),
         f(
             "commands",
             2,
@@ -230,7 +230,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             Scene::Type("/claude", tr("Claude answers")),
         )
         .fresh()
-        .page(Page::Ask),
+        .page(Page::Ai),
         f(
             "enter",
             2,
@@ -388,7 +388,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
         )
         .since(v)
         .pick(Pick::StageFlow)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-2",
             3,
@@ -398,7 +398,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageSwitch,
         )
         .since(v)
-        .page(Page::Apps)
+        .page(Page::Windows)
         .keys(&["Alt + Tab"]),
         f(
             "stageflow-3",
@@ -409,7 +409,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageGroup,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-4",
             3,
@@ -419,7 +419,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StagePark,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-5",
             3,
@@ -429,7 +429,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageEdge,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-6",
             3,
@@ -439,7 +439,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageDesktop,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-7",
             3,
@@ -449,7 +449,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageDesktops,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
         f(
             "stageflow-8",
             3,
@@ -459,7 +459,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             Scene::StageSafe,
         )
         .since(v)
-        .page(Page::Apps),
+        .page(Page::Windows),
     ]
 }
 

@@ -91,7 +91,7 @@ fn any(d: &mut Dice) -> (State, Ctx, What) {
         _ => {
             st.drafts.insert(Field::SettingsSearch, TextBox::new(d.of(&["", "", "", "ai", "small", "zzzz"])));
             st.talks_doomed = d.roll(2) == 0;
-            What::Settings(d.of(&[Page::Ask, Page::Search, Page::Home, Page::Keys, Page::Privacy]))
+            What::Settings(d.of(&[Page::Ai, Page::Search, Page::Bar, Page::Windows, Page::Keys, Page::Privacy]))
         }
     };
     (st, ctx, what)

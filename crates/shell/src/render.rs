@@ -301,13 +301,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.ai = vec![Tool::Ollama];
                 (st.ai_apps, st.ai_looked) = (vec![(Tool::Codex, "ChatGPT"), (Tool::Claude, "Claude")], true);
                 st.field = None;
-                return Some(vec![What::Settings(Page::Ask)]);
+                return Some(vec![What::Settings(Page::Ai)]);
             }
             if name == "settings-ask-models" {
                 (st.cfg.search.ai, st.cfg.search.enter) = (Some(Tool::Ollama), smooth_core::config::Enter::Ai);
                 st.cfg.search.models.insert(Tool::Ollama, "qwen3:8b".into());
                 st.field = None;
-                What::Settings(Page::Ask)
+                What::Settings(Page::Ai)
             } else {
                 What::Start
             }
@@ -383,8 +383,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Shutdown
         }
         "switcher" => What::Switcher,
-        "switcher-stageflow" => {
+        "switcher-icons" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Icons;
+            st.selected = 1.min(st.switch.len().saturating_sub(1));
+            What::Switcher
+        }
+        "switcher-stageflow" | "switcher-stageflow-icons" => {
             st.cfg.bar.stage.enabled = true;
+            if name == "switcher-stageflow-icons" {
+                st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Icons;
+            }
             let wins: Vec<isize> = st.wins.iter().map(|w| w.hwnd).collect();
             st.switch_stages.clear();
             if wins.len() >= 4 {

@@ -179,7 +179,13 @@ pub fn compute_stage_rect(mon_work: Rect, side: StageSide, strip_w: f32, scale: 
         if !fit_maximized {
             return None;
         }
-        return Some(rect(stage_x.round(), stage_y.round(), avail_w.round(), avail_h.round()));
+        // Comfortable centered windowed frame beside the 3D strip (~80% W x ~84% H of stage area)
+        // so first-use StageFlow visibly turns maximized apps into smaller, floating windows.
+        let target_w = (avail_w * 0.80).clamp((520.0 * s).min(avail_w), avail_w).round();
+        let target_h = (avail_h * 0.84).clamp((400.0 * s).min(avail_h), avail_h).round();
+        let cx = (stage_x + (avail_w - target_w) * 0.5).round();
+        let cy = (stage_y + (avail_h - target_h) * 0.5).round();
+        return Some(rect(cx, cy, target_w, target_h));
     }
 
     if !nudge_clear || win_rect.w <= 10.0 || win_rect.h <= 10.0 {
@@ -234,6 +240,9 @@ pub struct StageManager {
     saved_rects: HashMap<isize, SavedPlacement>,
     /// Windows that the user manually moved/resized while Stage Manager was ON (don't fight them!).
     user_positioned: HashSet<isize>,
+    /// Windows that StageFlow has already converted from maximized -> windowed on first use.
+    /// Afterwards, StageFlow remembers whatever state (windowed, resized, or re-maximized) the user chooses.
+    fitted_once: HashSet<isize>,
     /// Windows refused by UIPI (elevated admin windows) — treated as floating/unmanaged for this session.
     unmanaged: HashSet<isize>,
     /// Last known valid aspect ratio (`w / h`) per window so minimized/UWP cards keep true proportions.
@@ -332,6 +341,7 @@ impl StageManager {
         }
         self.tucked_by_us.retain(|&h| h != hwnd);
         self.saved_rects.remove(&hwnd);
+        self.fitted_once.remove(&hwnd);
     }
 
     pub fn is_current_desktop_engaged(&self) -> bool {
@@ -446,6 +456,7 @@ impl StageManager {
         self.tucked_by_us.retain(|&h| is_alive(h));
         self.saved_rects.retain(|&h, _| is_alive(h));
         self.user_positioned.retain(|&h| is_alive(h));
+        self.fitted_once.retain(|&h| is_alive(h));
         self.aspects.retain(|&h, _| is_alive(h));
         self.last_geometry.retain(|&h, _| is_alive(h));
         self.unmanaged.retain(|&h| is_alive(h));
@@ -558,16 +569,17 @@ impl StageManager {
     }
 
     /// Compute optional center-stage fitting/nudging for the active stage's windows on `monitor`.
-    fn plan_framing(&mut self, monitor: isize, wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
+    /// - On first use (`!fitted_once`), maximized windows become comfortable smaller windowed frames beside the strip.
+    /// - Afterwards (`fitted_once`), StageFlow remembers the window's chosen state (windowed, resized, or maximized).
+    /// - When `re_engaging` after a global OFF/ON toggle, windows that were windowed inside StageFlow return to their
+    ///   remembered StageFlow windowed rect while windows the user explicitly maximized inside StageFlow stay maximized.
+    fn plan_framing(&mut self, monitor: isize, wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, re_engaging: bool, out_place: &mut Vec<(isize, Rect)>) {
         let Some((work, scale)) = mon_work else { return };
         let Some(active) = self.active_group(monitor).cloned() else { return };
         let sw = strip_width(work.w, work.h, scale);
         for &h in &active.windows {
-            if self.user_positioned.contains(&h) {
-                continue;
-            }
             let Some(w) = wins.iter().find(|x| x.hwnd == h) else { continue };
-            if w.fullscreen || w.is_game {
+            if w.fullscreen || w.is_game || !w.resizable {
                 continue;
             }
             let (cur_rect, cur_max) = if w.minimized {
@@ -578,8 +590,31 @@ impl StageManager {
             } else {
                 (w.rect, w.maximized)
             };
-            if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, cur_max, w.resizable, cfg.fit_maximized, cfg.nudge_clear) {
-                self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: cur_max });
+            if cur_max {
+                if self.fitted_once.contains(&h) {
+                    // Already converted once: preserve the user's StageFlow state!
+                    // Only restore a remembered StageFlow windowed rect when re-engaging after `disengage()` had
+                    // temporarily put the window back to its pre-StageFlow maximized placement.
+                    if re_engaging && cfg.fit_maximized {
+                        if let Some(prev) = self.remembered_geometry(h).filter(|g| !g.maximized) {
+                            self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: true });
+                            out_place.push((h, prev.rect));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, true, w.resizable, cfg.fit_maximized, cfg.nudge_clear) {
+                    self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: true });
+                    self.fitted_once.insert(h);
+                    out_place.push((h, target));
+                }
+                continue;
+            }
+            if self.user_positioned.contains(&h) {
+                continue;
+            }
+            if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, false, w.resizable, cfg.fit_maximized, cfg.nudge_clear) {
+                self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: false });
                 out_place.push((h, target));
             }
         }
@@ -634,7 +669,7 @@ impl StageManager {
         let mons: Vec<isize> = self.desk().map(|d| d.active.keys().copied().collect()).unwrap_or_default();
         for mon in mons {
             if !protected_mons.contains(&mon) {
-                self.plan_framing(mon, wins, work_areas.get(&mon).copied(), cfg, &mut fx.place);
+                self.plan_framing(mon, wins, work_areas.get(&mon).copied(), cfg, true, &mut fx.place);
             }
         }
         fx
@@ -730,7 +765,7 @@ impl StageManager {
         fx.focus = (focus != 0).then_some(focus);
         d.active.insert(monitor, group_id);
         self.tucked_by_us.retain(|h| !fx.restore.contains(h));
-        self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, &mut fx.place);
+        self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, false, &mut fx.place);
         fx
     }
 
@@ -776,6 +811,7 @@ impl StageManager {
         fx.restore = restore;
         fx.focus = (focus != 0).then_some(focus);
         self.tucked_by_us.retain(|h| !fx.restore.contains(h));
+        self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, false, &mut fx.place);
         fx
     }
 
@@ -1447,5 +1483,54 @@ mod tests {
         assert_eq!(order[1].0, 1);
         assert_eq!(order[2].0, 1);
         assert_eq!(order[3], (2, g4));
+    }
+
+    #[test]
+    fn first_use_turns_maximized_apps_windowed_then_remembers_user_state() {
+        let mut mgr = StageManager::new();
+        let c = cfg();
+        let work = HashMap::from([(1, (rect(0.0, 0.0, 1920.0, 1040.0), 1.0))]);
+        let mut w1 = win(1, "brave", 1, false);
+        let mut w2 = win(2, "code", 1, false);
+        let mut w3 = win(3, "discord", 1, false);
+        for w in [&mut w1, &mut w2, &mut w3] {
+            w.maximized = true;
+            w.rect = rect(0.0, 0.0, 1920.0, 1040.0);
+        }
+        let wins = vec![w1.clone(), w2.clone(), w3.clone()];
+
+        // 1. First engage converts active maximized window (1) to a noticeably smaller centered windowed frame.
+        let fx1 = mgr.engage(&wins, 1, &c, &work);
+        assert_eq!(fx1.place.len(), 1);
+        assert_eq!(fx1.place[0].0, 1);
+        let r1 = fx1.place[0].1;
+        assert!(r1.w < 1400.0 && r1.h < 900.0, "expected comfortable smaller windowed rect, got {r1:?}");
+        assert!(r1.x > 250.0, "expected windowed rect clear of left 3D strip, got {r1:?}");
+
+        // 2. Merging maximized window (2) from strip ALSO turns it windowed on first use!
+        mgr.remember_geometry(2, rect(0.0, 0.0, 1920.0, 1040.0), (0, 0, 0, 0), true);
+        let g2 = mgr.strip_groups(1).iter().find(|g| g.windows.contains(&2)).unwrap().id;
+        let mfx = mgr.merge_into_active(1, g2, &wins, &c, &work);
+        assert!(mfx.place.iter().any(|(h, _)| *h == 2), "merged maximized window must become windowed on first use");
+
+        // 3. Now user explicitly maximizes window (1) while StageFlow is ON, switches to (3), and returns to (1).
+        mgr.remember_geometry(1, rect(0.0, 0.0, 1920.0, 1040.0), (0, 0, 0, 0), true);
+        mgr.remember_geometry(2, rect(420.0, 120.0, 900.0, 700.0), (7, 0, 7, 7), false);
+        let g3 = mgr.strip_groups(1).iter().find(|g| g.windows.contains(&3)).unwrap().id;
+        let _ = mgr.switch_to(1, g3, &wins, &c, &work);
+        let g12 = mgr.strip_groups(1).iter().find(|g| g.windows.contains(&1)).unwrap().id;
+        let back = mgr.switch_to(1, g12, &wins, &c, &work);
+        // Window (1) was already fitted once and re-maximized by user -> StageFlow MUST NOT un-maximize it again!
+        assert!(!back.place.iter().any(|(h, _)| *h == 1), "user-maximized window must stay maximized on return");
+
+        // 4. Turning StageFlow OFF restores original pre-StageFlow maximized placement for both 1 & 2.
+        let (_, saved) = mgr.disengage();
+        assert!(saved.iter().any(|(h, s)| *h == 1 && s.maximized));
+        assert!(saved.iter().any(|(h, s)| *h == 2 && s.maximized));
+
+        // 5. Turning StageFlow BACK ON remembers window (2)'s StageFlow windowed rect and keeps window (1) maximized!
+        let re = mgr.engage(&wins, 1, &c, &work);
+        assert!(!re.place.iter().any(|(h, _)| *h == 1), "re-engage keeps user-maximized window (1) maximized");
+        assert!(re.place.iter().any(|(h, r)| *h == 2 && (r.w - 900.0).abs() < 1.0), "re-engage restores remembered windowed rect for (2)");
     }
 }

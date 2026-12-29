@@ -86,7 +86,14 @@ impl App {
             Act::OpenWith(id, path) => {
                 self.expect();
                 self.close(false);
-                let target = self.st.app(&id).map(|a| a.target.clone()).unwrap_or_default();
+                let target = self
+                    .st
+                    .app(&id)
+                    .map(|a| a.target.clone())
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| self.st.wins.iter().find(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o.eq_ignore_ascii_case(&id)) && !w.exe.is_empty()).map(|w| w.exe.clone()))
+                    .or_else(|| id.contains(":\\").then(|| id.clone()))
+                    .unwrap_or_default();
                 util::thread("open-with", move || {
                     let _ = smooth_platform::jump::open_file_with(&id, &target, &path);
                 });
@@ -784,13 +791,21 @@ impl App {
                 self.set(|c| c.quick = smooth_core::config::QuickCfg::default());
             }
             Act::Mode(m) => {
+                self.power_gen = self.power_gen.wrapping_add(1);
                 self.st.mode = Some(m);
-                let _ = self.to.power.send(power::Pick::Mode(m));
+                if self.st.plans.iter().any(|p| p.id == power::BALANCED_PLAN) {
+                    self.st.plans.iter_mut().for_each(|p| p.active = p.id == power::BALANCED_PLAN);
+                }
+                let _ = self.to.power.send(power::Pick::Mode(self.power_gen, m));
                 self.dirty |= topic::POWER;
             }
             Act::Plan(id) => {
+                self.power_gen = self.power_gen.wrapping_add(1);
                 self.st.plans.iter_mut().for_each(|p| p.active = p.id == id);
-                let _ = self.to.power.send(power::Pick::Plan(id));
+                if id != power::BALANCED_PLAN {
+                    self.st.mode = None;
+                }
+                let _ = self.to.power.send(power::Pick::Plan(self.power_gen, id));
                 self.dirty |= topic::POWER;
             }
 
@@ -988,7 +1003,7 @@ impl App {
                 }
             }
             Act::ChooseMediaBlock => {
-                self.reopen_settings = Some(Page::Home);
+                self.reopen_settings = Some(Page::Bar);
                 jobs::choose_media_block(&self.link);
             }
             Act::ShowDesktop => self.toggle_desktop(),

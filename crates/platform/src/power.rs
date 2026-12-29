@@ -38,6 +38,9 @@ pub enum Mode {
     Balanced,
     Performance,
 }
+/// Windows built-in "Balanced" power scheme GUID. Power mode overlays only take effect when this plan is active.
+pub const BALANCED_PLAN: u128 = 0x381b4222_f694_41f0_9685_ff5bb260df2e;
+const BALANCED_GUID: GUID = GUID::from_u128(BALANCED_PLAN);
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
@@ -47,24 +50,60 @@ fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     let h = (*LIB.get_or_init(|| unsafe { LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().map(|m| m.0 as isize) }))?;
     unsafe { GetProcAddress(HMODULE(h as _), name) }
 }
+fn active_scheme() -> Option<GUID> {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            Some(g)
+        } else {
+            None
+        }
+    }
+}
+fn mode_from_overlay(g: GUID) -> Mode {
+    match g {
+        EFFICIENCY => Mode::Efficiency,
+        BEST | BETTER => Mode::Performance,
+        _ => Mode::Balanced,
+    }
+}
+fn mode_for(active: Option<GUID>) -> Option<Mode> {
+    // Windows only applies Power Mode overlays when the Balanced power plan is active.
+    // On High performance / Power saver / Ultimate Performance / custom plans,
+    // PowerGetEffectiveOverlayScheme returns GUID::zeroed(), which must NOT be shown as "Balanced".
+    if active != Some(BALANCED_GUID) {
+        return None;
+    }
+    unsafe {
+        // Prefer PowerGetActualOverlayScheme so clicking a mode reflects the configured slider immediately;
+        // fall back to PowerGetEffectiveOverlayScheme on older builds.
+        for name in [s!("PowerGetActualOverlayScheme"), s!("PowerGetEffectiveOverlayScheme")] {
+            if let Some(raw) = powrprof(name) {
+                let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(raw);
+                let mut g = GUID::zeroed();
+                if f(&mut g) == 0 {
+                    return Some(mode_from_overlay(g));
+                }
+            }
+        }
+        None
+    }
+}
 /// The slider in Windows' power settings. `None` when the current plan has no modes.
 pub fn mode() -> Option<Mode> {
-    unsafe {
-        let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
-        let mut g = GUID::zeroed();
-        (f(&mut g) == 0).then_some(match g {
-            EFFICIENCY => Mode::Efficiency,
-            BEST | BETTER => Mode::Performance,
-            _ => Mode::Balanced,
-        })
-    }
+    mode_for(active_scheme())
 }
 fn set_mode(m: Mode) {
     unsafe {
+        if active_scheme() != Some(BALANCED_GUID) {
+            let _ = PowerSetActiveScheme(None, Some(&BALANCED_GUID));
+        }
         let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else { return };
         // The id is passed by value; on 64-bit Windows that means a pointer to a copy.
         let f: unsafe extern "system" fn(GUID) -> u32 = std::mem::transmute(f);
-        f(match m {
+        let _ = f(match m {
             Mode::Efficiency => EFFICIENCY,
             Mode::Balanced => GUID::zeroed(),
             Mode::Performance => BEST,
@@ -78,16 +117,19 @@ pub struct Plan {
     pub name: String,
     pub active: bool,
 }
-pub fn plans() -> Vec<Plan> {
+fn dedupe_plans(raw: Vec<Plan>) -> Vec<Plan> {
+    let mut out: Vec<Plan> = Vec::with_capacity(raw.len());
+    for p in raw {
+        if p.name.trim().is_empty() || out.iter().any(|e| e.id == p.id) {
+            continue;
+        }
+        out.push(p);
+    }
+    out
+}
+fn plans_for(active: Option<GUID>) -> Vec<Plan> {
+    let active = active.unwrap_or_else(GUID::zeroed);
     unsafe {
-        let mut p = std::ptr::null_mut();
-        let active = if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
-            let g = *p;
-            let _ = LocalFree(Some(HLOCAL(p as _)));
-            g
-        } else {
-            GUID::zeroed()
-        };
         let mut out = vec![];
         for i in 0.. {
             let (mut g, mut n) = (GUID::zeroed(), 16u32);
@@ -99,8 +141,11 @@ pub fn plans() -> Vec<Plan> {
                 out.push(Plan { id: g.to_u128(), name: crate::util::text(&b), active: g == active });
             }
         }
-        out
+        dedupe_plans(out)
     }
+}
+pub fn plans() -> Vec<Plan> {
+    plans_for(active_scheme())
 }
 fn set_plan(id: u128) {
     let _ = unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))) };
@@ -108,24 +153,43 @@ fn set_plan(id: u128) {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Pick {
-    Refresh,
-    Mode(Mode),
-    Plan(u128),
+    Refresh(u64),
+    Mode(u64, Mode),
+    Plan(u64, u128),
 }
-/// Sets and tells the mode and the plans away from the interface: Windows takes a third of a second to say which mode is on.
-pub fn schemes(post: Post<(Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
+/// Sets and tells the mode and the plans away from the interface: Windows takes ~125-300 ms to switch plans.
+/// Coalesces rapid clicks and tags each reply with the highest generation applied so stale refreshes never snap back.
+pub fn schemes(post: Post<(u64, Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
     let (tx, rx) = channel::<Pick>();
     crate::util::thread("schemes", move || {
         let mut next = rx.recv().ok();
         while let Some(first) = next {
+            let mut gen_id = 0u64;
+            let mut pending_plan: Option<u128> = None;
+            let mut pending_mode: Option<Mode> = None;
             for p in std::iter::once(first).chain(rx.try_iter()) {
                 match p {
-                    Pick::Refresh => {}
-                    Pick::Mode(m) => set_mode(m),
-                    Pick::Plan(id) => set_plan(id),
+                    Pick::Refresh(g) => gen_id = gen_id.max(g),
+                    Pick::Mode(g, m) => {
+                        gen_id = gen_id.max(g);
+                        pending_mode = Some(m);
+                    }
+                    Pick::Plan(g, id) => {
+                        gen_id = gen_id.max(g);
+                        pending_plan = Some(id);
+                        // Switching plans supersedes any earlier queued mode click.
+                        pending_mode = None;
+                    }
                 }
             }
-            let now = (mode(), plans());
+            if let Some(id) = pending_plan {
+                set_plan(id);
+            }
+            if let Some(m) = pending_mode {
+                set_mode(m);
+            }
+            let active = active_scheme();
+            let now = (gen_id, mode_for(active), plans_for(active));
             // What was picked meanwhile makes this answer an old one.
             next = rx.try_recv().ok();
             if next.is_none() {
@@ -395,5 +459,24 @@ mod tests {
     #[test]
     fn structures_have_the_size_windows_expects() {
         assert_eq!((size_of::<ColorInfo>(), size_of::<SetWhite>()), (36, 28));
+    }
+    #[test]
+    fn power_plan_dedupes_and_overlay_only_applies_to_balanced() {
+        assert_eq!(GUID::from_u128(BALANCED_PLAN).to_u128(), BALANCED_PLAN);
+        let custom = GUID::from_u128(0xaa482549_9d94_4c46_89ce_731329507509);
+        assert_eq!(mode_for(Some(custom)), None, "non-Balanced plans must not fake a Balanced overlay mode");
+        assert_eq!(mode_for(None), None);
+        assert_eq!(mode_from_overlay(EFFICIENCY), Mode::Efficiency);
+        assert_eq!(mode_from_overlay(BEST), Mode::Performance);
+        assert_eq!(mode_from_overlay(GUID::zeroed()), Mode::Balanced);
+        let raw = vec![
+            Plan { id: BALANCED_PLAN, name: "Balanced".into(), active: false },
+            Plan { id: custom.to_u128(), name: "Ultimate Performance".into(), active: true },
+            Plan { id: custom.to_u128(), name: "Ultimate Performance".into(), active: true },
+            Plan { id: 42, name: "   ".into(), active: false },
+        ];
+        let deduped = dedupe_plans(raw);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[1].name, "Ultimate Performance");
     }
 }

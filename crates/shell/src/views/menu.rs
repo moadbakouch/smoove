@@ -334,7 +334,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
             };
-            v.extend([None, page(tr("Pill settings"), Page::Home)]);
+            v.extend([None, page(tr("Pill settings"), Page::Bar)]);
             if st.floating() {
                 v.push(i(g::HIDE, tr("Hide the bar"), Act::Fold));
             }

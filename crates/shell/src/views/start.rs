@@ -470,7 +470,7 @@ fn draw_chat(ui: &mut Ui) {
                 }
                 Asked::Failed(Why::Terms) => buttons.push((g::SEND, tr("Send it"), Kind::Primary, Act::AskAgain)),
                 Asked::Failed(Why::Gone) => {
-                    buttons.push((g::SETTINGS, tr("Settings"), Kind::Primary, Act::Open(What::Settings(Page::Ask))));
+                    buttons.push((g::SETTINGS, tr("Settings"), Kind::Primary, Act::Open(What::Settings(Page::Ai))));
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
                 }
                 Asked::Failed(_) => buttons.push((g::RESTART, tr("Ask again"), Kind::Primary, Act::AskAgain)),
@@ -492,7 +492,7 @@ fn draw_chat(ui: &mut Ui) {
             if st.ai.is_empty() {
                 buttons.push((g::RESTART, tr("Look again"), Kind::Normal, Act::AskLook));
             } else {
-                buttons.push((g::SETTINGS, tr("Settings"), Kind::Normal, Act::Open(What::Settings(Page::Ask))));
+                buttons.push((g::SETTINGS, tr("Settings"), Kind::Normal, Act::Open(What::Settings(Page::Ai))));
             }
         }
     }

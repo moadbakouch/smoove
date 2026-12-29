@@ -174,6 +174,7 @@ choice!(ZoneLayout { Halves, Thirds, Quarters, Priority, Focus });
 choice!(StageHide { Auto, Always, EdgeOnly });
 choice!(StageSide { Left, Right });
 choice!(StageGrouping { ByApp, SingleWindow });
+choice!(SwitcherStyle { Previews, Icons });
 
 /// Stage Manager (macOS-style focus stages + 3D tilted recent strip along the screen edge).
 /// Toggled from Quick Settings (Control Center) or `Ctrl + Alt + S`. Never hooks `Win + Tab`.
@@ -322,6 +323,7 @@ pub struct General {
     pub quiet_windows: bool,
     pub win_key: bool,
     pub alt_tab: bool,
+    pub switcher_style: SwitcherStyle,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
@@ -725,6 +727,7 @@ impl Default for General {
             quiet_windows: true,
             win_key: true,
             alt_tab: true,
+            switcher_style: SwitcherStyle::Previews,
             media_keys: true,
             clips_key: true,
             fold_key: true,

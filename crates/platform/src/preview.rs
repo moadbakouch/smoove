@@ -173,15 +173,26 @@ pub fn is_cloud_only(path: &Path) -> bool {
     attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
 }
 
-/// Collect sibling files in the same folder for Left/Right arrow browsing when a single file is previewed.
+/// Collect sorted sibling files in the same folder for Left/Right arrow browsing when a single file is previewed.
+/// Sorts before bounding around `path` (up to 500 neighbors) so large folders remain alphabetically ordered.
 pub fn sibling_files(path: &str) -> Vec<String> {
     let p = Path::new(path);
     let Some(parent) = p.parent() else { return vec![path.to_string()] };
     let Ok(rd) = std::fs::read_dir(parent) else { return vec![path.to_string()] };
-    let mut list: Vec<String> = rd.flatten().map(|e| e.path().to_string_lossy().into_owned()).take(500).collect();
+    let mut list: Vec<String> = rd.flatten().take(4096).map(|e| e.path().to_string_lossy().into_owned()).collect();
     list.sort_by_key(|s| s.to_ascii_lowercase());
-    if !list.iter().any(|x| x.eq_ignore_ascii_case(path)) {
-        list.insert(0, path.to_string());
+    let pos = match list.iter().position(|x| x.eq_ignore_ascii_case(path)) {
+        Some(i) => i,
+        None => {
+            list.insert(0, path.to_string());
+            0
+        }
+    };
+    const MAX_SIBLINGS: usize = 500;
+    if list.len() > MAX_SIBLINGS {
+        let half = MAX_SIBLINGS / 2;
+        let start = pos.saturating_sub(half).min(list.len() - MAX_SIBLINGS);
+        list = list[start..start + MAX_SIBLINGS].to_vec();
     }
     list
 }
@@ -368,6 +379,8 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
 
 /// Render a single PDF page cleanly via Windows' built-in `Windows.Data.Pdf` WinRT API (zero external deps).
 fn render_pdf_page(path: &Path, page_idx: u32) -> Option<(String, u32, u32, u32, u32)> {
+    // WinRT `Windows.Data.Pdf` caches activation factories in the process MTA; keep MTA initialized on this thread.
+    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Storage::StorageFile;
     use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
@@ -419,6 +432,7 @@ fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
 /// Entry point for `smoove.exe --preview-worker`: reads one file path per line on stdin,
 /// replies with one JSON `PreviewPayload` per line on stdout, and exits automatically after 60 s idle.
 pub fn run_worker() {
+    let _com = crate::util::ComGuard::mta();
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();

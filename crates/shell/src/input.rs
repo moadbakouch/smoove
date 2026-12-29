@@ -9,7 +9,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::{home::PILL_APP, start::START_APP, topic};
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Island, MAX_GAP, PILL_WIDTH};
+use smooth_core::config::{Island, MAX_GAP};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{pin, pull};
@@ -998,7 +998,6 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
-            Slide::PillWidth => self.set(|c| c.bar.pill_width = (PILL_WIDTH.0 + (PILL_WIDTH.1 - PILL_WIDTH.0) * v).round()),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
             Slide::Shutdown => {
                 // What was typed no longer counts.

@@ -50,6 +50,8 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// Standalone calendar and weather panel opened from the clock.
+    Calendar,
     /// The windows of one app.
     Windows(String),
     /// A custom app folder menu on the bar.
@@ -169,7 +171,7 @@ impl Page {
         match self {
             Page::General => {
                 (to.general.name, to.general.language, to.general.clock) = (c.general.name, c.general.language, c.general.clock);
-                (to.general.seconds, to.general.clocks) = (c.general.seconds, c.general.clocks);
+                (to.general.seconds, to.general.clock_calendar, to.general.clocks) = (c.general.seconds, c.general.clock_calendar, c.general.clocks);
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
             }
@@ -1675,6 +1677,7 @@ clips_key = false
 fold_key = false
 clock = "h12"
 seconds = true
+clock_calendar = false
 clocks = [{ zone = "Tokyo Standard Time", name = "Tokyo" }]
 week_starts_monday = false
 welcomed = true

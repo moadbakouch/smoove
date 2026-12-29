@@ -66,7 +66,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
         What::Start | What::StartApps if start_over_apps(st) => None,
         What::Start | What::StartApps | What::Clips if st.start_style() == StartStyle::Panel => Some(home),
         What::Notifications => Some(Island::Notifications),
-        What::Quick(_) | What::Weather => Some(Island::Status),
+        What::Quick(_) | What::Weather | What::Calendar => Some(Island::Status),
         // They can be opened from a menu too, without an island of their own.
         What::Widget(Island::Spaces) if !st.cfg.bar.order.contains(&Island::Spaces) => None,
         What::Widget(i) if *i != Island::Apps => Some(*i),

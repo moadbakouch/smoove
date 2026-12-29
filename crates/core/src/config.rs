@@ -285,6 +285,8 @@ pub struct General {
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
+    /// Clicking the time and date opens the calendar and weather instead of the pill.
+    pub clock_calendar: bool,
     /// In other places, `CLOCKS` at most.
     pub clocks: Vec<Elsewhere>,
     pub week_starts_monday: bool,
@@ -531,6 +533,7 @@ impl Default for General {
             fold_key: true,
             clock: Clock::Auto,
             seconds: false,
+            clock_calendar: true,
             clocks: vec![],
             week_starts_monday: true,
             welcomed: false,

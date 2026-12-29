@@ -448,6 +448,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "calendar" => What::Calendar,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-window" => What::Menu(Menu::Windows(vec![1])),
         "menu-windows" => What::Menu(Menu::Windows(vec![61, 62])),

@@ -67,7 +67,17 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_french(util::system_look().french);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" | "--tour" => {
+            let trial = first == "--try";
+            let open_tour = first == "--tour";
+            if !trial && !open_tour && install::should_auto_install(false) {
+                util::migrate_legacy_data();
+                if smooth_core::config::Config::load(&app::file("config.toml")).general.welcomed {
+                    return end(install::install());
+                }
+            }
+            run(trial, open_tour);
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -108,7 +118,7 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, open_tour: bool) {
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.
@@ -125,7 +135,7 @@ fn run(trial: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOVE_SCREEN").or_else(|| var("SMOOTH_SCREEN")).map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOVE_TEST").or_else(|| var("SMOOTH_TEST")).is_some(), screens };
+    let how = app::Run { trial, hands_off: var("SMOOVE_TEST").or_else(|| var("SMOOTH_TEST")).is_some(), screens, open_tour };
     if !trial {
         // Do NOT restore-then-rehide the taskbar on boot (that used to stall startup for up to 2 seconds).
         // `taskbar.txt` keeps the original pre-Smoove state intact while the guard guarantees restoration on exit/crash.

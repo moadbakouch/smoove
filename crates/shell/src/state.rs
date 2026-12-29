@@ -493,6 +493,10 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Toggle whether first-run welcome should install Smoove to `%LOCALAPPDATA%\Programs\Smoove`.
+    ToggleInstall,
+    /// Copy Smoove to `%LOCALAPPDATA%\Programs\Smoove` and hand over to the installed copy.
+    Install,
     ClaudeSetup,
     /// Ask an AI, or only get ready to when there is no question yet.
     Ask(smooth_core::ask::Who, String),
@@ -1101,6 +1105,10 @@ pub struct State {
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Running outside `%LOCALAPPDATA%\Programs\Smoove\smoove.exe` and eligible to install there.
+    pub can_install: bool,
+    /// Selected on Welcome step 2: install to `%LOCALAPPDATA%\Programs\Smoove` when finishing setup.
+    pub want_install: bool,
     pub win_locked: bool,
     pub color_picker: Option<ColorKind>,
     /// `(hue, sat, lit)` of each picker: black and white have no hue to read back.
@@ -1266,6 +1274,8 @@ impl State {
             monitor: 0,
             claude_ready: false,
             autostart: false,
+            can_install: false,
+            want_install: false,
             win_locked: false,
             color_picker: None,
             picker_hsl: [None, None],

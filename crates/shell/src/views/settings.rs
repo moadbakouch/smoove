@@ -1703,6 +1703,14 @@ fn rows(l: &mut List, p: Page) {
                 );
             });
             l.group(tr("Application"), |l| {
+                if !crate::install::is_installed() {
+                    l.tags("install apps folder downloads shortcut programs move").button(
+                        tr("Install to this PC"),
+                        tr("Copies Smoove to your user apps folder with a Start Menu shortcut"),
+                        tr("Install"),
+                        Act::Install,
+                    );
+                }
                 l.tags("quit exit close stop smoove restore taskbar").button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
             });
             l.group(tr("Licence"), |l| {

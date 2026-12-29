@@ -650,6 +650,11 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::ToggleInstall => {
+                self.st.want_install ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::Install => self.install_and_handover(false),
             Act::Ask(who, q) => self.ask_new(who, &q),
             Act::AskUsual(q) => self.ask_usual(&q),
             Act::AskChoose(who) => self.ask_choose(who),

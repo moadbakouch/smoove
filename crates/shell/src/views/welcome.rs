@@ -6,7 +6,7 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (520.0, 470.0);
+pub const SIZE: (f32, f32) = (520.0, 524.0);
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
@@ -70,7 +70,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
             let g = &st.cfg.general;
             type Row<'a> = (&'a str, &'a str, bool, Act);
-            let rows: [Row; 4] = [
+            let mut rows: Vec<Row> = vec![
                 (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
                 (
                     tr("Quiet Windows taskbar"),
@@ -88,13 +88,17 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 }),
                 (tr("Start with Windows"), tr("Be there right after signing in"), st.autostart, Act::Autostart(!st.autostart)),
             ];
+            if st.can_install {
+                rows.push((tr("Install to your apps"), tr("Copies Smoove to your user apps folder so deleting the download will not remove it"), st.want_install, Act::ToggleInstall));
+            }
+            let row_h = if rows.len() > 4 { 56.0 } else { 60.0 };
             for (t, s, on, act) in rows {
-                let r = a.cut_top(60.0).inset(0.0, 4.0);
+                let r = a.cut_top(row_h).inset(0.0, 3.0);
                 ui.card(r);
                 let pad = 16.0;
                 let q = r.inset(pad, 0.0);
-                ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
-                ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
+                ui.text(t, rect(q.x, q.y + 6.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
+                ui.text(s, rect(q.x, q.y + 25.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
                 ui.toggle(r, pad, 16.0, on, t, act);
             }
             ui.button(next, None, tr("Show me around"), Kind::Primary, Act::Open(What::Tour(0)));

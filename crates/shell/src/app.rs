@@ -1855,7 +1855,10 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         let mut old = self.screens.take_all();
-        for m in self.monitors() {
+        let mons = self.monitors();
+        self.st.monitor_count = mons.len().max(1);
+        self.st.primary_monitor = mons.iter().find(|m| m.primary).or_else(|| mons.first()).map_or(0, |m| m.id);
+        for m in mons {
             let mut s = Overlay::new(&self.gfx, &self.st, &m)?;
             if let Some(o) = old.iter().find(|o| o.m == s.m) {
                 s.follow(o, &self.st);

@@ -24,7 +24,7 @@ const EDGE: f32 = 10.0;
 const APART: f32 = 6.0;
 /// How many windows stand in a row, and how big they can be so that all of them are seen.
 fn windows_grid(st: &State, ctx: Ctx, id: &str) -> (usize, (f32, f32)) {
-    let (n, below) = (windows(st, id).len().max(1), buttons_height(st, id));
+    let (n, below) = (windows(st, ctx.monitor, id).len().max(1), buttons_height(st, ctx.monitor, id));
     let mut w = PREVIEW.0;
     loop {
         let one = preview_of(w);
@@ -43,8 +43,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
             let (cols, one) = windows_grid(st, ctx, id);
-            let rows = windows(st, id).len().max(1).div_ceil(cols) as f32;
-            (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (rows * (one.1 + buttons_height(st, id) + APART) - APART + 2.0 * EDGE).min(max))
+            let rows = windows(st, ctx.monitor, id).len().max(1).div_ceil(cols) as f32;
+            (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -58,7 +58,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 (416.0, (PAD * 2.0 + 34.0 + 34.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(580.0))
             }
             Island::Apps => {
-                let n = st.dock().len().saturating_sub(ctx.apps).max(1);
+                let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
             _ => (300.0, 200.0),
@@ -67,8 +67,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-pub fn windows<'s>(st: &'s State, id: &str) -> Vec<&'s Win> {
-    st.wins.iter().filter(|w| st.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect()
+pub fn windows<'s>(st: &'s State, monitor: isize, id: &str) -> Vec<&'s Win> {
+    st.windows_on(id, monitor)
 }
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
@@ -222,7 +222,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Apps => {
-            let dock = st.dock();
+            let dock = st.dock_on(ui.ctx.monitor);
             let rest = &dock[ui.ctx.apps.min(dock.len())..];
             for (n, t) in rest.iter().enumerate() {
                 let r = rect(12.0 + (n % 5) as f32 * 84.0, 12.0 + (n / 5) as f32 * 86.0, 84.0, 86.0).inset(2.0, 2.0);
@@ -555,8 +555,8 @@ fn own_buttons(st: &State, w: isize) -> impl Iterator<Item = &smooth_platform::b
     st.app_buttons.get(&w).into_iter().flatten().filter(|b| b.visible())
 }
 /// The room for them below the pictures. All windows of an app get the same, so the pictures stay in line.
-fn buttons_height(st: &State, id: &str) -> f32 {
-    if windows(st, id).iter().any(|w| own_buttons(st, w.hwnd).next().is_some()) {
+fn buttons_height(st: &State, monitor: isize, id: &str) -> f32 {
+    if windows(st, monitor, id).iter().any(|w| own_buttons(st, w.hwnd).next().is_some()) {
         34.0
     } else {
         0.0
@@ -566,8 +566,8 @@ fn buttons_height(st: &State, id: &str) -> f32 {
 /// All windows of one app, as live pictures.
 fn app_windows(ui: &mut Ui, id: &str) {
     let (st, c) = (ui.st, ui.c);
-    let list = windows(st, id);
-    let below = buttons_height(st, id);
+    let list = windows(st, ui.ctx.monitor, id);
+    let below = buttons_height(st, ui.ctx.monitor, id);
     // A player that brings its own buttons does not need ours as well.
     let media = st.media_controls.iter().filter(|_| below == 0.0).find(|m| (m.can_toggle || m.can_prev || m.can_next) && media_source_matches(st, id, &list, &m.app));
     let audio = app_audio_session(st, id, &list);

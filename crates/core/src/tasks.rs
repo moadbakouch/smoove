@@ -96,6 +96,24 @@ pub fn rearrange(order: &mut [String], now: &[String]) {
     }
 }
 
+/// Whether a window on `win_monitor` belongs on the bar of `monitor`.
+/// When only one screen is connected, or the bar is only on one screen, every window is shown.
+pub fn show_window_on(mode: crate::config::AppsOn, monitor: isize, primary: isize, win_monitor: isize, monitor_count: usize, all_screens: bool) -> bool {
+    if monitor_count <= 1 || !all_screens || monitor == 0 {
+        return true;
+    }
+    match mode {
+        crate::config::AppsOn::Everywhere => true,
+        crate::config::AppsOn::Own => win_monitor == monitor,
+        crate::config::AppsOn::MainAndOwn => monitor == primary || win_monitor == monitor,
+    }
+}
+
+/// Whether an app icon should appear on a screen's bar. Pinned apps stay everywhere.
+pub fn show_task_on(pinned: bool, launcher: bool, has_window_here: bool) -> bool {
+    pinned || (!launcher && has_window_here)
+}
+
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
 pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
@@ -324,6 +342,38 @@ mod tests {
         let pins = s(&["a", "b", "c"]);
         pins_first(&mut o, &pins);
         assert_eq!(ids(&arrange(&mut o, &pins, &w, &[])), "abcx");
+    }
+    #[test]
+    fn per_screen_filtering_and_reordering_preserves_offscreen_apps() {
+        use crate::config::AppsOn;
+        // Two screens (1 = primary, 2 = secondary), bar on both.
+        assert!(show_window_on(AppsOn::Everywhere, 1, 1, 2, 2, true));
+        assert!(show_window_on(AppsOn::Everywhere, 2, 1, 1, 2, true));
+
+        assert!(show_window_on(AppsOn::Own, 1, 1, 1, 2, true));
+        assert!(!show_window_on(AppsOn::Own, 1, 1, 2, 2, true));
+        assert!(show_window_on(AppsOn::Own, 2, 1, 2, 2, true));
+        assert!(!show_window_on(AppsOn::Own, 2, 1, 1, 2, true));
+
+        assert!(show_window_on(AppsOn::MainAndOwn, 1, 1, 2, 2, true));
+        assert!(show_window_on(AppsOn::MainAndOwn, 2, 1, 2, 2, true));
+        assert!(!show_window_on(AppsOn::MainAndOwn, 2, 1, 1, 2, true));
+
+        // Screen unplugged -> everything appears on the remaining screen.
+        assert!(show_window_on(AppsOn::Own, 1, 1, 2, 1, true));
+        assert!(show_window_on(AppsOn::MainAndOwn, 2, 1, 1, 1, true));
+
+        // Pinned apps stay everywhere; unpinned running apps need a window on this screen.
+        assert!(show_task_on(true, false, false));
+        assert!(show_task_on(true, true, false));
+        assert!(!show_task_on(false, false, false));
+        assert!(show_task_on(false, false, true));
+        assert!(!show_task_on(false, true, true));
+
+        // Dragging on screen 2 (where only a, c, e are visible) never loses b and d's positions.
+        let mut full = s(&["a", "b", "c", "d", "e"]);
+        rearrange(&mut full, &s(&["e", "a", "c"]));
+        assert_eq!(full, s(&["e", "b", "a", "d", "c"]));
     }
     #[test]
     fn whose_window() {

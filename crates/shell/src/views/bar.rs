@@ -122,20 +122,20 @@ pub fn inline_pill_width(st: &State, sh: &Shared) -> f32 {
     f.x.ceil()
 }
 /// Start, the apps when `shown` of them have room, and a button for the others or to choose some.
-fn app_slots(st: &State, shown: usize) -> usize {
-    let n = st.dock().len();
+fn app_slots(st: &State, monitor: isize, shown: usize) -> usize {
+    let n = st.dock_on(monitor).len();
     1 + n.min(shown) + (n > shown || n == 0 && st.cfg.bar.launcher) as usize
 }
 /// How wide the pill of the apps is when it was made as wide as `want` and `shown` of them have room.
-pub fn apps_width(st: &State, sh: &Shared, shown: usize, want: f32) -> f32 {
-    let (fixed, slots) = (10.0 + inline_pill_width(st, sh), app_slots(st, shown) as f32);
+pub fn apps_width(st: &State, sh: &Shared, monitor: isize, shown: usize, want: f32) -> f32 {
+    let (fixed, slots) = (10.0 + inline_pill_width(st, sh), app_slots(st, monitor, shown) as f32);
     want.min(fixed + slots * WIDE_SLOT).max(fixed + slots * SLOT)
 }
 /// What a pill can be resized to by its edges: the least, what it takes by itself, and the most.
 pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32, f32) {
     if i == Island::Apps {
-        let all = st.dock().len();
-        return (apps_width(st, sh, 0, 0.0), apps_width(st, sh, all, 0.0), apps_width(st, sh, all, f32::MAX));
+        let all = st.dock_on(ctx.monitor).len();
+        return (apps_width(st, sh, ctx.monitor, 0, 0.0), apps_width(st, sh, ctx.monitor, all, 0.0), apps_width(st, sh, ctx.monitor, all, f32::MAX));
     }
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: None, slot: SLOT };
     island(&mut f, st, ctx, i);
@@ -198,7 +198,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     };
     let mut slot = SLOT;
     if i == Island::Apps && st.cfg.bar.apps_width > 0.0 {
-        slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.apps) as f32).max(SLOT);
+        slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.monitor, ctx.apps) as f32).max(SLOT);
     }
     island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
 }
@@ -651,7 +651,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.glow = None;
         }
     });
-    let (dock, plain) = (st.dock(), st.cfg.bar.launcher);
+    let (dock, plain) = (st.dock_on(ctx.monitor), st.cfg.bar.launcher);
     if dock.is_empty() && plain {
         f.add(slot, |ui, r| {
             let s = ui.icon_button(r.center(36.0, 32.0), g::ADD, tr("Choose apps"), Act::Open(What::BarApps));
@@ -662,9 +662,16 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     for t in &dock[..n] {
         f.add(slot, |ui, r| {
             let name = st.app_name(&t.id);
-            let on = t.windows.contains(&st.active);
+            let wins_here = st.windows_on(&t.id, ctx.monitor);
+            let count =
+                if st.monitor_count <= 1 || !st.cfg.bar.all_screens || ctx.monitor == 0 || st.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere { t.windows.len() } else { wins_here.len() };
+            let on = if st.monitor_count <= 1 || !st.cfg.bar.all_screens || ctx.monitor == 0 || st.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere {
+                t.windows.contains(&st.active)
+            } else {
+                wins_here.iter().any(|w| w.hwnd == st.active)
+            };
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["fenêtre", "fenêtres"])) };
+            let open = if count == 0 { String::new() } else { format!(", {}", plural(count as u64, "window", "windows", ["fenêtre", "fenêtres"])) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -681,10 +688,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             let (progress, draw) = marked(ui, t, draw);
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() && !plain {
+            if count > 0 && !plain {
                 let w = if on {
                     16.0
-                } else if t.windows.len() > 1 {
+                } else if count > 1 {
                     9.0
                 } else {
                     4.0

@@ -159,6 +159,7 @@ choice!(Units { Celsius, Fahrenheit });
 choice!(Lang { Auto, En, Fr });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(AppsOn { Everywhere, Own, MainAndOwn });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -360,6 +361,8 @@ pub struct Bar {
     pub app_recent: bool,
     /// Resting on a preview shows that window in its real place.
     pub peek: bool,
+    /// Which apps appear on each screen when there are several screens.
+    pub apps_on: AppsOn,
     /// 0.8 – 1.35.
     pub pill_size: f32,
     /// In units; 0 makes it as wide as what it shows.
@@ -596,6 +599,7 @@ impl Default for Bar {
             app_scroll_volume: true,
             app_recent: true,
             peek: true,
+            apps_on: AppsOn::Everywhere,
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,

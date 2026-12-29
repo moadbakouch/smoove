@@ -362,6 +362,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Emoji);
             What::Emoji
         }
+        "preview" => {
+            st.preview = Some(crate::views::preview::sample_payload());
+            st.preview_list = vec![r"C:\Projects\smoove\main.rs".into(), r"C:\Projects\smoove\README.md".into()];
+            st.preview_idx = 0;
+            What::Preview
+        }
         "about" => {
             st.update = new_version(true);
             What::Settings(Page::About)

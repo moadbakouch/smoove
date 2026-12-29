@@ -1824,6 +1824,20 @@ impl App {
             }
             VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
+            VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+                self.act(Act::PreviewStep(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
+                return;
+            }
+            VK_C if ctrl && self.panel() == Some(&What::Preview) && !menu => {
+                if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
+                    let _ = smooth_platform::shell_menu::clipboard_files(self.link_host(), &[p], false);
+                }
+                return;
+            }
+            VK_RETURN if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+                self.act(Act::PreviewOpen, self.keyboard());
+                return;
+            }
             VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Emoji) && !menu => {
                 let n = crate::views::emoji::hits(&self.st).len();
                 if n > 0 {
@@ -2170,6 +2184,8 @@ impl App {
             Key::Run => toggle(self, What::Run, false),
             Key::Emoji => toggle(self, What::Emoji, false),
             Key::Snip => self.start_snip(),
+            Key::PreviewDown => self.preview_space_down(),
+            Key::PreviewUp => self.preview_space_up(),
             Key::WinX => {
                 let here = self.here();
                 if matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::WinX))) {

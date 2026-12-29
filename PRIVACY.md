@@ -27,6 +27,8 @@ What you type into the search is never written to disk, unless you ask an AI wit
 
 Recent files and tasks shown in the menu of an app are read from Windows on the spot, are never stored or sent, and never go into a bug report.
 
+*Smoove Preview* reads files locally in an isolated helper process only while you preview them, never uploads anything, and never downloads cloud-only files without asking.
+
 ## What can leave your PC, and when
 
 - **Looking for updates:** Smoove asks GitHub a few times a day whether there is a new version, and fetches it there. GitHub sees your IP address, as with every visit to a website, and the version of Smoove. You can switch it off under *Settings → About*.

@@ -1,0 +1,438 @@
+//! C4: *Smoove Preview* — Explorer focus guard, cloud-only stub check, isolated Job-Object worker
+//! (`--preview-worker`), QuickLook conflict detection/offer, and lightweight MCI audio preview.
+use smooth_core::preview::{self, ArchiveItem, PreviewContent, PreviewKind, PreviewPayload, MAX_TEXT_BYTES};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Check whether the foreground window is Explorer/Desktop AND keyboard focus is in the file list
+/// (NEVER an Edit/Search/Address/Rename text input). Runs in <15 µs for safe hook use.
+pub fn is_explorer_file_list_focused() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let fcls = class_of(fg);
+        if !matches!(fcls.as_str(), "CabinetWClass" | "Progman" | "WorkerW") {
+            return false;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        if tid == 0 {
+            return false;
+        }
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(tid, &mut info).is_err() || info.hwndFocus.is_invalid() {
+            return false;
+        }
+        let cls = class_of(info.hwndFocus);
+        // Reject EVERY text input / inline rename / search / address bar control!
+        let low = cls.to_ascii_lowercase();
+        if low.contains("edit") || low.contains("search") || low.contains("combo") || low.contains("textbox") || low.contains("breadcrumb") || low.contains("richedit") {
+            return false;
+        }
+        // Only allow the actual shell file list surfaces.
+        matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView")
+    }
+}
+
+fn class_of(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+/// True when a file is a cloud-only stub (OneDrive / iCloud / Dropbox) that must NOT be downloaded without asking.
+pub fn is_cloud_only(path: &Path) -> bool {
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(path.as_os_str())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return false;
+    }
+    attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// Collect sibling files in the same folder for Left/Right arrow browsing when a single file is previewed.
+pub fn sibling_files(path: &str) -> Vec<String> {
+    let p = Path::new(path);
+    let Some(parent) = p.parent() else { return vec![path.to_string()] };
+    let Ok(rd) = std::fs::read_dir(parent) else { return vec![path.to_string()] };
+    let mut list: Vec<String> = rd.flatten().map(|e| e.path().to_string_lossy().into_owned()).take(500).collect();
+    list.sort_by_key(|s| s.to_ascii_lowercase());
+    if !list.iter().any(|x| x.eq_ignore_ascii_case(path)) {
+        list.insert(0, path.to_string());
+    }
+    list
+}
+
+/// QuickLook conflict status on this PC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuickLookStatus {
+    pub running: bool,
+    pub autostart: bool,
+}
+
+impl QuickLookStatus {
+    pub fn present(self) -> bool {
+        self.running || self.autostart
+    }
+}
+
+pub fn quicklook_status() -> QuickLookStatus {
+    let running = find_quicklook_pids().is_some_and(|v| !v.is_empty());
+    let run_key = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let reg_auto = crate::util::reg_text(HKEY_CURRENT_USER, run_key, "QuickLook").is_some();
+    let startup_lnk = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup\QuickLook.lnk")).is_some_and(|p| p.exists());
+    QuickLookStatus { running, autostart: reg_auto || startup_lnk }
+}
+
+/// Close QuickLook and disable its startup entry (ONLY called on explicit user click; never uninstalls QuickLook).
+pub fn disable_quicklook() -> bool {
+    let mut changed = false;
+    if let Some(pids) = find_quicklook_pids() {
+        for pid in pids {
+            if crate::wins::end(pid) {
+                changed = true;
+            }
+        }
+    }
+    let run_key = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    if crate::util::reg_text(HKEY_CURRENT_USER, run_key, "QuickLook").is_some() {
+        crate::util::reg_delete(HKEY_CURRENT_USER, run_key, "QuickLook");
+        changed = true;
+    }
+    if let Some(d) = std::env::var_os("APPDATA") {
+        let lnk = PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup\QuickLook.lnk");
+        if lnk.exists() && std::fs::remove_file(&lnk).is_ok() {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn find_quicklook_pids() -> Option<Vec<u32>> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut out = Vec::new();
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let name = crate::util::text(&e.szExeFile);
+            if name.eq_ignore_ascii_case("QuickLook.exe") {
+                out.push(e.th32ProcessID);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        Some(out)
+    }
+}
+
+/// Open a file with full sharing flags (`READ | WRITE | DELETE`) so Smoove Preview NEVER locks files.
+fn open_unshared_read(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).share_mode(0x0000_0007).open(path)
+}
+
+/// Inspect a file safely and return a serializable `PreviewPayload`.
+/// Executed inside the isolated `--preview-worker` subprocess (Job-Object memory-capped).
+pub fn inspect_file(path_str: &str) -> PreviewPayload {
+    let path = Path::new(path_str);
+    let name = path.file_name().map_or_else(|| path_str.to_string(), |n| n.to_string_lossy().into_owned());
+    let meta = std::fs::metadata(path).ok();
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    let kind = preview::classify_path(path, is_dir);
+    let kind_label = match kind {
+        PreviewKind::Image => "Image",
+        PreviewKind::Code => "Text",
+        PreviewKind::Markdown => "Markdown",
+        PreviewKind::Pdf => "PDF",
+        PreviewKind::Audio => "Audio",
+        PreviewKind::Video => "Video",
+        PreviewKind::Archive => "Archive",
+        PreviewKind::Folder => "Folder",
+        PreviewKind::Font => "Font",
+        PreviewKind::Office => "Document",
+        PreviewKind::Other => "File",
+    }
+    .to_string();
+
+    if !is_dir && is_cloud_only(path) {
+        return PreviewPayload { path: path_str.into(), name, kind, kind_label, size, modified, content: PreviewContent::CloudOnly };
+    }
+
+    let content = match kind {
+        PreviewKind::Image => {
+            if let Ok(px) = crate::image::load(path_str, 1400) {
+                if let Some(png) = pixels_to_png_bytes(&px) {
+                    PreviewContent::Image { png_b64: preview::b64_encode(&png), w: px.w, h: px.h }
+                } else {
+                    PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
+                }
+            } else {
+                PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
+            }
+        }
+        PreviewKind::Code | PreviewKind::Markdown => {
+            let mut buf = vec![0u8; MAX_TEXT_BYTES.min(size as usize + 1)];
+            let read_n = open_unshared_read(path).ok().and_then(|mut f| f.read(&mut buf).ok()).unwrap_or(0);
+            buf.truncate(read_n);
+            let truncated = size as usize > read_n;
+            if let Some(text) = preview::decode_text(&buf) {
+                if kind == PreviewKind::Markdown {
+                    PreviewContent::Markdown { text, truncated }
+                } else {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                    PreviewContent::Text { text, ext, truncated }
+                }
+            } else {
+                PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
+            }
+        }
+        PreviewKind::Folder => {
+            let mut items = Vec::new();
+            let mut total_count = 0usize;
+            let mut total_bytes = 0u64;
+            if let Ok(rd) = std::fs::read_dir(path) {
+                for entry in rd.flatten() {
+                    total_count += 1;
+                    let m = entry.metadata().ok();
+                    let dir = m.as_ref().is_some_and(|m| m.is_dir());
+                    let sz = if dir { 0 } else { m.as_ref().map_or(0, |m| m.len()) };
+                    total_bytes = total_bytes.saturating_add(sz);
+                    if items.len() < 120 {
+                        items.push(ArchiveItem { name: entry.file_name().to_string_lossy().into_owned(), size: sz, is_dir: dir });
+                    }
+                }
+            }
+            items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
+            PreviewContent::Entries { items, total_count, total_bytes }
+        }
+        PreviewKind::Archive => {
+            // Only read up to 8 MB for ZIP Central Directory listing to stay instant and memory-bounded.
+            let mut parsed = None;
+            if size <= 8 * 1024 * 1024 {
+                if let Ok(mut f) = open_unshared_read(path) {
+                    let mut buf = Vec::with_capacity(size as usize);
+                    if f.read_to_end(&mut buf).is_ok() {
+                        parsed = preview::parse_zip_central_dir(&buf, 120);
+                    }
+                }
+            }
+            if let Some((items, total_count, total_bytes)) = parsed {
+                PreviewContent::Entries { items, total_count, total_bytes }
+            } else {
+                PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
+            }
+        }
+        PreviewKind::Font => PreviewContent::Font { sample_name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned() },
+        PreviewKind::Audio | PreviewKind::Video => PreviewContent::Media { is_video: kind == PreviewKind::Video, thumb_b64: shell_thumb_b64(path, 640) },
+        PreviewKind::Pdf | PreviewKind::Office | PreviewKind::Other => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
+    };
+
+    PreviewPayload { path: path_str.into(), name, kind, kind_label, size, modified, content }
+}
+
+fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
+    let tmp = std::env::temp_dir().join(format!("smoove-pv-{}-{}.png", std::process::id(), p.w));
+    let ok = crate::image::save_png(&tmp, p).is_ok();
+    let bytes = if ok { std::fs::read(&tmp).ok() } else { None };
+    let _ = std::fs::remove_file(&tmp);
+    bytes
+}
+
+fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let hbmp = item.GetImage(SIZE { cx: max_px, cy: max_px }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let px = crate::image::from_hbitmap(hbmp);
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(hbmp.into());
+        let px = px?;
+        let png = pixels_to_png_bytes(&px)?;
+        Some(preview::b64_encode(&png))
+    }
+}
+
+/// Entry point for `smoove.exe --preview-worker`: reads one file path per line on stdin,
+/// replies with one JSON `PreviewPayload` per line on stdout, and exits automatically after 60 s idle.
+pub fn run_worker() {
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(std::result::Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stdout = std::io::stdout().lock();
+    while let Ok(path) = rx.recv_timeout(Duration::from_secs(60)) {
+        let p = path.trim();
+        if p.is_empty() || p == "__QUIT__" {
+            break;
+        }
+        let payload = inspect_file(p);
+        if let Some(json) = payload.to_json() {
+            if writeln!(stdout, "{json}").is_err() || stdout.flush().is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Manages the isolated `--preview-worker` child process inside a memory-capped Windows Job Object.
+pub struct PreviewWorker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    job: isize,
+    last_used: Instant,
+}
+
+impl PreviewWorker {
+    fn spawn() -> Option<Self> {
+        let exe = std::env::current_exe().ok()?;
+        let mut child = Command::new(exe)
+            .arg("--preview-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .ok()?;
+        let job = attach_memory_job(&child).unwrap_or(0);
+        let stdin = child.stdin.take()?;
+        let stdout = BufReader::new(child.stdout.take()?);
+        Some(Self { child, stdin, stdout, job, last_used: Instant::now() })
+    }
+
+    pub fn request(&mut self, path: &str) -> Option<PreviewPayload> {
+        self.last_used = Instant::now();
+        writeln!(self.stdin, "{path}").ok()?;
+        self.stdin.flush().ok()?;
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        PreviewPayload::from_json(&line)
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        self.last_used.elapsed()
+    }
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        let _ = writeln!(self.stdin, "__QUIT__");
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if self.job != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.job as _));
+            }
+        }
+    }
+}
+
+fn attach_memory_job(child: &Child) -> Option<isize> {
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        // 192 MB hard cap so a corrupted/hostile image or archive can never bloat or crash the PC.
+        info.ProcessMemoryLimit = 192 * 1024 * 1024;
+        let _ = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        let proc_h = HANDLE(child.as_raw_handle() as _);
+        let _ = AssignProcessToJobObject(job, proc_h);
+        Some(job.0 as isize)
+    }
+}
+
+/// Request a file preview via a persistent isolated worker (spawned lazily, respawned on crash/OOM).
+pub fn inspect_isolated(worker: &mut Option<PreviewWorker>, path: &str) -> PreviewPayload {
+    for _ in 0..2 {
+        if worker.is_none() {
+            *worker = PreviewWorker::spawn();
+        }
+        if let Some(w) = worker.as_mut() {
+            if let Some(p) = w.request(path) {
+                return p;
+            }
+        }
+        *worker = None;
+    }
+    // Fallback if worker cannot spawn (e.g. unit test environment).
+    inspect_file(path)
+}
+
+/// Lightweight MCI audio preview playback via `winmm.dll::mciSendStringW` (zero extra crate features).
+fn mci(cmd: &str) {
+    type MciFn = unsafe extern "system" fn(PCWSTR, PWSTR, u32, HWND) -> u32;
+    unsafe {
+        let Ok(lib) = LoadLibraryW(w!("winmm.dll")) else { return };
+        if let Some(proc) = GetProcAddress(lib, s!("mciSendStringW")) {
+            let f: MciFn = std::mem::transmute(proc);
+            let h = HSTRING::from(cmd);
+            let _ = f(PCWSTR(h.as_ptr()), PWSTR::null(), 0, HWND::default());
+        }
+    }
+}
+
+pub fn audio_play(path: &str) {
+    audio_stop();
+    let safe = path.replace('"', "");
+    mci(&format!("open \"{safe}\" alias smoovepv"));
+    mci("play smoovepv");
+}
+
+pub fn audio_stop() {
+    mci("stop smoovepv");
+    mci("close smoovepv");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspects_text_folder_and_missing_file_without_locking() {
+        let dir = std::env::temp_dir().join(format!("smoove-pv-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample.rs");
+        std::fs::write(&file, "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        let p = inspect_file(&file.to_string_lossy());
+        assert_eq!(p.kind, PreviewKind::Code);
+        assert!(matches!(p.content, PreviewContent::Text { ref text, .. } if text.contains("fn main")));
+        // Must be deletable immediately (never locked).
+        assert!(std::fs::remove_file(&file).is_ok());
+        let fp = inspect_file(&dir.to_string_lossy());
+        assert_eq!(fp.kind, PreviewKind::Folder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quicklook_check_runs_cleanly() {
+        let _ = quicklook_status();
+    }
+}

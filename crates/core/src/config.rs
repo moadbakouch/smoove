@@ -297,6 +297,8 @@ pub struct General {
     pub desktop_menu: bool,
     /// B3: Ctrl + right-clicking files in Explorer opens Smoove's file menu.
     pub file_menu: bool,
+    /// C4: Hold or tap Space on a file in Explorer/Desktop to preview it (QuickLook replacement).
+    pub preview_key: bool,
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
@@ -600,6 +602,7 @@ impl Default for General {
             snip_key: false,
             desktop_menu: false,
             file_menu: false,
+            preview_key: false,
             clock: Clock::Auto,
             seconds: false,
             clock_calendar: true,

@@ -92,9 +92,14 @@ fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: 
         return None;
     }
     let cls = class_of(h);
-    if desktop_on && !ctrl && cls == "SysListView32" {
-        let parent = unsafe { GetParent(h) }.unwrap_or_default();
-        if !parent.is_invalid() && class_of(parent) == "SHELLDLL_DefView" {
+    if desktop_on && !ctrl {
+        let is_desktop = if cls == "SysListView32" {
+            let parent = unsafe { GetParent(h) }.unwrap_or_default();
+            !parent.is_invalid() && class_of(parent) == "SHELLDLL_DefView"
+        } else {
+            matches!(cls.as_str(), "SHELLDLL_DefView" | "Progman" | "WorkerW")
+        };
+        if is_desktop {
             let root = unsafe { GetAncestor(h, GA_ROOT) };
             let rcls = class_of(root);
             if rcls == "Progman" || rcls == "WorkerW" {

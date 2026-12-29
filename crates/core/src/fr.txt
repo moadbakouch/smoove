@@ -1179,3 +1179,6 @@ Only numbers are counted, on this PC, and no names of apps, files or searches. =
 What was counted for suggestions = Ce qui a été compté pour les suggestions
 Recent files in the menu of an app = Fichiers récents dans le menu d’une appli
 Also follows Windows' setting for recent items = Suit aussi le réglage de Windows pour les éléments récents
+Keyboard language = Langue du clavier
+Could not switch keyboard language = Impossible de changer la langue du clavier
+This window did not accept the change = Cette fenêtre n’a pas accepté le changement

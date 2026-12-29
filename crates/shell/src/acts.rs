@@ -98,6 +98,20 @@ impl App {
                     let _ = smooth_platform::jump::run_task(&target, &args, &dir);
                 });
             }
+            Act::Keyboard(hkl) => {
+                if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
+                    self.st.kbd_current = Some(hkl);
+                    self.dirty |= topic::CLOCK;
+                } else {
+                    let target = if self.before != 0 { self.before } else { wins::foreground() };
+                    if smooth_platform::kbd::switch_to(target, hkl) {
+                        self.st.kbd_current = Some(hkl);
+                        self.dirty |= topic::CLOCK;
+                    } else {
+                        self.say(tr("Could not switch keyboard language"), tr("This window did not accept the change"));
+                    }
+                }
+            }
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {

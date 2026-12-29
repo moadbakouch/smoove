@@ -42,6 +42,8 @@ pub enum What {
     Clips,
     /// Run a command, file, or URL (Win + R).
     Run,
+    /// Emoji and symbol picker (Win + .).
+    Emoji,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -222,6 +224,7 @@ impl Page {
                 (to.general.win_key, to.general.alt_tab) = (c.general.win_key, c.general.alt_tab);
                 (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
+                (to.general.emoji_key, to.general.snip_key) = (c.general.emoji_key, c.general.snip_key);
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -307,6 +310,8 @@ pub enum Field {
     Clips,
     /// The command line in the Run dialog (Win + R).
     Run,
+    /// Search inside the Emoji picker (Win + .).
+    Emoji,
     SettingsSearch,
     /// The name for a new workspace, and another one for an old.
     SpaceName,
@@ -425,6 +430,12 @@ pub enum Act {
     RunExec(bool),
     /// Pick and run a suggestion from the Run dialog (`cmd`, `admin`).
     RunPick(String, bool),
+    /// Insert an emoji/symbol into the foreground window without using the clipboard.
+    EmojiPick(String),
+    /// Switch the Emoji picker category tab.
+    EmojiCat(u8),
+    /// Switch the Fitzpatrick skin tone (`0..=5`).
+    EmojiTone(u8),
     /// Switch the active window's keyboard layout to this `HKL`.
     Keyboard(isize),
     Pin(String),
@@ -985,6 +996,10 @@ pub struct State {
     pub run_history: smooth_core::run::RunHistory,
     pub run_selected: usize,
     pub run_error: String,
+    /// Emoji picker (Win + .) history, category, and selection.
+    pub emoji_history: smooth_core::emoji::EmojiHistory,
+    pub emoji_cat: u8,
+    pub emoji_selected: usize,
     pub app_mixer: Option<AppMixer>,
     pub app_mixer_pending: Option<(String, String, Rect, isize)>,
     /// Tasks and recent files loaded for the open right-click menu of an app.
@@ -1208,6 +1223,9 @@ impl State {
             run_history: Default::default(),
             run_selected: 0,
             run_error: String::new(),
+            emoji_history: Default::default(),
+            emoji_cat: 0,
+            emoji_selected: 0,
             app_mixer: None,
             app_mixer_pending: None,
             jump_list: None,
@@ -1750,6 +1768,8 @@ fold_key = false
 win_x_key = true
 run_key = true
 lock_keys = true
+emoji_key = true
+snip_key = true
 clock = "h12"
 seconds = true
 clock_calendar = false

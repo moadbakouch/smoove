@@ -143,6 +143,19 @@ impl App {
                 self.execute_run_cmd(cmd, admin);
             }
             Act::RunPick(cmd, admin) => self.execute_run_cmd(cmd, admin),
+            Act::EmojiPick(glyph) => self.insert_emoji(glyph),
+            Act::EmojiCat(cat) => {
+                self.st.emoji_cat = cat;
+                self.st.emoji_selected = 0;
+                self.st.drafts.insert(Field::Emoji, TextBox::default());
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::EmojiTone(tone) => {
+                self.st.emoji_history.tone = tone.min(5);
+                self.unsaved.emoji = true;
+                self.after(Tick::Save, 500);
+                self.dirty |= topic::VIEW;
+            }
             Act::Keyboard(hkl) => {
                 if std::env::var_os("SMOOVE_KBD_TEST").is_some() {
                     self.st.kbd_current = Some(hkl);
@@ -1476,6 +1489,8 @@ impl App {
                 self.forget_habits();
                 self.st.run_history.clear();
                 self.unsaved.run = true;
+                self.st.emoji_history.clear();
+                self.unsaved.emoji = true;
             }
             Wipe::Faults => {
                 for f in ["crash.txt", "winkey.txt"] {
@@ -1509,7 +1524,7 @@ impl App {
             Field::Search if self.st.chatting => self.ask_enter(&text),
             Field::ReportName => self.set_field(Some(Field::ReportText)),
             Field::ReportText => self.send_report(),
-            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {
                     let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());

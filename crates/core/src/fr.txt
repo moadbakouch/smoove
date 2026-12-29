@@ -1261,3 +1261,16 @@ Run dialog with suggestions, history, and Ctrl + Shift + Enter as administrator 
 Caps Lock and Num Lock = Verr. Maj et Verr. Num
 Shows a brief word in the pill when pressed = Affiche un mot bref dans la pilule à l’appui
 Could not run that command = Impossible d’exécuter cette commande
+
+Emoji = Émojis
+Search emoji or symbols = Chercher un émoji ou un symbole
+Skin tone = Teint de peau
+Smileys = Sourires
+People = Personnes
+Nature = Nature
+Food = Nourriture
+Activities = Activités
+Objects = Objets
+Symbols = Symboles
+Emoji and symbol picker in English and French, inserts without using the clipboard = Sélecteur d’émojis et symboles en anglais et français, insère sans toucher au presse-papiers
+Screenshot selection with magnifier, pen, arrow, blur and crop = Sélection de capture avec loupe, stylo, flèche, flou et recadrage

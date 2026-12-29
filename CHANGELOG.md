@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 1.0.1
+
+### Fixed
+
+- **Alt + Tab responsiveness**: removed StageFlow Virtual Desktop checks, per-window DWM border scans, and pair scans from the Alt + Tab path when StageFlow is turned off, restoring instant pre-StageFlow switching.
+- **Grouped window pairs in Alt + Tab**: hovering, arrow keys, number keys, and clicking now select grouped pair tiles cleanly, and restoring a pair uses the same visible-frame settle and back-to-front stacking as Workspaces so both halves come back together reliably.
+
 ## 1.0.0
 
 ### New

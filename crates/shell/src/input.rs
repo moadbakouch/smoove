@@ -611,7 +611,7 @@ impl App {
         let Some(n) = self.index(h) else { return };
         if n == DESK {
             // What is open on the bar closes when somebody clicks elsewhere, and this is elsewhere.
-            if self.shown.panel.is_some() {
+            if self.panel().is_some_and(crate::app::closes_on_blur) {
                 self.close(false);
             }
             self.desk_active = true;
@@ -1710,6 +1710,16 @@ impl App {
                     Some(Field::NoteReply(_, _)) if self.shown.panel.is_none() => {
                         self.set_field(None);
                         self.dirty |= topic::EDIT | topic::NOTES;
+                    }
+                    // Cancel an in-progress folder item form before closing the folder manager itself.
+                    _ if self.panel() == Some(&What::Folders) && (self.st.folder_adding_item || self.st.folder_item_edit.is_some()) => {
+                        self.st.folder_adding_item = false;
+                        self.st.folder_item_edit = None;
+                        self.st.folder_manual_form = false;
+                        if matches!(self.st.field, Some(Field::FolderAppSearch | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs)) {
+                            self.set_field(None);
+                        }
+                        self.dirty |= topic::VIEW | topic::EDIT;
                     }
                     // A window is closed by its own button, or with Alt+F4.
                     _ if desk => {

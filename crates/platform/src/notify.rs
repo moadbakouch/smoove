@@ -676,6 +676,9 @@ mod tests {
 
     #[test]
     fn native_toast_banner_hides_and_restores_cleanly() {
+        // `restore_banners()` calls `captures::restore()`, which would unhide `captures::tests::STAND_IN`
+        // if this test runs concurrently with `captures::tests`.
+        let _captures_guard = crate::captures::test_lock();
         let windows = toast_windows();
         let was_visible: Vec<(HWND, bool)> = windows.iter().map(|&h| (h, unsafe { IsWindowVisible(h).as_bool() })).collect();
         set_suppress_banners(true);

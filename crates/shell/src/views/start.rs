@@ -500,7 +500,12 @@ fn draw_chat(ui: &mut Ui) {
         foot.cut_left(8.0);
     }
     if let (AskView::Talk, Some(chat)) = (st.ask_view, chat) {
-        ui.right(chat.who().name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
+        let label = match st.warm_status {
+            WarmStatus::Warm(t) if t == chat.tool => format!("{} · {}", tr("Warm"), chat.who().name()),
+            WarmStatus::PausedInGame if st.cfg.search.warm && chat.tool.supports_warm() => format!("{} · {}", tr("Paused in game"), chat.who().name()),
+            _ => chat.who().name().to_string(),
+        };
+        ui.right(&label, foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
     }
 }
 /// Number of rows shown in `AskView::Who` (installed CLIs, or the 3 one-click installable cloud CLIs when none are installed).

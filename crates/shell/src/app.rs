@@ -1969,6 +1969,12 @@ impl App {
                 }
                 self.dirty |= topic::VIEW;
             }
+            Msg::WarmStatus(status) => {
+                if st.warm_status != status {
+                    st.warm_status = status;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::AiModels(v) => {
                 // Those that are not running say nothing, and what they had last time still counts.
                 let mut all = st.models.clone();
@@ -2855,6 +2861,7 @@ impl App {
                 self.ask_stop();
             }
             jobs::unload_local_models(&self.link);
+            jobs::ai_warm_sleep(&self.link, true);
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -2879,6 +2886,9 @@ impl App {
                     wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
                     self.stage_sync_strips();
                 }
+            }
+            if self.called.is_none() && self.st.warm_status == WarmStatus::PausedInGame {
+                self.st.warm_status = WarmStatus::Off;
             }
             if self.called.is_none() && self.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always && !self.ai_manually_unloaded {
                 if let Some(model) = self.preferred_ollama_model() {
@@ -5271,6 +5281,9 @@ impl App {
         }
         if was.search.places != now.search.places {
             jobs::ai_tools_fresh(&self.link, &now.search.places);
+        }
+        if was.search.warm && !now.search.warm {
+            jobs::ai_warm_sleep(&self.link, false);
         }
         if was.search.local_idle != now.search.local_idle {
             self.ai_manually_unloaded = false;

@@ -677,6 +677,8 @@ pub struct SearchCfg {
     pub fast: bool,
     /// How long local AI models (Ollama / LM Studio) stay warm in memory for faster replies.
     pub local_idle: LocalIdle,
+    /// Keep cloud AI CLI (`Claude` / `Antigravity`) warm in memory for instant follow-ups (10 min sleep, pauses in games).
+    pub warm: bool,
     /// Where the user has shown a tool to be that was not found.
     pub places: BTreeMap<crate::ask::Tool, String>,
 }
@@ -926,6 +928,7 @@ impl Default for SearchCfg {
             enter: Enter::Web,
             fast: true,
             local_idle: LocalIdle::Short,
+            warm: false,
             places: BTreeMap::new(),
         }
     }

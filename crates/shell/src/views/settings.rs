@@ -615,13 +615,16 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         }
     }
     /// Inline progress card for an active in-app AI CLI install or browser OAuth login.
+    /// Header (`title` + `%`) and action buttons live on separate rows so buttons never clip or collide.
     fn setup_progress(&mut self, title: &str, tool: smooth_core::ask::Tool, s: &AiSetupState, installed: bool) {
         use smooth_core::ask::SetupPhase;
         if !self.begin_item(title, &s.detail) {
             return;
         }
-        let has_extra = s.url.is_some() || s.code.is_some();
-        let h = if has_extra { 92.0 } else { 76.0 };
+        let failed = matches!(s.phase, SetupPhase::Failed(_));
+        let done = s.phase == SetupPhase::Done;
+        let has_actions = s.phase.busy() || failed || s.url.is_some() || s.code.is_some();
+        let h = if has_actions { 104.0 } else { 70.0 };
         let r = self.a.cut_top(h);
         if self.is_dry() {
             return;
@@ -634,25 +637,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.group_rows += 1;
         }
         let mut q = r.inset(ROW_PAD, 10.0);
-        let mut top = q.cut_top(22.0);
-        let failed = matches!(s.phase, SetupPhase::Failed(_));
-        let done = s.phase == SetupPhase::Done;
-        if s.phase.busy() {
-            let lbl = tr("Cancel");
-            let w = self.ui.p.measure(lbl, 12.0, 600) + 22.0;
-            self.ui.button(rect(top.right() - w, top.y - 3.0, w, 28.0), None, lbl, Kind::Quiet, Act::AskSetupCancel(tool));
-            top.cut_right(w + 6.0);
-        } else if failed {
-            let d_lbl = tr("Dismiss");
-            let dw = self.ui.p.measure(d_lbl, 12.0, 600) + 20.0;
-            self.ui.button(rect(top.right() - dw, top.y - 3.0, dw, 28.0), None, d_lbl, Kind::Quiet, Act::AskSetupCancel(tool));
-            top.cut_right(dw + 6.0);
-            let r_lbl = tr("Retry");
-            let rw = self.ui.p.measure(r_lbl, 12.0, 600) + 22.0;
-            let retry_act = if installed { Act::AskLogin(tool) } else { Act::AskInstall(tool) };
-            self.ui.button(rect(top.right() - rw, top.y - 3.0, rw, 28.0), None, r_lbl, Kind::Normal, retry_act);
-            top.cut_right(rw + 6.0);
-        }
+        // Row 1: clean title + status badge (zero buttons competing for width).
+        let mut top = q.cut_top(20.0);
         let pct_txt = if failed {
             tr("Failed").to_string()
         } else if done {
@@ -664,9 +650,11 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.right(&pct_txt, top.cut_right(pw), 12.0, 600, if failed { c.bad } else { c.accent });
         self.ui.text(title, top, 13.5, 600, c.text);
 
+        // Row 2: live status detail.
         let sub_r = q.cut_top(18.0);
         self.ui.text(&s.detail, sub_r, 12.0, 400, if failed { c.bad } else { c.dim });
 
+        // Row 3: progress bar track + fill.
         q.cut_top(6.0);
         let bar = q.cut_top(6.0);
         self.ui.p.fill(bar, 3.0, c.track);
@@ -674,19 +662,35 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let fill_col = if failed { c.bad.alpha(0.65) } else { c.accent };
         self.ui.p.fill(rect(bar.x, bar.y, bar.w * fill_frac, bar.h), 3.0, fill_col);
 
-        if has_extra {
-            q.cut_top(8.0);
-            let mut row = q.cut_top(26.0);
+        // Row 4: dedicated action row with consistent 28px pill buttons and 8px spacing.
+        if has_actions {
+            q.cut_top(10.0);
+            let mut row = q.cut_top(28.0);
             if let Some(u) = &s.url {
                 let lbl = tr("Open browser");
-                let w = self.ui.p.measure(lbl, 12.0, 600) + 26.0;
+                let w = self.ui.p.measure(lbl, 12.0, 600) + 28.0;
                 self.ui.button(row.cut_left(w), None, lbl, Kind::Primary, Act::Url(u.clone()));
                 row.cut_left(8.0);
             }
             if let Some(code) = &s.code {
                 let lbl = tr("Copy code: {}").replace("{}", code);
-                let w = self.ui.p.measure(&lbl, 12.0, 600) + 26.0;
+                let w = self.ui.p.measure(&lbl, 12.0, 600) + 28.0;
                 self.ui.button(row.cut_left(w), None, &lbl, Kind::Normal, Act::Copy(code.clone()));
+                row.cut_left(8.0);
+            }
+            if failed {
+                let r_lbl = tr("Retry");
+                let rw = self.ui.p.measure(r_lbl, 12.0, 600) + 28.0;
+                let retry_act = if installed { Act::AskLogin(tool) } else { Act::AskInstall(tool) };
+                self.ui.button(row.cut_left(rw), None, r_lbl, Kind::Primary, retry_act);
+                row.cut_left(8.0);
+                let d_lbl = tr("Dismiss");
+                let dw = self.ui.p.measure(d_lbl, 12.0, 600) + 26.0;
+                self.ui.button(row.cut_left(dw), None, d_lbl, Kind::Quiet, Act::AskSetupCancel(tool));
+            } else if s.phase.busy() {
+                let lbl = tr("Cancel");
+                let w = self.ui.p.measure(lbl, 12.0, 600) + 26.0;
+                self.ui.button(row.cut_right(w), None, lbl, Kind::Quiet, Act::AskSetupCancel(tool));
             }
         }
     }
@@ -904,6 +908,31 @@ fn assistants(l: &mut List) {
                 st.cfg.search.fast,
                 |c| c.search.fast ^= true,
             );
+        }
+        if st.ai.iter().any(|t| t.supports_warm()) {
+            l.tags("ai warm instant fast keep alive claude antigravity ram memory sleep games").toggle(
+                tr("Keep assistant warm"),
+                tr("Instant replies for Claude & Antigravity (~100–250 MB RAM). Sleeps after 10 min and pauses in games"),
+                st.cfg.search.warm,
+                |c| c.search.warm ^= true,
+            );
+        }
+        let any_warm = matches!(st.warm_status, WarmStatus::Warm(_)) || !st.model_live.is_empty() || st.model_meta.get(&Tool::LmStudio).is_some_and(|v| v.iter().any(|m| m.loaded));
+        if any_warm {
+            let mut parts: Vec<String> = Vec::new();
+            if let WarmStatus::Warm(t) = st.warm_status {
+                parts.push(format!("{} (~150 MB)", tool_label(t)));
+            }
+            if !st.model_live.is_empty() {
+                let vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
+                let ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
+                if vram > 0 {
+                    parts.push(format!("Ollama {} VRAM", bytes(vram)));
+                } else if ram > 0 {
+                    parts.push(format!("Ollama {} RAM", bytes(ram)));
+                }
+            }
+            l.tags("ai memory ram sleep unload warm stop").button(tr("Active AI memory"), &parts.join(" · "), tr("Sleep all"), Act::AiSleepAll);
         }
         l.tags("ai scan look detect find refresh").button(tr("Scan again"), tr("After installing a CLI"), tr("Scan again"), Act::AskLook);
         l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), tr("Show Smoove where a CLI is installed"), tr("Choose…"), Act::AskPlace);

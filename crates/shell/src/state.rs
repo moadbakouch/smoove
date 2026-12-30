@@ -228,7 +228,8 @@ impl Page {
             Page::Search => {
                 let own = to.search.clone();
                 (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
-                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.places) = (own.ai, own.talks, own.models, own.fast, own.local_idle, own.places);
+                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.warm, to.search.places) =
+                    (own.ai, own.talks, own.models, own.fast, own.local_idle, own.warm, own.places);
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
@@ -241,8 +242,8 @@ impl Page {
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
-                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.places) =
-                    (c.search.ai, c.search.talks, c.search.models, c.search.fast, c.search.local_idle, c.search.places);
+                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.warm, to.search.places) =
+                    (c.search.ai, c.search.talks, c.search.models, c.search.fast, c.search.local_idle, c.search.warm, c.search.places);
                 to.ai = c.ai;
                 same_place(Island::Ai, from, to);
             }
@@ -618,6 +619,8 @@ pub enum Act {
     AskPlace,
     /// Immediately unload any warm local Ollama model from VRAM/RAM.
     AskUnload,
+    /// Put all warm AI engines (cloud warm session + local models) to sleep immediately.
+    AiSleepAll,
     /// Search or ask right where the pill has opened.
     SearchHere,
     /// Back to what it said last.
@@ -1018,6 +1021,15 @@ pub enum Pill {
     Idle,
 }
 
+/// Live status of the persistent cloud Warm AI session (`Claude` / `Antigravity`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WarmStatus {
+    #[default]
+    Off,
+    Warm(smooth_core::ask::Tool),
+    PausedInGame,
+}
+
 /// Live state for an in-app AI CLI installation or browser sign-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiSetupState {
@@ -1236,6 +1248,8 @@ pub struct State {
     pub ai_looked: bool,
     /// Active in-app CLI install / browser OAuth sign-in progress per tool.
     pub ai_setup: BTreeMap<smooth_core::ask::Tool, AiSetupState>,
+    /// Live status of the optional persistent Warm AI session.
+    pub warm_status: WarmStatus,
     pub chat: Option<Chat>,
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
@@ -1467,6 +1481,7 @@ impl State {
             ai_apps: vec![],
             ai_looked: false,
             ai_setup: BTreeMap::new(),
+            warm_status: WarmStatus::Off,
             last_answer: false,
             ask_view: AskView::Talk,
             only: Only::All,
@@ -2276,6 +2291,7 @@ warn = false
         c.look.widgets.clock.x = 120.0;
         c.look.reduce_motion = true;
         c.search.local_idle = LocalIdle::Long;
+        c.search.warm = true;
         c.general.switcher_style = SwitcherStyle::Icons;
         c.bar.stage.remember_sizes = true;
         c.bar.edge_gap = 24.0;

@@ -90,6 +90,8 @@ pub enum Msg {
     AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Option<Vec<smooth_core::ask::LiveModelUsage>>, u64, bool),
     /// In-app CLI install or browser OAuth login progress update (`None` clears the card).
     AiSetup(Tool, Option<crate::state::AiSetupState>),
+    /// Warm cloud AI session status changed (`Off` / `Warm(tool)` / `PausedInGame`).
+    WarmStatus(crate::state::WarmStatus),
     /// Serialized Match Windows worker updated the themed folder count.
     MatchFolders(usize),
     /// What has come of the question with this number.
@@ -837,6 +839,10 @@ pub struct Question {
     pub fast: bool,
     /// How long local models should stay warm in memory after answering.
     pub idle: smooth_core::config::LocalIdle,
+    /// Keep cloud CLI (`Claude` / `Antigravity`) warm across follow-ups.
+    pub warm: bool,
+    /// Conversation identifier (`0` for a brand-new chat).
+    pub chat_id: u64,
 }
 /// Where a program on this computer listens.
 fn port(t: Tool) -> u16 {
@@ -1096,6 +1102,40 @@ fn ask_dir() -> PathBuf {
     let _ = std::fs::create_dir_all(&fb);
     fb
 }
+struct WarmSlot {
+    tool: Tool,
+    model: Option<String>,
+    chat_id: u64,
+    child: os::child::WarmChild,
+    last_used: Instant,
+}
+static WARM_CLOUD: std::sync::LazyLock<Mutex<Option<WarmSlot>>> = std::sync::LazyLock::new(|| Mutex::new(None));
+static WARM_SEQ: AtomicU64 = AtomicU64::new(0);
+const WARM_IDLE_TTL: Duration = Duration::from_secs(600);
+
+/// Put any warm cloud AI session to sleep immediately (0 MB idle RAM, 0% CPU).
+pub fn ai_warm_sleep(link: &Link, in_game: bool) {
+    WARM_SEQ.fetch_add(1, SeqCst);
+    let dropped = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if dropped.is_some() || in_game {
+        link.send(Msg::WarmStatus(if in_game { crate::state::WarmStatus::PausedInGame } else { crate::state::WarmStatus::Off }));
+    }
+}
+
+fn schedule_warm_reaper(link: Link, seq: u64) {
+    thread("ai warm sleep", move || {
+        std::thread::sleep(WARM_IDLE_TTL);
+        if WARM_SEQ.load(SeqCst) != seq {
+            return;
+        }
+        let mut g = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref().is_some_and(|s| s.last_used.elapsed() >= WARM_IDLE_TTL) {
+            *g = None;
+            link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+        }
+    });
+}
+
 fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
     const PATIENCE: Duration = Duration::from_secs(150);
     // A folder with nothing else in it, because these tools look at the one they are in.
@@ -1106,8 +1146,49 @@ fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, e
             std::fs::write(&path, text)?;
         }
     }
-    let input = q.tool.input(&smooth_core::ask::prompt(&q.before, &q.text));
     let model = ai_model(q.tool, q.fast).filter(|m| !REFUSED.lock().unwrap().contains(&(q.tool, m.clone())));
+    // Fast path: persistent Warm AI session for Claude & Antigravity when enabled.
+    if q.warm && q.tool.supports_warm() {
+        let reuse = {
+            let mut slot = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if slot.as_mut().is_some_and(|s| s.tool == q.tool && s.model == model && (q.before.is_empty() || s.chat_id == q.chat_id) && s.child.is_alive()) {
+                slot
+            } else {
+                None
+            }
+        };
+        let (mut slot, reused) = match reuse {
+            Some(s) => (Some(s), true),
+            None => match os::child::WarmChild::spawn(exe, &q.tool.warm_args(model.as_deref()), &dir) {
+                Ok(child) => (Some(WarmSlot { tool: q.tool, model: model.clone(), chat_id: q.chat_id, child, last_used: Instant::now() }), false),
+                Err(_) => (None, false),
+            },
+        };
+        if let Some(mut s) = slot.take() {
+            // Reused session already holds prior turns; freshly spawned session gets the prompt context.
+            let turn_text = if reused { q.text.clone() } else { smooth_core::ask::prompt(&q.before, &q.text) };
+            let line = q.tool.warm_input(&turn_text);
+            if let Ok(end) = s.child.send_and_read(leash, &line, PATIENCE, |l| hears(link, leash, id, q.tool, h, l)) {
+                if matches!(end, os::child::End::Done(_)) && s.child.is_alive() && !leash.is_cut() {
+                    s.last_used = Instant::now();
+                    s.chat_id = q.chat_id;
+                    let seq = WARM_SEQ.fetch_add(1, SeqCst) + 1;
+                    *WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+                    link.send(Msg::WarmStatus(crate::state::WarmStatus::Warm(q.tool)));
+                    schedule_warm_reaper(link.clone(), seq);
+                    return Ok(end);
+                }
+                if matches!(end, os::child::End::Cut | os::child::End::Late) {
+                    link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+                    return Ok(end);
+                }
+            }
+            // Transparent fallback: warm pipe died or refused; clear and fall through to one-shot `talk()`.
+            *h = Heard::default();
+            link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+        }
+    }
+    let input = q.tool.input(&smooth_core::ask::prompt(&q.before, &q.text));
     let talk = |model: Option<&str>, h: &mut Heard| os::child::talk(leash, exe, &q.tool.args(model), &dir, &input, PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
     let Some(model) = model else { return talk(None, h) };
     let end = talk(Some(&model), h)?;
@@ -1415,7 +1496,7 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
         c.args(&login_args);
         c
     };
-    cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(p) = fresh_path_for(Some(&exe)) {
         cmd.env("PATH", p);
     }
@@ -1427,6 +1508,8 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
             return;
         }
     };
+    // Keep stdin open until child exits so CLIs never abort their localhost callback server on EOF.
+    let _keep_stdin = child.stdin.take();
     // Register child on leash so Cancel kills the whole process tree cleanly.
     let _ = leash.attach(&child);
 
@@ -1451,7 +1534,7 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
                     }
                     if !g.2 {
                         g.2 = true;
-                        os::util::open(&u);
+                        open_oauth_url(&u);
                     }
                 }
                 if let Some(code) = extract_device_code(trimmed) {
@@ -1531,6 +1614,20 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
             send(SetupPhase::Failed(msg.clone()), 0, msg, url, code);
         }
     }
+}
+
+/// Open an OAuth login URL; on Parallels VMs (where the default browser often routes to macOS and
+/// breaks `localhost` callbacks), prefer Windows' own Edge browser directly when installed.
+fn open_oauth_url(url: &str) {
+    let is_parallels = Path::new(r"C:\Program Files\Parallels").is_dir() || Path::new(r"C:\Program Files (x86)\Parallels").is_dir();
+    if is_parallels {
+        for edge in [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"] {
+            if Path::new(edge).is_file() && std::process::Command::new(edge).arg(url).spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    os::util::open(url);
 }
 
 /// Sign in to a tool directly via browser OAuth with in-app progress (no PowerShell popup).

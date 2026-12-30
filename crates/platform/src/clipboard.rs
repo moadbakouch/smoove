@@ -138,17 +138,25 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
     }
 }
 
+/// Private format marking a clipboard restored by Smoove Preview so `has_excluded_format()`
+/// distinguishes our own `Win+V` suppression flags from a password manager secret.
+const SMOOVE_RESTORED: PCWSTR = w!("SmoovePreviewRestored");
+
 /// True when the clipboard currently holds a password-manager / excluded format that must never be clobbered.
 pub fn has_excluded_format() -> bool {
     unsafe {
         let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return true;
-            }
+        if has(RegisterClipboardFormatW(w!("Clipboard Viewer Ignore"))) {
+            return true;
+        }
+        // If Smoove itself restored this clipboard with Win+V suppression flags, it is NOT a password-manager secret.
+        // Any subsequent user/app copy calls EmptyClipboard(), clearing this marker automatically.
+        let smoove_restored = has(RegisterClipboardFormatW(SMOOVE_RESTORED));
+        if !smoove_restored && has(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))) {
+            return true;
         }
         let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if has(history) {
+        if !smoove_restored && has(history) {
             // Fail closed under clipboard contention while a password manager may be writing.
             let Some(_open) = Open::new(0) else { return true };
             if bytes(history, 16).is_some_and(|b| if b.len() >= 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 0 } else { b.first() == Some(&0) }) {
@@ -217,9 +225,11 @@ pub fn restore_raw(owner: isize, snap: &RawSnapshot) {
         }
         if wrote_any {
             let zero = 0u32.to_le_bytes();
+            let one = 1u32.to_le_bytes();
             let _ = put(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
             let _ = put(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
             let _ = put(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
+            let _ = put(RegisterClipboardFormatW(SMOOVE_RESTORED), &one);
         }
     }
 }

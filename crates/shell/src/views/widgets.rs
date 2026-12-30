@@ -164,6 +164,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 inner.cut_top(4.0);
                 ui.picture(&IconRef::App(top_app.exe.clone()), inner.cut_left(24.0).center(22.0, 22.0));
                 inner.cut_left(8.0);
+                let own = std::process::id();
+                let killable = smooth_core::stats::can_end_process_exe(&top_app.exe) && top_app.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
+                if killable {
+                    let kw = end_task_width(ui);
+                    let kr = inner.cut_right(kw).center(kw, 24.0);
+                    end_task_button(ui, kr, &st.app_name(&top_app.exe), top_app.exe.clone(), top_app.pids.clone());
+                    inner.cut_right(8.0);
+                }
                 let spd = speed(top_app.rate_bps);
                 let sw = ui.p.measure(&spd, 13.0, 600) + 6.0;
                 ui.right(&spd, inner.cut_right(sw), 13.0, 600, c.accent);
@@ -374,24 +382,40 @@ fn share(v: f32) -> String {
         s
     }
 }
+/// Width of the themed one-click End task pill (`× End`).
+fn end_task_width(ui: &Ui) -> f32 {
+    (ui.p.measure(tr("End"), 11.5, 600) + 28.0).max(52.0)
+}
+/// Theme-matched red-tinted pill button (`× End`) used across CPU, Memory, and Network widgets.
+fn end_task_button(ui: &mut Ui, r: Rect, name: &str, exe: String, pids: Vec<(u32, u64)>) {
+    let c = ui.c;
+    ui.p.fill(r, 8.0, c.bad.alpha(0.14));
+    ui.p.stroke(r, 8.0, 1.0, c.bad.alpha(0.32));
+    let mut q = r.inset(7.0, 0.0);
+    ui.p.icon(g::CLOSE, q.cut_left(11.0), 9.0, c.bad);
+    q.cut_left(4.0);
+    ui.text(tr("End"), q, 11.5, 600, c.bad);
+    let s = ui.spot(r, &format!("{} {name}", tr("End task")), 8.0, Act::EndExe(exe, pids));
+    s.tip = Some(tr("End task").into());
+}
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
     let own = std::process::id();
+    let kw = end_task_width(ui);
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        let kill_r = r.cut_right(28.0).center(26.0, 26.0);
+        let kill_r = r.cut_right(kw).center(kw, 24.0);
         let killable = smooth_core::stats::can_end_process_exe(&p.exe) && p.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
         if killable {
             let name = st.app_name(&p.exe);
-            let s = ui.icon_button(kill_r, g::STOP, &format!("{} {name}", tr("End task")), Act::EndExe(p.exe.clone(), p.pids.clone()));
-            s.tip = Some(tr("End task").into());
+            end_task_button(ui, kill_r, &name, p.exe.clone(), p.pids.clone());
         }
-        r.cut_right(4.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(70.0), 12.5, 600, c.text);
+        r.cut_right(8.0);
+        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(68.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -960,7 +984,7 @@ mod app_media_tests {
 
         // Network flyout grows cleanly when a >1 MB/s top app is present.
         let s_idle = size(&st, ctx, &What::Widget(Island::Network));
-        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), rate_bps: 1.5 * 1024.0 * 1024.0 });
+        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 1.5 * 1024.0 * 1024.0 });
         let s_busy = size(&st, ctx, &What::Widget(Island::Network));
         assert!(s_busy.1 > s_idle.1 + 60.0);
         gfx.offscreen(s_busy.0.ceil() as u32, s_busy.1.ceil() as u32, 1.0, |p| {
@@ -992,8 +1016,9 @@ mod app_media_tests {
             smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![(1200, 1)], cpu: 0.08, memory: 200 << 20 },
             smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![(std::process::id(), 1)], cpu: 0.01, memory: 40 << 20 },
         ];
+        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 12_500_000.0 });
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
-        for island in [Island::Cpu, Island::Memory] {
+        for island in [Island::Cpu, Island::Memory, Island::Network] {
             let what = What::Widget(island);
             let s = size(&st, ctx, &what);
             let mut out = None;

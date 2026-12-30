@@ -46,6 +46,7 @@ pub struct Process {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetApp {
     pub exe: String,
+    pub pids: Vec<(u32, u64)>,
     pub rate_bps: f64,
 }
 
@@ -61,6 +62,7 @@ pub struct Sampler {
     per_proc_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)>,
     io_at: Option<Instant>,
     net_tracker: smooth_core::stats::NetTopTracker,
+    last_net_pids: (String, Vec<(u32, u64)>),
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -195,12 +197,18 @@ impl Sampler {
         if nic_total < smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.75 {
             self.io_at = None;
             self.per_proc_io.clear();
-            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
+                let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
+                NetApp { exe, pids, rate_bps }
+            });
         }
 
         let net_pids = active_external_socket_pids();
         if net_pids.is_empty() {
-            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+            return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
+                let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
+                NetApp { exe, pids, rate_bps }
+            });
         }
 
         // First map active-socket PIDs to their executable paths so multi-process apps (e.g. Brave's
@@ -211,7 +219,10 @@ impl Sampler {
 
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| NetApp { exe, rate_bps });
+                return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
+                    let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
+                    NetApp { exe, pids, rate_bps }
+                });
             };
             let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
             let mut more = Process32FirstW(snap, &mut e).is_ok();
@@ -241,6 +252,11 @@ impl Sampler {
                 more = Process32NextW(snap, &mut e).is_ok();
             }
             let _ = CloseHandle(snap);
+        }
+
+        let mut pids_by_exe: std::collections::HashMap<String, Vec<(u32, u64)>> = std::collections::HashMap::new();
+        for (pid, exe, create, ..) in &all_procs {
+            pids_by_exe.entry(exe.to_ascii_lowercase()).or_default().push((*pid, *create));
         }
 
         let candidate = if let Some(secs) = dt {
@@ -315,7 +331,17 @@ impl Sampler {
 
         self.per_proc_io = seen_io;
         self.io_at = Some(now);
-        self.net_tracker.update(nic_total, candidate).map(|(exe, rate_bps)| NetApp { exe, rate_bps })
+        self.net_tracker.update(nic_total, candidate).map(|(exe, rate_bps)| {
+            let pids = pids_by_exe.remove(&exe.to_ascii_lowercase()).filter(|v| !v.is_empty()).unwrap_or_else(|| {
+                if self.last_net_pids.0.eq_ignore_ascii_case(&exe) {
+                    self.last_net_pids.1.clone()
+                } else {
+                    vec![]
+                }
+            });
+            self.last_net_pids = (exe.clone(), pids.clone());
+            NetApp { exe, pids, rate_bps }
+        })
     }
 }
 

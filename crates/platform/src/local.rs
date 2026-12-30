@@ -2,7 +2,7 @@
 //! computer, because the address is always this one.
 use crate::child::{End, Leash};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,8 @@ const LOOK: Duration = Duration::from_millis(150);
 const LINE: usize = 1 << 20;
 
 fn connect(port: u16, time: Duration) -> std::io::Result<TcpStream> {
-    let s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), time)?;
+    let s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), time)
+        .or_else(|_| TcpStream::connect_timeout(&SocketAddr::from((Ipv6Addr::LOCALHOST, port)), time.min(Duration::from_millis(200))))?;
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(LOOK))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;

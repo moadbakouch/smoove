@@ -156,24 +156,67 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
     Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
 }
-/// Expand `%VAR%` placeholders using Windows' environment block (also handles `REG_SZ` paths that `RegGetValueW` leaves unexpanded).
+/// Expand `%VAR%` placeholders using Windows' environment block AND fresh HKCU/HKLM registry variables
+/// (handles `REG_SZ` paths and newly installed variables like `%PNPM_HOME%` or `%NVM_SYMLINK%` added after Smoove started).
 pub fn expand_env(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
     }
-    let src = HSTRING::from(s);
-    unsafe {
-        let need = ExpandEnvironmentStringsW(&src, None) as usize;
-        if need == 0 || need > 32_768 {
-            return s.to_string();
+    let expand_os = |input: &str| -> String {
+        let src = HSTRING::from(input);
+        unsafe {
+            let need = ExpandEnvironmentStringsW(&src, None) as usize;
+            if need == 0 || need > 32_768 {
+                return input.to_string();
+            }
+            let mut buf = vec![0u16; need];
+            let got = ExpandEnvironmentStringsW(&src, Some(&mut buf)) as usize;
+            if got == 0 {
+                return input.to_string();
+            }
+            text(&buf[..got.min(buf.len())])
         }
-        let mut buf = vec![0u16; need];
-        let got = ExpandEnvironmentStringsW(&src, Some(&mut buf)) as usize;
-        if got == 0 {
-            return s.to_string();
+    };
+    let mut cur = expand_os(s);
+    // Resolve any remaining `%VAR%` tokens against HKCU/HKLM registry Environment (up to 4 passes).
+    for _ in 0..4 {
+        if !cur.contains('%') {
+            break;
         }
-        text(&buf[..got.min(buf.len())])
+        let mut next = String::with_capacity(cur.len());
+        let mut rest = cur.as_str();
+        let mut changed = false;
+        while let Some(a) = rest.find('%') {
+            next.push_str(&rest[..a]);
+            let after = &rest[a + 1..];
+            if let Some(b) = after.find('%') {
+                let name = &after[..b];
+                if !name.is_empty() && !name.contains(['\\', '/', ';', ' ']) {
+                    let val = reg_text(HKEY_CURRENT_USER, "Environment", name).or_else(|| reg_text(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", name));
+                    if let Some(v) = val.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+                        next.push_str(&v);
+                        changed = true;
+                        rest = &after[b + 1..];
+                        continue;
+                    }
+                }
+                next.push('%');
+                next.push_str(name);
+                next.push('%');
+                rest = &after[b + 1..];
+            } else {
+                next.push('%');
+                rest = after;
+                break;
+            }
+        }
+        next.push_str(rest);
+        if !changed {
+            break;
+        }
+        cur = expand_os(&next);
     }
+    cur
 }
 /// Read an environment variable from this process first, then HKCU/HKLM registry so variables added
 /// after Smoove started (e.g. `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `NVM_HOME`, `PNPM_HOME`) work without restarting.

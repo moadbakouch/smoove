@@ -1105,6 +1105,9 @@ impl Config {
         if self.search.linked_default.is_some_and(|d| !self.search.linked.contains(&d)) {
             self.search.linked_default = None;
         }
+        // Clean stale AI settings from older versions so upgrades and fresh installs behave predictably.
+        self.search.models.retain(|t, m| t.local() && !m.trim().is_empty());
+        self.search.places.retain(|_, p| !p.trim().is_empty());
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -1388,5 +1391,27 @@ mod tests {
             }
             assert_eq!((c.bar.order.len(), c.bar.spots.len(), c.bar.placed.len()), (kept.len(), 4, 4));
         }
+    }
+
+    #[test]
+    fn repair_cleans_stale_ai_settings() {
+        let old = r#"
+[search]
+linked = ["chatgpt", "chatgpt"]
+linked_default = "claude"
+[search.models]
+claude = "old-model"
+ollama = "llama3"
+[search.places]
+codex = "   "
+claude = "C:\\tools\\claude.exe"
+"#;
+        let c = Config::parse(old);
+        assert_eq!(c.search.linked, vec![crate::ask::LinkedAi::ChatGpt]);
+        assert_eq!(c.search.linked_default, None);
+        assert!(!c.search.models.contains_key(&crate::ask::Tool::Claude));
+        assert_eq!(c.search.models.get(&crate::ask::Tool::Ollama).map(String::as_str), Some("llama3"));
+        assert!(!c.search.places.contains_key(&crate::ask::Tool::Codex));
+        assert_eq!(c.search.places.get(&crate::ask::Tool::Claude).map(String::as_str), Some("C:\\tools\\claude.exe"));
     }
 }

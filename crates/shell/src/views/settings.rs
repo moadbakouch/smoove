@@ -766,51 +766,54 @@ fn what_enter_does(l: &mut List) {
         picks!(cfg.search.enter, search.enter; tr("Searches the web") => Enter::Web, tr("Asks the AI") => Enter::Ai),
     );
 }
-/// Who answers, how to ask, and what was asked.
+/// Clear display name for each CLI assistant in Settings (avoids confusing Antigravity CLI with Gemini web).
+fn tool_label(t: smooth_core::ask::Tool) -> &'static str {
+    use smooth_core::ask::Tool;
+    match t {
+        Tool::Codex => "Codex",
+        Tool::Claude => "Claude",
+        Tool::Gemini => "Antigravity (agy)",
+        Tool::GeminiCli => "Gemini CLI",
+        Tool::Ollama => "Ollama",
+        Tool::LmStudio => "LM Studio",
+    }
+}
+/// Who answers, web/app links, local models, and search history.
 fn assistants(l: &mut List) {
+    use crate::jobs::AuthState;
     use smooth_core::ask::{LinkedAi, Tool};
     let st = l.ui.st;
     let (all, usual) = (st.answerers(), st.usual_row());
     let active_linked = st.active_linked();
     let linked_def = st.linked_default_ai();
-    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local link web app";
-    l.group(tr("Who answers"), |l| {
-        // One list, and exactly one of them is the usual one.
-        for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli, Tool::Ollama, Tool::LmStudio] {
-            for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
-                let sub = if !w.model.is_empty() {
-                    let base = format!("{} · {} · {}", how(t), t.name(), st.command_of(w));
-                    if let Some(est) = st.model_idle_estimate(t, &w.model) {
-                        format!("{base} · {}", smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french()))
-                    } else {
-                        base
-                    }
-                } else if t.local() {
-                    tr("Its models appear here once it is running").into()
-                } else {
-                    format!("{} · {}", how(t), st.command_of(w))
-                };
-                l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
-            }
-            if let Some(la) = LinkedAi::of_tool(t).filter(|la| active_linked.contains(la)) {
-                let mode = if st.cfg.search.linked_app && st.linked_desktop_app(la).is_some() { tr("Linked · Desktop app") } else { tr("Linked · Web") };
-                let sub = format!("{mode} · {}", la.command());
-                l.tags(TAGS).choice(la.name(), &sub, linked_def == Some(la), Act::AskLinkChoose(la));
+    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity agy ollama lm studio local link web app install";
+    let need_login = |t: Tool| match t {
+        Tool::Claude => st.found.claude == AuthState::NeedLogin,
+        Tool::Gemini => st.found.antigravity == AuthState::NeedLogin,
+        Tool::Codex => st.found.codex == AuthState::NeedLogin,
+        _ => false,
+    };
+    l.group(tr("Assistants"), |l| {
+        for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
+            if st.ai.contains(&t) {
+                for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
+                    let sub = if need_login(t) { format!("{} · {}", tr("Sign in needed"), st.command_of(w)) } else { format!("{} · {}", how(t), st.command_of(w)) };
+                    l.tags(TAGS).choice(tool_label(t), &sub, usual == Some(i), Act::AskChoose(w.clone()));
+                }
+                if need_login(t) && !t.login().is_empty() {
+                    l.tags(TAGS).button(tool_label(t), tr("Sign in to answer inline and read limits"), tr("Sign in"), Act::AskLogin(t));
+                }
                 continue;
             }
-            // The older one only where it is in use.
-            if t != Tool::GeminiCli && !st.ai.contains(&t) {
-                let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
-                    Some((_, app)) => tr("The {} app is here, but the search needs {}").replacen("{}", app, 1).replacen("{}", t.product(), 1),
-                    None if t.install_ps().is_some() => tr("Not on this PC. Installs {} and opens sign-in for inline answers").replace("{}", t.product()),
-                    None => tr("Not on this PC. It needs {}").replace("{}", t.product()),
-                };
-                if t.install_ps().is_some() {
-                    l.tags(TAGS).button(t.name(), &sub, tr("Install & sign in"), Act::AskInstall(t));
-                } else {
-                    l.tags(TAGS).button(t.name(), &sub, tr("Get it"), Act::Url(t.site().into()));
-                }
+            // Legacy Gemini CLI is only shown when already installed.
+            if t == Tool::GeminiCli {
+                continue;
             }
+            let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
+                Some((_, app)) => tr("The {} app is here — install {} for inline answers").replacen("{}", app, 1).replacen("{}", t.product(), 1),
+                None => tr("Installs {} and opens sign-in for inline answers").replace("{}", t.product()),
+            };
+            l.tags(TAGS).button(tool_label(t), &sub, tr("Install & sign in"), Act::AskInstall(t));
         }
         if usual.is_none() && linked_def.is_none() && (!all.is_empty() || !active_linked.is_empty()) {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
@@ -823,85 +826,113 @@ fn assistants(l: &mut List) {
                 |c| c.search.fast ^= true,
             );
         }
-        if st.ai.iter().any(|t| t.local()) {
-            use smooth_core::config::LocalIdle;
-            // Dynamic idle resource readout for whichever local model is selected (or first installed local model).
-            let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
-            let idle_note = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
-                Some((mname, est)) => {
-                    let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
-                    let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
-                    format!("{mname}: {usage}{gpu_note}. {}", tr("Always unloads automatically when a game starts."))
-                }
-                None => tr("Local models always unload automatically as soon as a game starts so your graphics card stays free.").into(),
-            };
-            l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
-                tr("Keep local model ready"),
-                tr("Faster replies; unloads in games"),
-                picks!(
-                    st.cfg.search.local_idle,
-                    search.local_idle;
-                    tr("2 min") => LocalIdle::Short,
-                    tr("10 min") => LocalIdle::Medium,
-                    tr("30 min") => LocalIdle::Long,
-                    tr("Always") => LocalIdle::Always
-                ),
-            );
-            let lms_loaded: Vec<&str> = st.model_meta.get(&Tool::LmStudio).into_iter().flatten().filter(|m| m.loaded).map(|m| m.name.as_str()).collect();
-            if !st.model_live.is_empty() || !lms_loaded.is_empty() {
-                let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
-                let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
-                let mut names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
-                for n in &lms_loaded {
-                    if !names.contains(n) {
-                        names.push(*n);
-                    }
-                }
-                let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
-                    format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
-                } else if total_vram > 0 {
-                    format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
-                } else if total_ram > 0 {
-                    format!("{} · {} RAM", names.join(", "), bytes(total_ram))
-                } else {
-                    format!("{} · LM Studio", names.join(", "))
-                };
-                l.tags("ai ollama lm studio unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
-            }
-            l.note(&idle_note);
+        l.tags("ai scan look detect find refresh").button(tr("Scan again"), tr("After installing a CLI"), tr("Scan again"), Act::AskLook);
+        l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), tr("Show Smoove where a CLI is installed"), tr("Choose…"), Act::AskPlace);
+        if st.ai_looked {
+            l.note(&st.ai_found(tr).join(" · "));
         }
     });
     let linkable: Vec<LinkedAi> = LinkedAi::ALL.into_iter().filter(|la| !st.ai.contains(&la.tool())).collect();
-    if !linkable.is_empty() {
-        l.group(tr("Link AI apps & web"), |l| {
+    if !linkable.is_empty() || !active_linked.is_empty() {
+        l.group(tr("Web & app links"), |l| {
             for ai in &linkable {
                 let is_linked = st.cfg.search.linked.contains(ai);
                 let has_app = st.linked_desktop_app(*ai).is_some();
-                let sub = if has_app && st.cfg.search.linked_app { tr("Opens the {} app on this PC").replace("{}", ai.name()) } else { tr("Opens {} in your browser").replace("{}", ai.name()) };
-                let btn = if is_linked { tr("Unlink") } else { tr("Link") };
-                l.tags(TAGS).button(ai.name(), &sub, btn, Act::AskLinkToggle(*ai));
+                if is_linked {
+                    let mode = if st.cfg.search.linked_app && has_app { tr("Desktop app") } else { tr("Browser") };
+                    let sub = format!("{mode} · {}", ai.command());
+                    l.tags(TAGS).choice(ai.name(), &sub, linked_def == Some(*ai), Act::AskLinkChoose(*ai));
+                    l.tags(TAGS).button(ai.name(), tr("Remove from search"), tr("Unlink"), Act::AskLinkToggle(*ai));
+                } else {
+                    let sub = if has_app && st.cfg.search.linked_app { tr("Opens the {} app on this PC").replace("{}", ai.name()) } else { tr("Opens {} in your browser").replace("{}", ai.name()) };
+                    l.tags(TAGS).button(ai.name(), &sub, tr("Link"), Act::AskLinkToggle(*ai));
+                }
             }
             if !active_linked.is_empty() {
                 l.tags(TAGS).toggle(tr("Open in desktop app when installed"), tr("Copies your prompt and opens the installed app instead of the browser"), st.cfg.search.linked_app, |c| {
                     c.search.linked_app ^= true
                 });
             }
-            l.note(tr("Works without installing any CLI — ask from search and jump straight into ChatGPT, Claude or Gemini."));
+            l.note(tr("Opens your prompt in the app or browser — no CLI install needed."));
         });
     }
-    l.group(tr("How to ask"), |l| {
+    if st.ai.iter().any(|t| t.local()) || !st.ai.contains(&Tool::Ollama) || !st.ai.contains(&Tool::LmStudio) {
+        let local_installed = st.ai.iter().any(|t| t.local());
+        l.group(tr("Local models"), |l| {
+            for t in [Tool::Ollama, Tool::LmStudio] {
+                if !st.ai.contains(&t) {
+                    l.tags(TAGS).button(t.name(), tr("Run models privately on this PC"), tr("Get it"), Act::Url(t.site().into()));
+                    continue;
+                }
+                let mut found_any = false;
+                for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
+                    found_any = true;
+                    let sub = if !w.model.is_empty() {
+                        let base = format!("{} · {}", t.name(), st.command_of(w));
+                        if let Some(est) = st.model_idle_estimate(t, &w.model) {
+                            format!("{base} · {}", smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french()))
+                        } else {
+                            base
+                        }
+                    } else {
+                        tr("Its models appear here once it is running").into()
+                    };
+                    l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
+                }
+                if !found_any {
+                    l.tags(TAGS).choice(t.name(), tr("Its models appear here once it is running"), false, Act::None);
+                }
+            }
+            if local_installed {
+                use smooth_core::config::LocalIdle;
+                let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
+                let idle_note = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
+                    Some((mname, est)) => {
+                        let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
+                        let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
+                        format!("{mname}: {usage}{gpu_note}. {}", tr("Always unloads automatically when a game starts."))
+                    }
+                    None => tr("Local models always unload automatically as soon as a game starts so your graphics card stays free.").into(),
+                };
+                l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
+                    tr("Keep local model ready"),
+                    tr("Faster replies; unloads in games"),
+                    picks!(
+                        st.cfg.search.local_idle,
+                        search.local_idle;
+                        tr("2 min") => LocalIdle::Short,
+                        tr("10 min") => LocalIdle::Medium,
+                        tr("30 min") => LocalIdle::Long,
+                        tr("Always") => LocalIdle::Always
+                    ),
+                );
+                let lms_loaded: Vec<&str> = st.model_meta.get(&Tool::LmStudio).into_iter().flatten().filter(|m| m.loaded).map(|m| m.name.as_str()).collect();
+                if !st.model_live.is_empty() || !lms_loaded.is_empty() {
+                    let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
+                    let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
+                    let mut names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
+                    for n in &lms_loaded {
+                        if !names.contains(n) {
+                            names.push(*n);
+                        }
+                    }
+                    let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
+                        format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
+                    } else if total_vram > 0 {
+                        format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
+                    } else if total_ram > 0 {
+                        format!("{} · {} RAM", names.join(", "), bytes(total_ram))
+                    } else {
+                        format!("{} · LM Studio", names.join(", "))
+                    };
+                    l.tags("ai ollama lm studio unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
+                }
+                l.note(&idle_note);
+            }
+        });
+    }
+    l.group(tr("Search & history"), |l| {
         what_enter_does(l);
-        let (ask, web) = st.search_signs();
-        for (k, t) in [(ask, tr("Ask whatever you typed in the search")), ("/ai", tr("The same as a command")), (web, tr("Search the web"))] {
-            l.tags("ai ask shortcut command shift enter").shortcut_row(k, t);
-        }
-        l.tags("ai sign in login look detect find").button(tr("Look again"), tr("After you have installed one"), tr("Look again"), Act::AskLook);
-        l.tags("ai not found missing where path folder installed detect find").button(tr("Not found?"), tr("Show Smoove where it is installed"), tr("Choose…"), Act::AskPlace);
-        if st.ai_looked {
-            l.note(&st.ai_found(tr).join(" · "));
-        }
-    });
-    l.group(tr("Asked before"), |l| {
         l.tags("ai history questions answers remember privacy")
             .toggle(tr("Remember questions and answers"), tr("On this PC only, to read them again or go on asking"), st.cfg.search.talks, |c| c.search.talks ^= true);
         let n = st.talks.all.len();
@@ -1812,34 +1843,54 @@ fn rows(l: &mut List, p: Page) {
             use smooth_core::ask::Tool;
             l.group(tr("Usage limits"), |l| {
                 let has_plan = |id: &str| st.accounts.iter().any(|p| p.id == id);
-                let claude_sub = match st.found.claude {
-                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
-                    _ => tr("Live limits from your local account and status line"),
+                let limit_sub = |tool: Tool, auth: AuthState, id: &str, ok_text: &'static str| {
+                    if !st.ai.contains(&tool) && !has_plan(id) {
+                        tr("Not installed")
+                    } else if auth == AuthState::NeedLogin {
+                        tr("Sign in above to read live limits")
+                    } else {
+                        ok_text
+                    }
                 };
-                l.tags("claude code anthropic ai limits usage oauth").toggle("Claude", claude_sub, cfg.ai.claude, |c| c.ai.claude ^= true);
-                if cfg.ai.claude && (st.found.claude == AuthState::NeedLogin || (st.ai.contains(&Tool::Claude) && !has_plan("claude"))) {
-                    l.tags("claude login sign in oauth").button("Claude", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Claude));
-                }
-                if cfg.ai.claude && !st.claude_ready {
+                l.tags("claude code anthropic ai limits usage oauth").toggle(
+                    "Claude",
+                    limit_sub(Tool::Claude, st.found.claude, "claude", tr("Live limits from your local account and status line")),
+                    cfg.ai.claude,
+                    |c| c.ai.claude ^= true,
+                );
+                if cfg.ai.claude && st.ai.contains(&Tool::Claude) && !st.claude_ready {
                     l.tags("claude code status line connect").button(tr("Status line"), tr("Reads your limits from its status line, never your account"), tr("Connect status line"), Act::ClaudeSetup);
                 }
-                let agy_sub = match st.found.antigravity {
-                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
-                    _ => tr("Live limits from Antigravity CLI"),
-                };
-                l.tags("antigravity gemini agy google ai limits quota").toggle("Antigravity", agy_sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
-                if cfg.ai.antigravity && (st.found.antigravity == AuthState::NeedLogin || (st.ai.contains(&Tool::Gemini) && !has_plan("antigravity"))) {
-                    l.tags("antigravity login sign in").button("Antigravity", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Gemini));
-                }
-                let codex_sub = match st.found.codex {
-                    AuthState::NeedLogin => tr("Sign in needed to read live limits"),
-                    _ => tr("Live limits from your local account and sessions"),
-                };
-                l.tags("codex openai chatgpt ai limits usage").toggle("Codex", codex_sub, cfg.ai.codex, |c| c.ai.codex ^= true);
-                if cfg.ai.codex && (st.found.codex == AuthState::NeedLogin || (st.ai.contains(&Tool::Codex) && !has_plan("codex"))) {
-                    l.tags("codex login sign in").button("Codex", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Codex));
-                }
+                l.tags("antigravity gemini agy google ai limits quota").toggle(
+                    "Antigravity (agy)",
+                    limit_sub(Tool::Gemini, st.found.antigravity, "antigravity", tr("Live limits from Antigravity CLI")),
+                    cfg.ai.antigravity,
+                    |c| c.ai.antigravity ^= true,
+                );
+                l.tags("codex openai chatgpt ai limits usage").toggle(
+                    "Codex",
+                    limit_sub(Tool::Codex, st.found.codex, "codex", tr("Live limits from your local account and sessions")),
+                    cfg.ai.codex,
+                    |c| c.ai.codex ^= true,
+                );
                 l.tags("refresh reload ai limits update").button(tr("Refresh limits"), "", tr("Refresh"), Act::LimitsRefresh);
+                l.tags("ai warn alert notification limit reached reset")
+                    .toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
+                for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
+                    let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
+                    let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
+                    let to = |s: Seat| -> Change {
+                        let id = p.id.clone();
+                        Rc::new(move |c: &mut Config| {
+                            c.ai.accounts.insert(id.clone(), s);
+                        })
+                    };
+                    l.tags("ai account bar panel hidden seat").pick(
+                        &p.name,
+                        &sub,
+                        &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))),
+                    );
+                }
                 for (i, s) in cfg.ai.sources.iter().enumerate() {
                     let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                     let sub = match st.found.own.get(i) {
@@ -1850,29 +1901,10 @@ fn rows(l: &mut List, p: Page) {
                     let gone = s.clone();
                     l.tags("custom ai source json url limits").button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
                 }
-                l.tags("custom json url file ai limits source").field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
-                l.tags("example json format ai limits copy").button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
+                l.tags("custom json url file ai limits source").field(tr("Custom source"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
+                l.tags("example json format ai limits copy").button(tr("Example file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             });
-            if !st.accounts.is_empty() {
-                l.group(tr("Accounts"), |l| {
-                    for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
-                        let used = p.main(cfg.ai.number, utc(st)).map_or(String::new(), |w| limit(&cfg.ai, w.used));
-                        let sub = if p.maker == p.name { used } else { format!("{}, {used}", p.maker) };
-                        let to = |s: Seat| -> Change {
-                            let id = p.id.clone();
-                            Rc::new(move |c: &mut Config| {
-                                c.ai.accounts.insert(id.clone(), s);
-                            })
-                        };
-                        l.tags("ai account bar panel hidden seat").pick(
-                            &p.name,
-                            &sub,
-                            &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))),
-                        );
-                    }
-                });
-            }
-            l.group(tr("On the bar"), |l| {
+            l.group(tr("Limits on the bar"), |l| {
                 let on = cfg.bar.order.contains(&Island::Ai);
                 l.tags("ai island widget show bar").switch(
                     tr("Show this island"),
@@ -1895,10 +1927,6 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week),
                 );
-            });
-            l.group(tr("Notifications"), |l| {
-                l.tags("ai warn alert notification limit reached reset")
-                    .toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
             });
         }
         Page::Feeds => {

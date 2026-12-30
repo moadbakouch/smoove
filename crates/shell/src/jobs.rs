@@ -45,7 +45,7 @@ pub enum Msg {
     MouseMenu(os::shell_menu::MouseHit),
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
-    /// C4: Async selection probe for Explorer & third-party file managers (e.g. RustyFiles): `(seq, selected, precomputed_siblings)`.
+    /// C4: Async selection probe for Windows Explorer & Desktop: `(seq, selected, precomputed_siblings)`.
     PreviewProbe(u64, Vec<String>, Vec<String>),
     /// C4: Async sibling list update for previews opened directly from Smoove Search / Screenshots.
     PreviewSiblings(u64, String, Vec<String>),

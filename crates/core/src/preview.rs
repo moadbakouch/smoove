@@ -233,54 +233,6 @@ pub struct ArchiveItem {
     pub is_dir: bool,
 }
 
-/// Known third-party file managers supported by Spacebar Smoove Preview (matched by lowercase exe stem).
-pub fn is_third_party_file_manager(exe_stem: &str) -> bool {
-    matches!(
-        exe_stem.to_ascii_lowercase().as_str(),
-        "rustyfiles"
-            | "files"
-            | "onecommander"
-            | "dopus"
-            | "totalcmd"
-            | "totalcmd64"
-            | "xyplorer"
-            | "freecommander"
-            | "q-dir"
-            | "everything"
-            | "everything64"
-            | "fpilot"
-            | "explorer++"
-            | "spacedrive"
-            | "doublecmd"
-            | "multicommander"
-            | "tablacus"
-            | "te64"
-            | "te32"
-            | "far"
-            | "salamand"
-            | "sigmafilemanager"
-    )
-}
-
-/// Parse newline-separated or quoted file paths copied as text by a third-party file manager.
-/// Ignores ordinary prose or empty strings so pressing Space in a search/rename box is never mistaken for a path.
-pub fn parse_clipboard_paths(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in text.lines() {
-        let s = raw.trim().trim_matches('"').trim();
-        if s.len() < 3 {
-            continue;
-        }
-        let bytes = s.as_bytes();
-        let is_drive = bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/');
-        let is_unc = s.starts_with(r"\\") && s.len() > 4;
-        if is_drive || is_unc {
-            out.push(s.replace('/', "\\"));
-        }
-    }
-    out
-}
-
 /// Format media milliseconds as `m:ss` or `h:mm:ss`.
 pub fn format_media_time(ms: u64) -> String {
     let secs = ms / 1000;
@@ -668,18 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_third_party_file_managers_and_parses_paths() {
-        assert!(is_third_party_file_manager("rustyfiles"));
-        assert!(is_third_party_file_manager("RustyFiles"));
-        assert!(is_third_party_file_manager("OneCommander"));
-        assert!(is_third_party_file_manager("TOTALCMD64"));
-        assert!(!is_third_party_file_manager("notepad"));
-        assert!(!is_third_party_file_manager("chrome"));
-
-        let parsed = parse_clipboard_paths("\"C:\\Videos\\clip 1.mp4\"\r\nD:\\Docs\\readme.md\r\nnot a path");
-        assert_eq!(parsed, vec![r"C:\Videos\clip 1.mp4", r"D:\Docs\readme.md"]);
-        assert!(parse_clipboard_paths("hello world").is_empty());
-
+    fn formats_media_time_cleanly() {
         assert_eq!(format_media_time(0), "0:00");
         assert_eq!(format_media_time(65_000), "1:05");
         assert_eq!(format_media_time(3_661_000), "1:01:01");

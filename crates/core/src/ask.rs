@@ -778,7 +778,25 @@ impl Why {
             Why::SignedOut
         } else if any(&["usage limit", "rate limit", "hit your limit", "limit reached", "quota", "too many requests", "resource_exhausted"]) || has_code_token(&s, "429") {
             Why::Limit
-        } else if any(&["error sending request", "fetch failed", "eai_again", "etimedout", "dns", "network", "connection", "offline", "enotfound", "econn", "stream disconnected", "timed out"]) {
+        } else if any(&[
+            "error sending request",
+            "fetch failed",
+            "eai_again",
+            "etimedout",
+            "enotfound",
+            "econnrefused",
+            "econnreset",
+            "econnaborted",
+            "net::err_",
+            "dns",
+            "network error",
+            "connection refused",
+            "connection reset",
+            "connection timed out",
+            "offline",
+            "stream disconnected",
+            "timed out",
+        ]) {
             Why::Offline
         } else {
             let line = said

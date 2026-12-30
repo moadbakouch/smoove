@@ -366,6 +366,8 @@ pub fn apply_lock_screen(rgb: u32, dark: bool) -> bool {
         return false;
     }
     if !set_lock_screen_image(&img_path) {
+        ledger.remove(Part::LockScreen);
+        let _ = save_ledger(&file, &ledger);
         return false;
     }
     if let Some(b) = ledger.get_mut(Part::LockScreen) {
@@ -574,6 +576,26 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
     // Prune only genuinely destroyed windows — keep cloaked windows on other Virtual Desktops so
     // turning A3/A4 off or entering a game resets them too.
     set.retain(|&h| unsafe { IsWindow(Some(util::hwnd(h))).as_bool() });
+
+    // Reset windows previously touched that are no longer in `hwnds` (e.g. went borderless fullscreen on
+    // another monitor, or cloaked on another Virtual Desktop when one of A3/A4 was toggled off).
+    let mut prune = Vec::new();
+    for &h in set.iter() {
+        if !hwnds.contains(&h) {
+            if borders.is_none() {
+                let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
+            }
+            if caption.is_none() {
+                let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+            }
+            if borders.is_none() && caption.is_none() {
+                prune.push(h);
+            }
+        }
+    }
+    for h in prune {
+        set.remove(&h);
+    }
 
     for &h in hwnds {
         let mut pid = 0u32;

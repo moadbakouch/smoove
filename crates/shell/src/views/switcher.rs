@@ -300,6 +300,7 @@ fn draw_icon_cluster(ui: &mut Ui, r: smooth_core::Rect, apps: &[String]) {
 fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
     let (st, c) = (ui.st, ui.c);
     struct IconEntry {
+        orig_idx: usize,
         apps: Vec<String>,
         title: String,
         act: Act,
@@ -307,10 +308,11 @@ fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
     }
     let mut entries: Vec<IconEntry> = Vec::new();
     if stage_mode {
-        for item in &st.switch_stages {
+        for (orig_idx, item) in st.switch_stages.iter().enumerate() {
             match item {
                 SwitchStage::Group { monitor, group_id, windows } => {
                     entries.push(IconEntry {
+                        orig_idx,
                         apps: st.stage_app_ids(windows),
                         title: st.stage_title(windows),
                         act: Act::StageSwitch(*monitor, *group_id),
@@ -320,17 +322,18 @@ fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
                 SwitchStage::Floating(hwnd) => {
                     let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
                     let id = st.owner.get(hwnd).cloned().unwrap_or_default();
-                    entries.push(IconEntry { apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
+                    entries.push(IconEntry { orig_idx, apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
                 }
             }
         }
     } else {
-        for hwnd in &st.switch {
+        for (orig_idx, hwnd) in st.switch.iter().enumerate() {
             let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
             let id = st.owner.get(hwnd).cloned().unwrap_or_default();
-            entries.push(IconEntry { apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
+            entries.push(IconEntry { orig_idx, apps: vec![id], title: win.title.clone(), act: Act::Window(*hwnd), close: Some(Act::CloseWindow(*hwnd)) });
         }
-        for p in st.switcher_pairs() {
+        let pair_base = st.switch.len();
+        for (pi, p) in st.switcher_pairs().into_iter().enumerate() {
             let mut apps = Vec::new();
             if let Some(a_id) = st.owner.get(&p.a) {
                 apps.push(a_id.clone());
@@ -340,7 +343,7 @@ fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
                     apps.push(b_id.clone());
                 }
             }
-            entries.push(IconEntry { apps, title: st.pair_title(p), act: Act::Pair(p.a, p.b), close: None });
+            entries.push(IconEntry { orig_idx: pair_base + pi, apps, title: st.pair_title(p), act: Act::Pair(p.a, p.b), close: None });
         }
     }
     if entries.is_empty() {
@@ -356,7 +359,7 @@ fn draw_icons(ui: &mut Ui, a: smooth_core::Rect, stage_mode: bool) {
 
     for (i, entry) in entries.into_iter().enumerate() {
         let r = rect(left + (i % cols) as f32 * tile, a.y + (i / cols) as f32 * tile, tile, tile).inset(4.0, 4.0);
-        let on = i == st.selected;
+        let on = entry.orig_idx == st.selected;
         if on {
             ui.p.fill(r, 18.0, c.accent.alpha(0.20));
             ui.p.stroke(r, 18.0, 2.0, c.accent);

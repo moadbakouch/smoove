@@ -655,11 +655,13 @@ fn results(ui: &mut Ui, mut a: Rect) {
         s.role = Role::Radio(i == st.selected);
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
-            (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
+            (_, IconRef::File(p)) if crate::search::is_file_hit(h) => Act::Open(What::Menu(Menu::File(p.clone()))),
             _ => Act::None,
         };
-        if let IconRef::File(p) = &h.icon {
-            s.take = Some(Take::File(p.clone()));
+        if crate::search::is_file_hit(h) {
+            if let IconRef::File(p) = &h.icon {
+                s.take = Some(Take::File(p.clone()));
+            }
         } else if let Act::Launch(id) = &h.act {
             s.take = Some(Take::App(id.clone()));
         }
@@ -679,10 +681,10 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let Some(h) = st.results.get(st.selected) else { return };
     ui.card(side);
     side = side.inset(14.0, 16.0);
-    let file = matches!(h.icon, IconRef::File(_));
+    let file = crate::search::is_file_hit(h);
     let pic = side.cut_top(if file { 76.0 } else { 62.0 });
     match &h.icon {
-        IconRef::File(p) => ui.picture(&IconRef::File(format!("preview:{p}")), pic.center(110.0, 72.0)),
+        IconRef::File(p) if file => ui.picture(&IconRef::File(format!("preview:{p}")), pic.center(110.0, 72.0)),
         i => ui.picture(i, pic.center(58.0, 58.0)),
     }
     side.cut_top(10.0);

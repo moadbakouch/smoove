@@ -69,8 +69,13 @@ impl Gfx {
     }
     /// Call when the display changes or painting fails. Returns true when everything must be repainted.
     pub fn recover(&self) -> bool {
+        self.recover_forced(false)
+    }
+    /// Recreate the D3D/D2D rendering device. When `force` is true (e.g. after a paint failure on WARP
+    /// where `GetDeviceRemovedReason()` stays `S_OK` across a DWM/RDP reset), rebuild unconditionally.
+    pub fn recover_forced(&self, force: bool) -> bool {
         unsafe {
-            if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
+            if !force && self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
                 return false;
             }
             let made = (|| -> Result<()> {
@@ -158,6 +163,9 @@ impl Layer {
         let (w, h) = (px.0 as f32 / scale, px.1 as f32 / scale);
         unsafe {
             let mut slot = self.surface.borrow_mut();
+            if self.stale() {
+                *slot = None;
+            }
             if slot.is_none() {
                 let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
                 self.brush.SetSurface(&s)?;
@@ -168,22 +176,30 @@ impl Layer {
                 *slot = Some(s);
                 self.size.set(px);
             }
-            let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
-            if self.size.get() != px {
-                interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
-                self.size.set(px);
+            let res = (|| -> Result<()> {
+                let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
+                if self.size.get() != px {
+                    interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
+                    self.size.set(px);
+                }
+                self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
+                let mut at = POINT::default();
+                let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+                dc.SetDpi(96.0, 96.0);
+                let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
+                dc.SetTransform(&base);
+                dc.Clear(None);
+                draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
+                interop.EndDraw()?;
+                self.painted.set(self.gfx.generation());
+                Ok(())
+            })();
+            if res.is_err() {
+                // Drop stale/invalidated surface so the next paint allocates a fresh one.
+                *slot = None;
+                self.size.set((0, 0));
             }
-            self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
-            let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
-            dc.SetDpi(96.0, 96.0);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
-            dc.SetTransform(&base);
-            dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
-            interop.EndDraw()?;
-            self.painted.set(self.gfx.generation());
-            Ok(())
+            res
         }
     }
     /// Pixels that scale with the visual, for things that get magnified.

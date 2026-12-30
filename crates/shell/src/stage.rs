@@ -444,6 +444,12 @@ impl StageStripHost {
     pub fn prepare_transition(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, flights: &[TransitionFlight]) -> bool {
         let host = self.ensure_monitor(m, side, bar_hwnd);
         if !host.fx_scene.prepare_frame_zero(gfx, flights) {
+            if host.fx_visible {
+                unsafe {
+                    let _ = ShowWindow(hwnd(host.fx_hwnd), SW_HIDE);
+                }
+                host.fx_visible = false;
+            }
             return false;
         }
         host.fx_visible = true;
@@ -485,18 +491,24 @@ impl StageStripHost {
     /// Show live 3D floating card following the cursor while dragging a card out of the strip toward center stage or another monitor.
     pub fn show_drag_preview(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, spec: &DragPreviewSpec) {
         let host = self.ensure_monitor(m, side, bar_hwnd);
+        let was_visible = host.fx_visible;
         host.fx_scene.show_drag_card(gfx, spec);
         host.fx_visible = true;
-        place_fx_above_strip(host, m, bar_hwnd);
+        if !was_visible {
+            place_fx_above_strip(host, m, bar_hwnd);
+        }
     }
 
     /// Show live glowing drop zone along the Stage Strip while dragging any active window toward the edge.
     #[allow(clippy::too_many_arguments)]
     pub fn show_drop_zone(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, zone: Rect, radius: f32, accent: (u8, u8, u8), dark: bool) {
         let host = self.ensure_monitor(m, side, bar_hwnd);
+        let was_visible = host.fx_visible;
         host.fx_scene.show_drop_zone(gfx, zone, radius, m.scale.max(1.0), accent, dark);
         host.fx_visible = true;
-        place_fx_above_strip(host, m, bar_hwnd);
+        if !was_visible {
+            place_fx_above_strip(host, m, bar_hwnd);
+        }
     }
 
     /// Release any active mouse capture & clear drag/hover state on strip hit windows (e.g. on VD switch or Esc).

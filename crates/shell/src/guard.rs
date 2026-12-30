@@ -67,11 +67,14 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
         let started = util::now();
         // It says so before it leaves, unless it has crashed.
         let said = CreateEventW(None, true, false, &leaves(pid));
-        match &said {
-            Ok(e) => WaitForMultipleObjects(&[p, *e], false, INFINITE),
-            Err(_) => WaitForSingleObject(p, INFINITE),
+        let intentional = match &said {
+            Ok(e) => WaitForMultipleObjects(&[p, *e], false, INFINITE) == WAIT_EVENT(WAIT_OBJECT_0.0 + 1),
+            Err(_) => {
+                WaitForSingleObject(p, INFINITE);
+                false
+            }
         };
-        if taskbar::hidden() {
+        if intentional && taskbar::hidden() {
             *place = tray::between(KEEP);
         }
         WaitForSingleObject(p, INFINITE);
@@ -81,8 +84,19 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
         let mut code = 0;
         let _ = GetExitCodeProcess(p, &mut code);
         let _ = CloseHandle(p);
-        (code, util::now() - started)
+        (code, util::now() - started, intentional)
     };
+    let (code, lived, intentional) = code;
+    // On an intentional handover/restart, give the newly spawned copy a brief moment to acquire its mutex
+    // so the exiting guard never restores Explorer's taskbar or banners underneath the new copy.
+    if intentional {
+        for _ in 0..8 {
+            if running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         smooth_platform::match_win::reset_all_dwm();
@@ -93,7 +107,6 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
     std::thread::sleep(second * 2);
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
-    let (code, lived) = code;
     if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
@@ -120,7 +133,7 @@ fn name() -> HSTRING {
     let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     HSTRING::from(format!("Local\\SmooveShell-{id:016x}"))
 }
-fn running() -> bool {
+pub fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }
 }
 /// `true` when this is the only instance using this data folder.

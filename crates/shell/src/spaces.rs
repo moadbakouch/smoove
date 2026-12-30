@@ -27,15 +27,18 @@ const PASSES_NEW: u8 = 8;
 
 pub struct Bringing {
     space: Space,
+    desktop: wins::DesktopId,
     got: Vec<Option<isize>>,
     asked: HashMap<String, (usize, Instant)>,
     /// `hwnd -> (remaining_passes, was_already_open)`
     settling: HashMap<isize, (u8, bool)>,
     /// Windows whose DWM transitions we temporarily disabled during the restore burst.
     suppressed: HashSet<isize>,
+    /// Initial snapshot of windows present when `space_open` began so `space_hide_others` never minimizes newly opened user apps.
+    initial_wins: HashSet<isize>,
     refused: Vec<String>,
     failed_launch: HashSet<String>,
-    hid_others: bool,
+    hid_others: u8,
     raised_open: bool,
     until: Instant,
 }
@@ -206,15 +209,18 @@ impl App {
         self.st.space_bringing = Some((id, 0, total));
         self.dirty |= topic::VIEW | topic::LISTS;
         let got = vec![None; total];
+        let initial_wins: HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
         self.bringing = Some(Bringing {
             space,
+            desktop: wins::current_desktop_id(),
             got,
             asked: HashMap::new(),
             settling: HashMap::new(),
             suppressed: HashSet::new(),
+            initial_wins,
             refused: vec![],
             failed_launch: HashSet::new(),
-            hid_others: false,
+            hid_others: if self.stage_off_for_workspace { 2 } else { 1 },
             raised_open: false,
             until: Instant::now() + PATIENCE,
         });
@@ -226,6 +232,14 @@ impl App {
             self.st.space_bringing = None;
             return;
         };
+        if wins::current_desktop_id() != b.desktop {
+            // User switched Virtual Desktops mid-launch — cancel cleanly instead of relaunching duplicates onto the new desktop.
+            self.st.space_bringing = None;
+            self.cancel(Tick::Spaces);
+            self.dirty |= topic::VIEW | topic::LISTS;
+            drop(b);
+            return;
+        }
         let first = b.asked.is_empty() && b.got.iter().all(|g| g.is_none());
         self.windows();
         // A splash screen or hidden helper window leaves `st.wins` even while its HWND still exists.
@@ -273,13 +287,13 @@ impl App {
                 }
             }
         }
-        // Optionally minimize unrelated windows (re-checked during settle passes too so StageFlow-tucked windows
-        // that finish restoring asynchronously after `stage_disengage` are cleanly tucked away as well!).
-        if self.st.cfg.bar.space_hide_others && !self.run.hands_off {
-            b.hid_others = true;
+        // Optionally minimize unrelated windows from the initial snapshot (once normally, or twice when
+        // disengaging StageFlow so async-restored tucked windows are caught — never minimizing newly opened user apps).
+        if self.st.cfg.bar.space_hide_others && !self.run.hands_off && b.hid_others > 0 {
+            b.hid_others -= 1;
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {
-                if !w.minimized && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() {
+                if !w.minimized && b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() {
                     if b.suppressed.insert(w.hwnd) {
                         wins::set_transitions_disabled(w.hwnd, true);
                     }
@@ -417,7 +431,10 @@ impl App {
             }
             let already_ok = wins::is_in_place(h, vis, true, false);
             if !already_ok {
-                let _ = wins::put_visible(h, vis, false);
+                if !wins::put_visible(h, vis, false) && wins::is_iconic(h) {
+                    // Elevated (admin) windows refuse SetWindowPlacement/ShowWindowAsync from non-elevated Smoove.
+                    wins::activate(h);
+                }
                 needs_settle = true;
             }
             wins::raise(h);

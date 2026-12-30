@@ -162,7 +162,7 @@ impl Machine {
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
     fn agree(&mut self, vk: u16, h: Held, now: u32) {
-        if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL) {
+        if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL | VK_CONTROL) {
             // These change with this very event.
             return;
         }
@@ -179,11 +179,23 @@ impl Machine {
                 self.down[VK_RWIN.0 as usize] = false;
             }
         }
-        self.alt &= h.alt;
-        self.shift &= h.shift;
+        if !h.alt {
+            self.alt = false;
+            self.alt_kept = false;
+            self.down[VK_LMENU.0 as usize] = false;
+            self.down[VK_RMENU.0 as usize] = false;
+            self.down[VK_MENU.0 as usize] = false;
+        }
+        if !h.shift {
+            self.shift = false;
+            self.down[VK_LSHIFT.0 as usize] = false;
+            self.down[VK_RSHIFT.0 as usize] = false;
+            self.down[VK_SHIFT.0 as usize] = false;
+        }
         if !h.ctrl {
             self.down[VK_LCONTROL.0 as usize] = false;
             self.down[VK_RCONTROL.0 as usize] = false;
+            self.down[VK_CONTROL.0 as usize] = false;
         }
     }
     /// Win went down where we could not see it. From here on it is a press like any other.
@@ -281,7 +293,8 @@ impl Machine {
                 return Verdict { swallow: true, mask: false, key: (down && !(was && k == Key::Mute)).then_some(k) };
             }
         }
-        if on.lock_keys && down && !was && !self.win && !self.alt {
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+        if on.lock_keys && down && !was && !self.win && !self.alt && !ctrl {
             if v == VK_CAPITAL {
                 let active = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 };
                 return Verdict { swallow: false, mask: false, key: Some(Key::CapsLock(!active)) };
@@ -291,7 +304,6 @@ impl Machine {
                 return Verdict { swallow: false, mask: false, key: Some(Key::NumLock(!active)) };
             }
         }
-        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
         let right = self.down[VK_RMENU.0 as usize];
         if v == VK_TAB && self.alt && ctrl && !right && !self.win && on.alt_tab && !on.switching {
             self.alt_kept = true;
@@ -460,12 +472,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         });
                         return LRESULT(1);
                     } else if vk == VK_SPACE && down && !mods && GetAsyncKeyState(VK_SHIFT.0 as i32) >= 0 {
+                        let win_held_machine = STATE.with_borrow(|(m, _)| m.win);
                         let open = PREVIEW_OPEN.load(Relaxed);
                         let in_explorer = crate::preview::is_explorer_file_list_focused();
                         let typed_recently = GetTickCount64().saturating_sub(LAST_TYPING.load(Relaxed)) < smooth_core::preview::TYPING_GRACE_MS;
-                        // When Preview is open (including pinned), only intercept Space if Smoove or Explorer's file list is focused!
-                        // Never steal Space from Notepad/Discord/browsers while a preview is pinned on the side.
-                        if (open && (crate::wins::is_own_foreground() || in_explorer)) || (!open && !typed_recently && in_explorer) {
+                        // When Preview is open (and unpinned), only intercept Space if Smoove's Preview panel or Explorer's file list is focused;
+                        // never hijack deferred Win+Space (PowerToys) or steal Space from Notepad/Discord/browsers while pinned.
+                        if !win_held_machine && ((open && (crate::wins::is_own_foreground() || in_explorer)) || (!open && !typed_recently && in_explorer)) {
                             let repeat = PREVIEW_EATEN.swap(true, Relaxed);
                             if !repeat {
                                 STATE.with_borrow(|(_, post)| {
@@ -476,6 +489,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             }
                             return LRESULT(1);
                         }
+                        // Clear stale PREVIEW_EATEN (e.g. if previous key-up was missed over an elevated window).
+                        PREVIEW_EATEN.store(false, Relaxed);
+                    } else if vk == VK_SPACE && down {
+                        PREVIEW_EATEN.store(false, Relaxed);
                     }
                 }
                 let is_win = matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN);

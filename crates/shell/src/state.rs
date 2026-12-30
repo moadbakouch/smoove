@@ -508,8 +508,8 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
-    /// One-click end task for a grouped executable row in the Processor / Memory pill.
-    EndExe(String, Vec<u32>),
+    /// One-click end task for a grouped executable row in the Processor / Memory pill: `(exe_path, [(pid, create_time)])`.
+    EndExe(String, Vec<(u32, u64)>),
     Window(isize),
     /// Restore a paired group of two windows to their side-by-side / stacked places.
     Pair(isize, isize),
@@ -1748,11 +1748,11 @@ impl State {
         }
     }
     pub fn pill_toast(&self) -> Option<&Toast> {
-        if self.cfg.alerts.place.is_banner() {
+        if self.cfg.alerts.place.is_banner() || self.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
             return None;
         }
         let now = Instant::now();
-        self.toasts.iter().find(|t| t.to != To::Try).filter(|t| t.until > now)
+        self.toasts.iter().find(|t| t.to != To::Try && t.until > now)
     }
     /// Newest first.
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
@@ -1826,9 +1826,9 @@ impl State {
     pub fn dock(&self) -> Vec<&Task> {
         self.dock_on(self.primary_monitor)
     }
-    /// Active window pairs involving `id` on `monitor`.
+    /// Active window pairs involving `id` on `monitor` (suppressed while StageFlow owns window grouping).
     pub fn pairs_for_app(&self, id: &str, monitor: isize) -> Vec<&smooth_core::pairs::Pair> {
-        if !self.cfg.bar.window_pairs {
+        if !self.cfg.bar.window_pairs || self.cfg.bar.stage.enabled {
             return Vec::new();
         }
         self.pairs
@@ -2419,5 +2419,28 @@ warn = false
         assert_eq!(st.sender(&note("5319275a.whatsappdesktop_cv1g1gvanyjgm!app", "")), "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App");
         assert_eq!(st.sender(&note("com.squirrel.discord.discord", "Discord")), r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe");
         assert_eq!(st.sender(&note("", "Discord")), r"C:\Users\Me\AppData\Local\Discord\app-1.0\Discord.exe");
+    }
+    #[test]
+    fn animations_stay_on_when_windows_performance_disables_system_animations() {
+        // Simulates Windows Advanced System Settings -> Performance -> "Adjust for best performance"
+        // (SPI_GETCLIENTAREAANIMATION = false, transparency = false).
+        let perf_look = os::util::SystemLook { dark: true, transparency: false, animations: false, h24: true, french: false };
+        let mut st = State::new(Config::default(), perf_look);
+        assert!(st.animations(), "Smoove animations must stay enabled by default even when Windows disables client-area animations");
+        st.cfg.look.reduce_motion = true;
+        assert!(!st.animations(), "Smoove's own Reduce motion switch must disable animations");
+    }
+    #[test]
+    fn pill_toast_skips_expired_head_and_respects_alerts_off() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, french: false };
+        let mut st = State::new(Config::default(), look);
+        st.cfg.alerts.place = smooth_core::config::AlertPlace::Pill;
+        let past = Instant::now() - Duration::from_secs(5);
+        let future = Instant::now() + Duration::from_secs(30);
+        st.push_toast(os::notify::Note { title: "live".into(), ..Default::default() }, future, To::Offer);
+        st.push_toast(os::notify::Note { title: "expired".into(), ..Default::default() }, past, To::Sender);
+        assert_eq!(st.pill_toast().map(|t| t.note.title.as_str()), Some("live"));
+        st.cfg.alerts.place = smooth_core::config::AlertPlace::Off;
+        assert!(st.pill_toast().is_none());
     }
 }

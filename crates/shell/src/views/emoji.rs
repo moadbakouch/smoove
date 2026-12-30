@@ -82,7 +82,8 @@ pub fn draw(ui: &mut Ui) {
     let foot = a.cut_bottom(22.0);
     a.cut_bottom(8.0);
     let list = hits(st);
-    let name = list.get(st.emoji_selected).map_or("", |h| h.name.as_str());
+    let sel = st.emoji_selected.min(list.len().saturating_sub(1));
+    let name = list.get(sel).map_or("", |h| h.name.as_str());
     ui.text(name, foot, 12.0, 400, c.dim);
 
     if list.is_empty() {
@@ -105,6 +106,7 @@ pub fn body(ui: &mut Ui) {
             let on = idx == sel;
             if on {
                 ui.p.fill(r, 10.0, c.accent.alpha(0.20));
+                ui.out.ring = Some((r, 10.0));
             }
             ui.center(&hit.glyph, r, 21.0, 400, c.text);
             let s = ui.spot(r, &hit.name, 10.0, Act::EmojiPick(hit.glyph.clone()));

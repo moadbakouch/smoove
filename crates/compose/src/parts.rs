@@ -211,6 +211,11 @@ impl Pieces {
         e.SetReferenceParameter(h!("s"), scroller)?;
         self.visual.StartAnimation(h!("Opacity"), &e)
     }
+    /// Detach any prior scroll-edge opacity expression when a body shrinks to non-scrollable.
+    pub fn unsoften(&self) -> Result<()> {
+        self.visual.StopAnimation(h!("Opacity"))?;
+        self.visual.SetOpacity(1.0)
+    }
 }
 
 /// Bars that dance to the music.

@@ -322,11 +322,12 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     if old.is_null() {
         return raw();
     }
-    // Verify the mapped shared region is writable and large enough before reading or writing back.
+    // Verify the mapped shared region is committed, writable, and has enough bytes remaining from `old`.
     let mut mbi = MEMORY_BASIC_INFORMATION::default();
     let queried = unsafe { VirtualQuery(Some(old), &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) };
     let writable = matches!(mbi.Protect, PAGE_READWRITE | PAGE_WRITECOPY);
-    if queried == 0 || mbi.RegionSize < size_of::<AppBarDataV2>() || !writable {
+    let avail = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize).saturating_sub(old as usize);
+    if queried == 0 || mbi.State != windows::Win32::System::Memory::MEM_COMMIT || avail < size_of::<AppBarDataV2>() || !writable {
         unsafe {
             let _ = (sh.unlock)(old);
         }

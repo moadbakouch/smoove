@@ -37,7 +37,8 @@ pub struct Stats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
     pub exe: String,
-    pub pids: Vec<u32>,
+    /// `(pid, creation_filetime)` pairs so one-click End task verifies process identity and never kills a recycled PID.
+    pub pids: Vec<(u32, u64)>,
     pub cpu: f32,
     pub memory: u64,
 }
@@ -151,11 +152,11 @@ impl Sampler {
                     if !exe.is_empty() {
                         match out.iter_mut().find(|o| o.exe.eq_ignore_ascii_case(&exe)) {
                             Some(o) => {
-                                o.pids.push(pid);
+                                o.pids.push((pid, create));
                                 o.cpu = (o.cpu + cpu).min(1.0);
                                 o.memory = o.memory.saturating_add(memory);
                             }
-                            None => out.push(Process { exe, pids: vec![pid], cpu, memory }),
+                            None => out.push(Process { exe, pids: vec![(pid, create)], cpu, memory }),
                         }
                     }
                 }
@@ -186,6 +187,9 @@ impl Sampler {
         let now = Instant::now();
         let nic_total = (nic_down + nic_up).max(0.0);
         let dt = self.io_at.map(|at| now.saturating_duration_since(at).as_secs_f64()).filter(|&s| s >= 0.2 && s <= STALE.as_secs_f64());
+        if self.io_at.is_some() && dt.is_none() {
+            self.net_tracker.reset();
+        }
 
         // Fast-exit when NIC is quiet (< 0.75 MB/s) — still lets NetTopTracker decay cleanly with zero process scanning.
         if nic_total < smooth_core::stats::NET_TOP_THRESHOLD_BPS * 0.75 {

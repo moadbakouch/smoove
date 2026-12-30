@@ -90,6 +90,7 @@ pub fn several(label: &str, spec: &str) -> Vec<String> {
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);
 static PICK_CURSOR: AtomicIsize = AtomicIsize::new(0);
+static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 static HOOK_DONE: AtomicBool = AtomicBool::new(true);
 const IDLE: u8 = 0;
@@ -186,9 +187,19 @@ unsafe extern "system" fn cursor_wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
                 return LRESULT(1);
             }
         }
+        WM_CLOSE => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
         // Fallback click handlers directly on the overlay window so picking/cancelling STILL works
         // even if Windows UIPI blocks `WH_MOUSE_LL` when an elevated window has focus!
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN => return LRESULT(0),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN if STATE.load(SeqCst) == LOOKING => return LRESULT(0),
         WM_LBUTTONUP if STATE.load(SeqCst) == LOOKING => {
             let (x, y) = smooth_platform::util::cursor();
             AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
@@ -225,16 +236,22 @@ unsafe fn create_cursor_overlay(cursor: HCURSOR) -> Option<HWND> {
     }
 }
 
-fn under(x: i32, y: i32) -> Color {
+fn under(x: i32, y: i32) -> Option<Color> {
     unsafe {
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let c = GetPixel(dc, x, y).0;
         ReleaseDC(None, dc);
-        smooth_core::color::rgb((c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff))
+        if c == 0xFFFF_FFFF {
+            return None;
+        }
+        Some(smooth_core::color::rgb((c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff)))
     }
 }
 fn finish(state: u8) -> LRESULT {
-    STATE.store(state, SeqCst);
+    let _ = STATE.compare_exchange(LOOKING, state, SeqCst, SeqCst);
     unsafe { PostQuitMessage(0) };
     LRESULT(1)
 }
@@ -258,10 +275,26 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 unsafe extern "system" fn keys(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 && (*(l.0 as *const KBDLLHOOKSTRUCT)).vkCode == VK_ESCAPE.0 as u32 {
+        let msg = w.0 as u32;
+        if code == HC_ACTION as i32 && STATE.load(SeqCst) == LOOKING && matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && (*(l.0 as *const KBDLLHOOKSTRUCT)).vkCode == VK_ESCAPE.0 as u32 {
             return finish(DROPPED);
         }
         CallNextHookEx(None, code, w, l)
+    }
+}
+
+fn signal_hook_stop() {
+    let h = HOOK_HWND.load(SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    let tid = HOOK_TID.load(SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -273,31 +306,40 @@ pub fn colour(link: &Link) {
     let (x, y) = smooth_platform::util::cursor();
     AT.store((x as i64) << 32 | y as u32 as i64, SeqCst);
     HOOK_DONE.store(false, SeqCst);
+    HOOK_HWND.store(0, SeqCst);
     HOOK_TID.store(0, SeqCst);
     smooth_platform::util::thread("colour hook", || unsafe {
-        HOOK_TID.store(GetCurrentThreadId(), SeqCst);
+        let mut m = MSG::default();
+        // Force creation of the thread message queue BEFORE publishing HOOK_TID / HOOK_HWND.
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
         let custom_cursor = create_crosshair_cursor();
         let active_cursor = custom_cursor.or_else(|| LoadCursorW(None, IDC_CROSS).ok());
         if let Some(cur) = active_cursor {
             PICK_CURSOR.store(cur.0 as isize, SeqCst);
         }
         let overlay = active_cursor.and_then(|cur| create_cursor_overlay(cur));
+        if let Some(hwnd) = overlay {
+            HOOK_HWND.store(hwnd.0 as isize, SeqCst);
+        }
+        HOOK_TID.store(GetCurrentThreadId(), SeqCst);
         let hooks = [SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), None, 0), SetWindowsHookExW(WH_KEYBOARD_LL, Some(keys), None, 0)];
-        if hooks.iter().all(|h| h.is_ok()) {
-            let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+        if hooks.iter().all(|h| h.is_ok()) && STATE.load(SeqCst) == LOOKING {
+            while STATE.load(SeqCst) == LOOKING && GetMessageW(&mut m, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
-        } else {
-            STATE.store(DROPPED, SeqCst);
+        } else if !hooks.iter().all(|h| h.is_ok()) {
+            let _ = STATE.compare_exchange(LOOKING, DROPPED, SeqCst, SeqCst);
         }
         for h in hooks.into_iter().flatten() {
             let _ = UnhookWindowsHookEx(h);
         }
         if let Some(hwnd) = overlay {
-            let _ = DestroyWindow(hwnd);
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = DestroyWindow(hwnd);
+            }
         }
+        HOOK_HWND.store(0, SeqCst);
         PICK_CURSOR.store(0, SeqCst);
         HOOK_TID.store(0, SeqCst);
         if let Some(cur) = custom_cursor {
@@ -312,37 +354,39 @@ pub fn colour(link: &Link) {
             // Escape backup: even if Windows UIPI blocks `WH_KEYBOARD_LL` over an elevated window,
             // polling `GetAsyncKeyState(VK_ESCAPE)` guarantees Esc ALWAYS exits and destroys the overlay!
             if STATE.load(SeqCst) == LOOKING && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
-                STATE.store(DROPPED, SeqCst);
-                let tid = HOOK_TID.load(SeqCst);
-                if tid != 0 {
-                    unsafe {
-                        let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
-                    }
-                }
+                let _ = STATE.compare_exchange(LOOKING, DROPPED, SeqCst, SeqCst);
+                signal_hook_stop();
             }
             let state = STATE.load(SeqCst);
             let at = AT.load(SeqCst);
             let (x, y) = ((at >> 32) as i32, at as i32);
             if state == DROPPED {
+                signal_hook_stop();
                 link.send(Msg::Picked(None));
                 break;
             }
             // What is under a resting pointer may change as well.
-            let now = (under(x, y), x, y, state == TAKEN);
-            if last != Some(now) {
-                last = Some(now);
-                link.send(Msg::Picked(last));
+            if let Some(col) = under(x, y) {
+                let now = (col, x, y, state == TAKEN);
+                if last != Some(now) {
+                    last = Some(now);
+                    link.send(Msg::Picked(last));
+                }
+            } else if state == TAKEN {
+                link.send(Msg::Picked(None));
             }
             if state == TAKEN {
+                signal_hook_stop();
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(12));
         }
-        // Wait briefly for the hook thread to finish destroying the overlay & cursor before allowing re-entry.
-        for _ in 0..25 {
+        // Wait until the hook thread finishes destroying the overlay & cursor before resetting STATE to IDLE.
+        for _ in 0..100 {
             if HOOK_DONE.load(SeqCst) {
                 break;
             }
+            signal_hook_stop();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         STATE.store(IDLE, SeqCst);

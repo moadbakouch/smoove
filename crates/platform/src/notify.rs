@@ -128,12 +128,34 @@ pub fn toast_windows() -> Vec<HWND> {
     out
 }
 
+static HID_TOASTS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
 /// Hide or restore Windows' native bottom-right toast banner window without affecting Action Center or `UserNotificationListener`.
+/// Only restores windows that were actually visible when Smoove hid them, preventing empty toast flashes on exit.
 pub fn set_suppress_banners(on: bool) {
     SUPPRESS_BANNERS.store(on, SeqCst);
-    for h in toast_windows() {
-        unsafe {
-            let _ = ShowWindow(h, if on { SW_HIDE } else { SW_SHOWNA });
+    if on {
+        let mut hid = HID_TOASTS.lock().unwrap_or_else(|e| e.into_inner());
+        for h in toast_windows() {
+            unsafe {
+                if IsWindowVisible(h).as_bool() {
+                    let _ = ShowWindow(h, SW_HIDE);
+                    let id = crate::util::id(h);
+                    if !hid.contains(&id) {
+                        hid.push(id);
+                    }
+                }
+            }
+        }
+    } else {
+        let prev = std::mem::take(&mut *HID_TOASTS.lock().unwrap_or_else(|e| e.into_inner()));
+        for id in prev {
+            let h = crate::util::hwnd(id);
+            unsafe {
+                if IsWindow(Some(h)).as_bool() {
+                    let _ = ShowWindow(h, SW_SHOWNA);
+                }
+            }
         }
     }
 }
@@ -395,9 +417,11 @@ fn index(list: &Path) -> Option<[u8; 48]> {
 
 /// Changes whenever `wpndatabase.db` commits a transaction — including when SQLite reuses
 /// pre-allocated WAL space (detected via the `-shm` WAL-index `iChange`/`mxFrame` header).
+/// Treats a missing `-wal` file (e.g. after checkpoint) as a valid empty sentinel so the listener
+/// never falls into a tight fallback scan loop.
 fn stamp(list: &Path) -> Option<DbStamp> {
     let (db_len, db_mod, db_hdr) = front_of(list)?;
-    let (wal_len, wal_mod, wal_hdr) = front_of(&beside(list, "-wal"))?;
+    let (wal_len, wal_mod, wal_hdr) = front_of(&beside(list, "-wal")).unwrap_or((0, std::time::UNIX_EPOCH, [0; 32]));
     let shm_hdr = front_of(&beside(list, "-shm")).map_or([0; 48], |f| f.2);
     Some(DbStamp { db_len, db_mod, db_hdr, wal_len, wal_mod, wal_hdr, shm_hdr })
 }
@@ -485,10 +509,10 @@ fn ask(n: &UserNotification) -> Result<Note> {
 }
 
 /// Lightweight WAL/SHM header check interval as safety net alongside event-driven `NotificationChanged` + WinEvent `wake()`.
-const LOOK: Duration = Duration::from_millis(350);
-const ANYWAY: Duration = Duration::from_secs(30);
+const LOOK: Duration = Duration::from_secs(2);
+const ANYWAY: Duration = Duration::from_secs(60);
 /// How often everything about the list is looked at, and not only the index.
-const WHOLE: Duration = Duration::from_secs(3);
+const WHOLE: Duration = Duration::from_secs(10);
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -654,11 +678,12 @@ mod tests {
         let log = PathBuf::from(format!("{}-wal", list.display()));
         let shm = PathBuf::from(format!("{}-shm", list.display()));
         std::fs::write(&list, "list").unwrap();
-        assert_eq!(stamp(&list), None, "without the WAL file there is nothing to go by");
+        let without_wal = stamp(&list);
+        assert!(without_wal.is_some(), "missing -wal must still produce a valid sentinel stamp so idle polling stays quiet");
         let mut open = std::fs::File::create(&log).unwrap();
         std::fs::write(&shm, [0u8; 48]).unwrap();
         let before = stamp(&list);
-        assert!(before.is_some() && before == stamp(&list));
+        assert!(before.is_some() && before == stamp(&list) && before != without_wal);
         // Overwrite -shm in place without changing file size: must change the stamp!
         let mut buf = [0u8; 48];
         buf[16] = 7;
@@ -689,12 +714,7 @@ mod tests {
         restore_banners();
         assert!(!suppress_banners());
         for &(h, orig) in &was_visible {
-            assert!(unsafe { IsWindowVisible(h).as_bool() }, "native toast window should be restored");
-            if !orig {
-                unsafe {
-                    let _ = ShowWindow(h, SW_HIDE);
-                }
-            }
+            assert_eq!(unsafe { IsWindowVisible(h).as_bool() }, orig, "native toast window visibility should match original state without flashing hidden windows");
         }
     }
 }

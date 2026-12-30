@@ -286,11 +286,11 @@ pub fn work_area(monitor: isize) -> Option<Rect> {
     }
 }
 
-/// Visible frame (without invisible DWM borders) and maximised flag for a top-level window.
+/// Visible frame (without invisible DWM borders) and maximised flag for a live non-minimized top-level window.
 pub fn frame_info(h: isize) -> Option<(Rect, bool)> {
     unsafe {
         let w = hwnd(h);
-        if !IsWindow(Some(w)).as_bool() {
+        if !IsWindow(Some(w)).as_bool() || IsIconic(w).as_bool() {
             return None;
         }
         let max = IsZoomed(w).as_bool();
@@ -375,9 +375,10 @@ pub fn landing(h: isize, x: i32, y: i32) -> Option<Landing> {
             let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
             x as f32
         };
-        let (was, to) = (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST));
-        let (old, new) = (info(was)?, info(to)?);
         let hidden = IsIconic(w).as_bool();
+        let was = if hidden { MonitorFromRect(&p.rcNormalPosition, MONITOR_DEFAULTTONEAREST) } else { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) };
+        let to = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let (old, new) = (info(was)?, info(to)?);
         let maximized = IsZoomed(w).as_bool() || hidden && p.flags.contains(WPF_RESTORETOMAXIMIZED);
         if maximized && !hidden && was == to {
             return None;
@@ -1319,6 +1320,37 @@ pub fn is_anticheat_pid(pid: u32) -> bool {
 pub fn end_task(pid: u32) -> bool {
     !is_shell(pid) && !is_anticheat_pid(pid) && end(pid)
 }
+/// End a specific process instance only after verifying via Toolhelp (no anti-cheat handle)
+/// and live `GetProcessTimes` + `QueryFullProcessImageNameW` that the PID was not recycled
+/// and is not a protected system/shell/anti-cheat executable.
+pub fn end_task_verified(pid: u32, expected_exe: &str, expected_create_time: u64) -> bool {
+    if pid <= 4 || pid == std::process::id() || is_shell(pid) || is_anticheat_pid(pid) || !smooth_core::stats::can_end_process_exe(expected_exe) {
+        return false;
+    }
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut ok = false;
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+            let actual_exe = String::from_utf16_lossy(&buf[..len as usize]);
+            let mut time_ok = true;
+            if expected_create_time != 0 {
+                let (mut a, mut b, mut k, mut u) = Default::default();
+                if GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u).is_ok() {
+                    let create = ((a.dwHighDateTime as u64) << 32) | (a.dwLowDateTime as u64);
+                    time_ok = create == expected_create_time;
+                } else {
+                    time_ok = false;
+                }
+            }
+            if time_ok && actual_exe.eq_ignore_ascii_case(expected_exe) && smooth_core::stats::can_end_process_exe(&actual_exe) {
+                ok = TerminateProcess(p, 1).is_ok();
+            }
+        }
+        let _ = CloseHandle(p);
+        ok
+    }
+}
 pub fn end(pid: u32) -> bool {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
@@ -1572,6 +1604,22 @@ pub enum Change {
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+static WATCH_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const WM_SYNC_FOLLOW: u32 = WM_APP + 1;
+
+/// Enable or disable `EVENT_OBJECT_LOCATIONCHANGE` tracking on the active foreground thread immediately
+/// (unhooking any active fullscreen game thread right away instead of waiting for the next focus change).
+pub fn set_follow(on: bool) {
+    let prev = FOLLOW.swap(on, Relaxed);
+    if prev != on {
+        let tid = WATCH_TID.load(Relaxed);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_SYNC_FOLLOW, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
 /// Report `Change::DragStart` and `Change::DragEnd` for C6 Window Zones.
 pub static ZONES: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
@@ -1727,9 +1775,16 @@ pub fn watch(post: Post<Change>) {
         }
         follow(GetForegroundWindow());
         let mut m = MSG::default();
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+        WATCH_TID.store(GetCurrentThreadId(), Relaxed);
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.message == WM_SYNC_FOLLOW {
+                follow(GetForegroundWindow());
+                continue;
+            }
             DispatchMessageW(&m);
         }
+        WATCH_TID.store(0, Relaxed);
     });
 }
 

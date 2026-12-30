@@ -516,7 +516,11 @@ pub fn parse_model_meta(tool: Tool, said: &str) -> Vec<ModelMeta> {
                     let loaded_instances: Vec<String> = m
                         .get("loaded_instances")
                         .and_then(Value::as_array)
-                        .map(|arr| arr.iter().filter_map(|inst| inst.get("id").or_else(|| inst.get("instance_id")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)).collect())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|inst| inst.as_str().or_else(|| inst.get("id").or_else(|| inst.get("instance_id")).and_then(Value::as_str)).filter(|s| !s.is_empty()).map(String::from))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     let loaded = !loaded_instances.is_empty() || m.get("loaded_instances").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
                     Some(ModelMeta { name, size_bytes, param_size: s(&m, "/params_string"), quant: s(&m, "/quantization/name"), loaded, loaded_instances })
@@ -946,7 +950,7 @@ impl Heard {
         }
     }
     fn good(&self) -> Result<(), Why> {
-        if self.text.trim().is_empty() {
+        if plain(&self.text).is_empty() {
             Err(Why::Other(String::new()))
         } else {
             Ok(())

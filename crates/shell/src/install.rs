@@ -12,7 +12,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -167,7 +166,7 @@ pub fn launch_installed(tour: bool) -> Done {
 /// Copy the currently running binary to `%LOCALAPPDATA%\Programs\Smoove\smoove.exe` without stopping ourselves.
 /// Call `launch_installed` right as this process exits.
 pub fn install_self() -> Done {
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com = util::ComGuard::sta();
     let (from, to) = (exe(), target_exe());
     if !same_path(&from, &to) {
         copy_binary(&from, &to)?;
@@ -178,7 +177,7 @@ pub fn install_self() -> Done {
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let _com = util::ComGuard::sta();
     let (from, to) = (exe(), target_exe());
     let mut place = None;
     if !same_path(&from, &to) {
@@ -201,7 +200,7 @@ pub fn install() -> Done {
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
     let to = home().join("smoove.exe");
-    if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
+    if !same_path(&exe(), &to) || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -216,8 +215,11 @@ pub fn uninstall() -> Done {
         return Ok(());
     }
     let to = home().join("smoove.exe");
-    call(Call::Quit);
-    std::thread::sleep(Duration::from_millis(1500));
+    if let Some(pid) = call(Call::Quit) {
+        let _ = crate::guard::ended(pid, Duration::from_secs(10));
+    } else {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     // Nobody comes after this one.
     smooth_platform::tray::end_between();
     smooth_platform::match_win::undo_all();
@@ -226,7 +228,8 @@ pub fn uninstall() -> Done {
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
-    if exe() == to {
+    let is_self = same_path(&exe(), &to);
+    if is_self {
         crate::update::clean();
     }
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
@@ -236,7 +239,7 @@ pub fn uninstall() -> Done {
         let _ = std::fs::remove_dir_all(util::data_dir());
     }
     ask(tr("Smoove has been removed."), MB_OK | MB_ICONINFORMATION);
-    if exe() == to {
+    if is_self {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
         // Pass paths via environment variables with delayed expansion so special characters never inject commands.
@@ -271,7 +274,7 @@ pub fn failed(e: &Error) {
 const FLAG: &str = "--claude-statusline";
 
 fn claude_settings() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
+    util::env_var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
 }
 /// The status line the user had before, which keeps working.
 fn earlier_line() -> PathBuf {
@@ -321,9 +324,13 @@ pub fn claude_ready() -> bool {
 pub fn claude_setup() -> Result<(), String> {
     let mut m = read_settings()?;
     let p = claude_settings();
-    // The app alone makes that folder too, but shows no such line.
-    if !p.parent().is_some_and(|d| d.is_dir()) || crate::jobs::ai_program(smooth_core::ask::Tool::Claude).is_none() {
+    if crate::jobs::ai_program(smooth_core::ask::Tool::Claude).is_none() {
         return Err(tr("Claude Code was not found on this computer").into());
+    }
+    if let Some(dir) = p.parent() {
+        if !dir.is_dir() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
     }
     match line_of(&m) {
         Some(c) if c.contains(FLAG) => {}

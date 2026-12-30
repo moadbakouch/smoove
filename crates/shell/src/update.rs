@@ -57,6 +57,10 @@ pub fn look(link: &Link, patches: bool) {
         let path = format!("repos/{REPO}/releases/latest");
         let text = match web::get(&format!("https://api.github.com/{path}")) {
             Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
+            Err(e) if web::rate_limited(&e) => match gh(&[&path]) {
+                Some(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+                None => Err(e),
+            },
             r => r.map(Some),
         };
         link.send(Msg::Release(match text {
@@ -177,35 +181,53 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if exe == me {
         return;
     }
+    let norm = |p: &str| p.trim_start_matches(r"\\?\").replace('/', "\\");
     if pid != 0 && pid != std::process::id() && !guard::ended(pid, Duration::from_secs(20)) {
         // Only terminate the process if it is actually this app's previous copy.
-        let same = smooth_platform::util::process_path(pid).is_some_and(|p| p.eq_ignore_ascii_case(&me.to_string_lossy()) || p.eq_ignore_ascii_case(&exe.to_string_lossy()));
+        let me_n = norm(&me.to_string_lossy());
+        let exe_n = norm(&exe.to_string_lossy());
+        let same = smooth_platform::util::process_path(pid).is_some_and(|p| {
+            let pn = norm(&p);
+            pn.eq_ignore_ascii_case(&me_n) || pn.eq_ignore_ascii_case(&exe_n)
+        });
         if same {
             smooth_platform::wins::end(pid);
+            let _ = guard::ended(pid, Duration::from_secs(5));
         }
     }
     let safe_args = handover_args(args);
     let start = || Command::new(&exe).args(&safe_args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
-    let ok = start().is_ok_and(|mut p| match wait(&mut p, Duration::from_secs(20)) {
-        // Somebody may have closed it already.
-        Some(ok) => ok,
-        None if win::there() => true,
-        None => {
-            let _ = p.kill();
-            false
+    let ok = start().is_ok_and(|mut p| {
+        let new_pid = p.id();
+        match wait(&mut p, Duration::from_secs(20)) {
+            // An immediate exit 0 while the old instance is still alive means `guard::alone()` bounced us.
+            Some(true) => !guard::running() || (pid == 0 || guard::ended(pid, Duration::from_millis(50))),
+            Some(false) => false,
+            None if win::there() && (pid == 0 || pid != new_pid) => true,
+            None => {
+                let _ = p.kill();
+                let _ = p.wait();
+                false
+            }
         }
     });
     if ok {
         return;
     }
     // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
-    let _ = std::fs::remove_file(new(&exe));
-    if std::fs::rename(&exe, new(&exe)).and_then(|_| std::fs::rename(&me, &exe)).is_ok() {
+    let mut bad = new(&exe);
+    if std::fs::remove_file(&bad).is_err() && bad.exists() {
+        bad = exe.with_extension(format!("bad.{}.exe", std::process::id()));
+    }
+    if std::fs::rename(&exe, &bad).and_then(|_| std::fs::rename(&me, &exe)).is_ok() {
         let mut m: Memory = store::load(&memory_file());
         m.failed = version.into();
         let _ = store::save(&memory_file(), &m);
+        let _ = start();
+    } else {
+        // Fallback: if rename was blocked (e.g. AV lock), relaunch the known-good old binary directly.
+        let _ = Command::new(&me).args(&safe_args).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
-    let _ = start();
 }
 
 #[cfg(test)]

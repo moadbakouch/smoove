@@ -647,8 +647,8 @@ impl App {
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         if n == DESK {
-            // What is open on the bar closes when somebody clicks elsewhere, and this is elsewhere.
-            if self.panel().is_some_and(crate::app::closes_on_blur) {
+            // What is open on the bar closes when somebody clicks elsewhere, except a pinned Preview.
+            if self.panel().is_some_and(crate::app::closes_on_blur) && !(self.panel() == Some(&What::Preview) && self.st.preview_pinned) {
                 self.close(false);
             }
             self.desk_active = true;
@@ -1898,11 +1898,11 @@ impl App {
             }
             VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
-            VK_LEFT | VK_RIGHT if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+            VK_LEFT | VK_RIGHT if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewStep(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
                 return;
             }
-            VK_PRIOR | VK_NEXT if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+            VK_PRIOR | VK_NEXT if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewPdfPage(if k == VK_PRIOR { -1 } else { 1 }), self.keyboard());
                 return;
             }
@@ -1929,23 +1929,23 @@ impl App {
                     }
                 }
             }
-            VK_C if ctrl && self.panel() == Some(&What::Preview) && !menu => {
+            VK_C if ctrl && !desk && self.panel() == Some(&What::Preview) && !menu => {
                 if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
                     let _ = smooth_platform::shell_menu::clipboard_files(self.link_host(), &[p], false);
                 }
                 return;
             }
-            VK_RETURN if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu => {
+            VK_RETURN if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewOpen, self.keyboard());
                 return;
             }
-            VK_K if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
+            VK_K if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
                 if matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Media { .. })) {
                     self.act(Act::PreviewMediaToggle, self.keyboard());
                 }
                 return;
             }
-            VK_M if self.focus.is_none() && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
+            VK_M if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu && !ctrl => {
                 if matches!(self.st.preview.as_ref().map(|p| &p.content), Some(smooth_core::preview::PreviewContent::Media { .. })) {
                     self.act(Act::PreviewMediaMute, self.keyboard());
                 }
@@ -2373,7 +2373,7 @@ impl App {
             }
             Key::Switch(back) => {
                 let mut first_stage_step = true;
-                if self.st.switch.is_empty() && !self.st.switch_stage_mode {
+                if self.switch_all.is_empty() && !self.st.switch_stage_mode {
                     self.windows_for_switcher();
                     let stage_mode = self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off;
                     if stage_mode {
@@ -2661,7 +2661,12 @@ impl App {
         self.switch_all.retain(|x| *x != h);
         let Some(i) = self.st.switch.iter().position(|x| *x == h) else { return };
         self.st.switch.remove(i);
-        self.st.selected = after_closing(self.st.selected, i, self.st.switch.len());
+        let total = self.st.switch.len() + self.st.switcher_pairs().len();
+        if total == 0 {
+            self.end_switch();
+            return;
+        }
+        self.st.selected = after_closing(self.st.selected, i, total);
         self.dirty |= topic::VIEW;
     }
     /// One row up or down.

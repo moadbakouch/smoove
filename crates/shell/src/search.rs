@@ -254,11 +254,19 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     sort(&mut v);
     v
 }
+/// True ONLY for Windows Search file/folder hits (never for App Folders or Folder Items that have a custom PNG/ICO icon).
+pub fn is_file_hit(h: &Hit) -> bool {
+    matches!(h.act, Act::Url(_)) && matches!(h.icon, IconRef::File(_))
+}
+
 fn fits(only: Only, h: &Hit) -> bool {
+    if matches!(h.act, Act::Ask(..) | Act::AskUsual(_)) && h.title.starts_with('/') {
+        return true;
+    }
     match (only, &h.icon) {
         (Only::All, _) => true,
         (Only::Apps, _) => matches!(h.act, Act::Launch(_) | Act::FolderLaunch(..)),
-        (_, IconRef::File(p)) => only.files().is_some_and(|w| w.fits(p, h.kind == tr("Folder"))),
+        (_, IconRef::File(p)) if is_file_hit(h) => only.files().is_some_and(|w| w.fits(p, h.kind == tr("Folder"))),
         _ => false,
     }
 }
@@ -284,13 +292,14 @@ pub fn stay(st: &mut State, was: Option<Hit>) -> Option<Hit> {
         st.selected = at.unwrap_or(st.selected).min(st.results.len().saturating_sub(1));
         return None;
     }
-    (at != Some(0) && !matches!(was.icon, IconRef::File(_))).then_some(was)
+    (at != Some(0) && !is_file_hit(&was)).then_some(was)
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
-    if !query.trim().is_empty() {
-        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
+    let q = query.trim();
+    if !q.is_empty() && ask::command(q, &st.ai, &st.models).is_none() {
+        v.extend(previous.iter().filter(|h| is_file_hit(h) && fits(st.only, h)).cloned());
         sort(&mut v);
     }
     v

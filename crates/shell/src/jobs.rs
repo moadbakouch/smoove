@@ -614,9 +614,21 @@ fn npm_prefix(rc: &str, var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf
 fn var(name: &str) -> Option<PathBuf> {
     os::util::env_var(name).map(PathBuf::from)
 }
-/// True if `p` points at Claude Desktop's GUI executable (which opens a window instead of acting as a CLI).
-fn is_gui_claude(p: &Path) -> bool {
-    p.components().any(|c| ["anthropicclaude", "windowsapps"].contains(&c.as_os_str().to_string_lossy().to_lowercase().as_str()))
+/// True if `p` points at a desktop GUI executable (Claude Desktop or Codex Desktop) rather than a CLI binary.
+fn is_gui_ai(t: Tool, p: &Path) -> bool {
+    let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    match t {
+        Tool::Claude => comps.iter().any(|c| matches!(c.as_str(), "anthropicclaude" | "windowsapps")),
+        Tool::Codex => {
+            if comps.iter().any(|c| c == "windowsapps") {
+                return true;
+            }
+            // Reject `%LOCALAPPDATA%\Programs\Codex\Codex.exe` (Electron GUI) while allowing `...\Codex\resources\codex.exe` & `...\bin\codex.exe`.
+            let n = comps.len();
+            n >= 3 && comps[n - 1] == "codex.exe" && comps[n - 2] == "codex" && comps[n - 3] == "programs"
+        }
+        _ => false,
+    }
 }
 /// Where the user has shown them to be.
 static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
@@ -629,10 +641,16 @@ pub fn ai_program(t: Tool) -> Option<PathBuf> {
     if shown.is_some() {
         return shown;
     }
-    let mut dirs = os::child::path();
-    dirs.extend(ai_places(t, &var));
-    let accept = |p: &Path| t != Tool::Claude || !is_gui_claude(p);
-    os::child::find_where(t.program(), &dirs, accept).or_else(|| ai_elsewhere(t))
+    let accept = |p: &Path| !is_gui_ai(t, p);
+    // Search `PATH` first (so user npm/pnpm/volta `.cmd` CLIs on `PATH` are never shadowed by stale IDE extension `.exe`s),
+    // then fall back to well-known install/extension directories.
+    let path_dirs = os::child::path();
+    os::child::find_where(t.program(), &path_dirs, accept)
+        .or_else(|| {
+            let extra = ai_places(t, &var);
+            os::child::find_where(t.program(), &extra, accept)
+        })
+        .or_else(|| ai_elsewhere(t))
 }
 /// Wherever it was put: Windows knows where programs were installed and which ones run.
 fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
@@ -662,7 +680,7 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
         }
         os::child::running(&format!("{}.exe", t.program())).or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
     };
-    let accept = |p: &Path| t != Tool::Claude || !is_gui_claude(p);
+    let accept = |p: &Path| !is_gui_ai(t, p);
     let p = os::child::find_where(t.program(), &dirs, accept).or_else(runs);
     FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
     p
@@ -683,8 +701,8 @@ pub fn ai_show(link: &Link) {
 /// What a file is that somebody has pointed at, and the program that answers.
 fn shown(p: &Path) -> Option<(Tool, String)> {
     let t = Tool::of_file(&p.file_name()?.to_string_lossy())?;
-    // The app of Claude is not the tool, and would open a window for every question.
-    if t == Tool::Claude && is_gui_claude(p) {
+    // The desktop apps of Claude / Codex are not the CLIs and would open a GUI window for every question.
+    if is_gui_ai(t, p) {
         return None;
     }
     let is = p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(t.program()));
@@ -732,7 +750,7 @@ pub struct Question {
 /// Where a program on this computer listens.
 fn port(t: Tool) -> u16 {
     match t {
-        Tool::Ollama => smooth_core::ask::ollama_port(&std::env::var("OLLAMA_HOST").unwrap_or_default()),
+        Tool::Ollama => smooth_core::ask::ollama_port(&os::util::env_var("OLLAMA_HOST").unwrap_or_default()),
         _ => 1234,
     }
 }
@@ -769,19 +787,21 @@ fn models_and_meta(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<(V
         Err(last_err.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut)))
     }
 }
-fn ollama_ps(leash: &Arc<os::child::Leash>) -> Vec<smooth_core::ask::LiveModelUsage> {
+/// Shared generation + cancelable leash + last warmed model name between `update_local_idle` and
+/// `unload_local_models` so entering a game or clicking *Unload now* immediately aborts any in-flight warmup.
+static WARM_CTRL: Mutex<(u64, Option<Arc<os::child::Leash>>, Option<String>)> = Mutex::new((0, None, None));
+
+fn ollama_ps(leash: &Arc<os::child::Leash>) -> Option<Vec<smooth_core::ask::LiveModelUsage>> {
     if !os::local::answers(port(Tool::Ollama)) {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut all = String::new();
-    let ok = os::local::talk(leash, port(Tool::Ollama), "/api/ps", None, Duration::from_secs(3), |l| {
+    match os::local::talk(leash, port(Tool::Ollama), "/api/ps", None, Duration::from_secs(3), |l| {
         all += l;
         all.len() < 1 << 19
-    });
-    if ok.is_ok() {
-        smooth_core::ask::parse_ollama_ps(&all)
-    } else {
-        Vec::new()
+    }) {
+        Ok(os::child::End::Done(_)) => Some(smooth_core::ask::parse_ollama_ps(&all)),
+        _ => None,
     }
 }
 /// The models of those that are running anyway, plus their dynamic size metadata & live VRAM/RAM usage. Nobody is started for this.
@@ -797,7 +817,7 @@ pub fn ai_models(link: &Link) {
                 metas.insert(t, ms);
             }
         }
-        let live = if ai_program(Tool::Ollama).is_some() { Some(ollama_ps(&leash)) } else { None };
+        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { None };
         let vram = os::stats::gpu_vram_bytes();
         if !map.is_empty() {
             link.send(Msg::AiModels(map));
@@ -807,8 +827,16 @@ pub fn ai_models(link: &Link) {
 }
 /// Immediately unload all loaded local models (Ollama AND LM Studio) from GPU VRAM / RAM
 /// (e.g., when a game starts or user clicks "Unload now").
-/// Fast-paths cleanly with zero registry/process/DXGI work when no local server is running.
+/// Cancels any in-flight warmup first and fast-paths cleanly when no local server is running.
 pub fn unload_local_models(link: &Link) {
+    let fallback_model = {
+        let mut w = WARM_CTRL.lock().unwrap_or_else(|e| e.into_inner());
+        w.0 = w.0.wrapping_add(1);
+        if let Some(l) = w.1.take() {
+            l.cut();
+        }
+        w.2.clone()
+    };
     let link = link.clone();
     thread("ai unload", move || {
         let ollama_up = os::local::answers(port(Tool::Ollama));
@@ -819,17 +847,34 @@ pub fn unload_local_models(link: &Link) {
         }
         let Some(leash) = os::child::Leash::new() else { return };
         if ollama_up {
-            let loaded = ollama_ps(&leash);
-            for m in loaded {
-                let body = smooth_core::ask::unload_request(&m.name);
-                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+            match ollama_ps(&leash) {
+                Some(loaded) => {
+                    for m in loaded {
+                        let body = smooth_core::ask::unload_request(&m.name);
+                        let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+                    }
+                }
+                None => {
+                    // `/api/ps` timed out (likely mid-load): unload the last known warm model directly.
+                    if let Some(model) = fallback_model.as_deref().filter(|m| !m.is_empty()) {
+                        let body = smooth_core::ask::unload_request(model);
+                        let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(5), |_| true);
+                    }
+                }
             }
         }
         let mut metas = BTreeMap::new();
         if lms_up {
             if let Ok((_, ms)) = models_and_meta(&leash, Tool::LmStudio) {
                 for m in &ms {
-                    for inst_id in &m.loaded_instances {
+                    let ids: Vec<&str> = if !m.loaded_instances.is_empty() {
+                        m.loaded_instances.iter().map(String::as_str).collect()
+                    } else if m.loaded {
+                        vec![m.name.as_str()]
+                    } else {
+                        vec![]
+                    };
+                    for inst_id in ids {
                         let body = smooth_core::ask::lm_studio_unload_request(inst_id);
                         let _ = os::local::talk(&leash, port(Tool::LmStudio), "/api/v1/models/unload", Some(&body), Duration::from_secs(5), |_| true);
                     }
@@ -841,7 +886,7 @@ pub fn unload_local_models(link: &Link) {
         }
         // Also stop our self-spawned Ollama server if we started it.
         serve_no_more();
-        let live = Some(if os::local::answers(port(Tool::Ollama)) { ollama_ps(&leash) } else { Vec::new() });
+        let live = if os::local::answers(port(Tool::Ollama)) { ollama_ps(&leash) } else { Some(Vec::new()) };
         let vram = os::stats::gpu_vram_bytes();
         link.send(Msg::AiModelInfo(metas, live, vram, true));
     });
@@ -852,26 +897,50 @@ pub fn unload_local_models(link: &Link) {
 /// When switching to `Always` with a preferred Ollama model (`warm_model`), pre-warms it cleanly into VRAM.
 pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle, warm_model: Option<String>) {
     schedule_serve_idle(idle, Some(link.clone()));
+    let Some(leash) = os::child::Leash::new() else { return };
+    let gen = {
+        let mut w = WARM_CTRL.lock().unwrap_or_else(|e| e.into_inner());
+        w.0 = w.0.wrapping_add(1);
+        if let Some(old) = w.1.replace(leash.clone()) {
+            old.cut();
+        }
+        if let Some(ref m) = warm_model {
+            if !m.is_empty() {
+                w.2 = Some(m.clone());
+            }
+        }
+        w.0
+    };
+    let leash_check = leash.clone();
+    let still_current = move || !leash_check.is_cut() && WARM_CTRL.lock().unwrap_or_else(|e| e.into_inner()).0 == gen;
     let link = link.clone();
     thread("ai idle", move || {
-        let Some(leash) = os::child::Leash::new() else { return };
         let mut ollama_up = os::local::answers(port(Tool::Ollama));
         if !ollama_up && idle == smooth_core::config::LocalIdle::Always {
-            if let (Some(model), Some(exe)) = (warm_model.as_deref().filter(|m| !m.is_empty()), ai_program(Tool::Ollama)) {
-                let _ = model;
+            if let (Some(_model), Some(exe)) = (warm_model.as_deref().filter(|m| !m.is_empty()), ai_program(Tool::Ollama)) {
+                if !still_current() {
+                    return;
+                }
                 if serve(&exe).is_ok() {
                     let since = Instant::now();
-                    while !os::local::answers(port(Tool::Ollama)) && since.elapsed() < Duration::from_secs(15) {
+                    while still_current() && !os::local::answers(port(Tool::Ollama)) && since.elapsed() < Duration::from_secs(15) {
                         std::thread::sleep(Duration::from_millis(150));
+                    }
+                    if !still_current() {
+                        serve_no_more();
+                        return;
                     }
                     ollama_up = os::local::answers(port(Tool::Ollama));
                 }
             }
         }
-        if !ollama_up {
+        if !ollama_up || !still_current() {
             return;
         }
-        let loaded = ollama_ps(&leash);
+        let loaded = ollama_ps(&leash).unwrap_or_default();
+        if !still_current() {
+            return;
+        }
         if loaded.is_empty() && idle == smooth_core::config::LocalIdle::Always {
             if let Some(model) = warm_model.as_deref().filter(|m| !m.is_empty()) {
                 let body = smooth_core::ask::keep_alive_request(model, idle);
@@ -879,11 +948,17 @@ pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle, warm
             }
         } else {
             for m in &loaded {
+                if !still_current() {
+                    return;
+                }
                 let body = smooth_core::ask::keep_alive_request(&m.name, idle);
                 let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(10), |_| true);
             }
         }
-        let live = Some(ollama_ps(&leash));
+        if !still_current() {
+            return;
+        }
+        let live = ollama_ps(&leash);
         let vram = os::stats::gpu_vram_bytes();
         link.send(Msg::AiModelInfo(BTreeMap::new(), live, vram, false));
     });
@@ -974,9 +1049,9 @@ fn hears(link: &Link, leash: &os::child::Leash, id: u64, tool: Tool, h: &mut Hea
 }
 /// The Ollama that was started from here, and how many questions it was needed for. Beginning anew for every question of a talk takes
 /// many seconds each time.
-/// `(self_spawned_leash, generation, active_request_count)` so changing `local_idle` mid-answer
-/// never terminates `ollama serve` while an active question is still generating!
-static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64, usize)> = Mutex::new((None, 0, 0));
+/// `(self_spawned_leash, generation, active_request_count, live_desired_idle)` so changing `local_idle`
+/// mid-answer is always honored when the active question finishes!
+static SERVED: Mutex<(Option<Arc<os::child::Leash>>, u64, usize, smooth_core::config::LocalIdle)> = Mutex::new((None, 0, 0, smooth_core::config::LocalIdle::Short));
 /// It ends now. One that was running anyway is left alone.
 pub fn serve_no_more() {
     if let Some(l) = SERVED.lock().unwrap().0.take() {
@@ -1002,6 +1077,7 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
     let (now, there, busy) = {
         let mut s = SERVED.lock().unwrap();
         s.1 = s.1.wrapping_add(1);
+        s.3 = idle;
         (s.1, s.0.is_some(), s.2 > 0)
     };
     if !there || busy {
@@ -1055,22 +1131,24 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
 }
 
 /// Held while a question is asked. The last one to go sees to it that the server ends after `idle` elapses (or stays alive when `Always`).
-struct Needed(smooth_core::config::LocalIdle, Link);
+struct Needed(Link);
 impl Needed {
     fn new(idle: smooth_core::config::LocalIdle, link: Link) -> Needed {
         let mut s = SERVED.lock().unwrap();
         s.1 = s.1.wrapping_add(1);
         s.2 = s.2.saturating_add(1);
-        Needed(idle, link)
+        s.3 = idle;
+        Needed(link)
     }
 }
 impl Drop for Needed {
     fn drop(&mut self) {
-        {
+        let latest_idle = {
             let mut s = SERVED.lock().unwrap();
             s.2 = s.2.saturating_sub(1);
-        }
-        schedule_serve_idle(self.0, Some(self.1.clone()));
+            s.3
+        };
+        schedule_serve_idle(latest_idle, Some(self.0.clone()));
     }
 }
 /// Somebody on this computer. Ollama is started when it does not run, and ends after `q.idle` elapses.
@@ -1134,8 +1212,10 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     let vram = os::stats::gpu_vram_bytes();
     let chosen_model: String = match fetched {
         Some((all, metas)) => {
-            let live = (q.tool == Tool::Ollama).then(|| ollama_ps(leash));
-            link.send(Msg::AiModels([(q.tool, all.clone())].into()));
+            let live = if q.tool == Tool::Ollama { ollama_ps(leash) } else { None };
+            if !all.is_empty() {
+                link.send(Msg::AiModels([(q.tool, all.clone())].into()));
+            }
             link.send(Msg::AiModelInfo([(q.tool, metas)].into(), live, vram, false));
             match all.iter().find(|m| **m == q.model) {
                 Some(m) => m.clone(),
@@ -1160,7 +1240,7 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
     let body = smooth_core::ask::request(q.tool, &chosen_model, &q.before, &q.text, q.idle);
     let end = os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
     if q.tool == Tool::Ollama && !leash.is_cut() {
-        let live_after = Some(ollama_ps(leash));
+        let live_after = ollama_ps(leash);
         link.send(Msg::AiModelInfo(BTreeMap::new(), live_after, vram, false));
     }
     end
@@ -1172,11 +1252,34 @@ fn forget(tool: Tool, exe: &Path, session: &str) {
     let args = ["conversations", "clean", "--yes", session].map(String::from);
     let _ = os::child::talk(&leash, exe, &args, &ask_dir(), "", Duration::from_secs(20), |_| true);
 }
-/// Sign in to a tool in a window of its own.
+/// Sign in to a tool in a window of its own, injecting fresh merged `PATH` so `.cmd`/`.bat` wrappers always find `node.exe`.
 pub fn ai_login(tool: Tool) {
     thread("ai login", move || {
         if let Some(exe) = ai_program(tool) {
-            os::util::run(&exe.to_string_lossy(), tool.login(), false);
+            let mut dirs = os::child::path();
+            if let Some(p) = exe.parent() {
+                if !dirs.iter().any(|d| d == p) {
+                    dirs.insert(0, p.to_path_buf());
+                }
+            }
+            let joined = std::env::join_paths(&dirs).ok();
+            let args: Vec<&str> = tool.login().split_whitespace().collect();
+            let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+            let mut cmd = if is_script {
+                let mut c = std::process::Command::new("cmd.exe");
+                c.arg("/C").arg(&exe).args(&args);
+                c
+            } else {
+                let mut c = std::process::Command::new(&exe);
+                c.args(&args);
+                c
+            };
+            if let Some(p) = joined {
+                cmd.env("PATH", p);
+            }
+            if cmd.spawn().is_err() {
+                os::util::run(&exe.to_string_lossy(), tool.login(), false);
+            }
         }
     });
 }
@@ -1444,12 +1547,15 @@ fn fetched(url: &str, force: bool) -> String {
     text
 }
 
-type LimitCache = Mutex<Option<(Instant, Option<Plan>, AuthState, u64)>>;
+/// `(fetched_at, plan, auth_state, ttl_secs, is_rate_limited)`
+type LimitCache = Mutex<Option<(Instant, Option<Plan>, AuthState, u64, bool)>>;
 
 /// Live Claude / Claude Code account limits via Anthropic's OAuth usage endpoint using the user's
-/// local `.credentials.json` token (cached 5 minutes; keeps last valid plan on transient 429/network errors).
+/// local `.credentials.json` token (single-flight, cached 5 minutes; respects 429 backoff even on `force`).
 fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
+    static INFLIGHT: Mutex<()> = Mutex::new(());
     static CACHE: LimitCache = Mutex::new(None);
+    let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let now_s = os::util::now();
     let cfg_dir = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude")));
     let Some(cfg_dir) = cfg_dir else {
@@ -1460,47 +1566,53 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     let Ok(raw) = raw else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
     let Some(token) = v.pointer("/claudeAiOauth/accessToken").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let raw_exp = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64()).unwrap_or(0);
+    let has_refresh = v.pointer("/claudeAiOauth/refreshToken").and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
+    let raw_exp = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0);
     let expires_ms = if raw_exp > 0 && raw_exp < 10_000_000_000 { raw_exp.saturating_mul(1000) } else { raw_exp };
     let now_ms = now_s.saturating_mul(1000);
-    if expires_ms > 0 && expires_ms <= now_ms {
-        return (None, AuthState::NeedLogin);
-    }
     let prev_good = {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if !force {
-            if let Some((at, plan, st, ttl)) = guard.as_ref() {
-                if at.elapsed().as_secs() < *ttl {
-                    return (plan.clone(), *st);
-                }
+        if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
+            if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
+                return (plan.clone(), *st);
             }
         }
-        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
+        guard.as_ref().and_then(|(_, plan, _, _, _)| plan.clone())
     };
-    let headers = format!("Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\n");
-    let (plan, st, ttl) = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
+    if expires_ms > 0 && expires_ms <= now_ms {
+        // Short-lived OAuth accessToken expired while refreshToken is still present: keep last known plan
+        // if we have one instead of falsely showing "Sign in needed" to a signed-in user.
+        if has_refresh && prev_good.is_some() {
+            return (prev_good, AuthState::Ready);
+        }
+        return (None, AuthState::NeedLogin);
+    }
+    let headers = format!("Authorization: Bearer {token}\r\nAccept: application/json\r\nanthropic-beta: oauth-2025-04-20\r\n");
+    let (plan, st, ttl, rl) = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
         Ok((200, body)) => match usage::claude_oauth(&String::from_utf8_lossy(&body), now_s) {
-            Some(p) => (Some(p), AuthState::Ready, 300),
-            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
+            Some(p) => (Some(p), AuthState::Ready, 300, false),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
         },
-        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 60 }),
-        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
+        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 90 }, true),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 
 /// Live Codex / ChatGPT limits via `https://chatgpt.com/backend-api/wham/usage` using the user's
-/// local `auth.json` token (cached 5 minutes; keeps last valid plan on transient 429/network errors).
+/// local `auth.json` token (single-flight, cached 5 minutes; distinguishes WAF 403 from 401 auth failure).
 fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
+    static INFLIGHT: Mutex<()> = Mutex::new(());
     static CACHE: LimitCache = Mutex::new(None);
+    let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let now_s = os::util::now();
     let base = var("CODEX_HOME").or_else(|| Some(var("USERPROFILE")?.join(".codex")));
     let Some(base) = base else {
@@ -1510,7 +1622,7 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let Ok(raw) = std::fs::read_to_string(base.join("auth.json")) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
         return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
     };
     let Some(token) = v.pointer("/tokens/access_token").or_else(|| v.pointer("/access_token")).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
@@ -1519,48 +1631,55 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let account_id = v.pointer("/tokens/account_id").or_else(|| v.pointer("/account_id")).and_then(|x| x.as_str()).unwrap_or("");
     let prev_good = {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if !force {
-            if let Some((at, plan, st, ttl)) = guard.as_ref() {
-                if at.elapsed().as_secs() < *ttl {
-                    return (plan.clone(), *st);
-                }
+        if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
+            if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
+                return (plan.clone(), *st);
             }
         }
-        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
+        guard.as_ref().and_then(|(_, plan, _, _, _)| plan.clone())
     };
-    let mut headers = format!("Authorization: Bearer {token}\r\n");
+    let mut headers = format!("Authorization: Bearer {token}\r\nAccept: application/json\r\n");
     if !account_id.is_empty() {
         headers.push_str(&format!("ChatGPT-Account-Id: {account_id}\r\n"));
     }
-    let (plan, st, ttl) = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
+    let (plan, st, ttl, rl) = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
         Ok((200, body)) => match usage::codex_api(&String::from_utf8_lossy(&body), now_s) {
-            Some(p) => (Some(p), AuthState::Ready, 300),
-            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30),
+            Some(p) => (Some(p), AuthState::Ready, 300, false),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
         },
-        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60),
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 60 }),
-        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20),
+        Ok((401, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((403, body)) => {
+            // Cloudflare/WAF challenges return HTML on 403 — preserve last valid plan instead of wiping it to NeedLogin!
+            let is_waf = body.starts_with(b"<") || body.windows(5).any(|w| w.eq_ignore_ascii_case(b"<html"));
+            if is_waf {
+                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 120, true)
+            } else {
+                (None, AuthState::NeedLogin, 60, false)
+            }
+        }
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 90 }, true),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 
-/// Live Antigravity quota via `agy usage --json` (cached 5 minutes; keeps last valid plan on transient CLI timeouts).
+/// Live Antigravity quota via `agy usage --json` (single-flight, cached 5 minutes; keeps last valid plan on transient CLI timeouts).
 fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
+    static INFLIGHT: Mutex<()> = Mutex::new(());
     static CACHE: LimitCache = Mutex::new(None);
+    let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(exe) = ai_program(Tool::Gemini) else {
         return (None, AuthState::Missing);
     };
     let prev_good = {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if !force {
-            if let Some((at, plan, st, ttl)) = guard.as_ref() {
-                if at.elapsed().as_secs() < *ttl {
-                    return (plan.clone(), *st);
-                }
+        if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
+            if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
+                return (plan.clone(), *st);
             }
         }
-        guard.as_ref().and_then(|(_, plan, _, _)| plan.clone())
+        guard.as_ref().and_then(|(_, plan, _, _, _)| plan.clone())
     };
     let Some(leash) = os::child::Leash::new() else {
         return (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown });
@@ -1591,7 +1710,7 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
             (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20)
         }
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, false));
     (plan, st)
 }
 
@@ -1698,17 +1817,24 @@ pub fn send_match_job(link: &Link, job: MatchJob) {
         let (tx, rx) = channel::<(MatchJob, Link)>();
         thread("match-windows", move || {
             let mut last_applied: Option<(smooth_core::config::MatchWindows, u32, bool)> = None;
+            let mut last_accent_rgb: Option<u32> = None;
             while let Ok((mut job, mut lnk)) = rx.recv() {
                 // Drain burst updates to coalesce onto the latest desired state:
-                // keep `UndoFolders` if requested, and NEVER let an `AccentOnly` overwrite a pending `Sync` (which may be turning Match Windows OFF!).
+                // keep `UndoFolders` if requested, preserve `apply_accent_now`, and NEVER let an `AccentOnly` overwrite a pending `Sync`!
                 let mut had_undo_folders = matches!(job, MatchJob::UndoFolders);
                 while let Ok((next_job, next_lnk)) = rx.try_recv() {
                     match (&mut job, next_job) {
                         (_, MatchJob::UndoFolders) => had_undo_folders = true,
-                        (MatchJob::Sync { mw, rgb, .. }, MatchJob::AccentOnly(new_rgb)) => {
+                        (MatchJob::Sync { mw, rgb, apply_accent_now, .. }, MatchJob::AccentOnly(new_rgb)) => {
                             if mw.enabled && mw.accent {
                                 *rgb = new_rgb;
+                                *apply_accent_now = true;
                             }
+                            lnk = next_lnk;
+                        }
+                        (MatchJob::Sync { apply_accent_now: old_now, .. }, MatchJob::Sync { mw, rgb, dark, apply_accent_now }) => {
+                            let keep_now = *old_now || apply_accent_now;
+                            job = MatchJob::Sync { mw, rgb, dark, apply_accent_now: keep_now };
                             lnk = next_lnk;
                         }
                         (_, other) => {
@@ -1722,17 +1848,22 @@ pub fn send_match_job(link: &Link, job: MatchJob) {
                 }
                 match job {
                     MatchJob::AccentOnly(rgb) => {
-                        let _ = os::match_win::apply_accent(rgb);
+                        if last_accent_rgb != Some(rgb) && os::match_win::apply_accent(rgb) {
+                            last_accent_rgb = Some(rgb);
+                        }
                     }
                     MatchJob::Sync { mw, rgb, dark, apply_accent_now } => {
                         let prev = last_applied.as_ref();
                         // A1 Accent
                         if mw.enabled && mw.accent {
-                            if apply_accent_now && prev.is_none_or(|(pmw, prgb, _)| !(pmw.enabled && pmw.accent) || *prgb != rgb) {
-                                let _ = os::match_win::apply_accent(rgb);
+                            if apply_accent_now && last_accent_rgb != Some(rgb) && os::match_win::apply_accent(rgb) {
+                                last_accent_rgb = Some(rgb);
                             }
                         } else if os::match_win::is_part_active(smooth_core::match_win::Part::Accent) {
                             let _ = os::match_win::undo_accent();
+                            last_accent_rgb = None;
+                        } else {
+                            last_accent_rgb = None;
                         }
                         // A2 Theme
                         if mw.enabled && mw.theme {
@@ -1847,10 +1978,14 @@ mod tests {
         assert_eq!(look(Tool::Gemini), Some(agy_bin));
         let agy_user = put(r"USERPROFILE\.antigravity\bin\agy.cmd");
         assert_eq!(look(Tool::Gemini), Some(agy_user));
-        // Claude GUI app in WindowsApps/AnthropicClaude is skipped by `find_where(..., !is_gui_claude)`.
+        // Claude & Codex GUI apps in WindowsApps/AnthropicClaude/Programs\Codex are skipped by `find_where(..., !is_gui_ai)`.
         let fake_gui = put(r"LOCALAPPDATA\Microsoft\WindowsApps\claude.exe");
         let real_cli = put(r"USERPROFILE\custom-cli\claude.bat");
-        assert_eq!(os::child::find_where("claude", &[fake_gui.parent().unwrap().to_path_buf(), real_cli.parent().unwrap().to_path_buf()], |p| !is_gui_claude(p)), Some(real_cli));
+        assert_eq!(os::child::find_where("claude", &[fake_gui.parent().unwrap().to_path_buf(), real_cli.parent().unwrap().to_path_buf()], |p| !is_gui_ai(Tool::Claude, p)), Some(real_cli));
+        let fake_codex_gui = put(r"LOCALAPPDATA\Programs\Codex\Codex.exe");
+        assert!(is_gui_ai(Tool::Codex, &fake_codex_gui));
+        let real_codex_res = put(r"LOCALAPPDATA\Programs\Codex\resources\codex.exe");
+        assert!(!is_gui_ai(Tool::Codex, &real_codex_res));
         // `.npmrc` supports `~` and `${VAR}` expansion.
         assert_eq!(npm_prefix("prefix=~/.npm-custom\n", &var), Some(home.join(r"USERPROFILE\.npm-custom")));
         assert_eq!(npm_prefix("prefix=${APPDATA}/npm-alt\n", &var), Some(home.join(r"APPDATA\npm-alt")));

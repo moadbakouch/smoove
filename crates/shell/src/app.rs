@@ -839,8 +839,8 @@ impl App {
             }
             ok
         };
-        // The graphics device can be taken away at any time: a driver update, a crash, sleep.
-        if !paint(self, dirty) && self.gfx.recover() {
+        // The graphics device can be taken away at any time: a driver update, a crash, sleep, or RDP/DWM reset.
+        if !paint(self, dirty) && self.gfx.recover_forced(true) {
             self.restyle();
             paint(self, topic::ALL);
             if self.st.cfg.bar.stage.enabled && !self.game {
@@ -913,7 +913,7 @@ impl App {
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
-            self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+            self.after(Tick::Second, if left.is_zero() { 1 } else { ms });
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
@@ -1279,7 +1279,9 @@ impl App {
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai, false);
+                if !self.game && self.st.net.online {
+                    jobs::limits(&self.link, &self.st.cfg.ai, false);
+                }
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Update => {
@@ -2025,7 +2027,7 @@ impl App {
                 if st.draft(Field::Search).trim() == q && st.only == only {
                     st.finding = !all;
                     let was = st.results.get(st.selected).cloned();
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
+                    st.results.retain(|h| !crate::search::is_file_hit(h));
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
                     if let Some(h) = crate::search::stay(st, was) {
@@ -2054,8 +2056,8 @@ impl App {
                     st.weather = Some(w);
                     self.dirty |= topic::WEATHER;
                 }
-                // Perhaps there is no network yet.
-                None => self.later(Tick::Weather, 60_000),
+                // Back off cleanly when offline or in a game instead of polling every minute forever.
+                None => self.later(Tick::Weather, if self.st.net.online && !self.game { 300_000 } else { 900_000 }),
             },
             Msg::Towns(v) => {
                 st.towns = v;
@@ -2247,9 +2249,9 @@ impl App {
         self.gfx.shared.corners.set(cfg.look.corners);
         self.st.pal = Palette::with_glass(dark, accent, glass, cfg.look.tint);
     }
-    /// Without transparency in Windows there is nothing to blur.
+    /// Live backdrop blur requires Windows transparency; Wallpaper glass renders its own blur even when Windows transparency is off.
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
+        self.st.cfg.look.glass == Glass::Solid || (self.st.cfg.look.glass == Glass::Live && !self.st.look.transparency)
     }
     fn wallpaper_glass(&self) -> bool {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
@@ -2334,8 +2336,9 @@ impl App {
         self.stage_win_drag = None;
         self.stage_host.cancel_drag_capture();
         self.stage_host.finish_fx(None);
-        self.stage_cleanup_fx();
+        self.stage_abort_pending();
         self.start_over();
+        self.windows();
         self.stage_sync_strips();
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
@@ -2526,7 +2529,7 @@ impl App {
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         let need_follow = c.bar.hide == Hide::Covered || (c.bar.stage.enabled && c.bar.stage.hide == smooth_core::config::StageHide::Auto);
-        wins::FOLLOW.store(!self.game && need_follow, Relaxed);
+        wins::set_follow(!self.game && need_follow);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
@@ -2685,12 +2688,35 @@ impl App {
         if self.st.active == prev_active {
             self.sync_match_dwm();
         }
+        if self.panel() == Some(&What::Switcher) {
+            let live: std::collections::HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+            let dead: Vec<isize> = self.switch_all.iter().copied().filter(|h| !live.contains(h)).collect();
+            for h in dead {
+                self.leave_switcher(h);
+            }
+        }
         if stage_enabled && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off {
             let snap = self.stage_snapshot();
             let (pend_restore, pend_tuck) = self.stage_pending_lists();
             self.stage_mgr.sync_windows_with_pending(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping, &pend_restore, &pend_tuck);
             wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
-            if self.stage_launch.is_none() {
+            // Reconcile newly launched or cross-monitor dragged active windows whose `HSHELL_WINDOWACTIVATED`
+            // arrived before `Tick::Windows` added them to `st.wins` or while `stage_focus_guard` was active.
+            let active = self.st.active;
+            let active_needs_focus = active != 0
+                && self.stage_launch.is_none()
+                && self.stage_anim.is_none()
+                && self.stage_wait.is_none()
+                && !self.stage_focus_guard.is_some_and(|t| t > Instant::now())
+                && self
+                    .st
+                    .wins
+                    .iter()
+                    .find(|w| w.hwnd == active && !w.minimized)
+                    .is_some_and(|w| self.stage_mgr.group_of(active).is_some_and(|gid| self.stage_mgr.active_group_id(w.monitor) != Some(gid)));
+            if active_needs_focus {
+                self.stage_on_focus(active);
+            } else if self.stage_launch.is_none() {
                 self.stage_sync_strips();
             }
         }
@@ -2825,7 +2851,7 @@ impl App {
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
-            wins::FOLLOW.store(false, Relaxed);
+            wins::set_follow(false);
             self.cancel(Tick::Stats);
             self.cancel(Tick::Edge);
             if self.listening {
@@ -2838,11 +2864,16 @@ impl App {
                 if !self.stage_mgr.is_current_desktop_engaged() {
                     self.stage_engage();
                 } else {
+                    self.windows();
+                    if self.st.active != 0 {
+                        self.stage_on_focus(self.st.active);
+                    }
                     wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
                     self.stage_sync_strips();
                 }
             }
-            if self.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always && !self.ai_manually_unloaded {
+            // Never reload multi-GB local models into VRAM during a brief `Win` key press in a game!
+            if self.called.is_none() && self.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always && !self.ai_manually_unloaded {
                 if let Some(model) = self.preferred_ollama_model() {
                     jobs::update_local_idle(&self.link, smooth_core::config::LocalIdle::Always, Some(model));
                 }
@@ -3832,7 +3863,7 @@ impl App {
         }
         self.zone_drag = Some(h);
         self.zone_target = None;
-        if want_stage {
+        if want_stage || want_zones {
             let pre_geom = wins::frame_info(h).map(|(r, maximized)| smooth_core::stage::WindowGeometry { rect: r, insets: wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7)), maximized });
             self.stage_win_drag = Some((h, pre_geom, None));
         }
@@ -3867,7 +3898,7 @@ impl App {
                     size_changed && edge_anchored
                 })
         });
-        if want_zones && shift {
+        if want_zones && shift && !is_resize {
             if let Some(s) = self.screens.iter().find(|s| cx >= s.m.x && cx < s.m.x + s.m.w && cy >= s.m.y && cy < s.m.y + s.m.h) {
                 if let Some(work) = wins::work_area(s.m.id) {
                     let gap = (8.0 * s.scale).round();
@@ -3963,7 +3994,12 @@ impl App {
         if let (Some(dh), Some(rect)) = (dragged, target) {
             if !self.game && self.st.cfg.bar.zones && (dh == h || h == 0) {
                 os::snap_zones::snap_window(dh, rect);
-                self.after(Tick::Windows, 50);
+                // Re-apply briefly after Windows' native WM_EXITSIZEMOVE / Aero Snap finishes so edge snaps never bounce back.
+                util::thread("zone-snap-settle", move || {
+                    std::thread::sleep(Duration::from_millis(75));
+                    os::snap_zones::snap_window(dh, rect);
+                });
+                self.after(Tick::Windows, 120);
                 snapped = true;
             }
         }
@@ -3984,9 +4020,8 @@ impl App {
         }
         if !snapped && self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off && wh != 0 {
             let (cx, cy) = self.pointer();
-            let dropped_on_strip = !is_resize
-                && self
-                    .screens
+            let dropped_strip_mon = if !is_resize {
+                self.screens
                     .iter()
                     .find(|s| {
                         cx >= s.m.x
@@ -3995,24 +4030,39 @@ impl App {
                             && cy < s.m.y + s.m.h
                             && !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
                     })
-                    .is_some_and(|s| {
+                    .and_then(|s| {
                         let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
                         let dist = match self.st.cfg.bar.stage.side {
                             smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
                             smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
                         };
-                        dist <= sw
-                    });
+                        (dist <= sw).then_some(s.m.id)
+                    })
+            } else {
+                None
+            };
+            let orig_mon = self.st.wins.iter().find(|w| w.hwnd == wh).map(|w| w.monitor);
             let is_active_win = self.screens.iter().any(|s| self.stage_mgr.active_group(s.m.id).is_some_and(|g| g.windows.contains(&wh)));
-            if dropped_on_strip && is_active_win {
-                self.stage_park(wh);
-                // Preserve clean pre-drag size AFTER fly-out starts so Aero Snap at x=0 never corrupts restored size or `remember_sizes`!
-                if let Some((_, Some(pre), _)) = stage_drag {
-                    self.stage_mgr.remember_geometry(wh, pre.rect, pre.insets, pre.maximized);
-                    if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == wh) {
-                        let app_id = self.st.owner.get(&wh).cloned().unwrap_or_else(|| w.exe.clone());
-                        if let Some((work, _)) = self.stage_work_areas().get(&w.monitor) {
-                            self.stage_mgr.remember_stage_size(wh, &app_id, *work, pre.rect, pre.maximized);
+            if let Some(dest_mon) = dropped_strip_mon.filter(|_| is_active_win) {
+                if orig_mon.is_some_and(|om| om != dest_mon) {
+                    // Dragged onto a *different* monitor's strip: move directly onto `dest_mon` instead of parking on `orig_mon`!
+                    if let Some(gid) = self.stage_mgr.group_of(wh) {
+                        let snap = self.stage_snapshot();
+                        let work = self.stage_work_areas();
+                        let cfg = self.st.cfg.bar.stage.clone();
+                        let fx = self.stage_mgr.move_group_to_monitor(gid, dest_mon, true, false, &snap, &cfg, &work);
+                        self.stage_animate_and_execute(fx, Some(dest_mon), None);
+                    }
+                } else {
+                    self.stage_park(wh);
+                    // Preserve clean pre-drag size AFTER fly-out starts so Aero Snap at x=0 never corrupts restored size or `remember_sizes`!
+                    if let Some((_, Some(pre), _)) = stage_drag {
+                        self.stage_mgr.remember_geometry(wh, pre.rect, pre.insets, pre.maximized);
+                        if let Some(w) = self.st.wins.iter().find(|w| w.hwnd == wh) {
+                            let app_id = self.st.owner.get(&wh).cloned().unwrap_or_else(|| w.exe.clone());
+                            if let Some((work, _)) = self.stage_work_areas().get(&w.monitor) {
+                                self.stage_mgr.remember_stage_size(wh, &app_id, *work, pre.rect, pre.maximized);
+                            }
                         }
                     }
                 }
@@ -4046,7 +4096,7 @@ impl App {
                 self.preview_probe_seq += 1;
                 let seq = self.preview_probe_seq;
                 let link = self.link.clone();
-                util::thread("preview-probe", move || {
+                util::thread_sta("preview-probe", move || {
                     let selected = os::preview::selected_files_any(fg, host);
                     let siblings = if selected.len() == 1 { os::preview::sibling_files(&selected[0]) } else { Vec::new() };
                     link.send(Msg::PreviewProbe(seq, selected, siblings));
@@ -4103,7 +4153,10 @@ impl App {
         if n <= 1 {
             return;
         }
-        self.preview_media_stop();
+        // Keep the media worker alive across steps so mute & volume persist; only stop playback.
+        if let Some(tx) = &self.to.preview_media {
+            let _ = tx.send(os::preview_media::MediaCmd::Stop);
+        }
         self.st.preview_playing = false;
         self.st.preview_media_pos = 0;
         self.st.preview_media_dur = 0;
@@ -5567,8 +5620,12 @@ impl App {
 
     pub fn stage_toggle(&mut self) {
         let on = !self.st.cfg.bar.stage.enabled;
-        if on && self.bringing.is_some() {
-            self.space_cancel();
+        if on {
+            if self.bringing.is_some() {
+                self.space_cancel();
+            }
+            self.pair_restore = None;
+            self.cancel(Tick::PairSettle);
         }
         self.set(|c| c.bar.stage.enabled = on);
     }
@@ -5705,6 +5762,8 @@ impl App {
         if self.bringing.is_some() {
             self.space_cancel();
         }
+        self.pair_restore = None;
+        self.cancel(Tick::PairSettle);
         if self.run.trial || self.run.hands_off || self.game {
             self.stage_host.hide_all();
             return;
@@ -6064,10 +6123,15 @@ impl App {
                     });
                 }
 
-                // Incoming windows: swing sideways from clicked strip card (±18°) -> exact cached screen rect (0°)!
+                // Incoming windows on this monitor: swing sideways from clicked strip card (±18°) -> exact cached screen rect (0°)!
                 let (src_r, src_ty, src_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 let in_from_opacity = if src_r.x < -8.0 || src_r.right() > m.w as f32 + 8.0 { 0.72 } else { 0.96 };
                 for &h in &fx.restore {
+                    let on_this_mon = self.stage_mgr.group_of(h).and_then(|gid| self.stage_mgr.group(gid)).map(|g| g.monitor) == Some(m.id)
+                        || self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor == m.id);
+                    if !on_this_mon {
+                        continue;
+                    }
                     let cached = self.stage_mgr.remembered_geometry(h);
                     let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|g| g.rect)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
                     let crop = cached.map(|g| g.insets).or(Some((7, 0, 7, 7)));
@@ -6343,7 +6407,7 @@ impl App {
                     }
                 }
             }
-            if let Some(f) = w.focus.take() {
+            if let Some(f) = w.focus {
                 if wins::foreground() != f && wins::exists(f) && !wins::is_iconic(f) {
                     wins::front(f);
                 }
@@ -6354,6 +6418,11 @@ impl App {
             self.stage_wait = Some(w);
             self.later(Tick::StageWaitReady, 16);
             return;
+        }
+        if let Some(f) = w.focus.take() {
+            if wins::foreground() != f && wins::exists(f) && !wins::is_iconic(f) {
+                wins::front(f);
+            }
         }
         let fade_ms = if self.motion.panel().is_none() { 12 } else { 45 };
         if fade_ms > 16 {
@@ -6559,6 +6628,11 @@ impl App {
                 };
                 let dest_mon = s.m.id;
                 let cross_mon = dest_mon != monitor;
+                // Never draw a topmost DComp drag overlay over a borderless fullscreen game or fullscreen video!
+                if smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&dest_mon), self.covered.contains(&dest_mon), false) {
+                    self.stage_host.clear_drag_except(0);
+                    return;
+                }
                 let m = s.m.clone();
                 let bar_hwnd = s.show;
                 let aspect = self.stage_mgr.aspect_of(g).clamp(0.75, 2.0);
@@ -6636,6 +6710,10 @@ impl App {
                 let dest = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h);
                 if let Some(ds) = dest.filter(|s| s.m.id != monitor) {
                     let dest_mon = ds.m.id;
+                    if smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&dest_mon), self.covered.contains(&dest_mon), false) {
+                        self.stage_sync_strips();
+                        return;
+                    }
                     let sw = smooth_core::stage::strip_width(ds.m.w as f32, ds.m.h as f32, ds.scale);
                     let dist = match self.st.cfg.bar.stage.side {
                         smooth_core::config::StageSide::Left => (px - ds.m.x) as f32,
@@ -6726,11 +6804,19 @@ impl App {
             return;
         }
         let (cx, cy) = self.pointer();
-        // Zero DWM queries at rest when the pointer hasn't moved and no strip reveal/dwell is active!
-        if self.moved.0 == (cx, cy) && self.stage_reveal.is_none() && self.stage_dwell.is_none() {
+        let cfg = &self.st.cfg.bar.stage;
+        let at_edge = self.screens.iter().any(|s| {
+            cy >= s.m.y
+                && cy < s.m.y + s.m.h
+                && match cfg.side {
+                    smooth_core::config::StageSide::Left => cx >= s.m.x && cx <= s.m.x + 12,
+                    smooth_core::config::StageSide::Right => cx >= s.m.x + s.m.w - 12 && cx <= s.m.x + s.m.w,
+                }
+        });
+        // Zero DWM queries at rest when the pointer hasn't moved and isn't resting on an edge trigger!
+        if self.moved.0 == (cx, cy) && !at_edge && self.stage_reveal.is_none() && self.stage_dwell.is_none() {
             return;
         }
-        let cfg = &self.st.cfg.bar.stage;
         let now = Instant::now();
         let mut changed = false;
 

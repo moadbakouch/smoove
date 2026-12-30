@@ -56,7 +56,8 @@ impl Drop for ZoneOverlay {
     }
 }
 
-/// Snap an external top-level window into `target` (visible screen pixels), compensating invisible DWM borders.
+/// Snap an external top-level window into `target` (visible screen pixels), compensating invisible DWM borders
+/// and re-applying once if crossing monitors with different DPI scales changed the frame insets.
 pub fn snap_window(h: isize, target: Rect) {
     unsafe {
         let w = hwnd(h);
@@ -66,17 +67,30 @@ pub fn snap_window(h: isize, target: Rect) {
         if IsIconic(w).as_bool() || IsZoomed(w).as_bool() {
             let _ = ShowWindow(w, SW_RESTORE);
         }
-        let (mut wr, mut vf) = (RECT::default(), RECT::default());
-        let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
-            ((vf.left - wr.left).max(0), (vf.top - wr.top).max(0), (wr.right - vf.right).max(0), (wr.bottom - vf.bottom).max(0))
-        } else {
-            (0, 0, 0, 0)
+        let apply = || {
+            let (mut wr, mut vf) = (RECT::default(), RECT::default());
+            let (dl, dt, dr, db) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+                ((vf.left - wr.left).max(0), (vf.top - wr.top).max(0), (wr.right - vf.right).max(0), (wr.bottom - vf.bottom).max(0))
+            } else {
+                (0, 0, 0, 0)
+            };
+            let x = target.x.round() as i32 - dl;
+            let y = target.y.round() as i32 - dt;
+            let width = (target.w.round() as i32 + dl + dr).max(120);
+            let height = (target.h.round() as i32 + dt + db).max(90);
+            let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         };
-        let x = target.x.round() as i32 - dl;
-        let y = target.y.round() as i32 - dt;
-        let width = (target.w.round() as i32 + dl + dr).max(120);
-        let height = (target.h.round() as i32 + dt + db).max(90);
-        let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        apply();
+        let mut vf = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vf as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+            let mismatch = (vf.left - target.x.round() as i32).abs() > 2
+                || (vf.top - target.y.round() as i32).abs() > 2
+                || ((vf.right - vf.left) - target.w.round() as i32).abs() > 2
+                || ((vf.bottom - vf.top) - target.h.round() as i32).abs() > 2;
+            if mismatch {
+                apply();
+            }
+        }
     }
 }
 

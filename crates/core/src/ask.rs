@@ -96,6 +96,49 @@ impl Tool {
             _ => None,
         }
     }
+    /// True when the CLI supports a persistent streaming stdin/stdout warm session (`Claude` and `Antigravity`).
+    pub fn supports_warm(self) -> bool {
+        matches!(self, Tool::Claude | Tool::Gemini)
+    }
+    /// Arguments for a persistent warm session that reads newline-delimited JSON turns from stdin.
+    pub fn warm_args(self, model: Option<&str>) -> Vec<String> {
+        let mut v: Vec<String> = match self {
+            Tool::Claude => vec![
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--setting-sources",
+                "",
+                "--tools",
+                "",
+            ],
+            Tool::Gemini => {
+                vec!["--no-server", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "--settings", "antigravity.json", "--print-timeout", "140s"]
+            }
+            _ => return self.args(model),
+        }
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if let Some(m) = model {
+            v.extend(["--model".into(), m.into()]);
+        }
+        v
+    }
+    /// Format one user turn for a persistent warm session.
+    pub fn warm_input(self, prompt: &str) -> String {
+        match self {
+            Tool::Claude => format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": prompt } })),
+            Tool::Gemini => self.input(prompt),
+            _ => self.input(prompt),
+        }
+    }
     /// The question the way it wants to read it.
     pub fn input(self, prompt: &str) -> String {
         match self {
@@ -1757,5 +1800,31 @@ mod tests {
         assert_eq!(extract_login_url("https://claude.ai/install.ps1"), None);
         assert_eq!(extract_device_code("Enter one-time code: ABCD-1234 in your browser"), Some("ABCD-1234".into()));
         assert_eq!(extract_device_code("Connecting to server..."), None);
+    }
+
+    #[test]
+    fn warm_args_and_input_for_claude_and_agy() {
+        assert!(Tool::Claude.supports_warm());
+        assert!(Tool::Gemini.supports_warm());
+        assert!(!Tool::Codex.supports_warm());
+        assert!(!Tool::Ollama.supports_warm());
+
+        let c_args = Tool::Claude.warm_args(Some("haiku"));
+        assert!(!c_args.contains(&"-p".to_string()), "warm Claude must not pass one-shot -p");
+        assert!(c_args.contains(&"--input-format".to_string()));
+        assert!(c_args.contains(&"haiku".to_string()));
+        let c_in = Tool::Claude.warm_input("hello");
+        assert!(c_in.ends_with('\n'));
+        let cv: Value = serde_json::from_str(c_in.trim()).unwrap();
+        assert_eq!(cv["type"], "user");
+        assert_eq!(cv["message"]["content"], "hello");
+
+        let g_args = Tool::Gemini.warm_args(Some("gemini-helium-low"));
+        assert!(g_args.contains(&"--no-server".to_string()));
+        assert!(g_args.contains(&"gemini-helium-low".to_string()));
+        let g_in = Tool::Gemini.warm_input("hi");
+        let gv: Value = serde_json::from_str(g_in.trim()).unwrap();
+        assert_eq!(gv["event"], "user");
+        assert_eq!(gv["message"]["content"], "hi");
     }
 }

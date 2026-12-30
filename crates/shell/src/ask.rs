@@ -19,7 +19,7 @@ impl Chat {
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
         self.stage = Asked::Busy(Stage::Starting);
-        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true, idle: smooth_core::config::LocalIdle::Short }
+        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true, idle: smooth_core::config::LocalIdle::Short, warm: false, chat_id: self.id }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
@@ -214,6 +214,7 @@ impl App {
     }
     /// Another question that has nothing to do with the last ones.
     pub fn ask_fresh(&mut self) {
+        jobs::ai_warm_sleep(&self.link, false);
         if let Some(w) = self.st.chat.as_ref().map(Chat::who) {
             self.ask_new(w, "");
         }
@@ -274,7 +275,7 @@ impl App {
         };
         self.ai_manually_unloaded = false;
         self.asking = Some(leash.clone());
-        jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, idle: self.st.cfg.search.local_idle, ..q });
+        jobs::ask(&self.link, leash, self.asked, jobs::Question { fast: self.st.cfg.search.fast, idle: self.st.cfg.search.local_idle, warm: self.st.cfg.search.warm, ..q });
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;

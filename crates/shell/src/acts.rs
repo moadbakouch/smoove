@@ -964,6 +964,14 @@ impl App {
                 }
                 jobs::unload_local_models(&self.link);
             }
+            Act::AiSleepAll => {
+                self.ai_manually_unloaded = true;
+                if self.st.chat.as_ref().is_some_and(|c| c.stage.busy()) {
+                    self.ask_stop();
+                }
+                jobs::ai_warm_sleep(&self.link, false);
+                jobs::unload_local_models(&self.link);
+            }
             Act::Fold => {
                 self.fold();
                 self.long(Habit::Fold);

@@ -86,6 +86,106 @@ impl Leash {
         unsafe { AssignProcessToJobObject(self.job(), HANDLE(child.as_raw_handle())).is_ok() }
     }
 }
+
+/// Persistent warm CLI process (`Claude` / `Antigravity`) that stays idle with 0% CPU between turns
+/// and terminates its entire Job Object tree on drop or cancel.
+pub struct WarmChild {
+    leash: Arc<Leash>,
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl WarmChild {
+    pub fn spawn(exe: &Path, args: &[String], dir: &Path) -> std::io::Result<Self> {
+        let leash = Leash::new().ok_or_else(|| std::io::Error::other("could not create job object"))?;
+        let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        let mut cmd = if is_script {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(exe).args(args);
+            c
+        } else {
+            let mut c = Command::new(exe);
+            c.args(args);
+            c
+        };
+        cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+        inject_fresh_env(&mut cmd, exe);
+        let mut child = cmd.spawn()?;
+        let _ = leash.attach(&child);
+        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("missing stdin"))?;
+        let stdout = std::io::BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("missing stdout"))?);
+        Ok(Self { leash, child, stdin, stdout })
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        !self.leash.is_cut() && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Write one NDJSON turn and stream stdout lines until `on_line` returns `false` (turn complete),
+    /// `cancel` is cut, or `timeout` elapses.
+    pub fn send_and_read(&mut self, cancel: &Arc<Leash>, input: &str, timeout: Duration, mut on_line: impl FnMut(&str) -> bool) -> std::io::Result<End> {
+        if cancel.is_cut() || !self.is_alive() {
+            return Ok(End::Cut);
+        }
+        self.stdin.write_all(input.as_bytes())?;
+        self.stdin.flush()?;
+
+        // Watchdog thread cuts our warm leash if `cancel` is tripped or `timeout` expires.
+        let done = Arc::new(AtomicBool::new(false));
+        let done_w = done.clone();
+        let cancel_w = cancel.clone();
+        let own_leash = self.leash.clone();
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !done_w.load(SeqCst) {
+                if cancel_w.is_cut() || start.elapsed() >= timeout {
+                    own_leash.cut();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        });
+
+        let mut line = String::new();
+        let mut ended_ok = false;
+        loop {
+            line.clear();
+            match self.stdout.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if cancel.is_cut() {
+                        done.store(true, SeqCst);
+                        return Ok(End::Cut);
+                    }
+                    if !on_line(&line) {
+                        ended_ok = true;
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        done.store(true, SeqCst);
+        if cancel.is_cut() {
+            Ok(End::Cut)
+        } else if ended_ok {
+            Ok(End::Done(String::new()))
+        } else if self.leash.is_cut() {
+            Ok(End::Late)
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "warm session closed"))
+        }
+    }
+}
+
+impl Drop for WarmChild {
+    fn drop(&mut self) {
+        self.leash.cut();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 impl Drop for Leash {
     fn drop(&mut self) {
         unsafe {

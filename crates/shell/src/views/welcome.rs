@@ -78,7 +78,15 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.text(tr("Place on the screen"), a.cut_top(24.0), 12.5, 600, c.dim);
             let e = st.cfg.bar.edge;
             let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
-            ui.segments(a.cut_top(42.0), &[(tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)), (tr("Top").into(), e == Edge::Top, set(Edge::Top))]);
+            ui.segments(
+                a.cut_top(42.0),
+                &[
+                    (tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)),
+                    (tr("Top").into(), e == Edge::Top, set(Edge::Top)),
+                    (tr("Left").into(), e == Edge::Left, set(Edge::Left)),
+                    (tr("Right").into(), e == Edge::Right, set(Edge::Right)),
+                ],
+            );
             a.cut_top(16.0);
             ui.text(tr("Hide by itself"), a.cut_top(24.0), 12.5, 600, c.dim);
             let h = st.cfg.bar.hide;

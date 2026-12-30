@@ -1238,7 +1238,21 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.group(tr("Position"), |l| {
-                l.tags("position edge bottom top dock taskbar").pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+                l.tags("position edge bottom top left right vertical dock taskbar").pick(
+                    tr("Place on the screen"),
+                    "",
+                    picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
+                );
+                l.tags("distance margin offset height edge gap float taskbar").slider(
+                    tr("Distance from edge"),
+                    tr("How far the bar floats from the screen edge"),
+                    cfg.bar.edge_gap / MAX_EDGE_GAP,
+                    &format!("{:.0} px", cfg.bar.edge_gap),
+                    Slide::EdgeGap,
+                );
+                if cfg.bar.edge.vertical() && st.monitor_count > 1 {
+                    l.note(tr("Tip: on multi-monitor setups, place the bar on an outer edge so it does not sit between screens."));
+                }
                 l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
                 l.tags("show desktop corner minimize hide windows strip").toggle(
                     tr("Show desktop button"),
@@ -1539,14 +1553,18 @@ fn rows(l: &mut List, p: Page) {
                             tr("Edge only") => StageHide::EdgeOnly
                         ),
                     );
-                    l.tags("stageflow stage manager side left right").pick(
-                        tr("Strip side"),
-                        "",
-                        picks!(cfg.bar.stage.side, bar.stage.side;
-                            tr("Left") => StageSide::Left,
-                            tr("Right") => StageSide::Right
-                        ),
-                    );
+                    if cfg.bar.edge.vertical() {
+                        l.note(tr("Strip side is placed automatically on the opposite side of your bar."));
+                    } else {
+                        l.tags("stageflow stage manager side left right").pick(
+                            tr("Strip side"),
+                            "",
+                            picks!(cfg.bar.stage.side, bar.stage.side;
+                                tr("Left") => StageSide::Left,
+                                tr("Right") => StageSide::Right
+                            ),
+                        );
+                    }
                     l.tags("stageflow stage manager windows grouping all at once one at a time").pick(
                         tr("Windows of an app"),
                         "",

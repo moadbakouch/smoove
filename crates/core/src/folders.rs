@@ -271,6 +271,8 @@ pub fn step_in_grid(at: Option<usize>, step: Step, cols: usize, total: usize) ->
 pub enum MenuDirection {
     DropUp,
     DropDown,
+    DropRight,
+    DropLeft,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,35 +536,65 @@ pub fn menu_direction(edge: Edge) -> MenuDirection {
     match edge {
         Edge::Bottom => MenuDirection::DropUp,
         Edge::Top => MenuDirection::DropDown,
+        Edge::Left => MenuDirection::DropRight,
+        Edge::Right => MenuDirection::DropLeft,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn menu_rect(edge: Edge, screen_w: f32, screen_h: f32, margin: f32, bar_h: f32, anchor: Rect, size: (f32, f32), gap: f32) -> Rect {
-    let avail_w = (screen_w - 2.0 * margin).max(0.0);
-    let w = size.0.max(0.0).min(avail_w);
-    let max_x = (screen_w - margin - w).max(margin);
-    let x = (anchor.cx() - w / 2.0).round().clamp(margin, max_x);
     let gap = gap.max(0.0);
-    let (y, h) = match menu_direction(edge) {
-        MenuDirection::DropUp => {
-            let bar_top = screen_h - margin - bar_h.max(0.0);
-            let limit_bottom = anchor.y.min(bar_top) - gap;
-            let max_h = (limit_bottom - margin).max(0.0);
-            let h = size.1.max(0.0).min(max_h);
-            let y = (limit_bottom - h).max(margin);
-            (y, h)
+    match menu_direction(edge) {
+        MenuDirection::DropUp | MenuDirection::DropDown => {
+            let avail_w = (screen_w - 2.0 * margin).max(0.0);
+            let w = size.0.max(0.0).min(avail_w);
+            let max_x = (screen_w - margin - w).max(margin);
+            let x = (anchor.cx() - w / 2.0).round().clamp(margin, max_x);
+            let (y, h) = match menu_direction(edge) {
+                MenuDirection::DropUp => {
+                    let bar_top = screen_h - margin - bar_h.max(0.0);
+                    let limit_bottom = anchor.y.min(bar_top) - gap;
+                    let max_h = (limit_bottom - margin).max(0.0);
+                    let h = size.1.max(0.0).min(max_h);
+                    let y = (limit_bottom - h).max(margin);
+                    (y, h)
+                }
+                _ => {
+                    let bar_bottom = margin + bar_h.max(0.0);
+                    let limit_top = anchor.bottom().max(bar_bottom) + gap;
+                    let max_h = (screen_h - margin - limit_top).max(0.0);
+                    let h = size.1.max(0.0).min(max_h);
+                    let y = limit_top.min((screen_h - margin - h).max(margin));
+                    (y, h)
+                }
+            };
+            rect(x, y, w, h)
         }
-        MenuDirection::DropDown => {
-            let bar_bottom = margin + bar_h.max(0.0);
-            let limit_top = anchor.bottom().max(bar_bottom) + gap;
-            let max_h = (screen_h - margin - limit_top).max(0.0);
-            let h = size.1.max(0.0).min(max_h);
-            let y = limit_top.min((screen_h - margin - h).max(margin));
-            (y, h)
+        MenuDirection::DropRight => {
+            let avail_h = (screen_h - 2.0 * margin).max(0.0);
+            let h = size.1.max(0.0).min(avail_h);
+            let max_y = (screen_h - margin - h).max(margin);
+            let y = (anchor.cy() - h / 2.0).round().clamp(margin, max_y);
+            let bar_right = margin + bar_h.max(0.0);
+            let limit_left = anchor.right().max(bar_right) + gap;
+            let max_w = (screen_w - margin - limit_left).max(0.0);
+            let w = size.0.max(0.0).min(max_w);
+            let x = limit_left.min((screen_w - margin - w).max(margin));
+            rect(x, y, w, h)
         }
-    };
-    rect(x, y, w, h)
+        MenuDirection::DropLeft => {
+            let avail_h = (screen_h - 2.0 * margin).max(0.0);
+            let h = size.1.max(0.0).min(avail_h);
+            let max_y = (screen_h - margin - h).max(margin);
+            let y = (anchor.cy() - h / 2.0).round().clamp(margin, max_y);
+            let bar_left = screen_w - margin - bar_h.max(0.0);
+            let limit_right = anchor.x.min(bar_left) - gap;
+            let max_w = (limit_right - margin).max(0.0);
+            let w = size.0.max(0.0).min(max_w);
+            let x = (limit_right - w).max(margin);
+            rect(x, y, w, h)
+        }
+    }
 }
 
 pub fn normalize_target(raw: &str) -> String {

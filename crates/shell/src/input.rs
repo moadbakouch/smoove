@@ -1019,6 +1019,7 @@ impl App {
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
             Slide::Gap => self.set(|c| c.bar.gap = (MAX_GAP * v).round()),
+            Slide::EdgeGap => self.set(|c| c.bar.edge_gap = (smooth_core::config::MAX_EDGE_GAP * v).round()),
             Slide::ColorHue(kind) | Slide::ColorSat(kind) | Slide::ColorLit(kind) => {
                 let base = match kind {
                     ColorKind::Accent => smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent),

@@ -251,22 +251,36 @@ pub fn settle() {
     }
 }
 
+/// Which screen edge an AppBar strip reserves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarEdge {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
 /// The screen-edge rectangle a strip reserves on `m`.
-fn strip_rect(m: &crate::util::Monitor, top: bool, height: i32) -> RECT {
-    let h = height.max(0);
-    let (from, to) = if top { (m.y, m.y + h) } else { (m.y + m.h - h, m.y + m.h) };
-    RECT { left: m.x, top: from, right: m.x + m.w, bottom: to }
+fn strip_rect(m: &crate::util::Monitor, edge: BarEdge, thickness: i32) -> RECT {
+    let t = thickness.max(0);
+    match edge {
+        BarEdge::Top => RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + t },
+        BarEdge::Bottom => RECT { left: m.x, top: m.y + m.h - t, right: m.x + m.w, bottom: m.y + m.h },
+        BarEdge::Left => RECT { left: m.x, top: m.y, right: m.x + t, bottom: m.y + m.h },
+        BarEdge::Right => RECT { left: m.x + m.w - t, top: m.y, right: m.x + m.w, bottom: m.y + m.h },
+    }
 }
 
 /// Whether `work` (`left, top, right, bottom`) still overlaps the reserved edge strip.
-pub fn strip_uncovered(work: (i32, i32, i32, i32), m: &crate::util::Monitor, top: bool, height: i32) -> bool {
-    if height <= 0 {
+pub fn strip_uncovered(work: (i32, i32, i32, i32), m: &crate::util::Monitor, edge: BarEdge, thickness: i32) -> bool {
+    if thickness <= 0 {
         return false;
     }
-    if top {
-        work.1 < m.y + height
-    } else {
-        work.3 > m.y + m.h - height
+    match edge {
+        BarEdge::Top => work.1 < m.y + thickness,
+        BarEdge::Bottom => work.3 > m.y + m.h - thickness,
+        BarEdge::Left => work.0 < m.x + thickness,
+        BarEdge::Right => work.2 > m.x + m.w - thickness,
     }
 }
 
@@ -292,13 +306,18 @@ impl Strip {
         });
         Strip { hwnd }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let rc = strip_rect(m, top, height);
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
+    pub fn set(&self, m: &crate::util::Monitor, edge: BarEdge, thickness: i32) {
+        let rc = strip_rect(m, edge, thickness);
+        let u_edge = match edge {
+            BarEdge::Top => ABE_TOP,
+            BarEdge::Bottom => ABE_BOTTOM,
+            BarEdge::Left => ABE_LEFT,
+            BarEdge::Right => ABE_RIGHT,
+        };
         let hwnd = self.hwnd;
         ask(move || {
             let mut d = data(crate::util::hwnd(hwnd));
-            d.uEdge = edge;
+            d.uEdge = u_edge;
             d.rc = rc;
             // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
             unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
@@ -320,22 +339,30 @@ impl Drop for Strip {
 mod tests {
     use super::*;
     #[test]
-    fn strip_rect_and_work_area_check_top_and_bottom() {
+    fn strip_rect_and_work_area_check_all_four_edges() {
         let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };
-        let bottom = strip_rect(&m, false, 60);
+        let bottom = strip_rect(&m, BarEdge::Bottom, 60);
         assert_eq!((bottom.left, bottom.top, bottom.right, bottom.bottom), (-1920, 1260, 0, 1320));
-        let top = strip_rect(&m, true, 60);
+        let top = strip_rect(&m, BarEdge::Top, 60);
         assert_eq!((top.left, top.top, top.right, top.bottom), (-1920, 120, 0, 180));
+        let left = strip_rect(&m, BarEdge::Left, 64);
+        assert_eq!((left.left, left.top, left.right, left.bottom), (-1920, 120, -1856, 1320));
+        let right = strip_rect(&m, BarEdge::Right, 64);
+        assert_eq!((right.left, right.top, right.right, right.bottom), (-64, 120, 0, 1320));
 
-        // Full monitor work area leaves the strip uncovered.
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, false, 60));
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, true, 60));
+        // Full monitor work area leaves all 4 strips uncovered.
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, BarEdge::Bottom, 60));
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, BarEdge::Top, 60));
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, BarEdge::Left, 64));
+        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, BarEdge::Right, 64));
         // Exact reservation or extra space reserved by another bar is covered.
-        assert!(!strip_uncovered((-1920, 120, 0, 1260), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1200), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, false, 0));
+        assert!(!strip_uncovered((-1920, 120, 0, 1260), &m, BarEdge::Bottom, 60));
+        assert!(!strip_uncovered((-1920, 120, 0, 1200), &m, BarEdge::Bottom, 60));
+        assert!(!strip_uncovered((-1856, 120, 0, 1320), &m, BarEdge::Left, 64));
+        assert!(!strip_uncovered((-1920, 120, -64, 1320), &m, BarEdge::Right, 64));
+        assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, BarEdge::Top, 60));
+        assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, BarEdge::Top, 60));
+        assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, BarEdge::Bottom, 0));
     }
     #[test]
     fn nobody_waits_for_an_explorer_that_does_not_answer() {

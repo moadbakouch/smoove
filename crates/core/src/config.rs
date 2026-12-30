@@ -665,6 +665,12 @@ pub struct SearchCfg {
     pub local_idle: LocalIdle,
     /// Where the user has shown a tool to be that was not found.
     pub places: BTreeMap<crate::ask::Tool, String>,
+    /// Web/desktop AIs linked directly without requiring a CLI (`chatgpt`, `claude`, `gemini`).
+    pub linked: Vec<crate::ask::LinkedAi>,
+    /// Chosen default linked AI when no CLI is selected.
+    pub linked_default: Option<crate::ask::LinkedAi>,
+    /// When true, linked AIs open their installed Windows desktop app (with prompt copied); otherwise web.
+    pub linked_app: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -903,6 +909,9 @@ impl Default for SearchCfg {
             fast: true,
             local_idle: LocalIdle::Short,
             places: BTreeMap::new(),
+            linked: vec![],
+            linked_default: None,
+            linked_app: true,
         }
     }
 }
@@ -1091,6 +1100,11 @@ impl Config {
             }
         }
         self.home.clips_rows = self.home.clips_rows.clamp(1, 6);
+        let mut seen_linked = std::collections::HashSet::new();
+        self.search.linked.retain(|l| seen_linked.insert(*l));
+        if self.search.linked_default.is_some_and(|d| !self.search.linked.contains(&d)) {
+            self.search.linked_default = None;
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };

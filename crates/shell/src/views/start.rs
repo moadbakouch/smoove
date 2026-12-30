@@ -341,9 +341,6 @@ const FAR: f32 = 26.0;
 /// One of those that can answer, and what stands above them.
 const WHO: f32 = 54.0;
 const WHO_HEAD: f32 = 54.0;
-/// Those that are offered where there is none.
-const OFFER: [Tool; 4] = [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::Ollama];
-
 /// The earlier talks that fit what is typed.
 pub fn past(st: &State) -> Vec<&Talk> {
     st.talks.find(st.draft(Field::Search), usize::MAX)
@@ -354,7 +351,7 @@ fn chat_size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let text = match (st.ask_view, &st.chat) {
         (AskView::Talk, Some(c)) if !c.turns.is_empty() => chat_height(sh, c, w - 2.0 * PAD - 2.0 * SIDE).clamp(64.0, CHAT_H),
         (AskView::Talk, _) => 64.0,
-        (AskView::Who, _) => WHO_HEAD + (WHO * whos(st).len() as f32).min(CHAT_H),
+        (AskView::Who, _) => WHO_HEAD + (WHO * who_count(st) as f32).min(CHAT_H),
         // All of them, so that it stays as it is while somebody looks for one.
         (AskView::Past, _) => (st.talks.all.len() as f32 * ROW).clamp(150.0, CHAT_H),
     };
@@ -506,50 +503,98 @@ fn draw_chat(ui: &mut Ui) {
         ui.right(chat.who().name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
     }
 }
-/// Those to choose from, or where to get somebody.
-fn whos(st: &State) -> Vec<Who> {
-    if st.ai.is_empty() {
-        OFFER.map(Who::from).into()
+/// Number of rows shown in `AskView::Who` (CLIs + linked AIs, or quick-link options when none are set up).
+fn who_count(st: &State) -> usize {
+    let n = st.answerers().len() + st.active_linked().len();
+    if n == 0 {
+        smooth_core::ask::LinkedAi::ALL.len()
     } else {
-        st.answerers()
+        n
     }
 }
-/// The user says who is to answer, or how to get somebody.
+/// The user says who is to answer, or links an AI app / web assistant in one click.
 fn who(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let (title, sub) = if st.ai.is_empty() {
-        (tr("There is no AI on this PC yet"), tr("Get one of these and sign in there once. Then it answers here."))
+    let none = st.ai.is_empty() && st.active_linked().is_empty();
+    let (title, sub) = if none {
+        (tr("Link an AI to get started"), tr("Works right away with ChatGPT, Claude or Gemini — no CLI needed."))
     } else {
         (tr("Who should answer?"), tr("From now on, too. The settings can change it."))
     };
     let mut head = a.cut_top(WHO_HEAD).inset(SIDE, 0.0);
     ui.text(title, head.cut_top(24.0), 15.0, 600, c.text);
     ui.text(sub, head.cut_top(18.0), 12.5, 400, c.dim);
-    ui.out.body = Some((a, whos(st).len() as f32 * WHO));
+    ui.out.body = Some((a, who_count(st) as f32 * WHO));
 }
 fn who_body(ui: &mut Ui) {
+    use smooth_core::ask::LinkedAi;
     let (st, c) = (ui.st, ui.c);
-    let none = st.ai.is_empty();
+    let clis = st.answerers();
+    let linked = st.active_linked();
+    let none = clis.is_empty() && linked.is_empty();
     let mut a = ui.p.area();
-    for (i, w) in whos(st).into_iter().enumerate() {
+    if none {
+        for (i, ai) in LinkedAi::ALL.into_iter().enumerate() {
+            let q = a.cut_top(WHO).inset(0.0, 2.0);
+            let on = i == st.selected;
+            if on {
+                ui.out.ring = Some((q, 13.0));
+            }
+            ui.spot(q, ai.name(), 13.0, Act::AskLinkChoose(ai)).role = Role::Radio(on);
+            let mut r = q.inset(12.0, 0.0);
+            letter(ui.p, &ui.c, ai.name(), r.cut_left(32.0).center(32.0, 32.0));
+            r.cut_left(12.0);
+            let side = tr("Link");
+            let n = (ui.p.measure(side, 12.5, 600) + 6.0).min(r.w * 0.45);
+            ui.right(side, r.cut_right(n), 12.5, 600, c.accent);
+            r.cut_right(8.0);
+            ui.text(ai.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
+            let sub = if st.cfg.search.linked_app && st.linked_desktop_app(ai).is_some() {
+                tr("Opens the {} app on this PC").replace("{}", ai.name())
+            } else {
+                tr("Opens {} in your browser").replace("{}", ai.name())
+            };
+            ui.text(&sub, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
+        }
+        return;
+    }
+    for (i, w) in clis.iter().enumerate() {
         let q = a.cut_top(WHO).inset(0.0, 2.0);
-        let on = !none && i == st.selected;
+        let on = i == st.selected;
         if on {
             ui.out.ring = Some((q, 13.0));
         }
         let t = w.tool;
-        let act = if none { Act::Url(t.site().into()) } else { Act::AskChoose(w.clone()) };
-        ui.spot(q, w.name(), 13.0, act).role = Role::Radio(on);
+        ui.spot(q, w.name(), 13.0, Act::AskChoose(w.clone())).role = Role::Radio(on);
         let mut r = q.inset(12.0, 0.0);
         letter(ui.p, &ui.c, w.name(), r.cut_left(32.0).center(32.0, 32.0));
         r.cut_left(12.0);
-        let side = if none { tr("Get it").to_string() } else { st.command_of(&w) };
+        let side = st.command_of(w);
         let n = (ui.p.measure(&side, 12.5, 600) + 6.0).min(r.w * 0.45);
-        ui.right(&side, r.cut_right(n), 12.5, 600, if none { c.accent } else { c.faint });
+        ui.right(&side, r.cut_right(n), 12.5, 600, c.faint);
         r.cut_right(8.0);
         ui.text(w.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
         let how = if w.model.is_empty() { how(t) } else { format!("{} · {}", how(t), t.name()) };
         ui.text(&how, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
+    }
+    for (j, ai) in linked.into_iter().enumerate() {
+        let i = clis.len() + j;
+        let q = a.cut_top(WHO).inset(0.0, 2.0);
+        let on = i == st.selected;
+        if on {
+            ui.out.ring = Some((q, 13.0));
+        }
+        ui.spot(q, ai.name(), 13.0, Act::AskLinkChoose(ai)).role = Role::Radio(on);
+        let mut r = q.inset(12.0, 0.0);
+        letter(ui.p, &ui.c, ai.name(), r.cut_left(32.0).center(32.0, 32.0));
+        r.cut_left(12.0);
+        let side = ai.command();
+        let n = (ui.p.measure(side, 12.5, 600) + 6.0).min(r.w * 0.45);
+        ui.right(side, r.cut_right(n), 12.5, 600, c.faint);
+        r.cut_right(8.0);
+        ui.text(ai.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
+        let sub = if st.cfg.search.linked_app && st.linked_desktop_app(ai).is_some() { tr("Linked · Desktop app") } else { tr("Linked · Web") };
+        ui.text(sub, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
     }
 }
 /// Where the answer comes from.
@@ -615,7 +660,7 @@ fn chat_body(ui: &mut Ui, chat: &Chat) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    let ask = st.answers_usually().map_or(tr("Ask an AI").to_string(), |t| tr("Ask {}").replace("{}", t.name()));
+    let ask = st.default_ai_name().map_or(tr("Ask an AI").to_string(), |n| tr("Ask {}").replace("{}", &n));
     let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
     let other = if st.enter_asks() { tr("Search the web") } else { &ask };
     let mut hints = vec![(tr("Enter"), tr("Open")), (tr("Shift + Enter"), other)];

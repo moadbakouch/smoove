@@ -36,7 +36,7 @@ Recent files and tasks shown in the menu of an app are read from Windows on the 
 - **Calendars and pages with limits, only if you add them:** the address you entered is asked. Whoever runs it sees your IP address.
 - **AI plan limits, only if enabled:** when you are signed in to Claude, Codex or Antigravity on this PC, Smoove asks their usage endpoints with your own local account to show your remaining quota.
 - **Search on the web:** what you typed goes to your browser and the search engine you chose, when you press the key for it.
-- **Questions to an AI, only when you send one:** the question, and what was said before it in the same conversation, go to the program you chose, such as Codex, Claude Code or Gemini, and to the company behind it, with your own account and under their terms. Smoove adds no files and nothing else about you. Ollama and LM Studio answer on this PC, and Smoove does not offer the models of Ollama that run in its cloud.
+- **Questions to an AI, only when you send one:** the question, and what was said before it in the same conversation, go to the program you chose, such as Codex, Claude Code or Gemini, or to the linked AI site you chose (`chatgpt.com`, `claude.ai`, `gemini.google.com`), with your own account and under their terms. Smoove adds no files and nothing else about you. Ollama and LM Studio answer on this PC, and Smoove does not offer the models of Ollama that run in its cloud.
 - **A report about a bug, only when you press Send:** what you wrote, the files you added, your name if you gave one, and the lines under *This goes along*. More about it below.
 
 ## Reports about bugs

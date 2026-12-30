@@ -104,9 +104,19 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if q.is_empty() {
         return vec![];
     }
-    let asks = |w: Option<Who>| w.map_or(tr("Ask an AI").to_string(), |w| tr("Ask {}").replace("{}", w.name()));
+    let asks = |w: Option<Who>| w.map_or_else(|| st.default_ai_name().map_or(tr("Ask an AI").to_string(), |n| tr("Ask {}").replace("{}", &n)), |w| tr("Ask {}").replace("{}", w.name()));
+    let active_linked = st.active_linked();
     // A program on this computer answers with the model that was chosen for it.
     let whole = |w: Who| if w.model.is_empty() { st.with_model(w.tool) } else { w };
+    if let Some((ai, question)) = ask::linked_command(q, &active_linked, &st.ai) {
+        let who = tr("Ask {}").replace("{}", ai.name());
+        let act = Act::AskLinked(ai, question.clone());
+        return vec![if question.is_empty() {
+            hit(&who, tr("Write your question, or press Enter first"), IconRef::Glyph(g::AI), tr("AI"), act, 2000)
+        } else {
+            hit(&question, &who, IconRef::Glyph(g::AI), tr("AI"), act, 2000)
+        }];
+    }
     if let Some((named, question)) = ask::command(q, &st.ai, &st.models) {
         let one = match named {
             Named::Usual => None,
@@ -139,6 +149,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let who = who.map(whole);
         let act = who.clone().map_or(Act::AskUsual(String::new()), |w| Act::Ask(w, String::new()));
         v.push(hit(&format!("/{key}"), &asks(who.or(st.answers_usually())), IconRef::Glyph(g::AI), tr("AI"), act, 1980 - i as i32));
+    }
+    for (i, (key, ai)) in ask::linked_commands(q, &active_linked, &st.ai).into_iter().enumerate() {
+        let label = tr("Ask {}").replace("{}", ai.name());
+        v.push(hit(&format!("/{key}"), &label, IconRef::Glyph(g::AI), tr("AI"), Act::AskLinked(ai, String::new()), 1965 - i as i32));
     }
     if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
         let s = calc::show(x);
@@ -260,7 +274,7 @@ pub fn is_file_hit(h: &Hit) -> bool {
 }
 
 fn fits(only: Only, h: &Hit) -> bool {
-    if matches!(h.act, Act::Ask(..) | Act::AskUsual(_)) && h.title.starts_with('/') {
+    if matches!(h.act, Act::Ask(..) | Act::AskLinked(..) | Act::AskUsual(_)) && h.title.starts_with('/') {
         return true;
     }
     match (only, &h.icon) {

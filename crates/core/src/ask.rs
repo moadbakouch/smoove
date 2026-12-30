@@ -3,6 +3,111 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// A web/desktop AI linked directly into Smoove Search without needing any CLI installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkedAi {
+    ChatGpt,
+    Claude,
+    Gemini,
+}
+
+impl LinkedAi {
+    pub const ALL: [LinkedAi; 3] = [LinkedAi::ChatGpt, LinkedAi::Claude, LinkedAi::Gemini];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "ChatGPT",
+            Self::Claude => "Claude",
+            Self::Gemini => "Gemini",
+        }
+    }
+
+    pub fn tool(self) -> Tool {
+        match self {
+            Self::ChatGpt => Tool::Codex,
+            Self::Claude => Tool::Claude,
+            Self::Gemini => Tool::Gemini,
+        }
+    }
+
+    pub fn of_tool(t: Tool) -> Option<Self> {
+        match t {
+            Tool::Codex => Some(Self::ChatGpt),
+            Tool::Claude => Some(Self::Claude),
+            Tool::Gemini => Some(Self::Gemini),
+            _ => None,
+        }
+    }
+
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::ChatGpt => &["chatgpt", "gpt", "codex"],
+            Self::Claude => &["claude"],
+            Self::Gemini => &["gemini"],
+        }
+    }
+
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "/chatgpt",
+            Self::Claude => "/claude",
+            Self::Gemini => "/gemini",
+        }
+    }
+
+    /// True when the web URL natively pre-fills the prompt without needing clipboard copy.
+    pub fn web_prefills(self) -> bool {
+        matches!(self, Self::ChatGpt | Self::Claude)
+    }
+
+    pub fn web_url(self, question: &str) -> String {
+        let q = question.trim();
+        match self {
+            Self::ChatGpt => {
+                if q.is_empty() {
+                    "https://chatgpt.com/".to_string()
+                } else {
+                    format!("https://chatgpt.com/?q={}", crate::search::encode(q))
+                }
+            }
+            Self::Claude => {
+                if q.is_empty() {
+                    "https://claude.ai/new".to_string()
+                } else {
+                    format!("https://claude.ai/new?q={}", crate::search::encode(q))
+                }
+            }
+            Self::Gemini => "https://gemini.google.com/app".to_string(),
+        }
+    }
+}
+
+/// Parse a `/chatgpt`, `/claude`, or `/gemini` command targeting a linked AI whose CLI is not installed.
+pub fn linked_command(query: &str, linked: &[LinkedAi], have: &[Tool]) -> Option<(LinkedAi, String)> {
+    let (key, rest) = split(query)?;
+    let ai = linked.iter().copied().find(|l| !have.contains(&l.tool()) && l.keys().contains(&key.as_str()))?;
+    Some((ai, rest.to_string()))
+}
+
+/// Slash-command completions for linked AIs whose CLI is not installed.
+pub fn linked_commands(query: &str, linked: &[LinkedAi], have: &[Tool]) -> Vec<(String, LinkedAi)> {
+    let Some(rest) = query.trim_start().strip_prefix('/') else { return vec![] };
+    if rest.contains(char::is_whitespace) {
+        return vec![];
+    }
+    let low = rest.to_lowercase();
+    linked
+        .iter()
+        .copied()
+        .filter(|l| !have.contains(&l.tool()))
+        .filter_map(|l| {
+            let key = l.keys()[0];
+            (low.is_empty() || key.starts_with(&low)).then(|| (key.to_string(), l))
+        })
+        .collect()
+}
+
 /// Somebody who answers: a command line tool with the account the user already has in it, or a program that runs models
 /// on this computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1604,5 +1709,24 @@ mod tests {
         assert_eq!(lms_meta[0].loaded_instances, vec!["inst-123"]);
         let lms_unl: Value = serde_json::from_str(&lm_studio_unload_request("inst-123")).unwrap();
         assert_eq!(lms_unl["instance_id"], json!("inst-123"));
+    }
+
+    #[test]
+    fn linked_ai_urls_and_commands_work_without_clis() {
+        assert_eq!(LinkedAi::ChatGpt.web_url("how to cook"), "https://chatgpt.com/?q=how%20to%20cook");
+        assert_eq!(LinkedAi::Claude.web_url("hello world"), "https://claude.ai/new?q=hello%20world");
+        assert_eq!(LinkedAi::Gemini.web_url("hi"), "https://gemini.google.com/app");
+        assert!(LinkedAi::ChatGpt.web_prefills());
+        assert!(LinkedAi::Claude.web_prefills());
+        assert!(!LinkedAi::Gemini.web_prefills());
+
+        let linked = [LinkedAi::ChatGpt, LinkedAi::Claude, LinkedAi::Gemini];
+        // Without CLIs, all linked commands resolve cleanly.
+        assert_eq!(linked_command("/chatgpt test prompt", &linked, &[]), Some((LinkedAi::ChatGpt, "test prompt".into())));
+        assert_eq!(linked_command("/claude hi", &linked, &[]), Some((LinkedAi::Claude, "hi".into())));
+        assert_eq!(linked_command("/gemini hi", &linked, &[]), Some((LinkedAi::Gemini, "hi".into())));
+        // When the real CLI IS installed, linked_command yields to the inline CLI.
+        assert_eq!(linked_command("/claude hi", &linked, &[Tool::Claude]), None);
+        assert_eq!(linked_commands("/ch", &linked, &[]), vec![("chatgpt".into(), LinkedAi::ChatGpt)]);
     }
 }

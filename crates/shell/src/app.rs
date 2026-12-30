@@ -1621,29 +1621,10 @@ impl App {
         }
     }
     /// Publish whether `fg` is a supported 3rd-party file manager (off-hook, zero `OpenProcess` inside `WH_KEYBOARD_LL`).
-    fn sync_preview_fg(&self, fg: isize) {
-        let root = wins::root_owner(fg);
-        let exe_path = self.st.wins.iter().find(|w| w.hwnd == fg || (root != 0 && w.hwnd == root)).map(|w| w.exe.clone()).filter(|e| !e.is_empty()).or_else(|| {
-            if fg == 0 {
-                return None;
-            }
-            let pid = wins::pid(util::hwnd(fg));
-            if pid <= 4 || pid == std::process::id() || wins::is_anticheat_pid(pid) {
-                return None;
-            }
-            util::process_path(pid)
-        });
-        let is_fm = exe_path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .is_some_and(|stem| smooth_core::preview::is_third_party_file_manager(&stem));
-        os::preview::set_foreground_third_party_fm(fg, is_fm);
-    }
     /// Another window came to the front.
     fn activated(&mut self) {
         let raw_fg = wins::foreground();
         let h = wins::root_owner(raw_fg);
-        self.sync_preview_fg(raw_fg);
         if self.screens.iter().any(|s| s.input == h) || self.stage_host.is_own_window(h) || h == 0 {
             return;
         }
@@ -1761,7 +1742,6 @@ impl App {
             Msg::Mail(m) => self.mail(m),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
-                self.sync_preview_fg(wins::foreground());
                 self.tray_foreground(false);
             }
             Msg::Windows(wins::Change::Moved) => {
@@ -4100,12 +4080,11 @@ impl App {
         match self.preview_hold.on_space_down(now_ms) {
             smooth_core::preview::PreviewAction::Open => {
                 let fg = wins::foreground();
-                let host = self.link_host();
                 self.preview_probe_seq += 1;
                 let seq = self.preview_probe_seq;
                 let link = self.link.clone();
                 util::thread_sta("preview-probe", move || {
-                    let selected = os::preview::selected_files_any(fg, host);
+                    let selected = os::shell_menu::selected_files(fg);
                     let siblings = if selected.len() == 1 { os::preview::sibling_files(&selected[0]) } else { Vec::new() };
                     link.send(Msg::PreviewProbe(seq, selected, siblings));
                 });

@@ -7,7 +7,6 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows::core::*;
@@ -20,37 +19,8 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Packed `(hwnd_id << 1) | (is_fm as u64)` updated strictly by the UI thread from `st.wins`
-/// (zero `OpenProcess` inside `WH_KEYBOARD_LL`, zero anti-cheat handles, zero stale HWND cache).
-static FG_3P_PACKED: AtomicU64 = AtomicU64::new(0);
-
-/// Publish whether the current foreground HWND is a known third-party file manager (e.g. RustyFiles).
-/// Called from the Shell UI thread whenever foreground or window list updates.
-pub fn set_foreground_third_party_fm(hwnd_id: isize, is_fm: bool) {
-    let key = ((hwnd_id as u64) << 1) | (is_fm as u64);
-    FG_3P_PACKED.store(key, Relaxed);
-}
-
-/// True when `fg` (or its root owner) is currently published by the UI thread as a supported third-party file explorer.
-/// Pure atomic load (<10 ns), never calls `OpenProcess` from `WH_KEYBOARD_LL`.
-pub fn is_third_party_file_manager_hwnd(fg: HWND) -> bool {
-    let cached = FG_3P_PACKED.load(Relaxed);
-    if (cached & 1) == 0 {
-        return false;
-    }
-    let stored = cached & !1;
-    let hid = crate::util::id(fg) as u64;
-    if hid != 0 && stored == (hid << 1) {
-        return true;
-    }
-    let root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
-    let rid = crate::util::id(root) as u64;
-    rid != 0 && stored == (rid << 1)
-}
-
-/// Check whether the foreground window is Explorer/Desktop OR a supported third-party file explorer
-/// (like RustyFiles) AND keyboard focus is not inside a text input / search / rename box.
-/// Runs in <15 µs for safe low-level keyboard hook use.
+/// Check whether the foreground window is Windows File Explorer or the Desktop AND keyboard focus
+/// is not inside a text input / search / rename box. Runs in <15 µs for safe low-level keyboard hook use.
 pub fn is_explorer_file_list_focused() -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -121,91 +91,8 @@ pub fn is_explorer_file_list_focused() -> bool {
             return true;
         }
 
-        // Third-party file explorers (RustyFiles, Files, OneCommander, TotalCmd, Directory Opus, Everything, etc.).
-        if is_third_party_file_manager_hwnd(fg) {
-            if has_gui {
-                // Reject Win32 text inputs or active blinking Win32 carets (rename / search / address fields).
-                if caret_active {
-                    return false;
-                }
-                if !info.hwndFocus.is_invalid() {
-                    let cls = class_of(info.hwndFocus).to_ascii_lowercase();
-                    if cls.contains("edit") || cls.contains("search") || cls.contains("combo") || cls.contains("textbox") || cls.contains("richedit") {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-
         false
     }
-}
-
-/// Probe selected file(s) from the foreground file manager.
-/// - Windows Explorer / Desktop: direct COM query (`IShellWindows` / `IFolderView2`, zero clipboard touch).
-/// - Third-party file explorers (e.g. RustyFiles): silent `Ctrl+C` clipboard probe with immediate restore
-///   and Smoove clipboard-history suppression (`Win+V` stays completely untouched).
-pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
-    let shell_files = crate::shell_menu::selected_files(fg);
-    if !shell_files.is_empty() {
-        return shell_files;
-    }
-    let fg_h = crate::util::hwnd(fg);
-    let is_3p = is_third_party_file_manager_hwnd(fg_h) || {
-        // Off-hook fallback on the background probe thread in case `FG_3P_PACKED` hadn't refreshed yet.
-        let pid = crate::wins::pid(fg_h);
-        pid > 4
-            && pid != std::process::id()
-            && !crate::wins::is_anticheat_pid(pid)
-            && crate::util::process_path(pid).and_then(|p| Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).is_some_and(|stem| preview::is_third_party_file_manager(&stem))
-    };
-    if !is_3p {
-        return Vec::new();
-    }
-    probe_selected_files_via_clipboard(owner_hwnd)
-}
-
-fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
-    // Never clobber password-manager / excluded clipboard contents.
-    if crate::clipboard::has_excluded_format() {
-        return Vec::new();
-    }
-    let Some(saved) = crate::clipboard::snapshot_raw() else {
-        return Vec::new();
-    };
-    crate::clipboard::suppress_for(900);
-    let seq0 = crate::clipboard::sequence_number();
-    crate::keys::send_ctrl_c();
-
-    let mut changed = false;
-    // Poll up to 500 ms (exits immediately on the first 5 ms tick once the file manager writes `CF_HDROP`).
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(5));
-        if crate::clipboard::sequence_number() != seq0 {
-            changed = true;
-            break;
-        }
-    }
-
-    let found = if changed {
-        match crate::clipboard::read_direct(owner_hwnd) {
-            Some(crate::clipboard::Clip::Files(paths)) => paths.into_iter().filter(|p| Path::new(p).exists()).collect(),
-            Some(crate::clipboard::Clip::Text(txt)) => preview::parse_clipboard_paths(&txt).into_iter().filter(|p| Path::new(p).exists()).collect(),
-            _ => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
-
-    // Restore every original clipboard format byte-for-byte while suppression is still active.
-    if changed {
-        crate::clipboard::suppress_for(250);
-        crate::clipboard::restore_raw(owner_hwnd, &saved);
-    } else {
-        crate::clipboard::clear_suppression();
-    }
-    found
 }
 
 fn class_of(h: HWND) -> String {

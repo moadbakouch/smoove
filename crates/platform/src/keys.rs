@@ -413,17 +413,6 @@ pub fn send_space() {
         SendInput(&[press(VK_SPACE, false), press(VK_SPACE, true)], size_of::<INPUT>() as i32);
     }
 }
-/// Send a `Ctrl+C` marked `OURS` to probe the selected file(s) in a third-party file manager (e.g. RustyFiles).
-/// Uses hardware `VK_LCONTROL` with a brief hold gap so GPUI/Electron/WinUI message loops see `Ctrl` held when dequeuing `C`.
-pub fn send_ctrl_c() {
-    unsafe {
-        SendInput(&[press(VK_LCONTROL, false), press(VK_C, false)], size_of::<INPUT>() as i32);
-    }
-    std::thread::sleep(std::time::Duration::from_millis(18));
-    unsafe {
-        SendInput(&[press(VK_C, true), press(VK_LCONTROL, true)], size_of::<INPUT>() as i32);
-    }
-}
 /// Type Unicode text directly into the foreground window without touching the clipboard.
 /// Handles full UTF-16 surrogate pairs (emoji, ZWJ sequences, skin tones, symbols).
 pub fn type_unicode(text: &str) {

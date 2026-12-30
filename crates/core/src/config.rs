@@ -74,6 +74,18 @@ choice!(
     Enter { Web, Ai }
 );
 choice!(ControlSize { Normal, Wide, Compact });
+choice!(
+    /// How voice input is triggered when enabled.
+    VoiceTrigger { WinHold, WinLatch, Both }
+);
+choice!(
+    /// Local Whisper model size: Fast (~60 MB) or Accurate (~190 MB).
+    VoiceModel { Fast, Accurate }
+);
+choice!(
+    /// Speech recognition language hint.
+    VoiceLang { Auto, En, Fr }
+);
 
 choice!(
     /// What the panel of the pill is made of. The lists are the tabs with to-dos and the like.
@@ -323,6 +335,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub voice: VoiceCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -356,6 +369,10 @@ pub struct General {
     pub file_menu: bool,
     /// C4: Hold or tap Space on a file in Explorer/Desktop to preview it (QuickLook replacement).
     pub preview_key: bool,
+    /// One-time migration marker so v1.2 turns on shortcuts & menus once while preserving user opt-outs.
+    pub shortcuts_v12: bool,
+    /// Periodic hidden-feature & shortcut tips every 2–3 hours (disabled when the user clicks "Never show again").
+    pub tips_enabled: bool,
     pub clock: Clock,
     /// The clock on the bar counts them.
     pub seconds: bool,
@@ -738,6 +755,51 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceCfg {
+    /// Opt-in local voice assistant (off until the user enables it and downloads the model).
+    pub enabled: bool,
+    /// Hold Win, latch Win, or both.
+    pub trigger: VoiceTrigger,
+    /// Optional Alt+Space fallback shortcut.
+    pub alt_space: bool,
+    /// Local Whisper model quality.
+    pub model: VoiceModel,
+    /// Recognition language hint.
+    pub language: VoiceLang,
+    /// Automatically submit after trailing silence or key release.
+    pub auto_send: bool,
+    /// Execute Smoove/Windows actions directly before falling back to AI.
+    pub smart_actions: bool,
+    /// Smoothly lower background media to 20% while listening and restore afterwards.
+    pub duck_media: bool,
+    /// Soft start/stop audio cue (respects DND and mute).
+    pub chime: bool,
+    /// Preferred microphone endpoint ID (empty = Windows default input).
+    pub input_device: String,
+    /// Preferred speaker/headphone endpoint ID (empty = Windows default output).
+    pub output_device: String,
+}
+
+impl Default for VoiceCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trigger: VoiceTrigger::Both,
+            alt_space: false,
+            model: VoiceModel::Fast,
+            language: VoiceLang::Auto,
+            auto_send: true,
+            smart_actions: true,
+            duck_media: true,
+            chime: true,
+            input_device: String::new(),
+            output_device: String::new(),
+        }
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -752,13 +814,15 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             fold_key: true,
-            win_x_key: false,
-            run_key: false,
-            lock_keys: false,
-            emoji_key: false,
-            desktop_menu: false,
-            file_menu: false,
-            preview_key: false,
+            win_x_key: true,
+            run_key: true,
+            lock_keys: true,
+            emoji_key: true,
+            desktop_menu: true,
+            file_menu: true,
+            preview_key: true,
+            shortcuts_v12: true,
+            tips_enabled: true,
             clock: Clock::Auto,
             seconds: false,
             clock_calendar: true,
@@ -1027,6 +1091,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            voice: section(&t, "voice"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1049,6 +1114,18 @@ impl Config {
         // Nobody's Windows changes over night because of an update.
         if said("general", "quiet_windows").and_then(|v| v.as_bool()).is_none() {
             self.general.quiet_windows = false;
+        }
+        // One-time v1.2 migration: enable Smoove shortcuts & menus for all upgrading users once,
+        // while preserving any subsequent user opt-out forever.
+        if said("general", "shortcuts_v12").and_then(|v| v.as_bool()) != Some(true) {
+            self.general.win_x_key = true;
+            self.general.run_key = true;
+            self.general.lock_keys = true;
+            self.general.emoji_key = true;
+            self.general.desktop_menu = true;
+            self.general.file_menu = true;
+            self.general.preview_key = true;
+            self.general.shortcuts_v12 = true;
         }
     }
     pub fn repair(&mut self) {
@@ -1442,5 +1519,47 @@ claude = "C:\\tools\\claude.exe"
         assert_eq!(c.bar.effective_stage_side(), StageSide::Right);
         let neg = Config::parse("[bar]\nedge_gap = -10.0\n");
         assert_eq!(neg.bar.edge_gap, 0.0);
+    }
+
+    #[test]
+    fn shortcuts_v12_migrates_once_and_respects_opt_out() {
+        // Fresh config has all shortcuts on.
+        let fresh = Config::default();
+        assert!(
+            fresh.general.win_x_key
+                && fresh.general.run_key
+                && fresh.general.lock_keys
+                && fresh.general.emoji_key
+                && fresh.general.desktop_menu
+                && fresh.general.file_menu
+                && fresh.general.preview_key
+                && fresh.general.shortcuts_v12
+        );
+        // Old config with them off migrates to on once.
+        let upgraded = Config::parse("[general]\nwin_x_key = false\nrun_key = false\ndesktop_menu = false\npreview_key = false\n");
+        assert!(upgraded.general.shortcuts_v12);
+        assert!(upgraded.general.win_x_key && upgraded.general.run_key && upgraded.general.desktop_menu && upgraded.general.preview_key);
+        // Once migrated, toggling any off persists.
+        let mut off = upgraded;
+        off.general.win_x_key = false;
+        off.general.desktop_menu = false;
+        let saved = toml::to_string_pretty(&off).unwrap();
+        let reloaded = Config::parse(&saved);
+        assert!(!reloaded.general.win_x_key && !reloaded.general.desktop_menu);
+        assert!(reloaded.general.run_key && reloaded.general.shortcuts_v12);
+    }
+
+    #[test]
+    fn voice_config_defaults_and_round_trip() {
+        let mut c = Config::default();
+        assert!(!c.voice.enabled);
+        assert_eq!(c.voice.trigger, VoiceTrigger::Both);
+        assert!(c.voice.duck_media && c.voice.chime && c.voice.auto_send && c.voice.smart_actions);
+        c.voice.enabled = true;
+        c.voice.model = VoiceModel::Accurate;
+        c.voice.language = VoiceLang::Fr;
+        c.voice.input_device = "mic-123".into();
+        let saved = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Config::parse(&saved).voice, c.voice);
     }
 }

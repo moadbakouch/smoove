@@ -22,6 +22,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Notes about faults** (`crash.txt`, `winkey.txt`): where Smoove crashed last, and the last 200 times the Windows key was pressed in a game or did not arrive as it should. No other keys are written down.
 - **Suggestions** (`habits.json`): how often, and on which days, you did something for which there is a quicker way. Only numbers and days, and no names of apps, files or searches. You can switch it off.
 - **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.
+- **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
 
 What you type into the search is never written to disk, unless you ask an AI with it.
 
@@ -37,6 +38,7 @@ Recent files and tasks shown in the menu of an app are read from Windows on the 
 - **AI plan limits, only if enabled:** when you are signed in to Claude, Codex or Antigravity on this PC, Smoove asks their usage endpoints with your own local account to show your remaining quota.
 - **Search on the web:** what you typed goes to your browser and the search engine you chose, when you press the key for it.
 - **Questions to an AI, only when you send one:** the question, and what was said before it in the same conversation, go to the program you chose, such as Codex, Claude Code or Gemini, with your own account and under their terms. Smoove adds no files and nothing else about you. Ollama and LM Studio answer on this PC, and Smoove does not offer the models of Ollama that run in its cloud.
+- **Local voice, only if you download the model:** Smoove downloads the open-source Whisper binary from GitHub and the chosen speech model from `huggingface.co` once into `%LOCALAPPDATA%\Smoove\voice`. Speech recognition then runs 100% offline on this PC.
 - **A report about a bug, only when you press Send:** what you wrote, the files you added, your name if you gave one, and the lines under *This goes along*. More about it below.
 
 ## Reports about bugs

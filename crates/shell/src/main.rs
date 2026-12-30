@@ -31,6 +31,8 @@ mod ui;
 mod uia;
 mod update;
 mod views;
+mod voice_ctrl;
+mod voice_engine;
 mod win;
 
 use smooth_platform::{notify, taskbar, util};

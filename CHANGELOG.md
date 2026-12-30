@@ -3,6 +3,24 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 1.2.0
+
+### New
+
+- **Left & Right vertical bar + Edge distance**: place Smoove on the Left, Right, Top, or Bottom edge of your screen and adjust its distance from the edge (`0–48 px`). StageFlow automatically moves to the opposite side when the bar is vertical.
+- **Local Voice Assistant**: opt-in 100% on-device speech-to-text powered by local Whisper (Fast ~60 MB or Accurate ~190 MB). Hold `Win` to speak (or hold briefly & release for hands-free with auto-send), with a fluid accent border glow, smooth 20% music ducking, selectable input/output audio devices, instant offline Smoove actions (Calendar, To-dos, Timers, Workspaces, Folders, StageFlow, system toggles, dictation, and safe WhatsApp/Discord draft helper) with 1-click Undo, and seamless AI fallback.
+- **Warm AI Assistant Mode**: keep Claude or Antigravity warm in memory for instant follow-ups (10-minute auto-sleep, automatic pause in games, and one-click **Sleep all**).
+- **Shortcuts & menus enabled by default**: `Win + X` power menu, `Win + R` Run, `Win + .` Emoji, `Space` File Preview, Caps/Num Lock indicator, empty desktop right-click menu, and Explorer `Ctrl + right-click` menu now turn on automatically once for all users — and you can turn any of them off anytime under *Settings → Keys*.
+
+### Better
+
+- **Smarter notifications**: repeated Smoove toggles (Caps/Num Lock, StageFlow, Night Light, Do Not Disturb, downloads) update cleanly in place instead of stacking, while real incoming app notifications continue stacking normally.
+- **Contextual tips & bar picker**: hidden-feature tutorials stay out of your way until first use, with optional periodic hidden-shortcut tips every 2–3 hours (never in games or Do Not Disturb) and a one-time *"What do you want on your bar?"* prompt with a 5-second safety timer on *Choose now*.
+
+### Fixed
+
+- **Parallels / VM OAuth sign-in & setup buttons**: fixed browser sign-in callbacks on Windows VMs and aligned AI setup action buttons cleanly.
+
 ## 1.1.2
 
 ### New

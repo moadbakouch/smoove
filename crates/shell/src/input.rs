@@ -1801,6 +1801,7 @@ impl App {
         // Those that go through a list instead of an answer.
         let asked = if chatting { self.ask_rows() } else { 0 };
         match k {
+            VK_ESCAPE if self.st.voice_phase.active() => return self.voice_cancel(),
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE if chatting && self.st.ask_view == AskView::Who => return self.ask_leave(),
             VK_ESCAPE => {
@@ -2300,6 +2301,7 @@ impl App {
             Key::Emoji => toggle(self, What::Emoji, false),
             Key::PreviewDown => self.preview_space_down(),
             Key::PreviewUp => self.preview_space_up(),
+            Key::VoiceDown | Key::VoiceUp | Key::VoiceCancel | Key::VoiceToggle => self.on_voice_key(k),
             Key::WinX => {
                 let here = self.here();
                 if matches!(self.shown.menu.as_ref().map(|m| &m.what), Some(What::Menu(Menu::WinX))) {

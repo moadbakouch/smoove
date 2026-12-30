@@ -154,6 +154,12 @@ pub enum Tick {
     StageCleanup,
     /// Stage Manager: smooth strip slide-out animation finished -> hide `strip_bg_hwnd`.
     StageStripHide,
+    /// Fluid wall-clock `dt`-driven voice glow & trailing-silence frame tick (0% CPU at idle).
+    VoiceFrame,
+    /// Periodic 2–3 hour hidden-feature & shortcut tip timer.
+    HiddenTip,
+    /// 1-second countdown for the 5-second safety guard on the one-time bar customizer prompt.
+    BarPrompt,
 }
 
 struct PendingStageLaunch {
@@ -448,6 +454,12 @@ pub struct App {
     stage_host: crate::stage::StageStripHost,
     stage_hover: Option<(isize, u64)>,
     stage_reveal: Option<isize>,
+    /// Local voice assistant runtime handles.
+    pub voice_seq: u64,
+    pub voice_recorder: Option<os::voice::Recorder>,
+    pub voice_duck: Option<os::voice::MediaDuckGuard>,
+    pub voice_last_frame: Option<Instant>,
+    pub voice_dl_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     stage_reveal_left: Option<Instant>,
     stage_dwell: Option<(isize, Instant)>,
     stage_dragging: Option<(isize, u64)>,
@@ -673,6 +685,11 @@ impl App {
             stage_snapshots: HashMap::new(),
             switch_stages_all: Vec::new(),
             stage_off_for_workspace: false,
+            voice_seq: 0,
+            voice_recorder: None,
+            voice_duck: None,
+            voice_last_frame: None,
+            voice_dl_cancel: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -723,6 +740,8 @@ impl App {
             a.at(t, now);
         }
         a.arrived();
+        a.voice_refresh_status();
+        a.schedule_hidden_tip();
         if a.waits.is_some() {
             a.open(What::Privacy(false), None, None);
         } else if !a.st.cfg.general.welcomed && asks {
@@ -733,6 +752,8 @@ impl App {
             // The bar works all the while; nobody is kept from it by a text.
             a.privacy_due = true;
             a.after(Tick::Tour, 5000);
+        } else {
+            a.maybe_show_bar_prompt();
         }
         Ok(a)
     }
@@ -972,6 +993,8 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                crate::voice_engine::reap_idle_warm_whisper();
+                self.st.voice_warm = crate::voice_engine::is_warm_whisper_running();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -1346,6 +1369,9 @@ impl App {
                     self.later(Tick::StageStripHide, rem);
                 }
             }
+            Tick::VoiceFrame => self.voice_tick(),
+            Tick::HiddenTip => self.fire_hidden_tip(),
+            Tick::BarPrompt => self.tick_bar_prompt(),
             Tick::Leave => {
                 self.still_wanted();
                 if self.revealed.is_none() {
@@ -1975,6 +2001,15 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+            Msg::VoiceLevel(seq, lvl) => self.on_voice_level(seq, lvl),
+            Msg::VoiceError(seq, err) => self.on_voice_error(seq, err),
+            Msg::VoiceTranscribed(seq, res) => self.on_voice_transcribed(seq, res),
+            Msg::VoiceDownloadProgress(pct, detail) => self.on_voice_download_progress(pct, detail),
+            Msg::VoiceDownloadDone(res) => self.on_voice_download_done(res),
+            Msg::VoiceDevices(ins, outs) => {
+                self.st.voice_devices = (ins, outs);
+                self.dirty |= topic::VIEW;
+            }
             Msg::AiModels(v) => {
                 // Those that are not running say nothing, and what they had last time still counts.
                 let mut all = st.models.clone();
@@ -2451,6 +2486,8 @@ impl App {
             keys::EMOJI.store(false, Relaxed);
             keys::PREVIEW.store(false, Relaxed);
             keys::STAGE_KEY.store(false, Relaxed);
+            keys::VOICE_WIN.store(false, Relaxed);
+            keys::VOICE_ALT_SPACE.store(false, Relaxed);
             if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
@@ -2471,7 +2508,27 @@ impl App {
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
             let stage_key = self.st.cfg.bar.stage.shortcut;
             keys::STAGE_KEY.store(on && stage_key, Relaxed);
-            if on && (fold || g.win_key || g.alt_tab || g.media_keys || clips || g.win_x_key || g.run_key || g.lock_keys || g.emoji_key || g.preview_key || stage_key || games.win_lock_key || locked) {
+            let voice_win = self.st.cfg.voice.enabled;
+            let voice_alt = self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space;
+            keys::VOICE_WIN.store(on && voice_win, Relaxed);
+            keys::VOICE_ALT_SPACE.store(on && voice_alt, Relaxed);
+            if on
+                && (fold
+                    || g.win_key
+                    || g.alt_tab
+                    || g.media_keys
+                    || clips
+                    || g.win_x_key
+                    || g.run_key
+                    || g.lock_keys
+                    || g.emoji_key
+                    || g.preview_key
+                    || stage_key
+                    || voice_win
+                    || voice_alt
+                    || games.win_lock_key
+                    || locked)
+            {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
@@ -2556,7 +2613,7 @@ impl App {
         self.apps_again = vec![10_000, 4000];
         self.later(Tick::Apps, ms);
     }
-    fn refresh_search(&mut self) {
+    pub fn refresh_search(&mut self) {
         if self.panel() != Some(&What::Start) {
             return;
         }
@@ -2862,6 +2919,9 @@ impl App {
             }
             jobs::unload_local_models(&self.link);
             jobs::ai_warm_sleep(&self.link, true);
+            self.voice_cancel();
+            crate::voice_engine::unload_warm_whisper();
+            self.st.voice_warm = false;
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -5684,6 +5744,10 @@ impl App {
             self.cancel(Tick::PairSettle);
         }
         self.set(|c| c.bar.stage.enabled = on);
+        self.notify_self("toggle-stage", if on { tr("StageFlow on") } else { tr("StageFlow off") }, "", 3, To::SelfToggle, None);
+        if on {
+            self.maybe_first_use_guide("stageflow", "StageFlow is on", "Click a side stage to switch, or drag a card into the center to group apps.");
+        }
     }
 
     fn stage_work_areas(&self) -> HashMap<isize, (Rect, f32)> {

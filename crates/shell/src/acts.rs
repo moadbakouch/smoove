@@ -669,6 +669,9 @@ impl App {
                     To::Shutdown => self.act(Act::Open(What::Shutdown), at),
                     To::Clip(p) => self.act(Act::Url(p), at),
                     To::Users => self.act(Act::Open(What::Settings(Page::Users)), at),
+                    To::SelfToggle | To::VoiceUndo | To::BarPrompt => {}
+                    To::VoiceSetup => self.act(Act::Open(What::Settings(Page::Ai)), at),
+                    To::Tip(idx) => self.open_hidden_tip(idx),
                 }
             }
             Act::ToastDismiss(seq) => self.hide_toast(seq),
@@ -971,7 +974,28 @@ impl App {
                 }
                 jobs::ai_warm_sleep(&self.link, false);
                 jobs::unload_local_models(&self.link);
+                crate::voice_engine::unload_warm_whisper();
+                self.st.voice_warm = false;
+                self.notify_self("ai-sleep", tr("AI engines put to sleep"), "", 4, To::SelfToggle, None);
             }
+            Act::VoiceToggle => {
+                if self.st.voice_phase.listening() {
+                    self.voice_stop_and_transcribe();
+                } else {
+                    self.voice_start(true);
+                }
+            }
+            Act::VoiceStop => self.voice_stop_and_transcribe(),
+            Act::VoiceCancel => self.voice_cancel(),
+            Act::VoiceDownload => self.voice_start_download(),
+            Act::VoiceDownloadCancel => self.voice_cancel_download(),
+            Act::VoiceDeleteData => self.voice_delete_data(),
+            Act::VoiceRefreshDevices => self.voice_refresh_status(),
+            Act::VoiceUndo => self.voice_undo(),
+            Act::TipOpen(idx) => self.open_hidden_tip(idx),
+            Act::TipNever => self.disable_hidden_tips(),
+            Act::BarPromptKeep => self.bar_prompt_keep(),
+            Act::BarPromptChoose => self.bar_prompt_choose(),
             Act::Fold => {
                 self.fold();
                 self.long(Habit::Fold);
@@ -1783,17 +1807,20 @@ impl App {
                     let _ = std::fs::remove_file(crate::app::file(f));
                 }
             }
+            Wipe::Voice => {
+                self.voice_delete_data();
+            }
         }
         // Now, and not in a moment: who deletes something wants it gone.
         self.save();
         self.dirty = topic::ALL;
     }
-    fn todos_changed(&mut self) {
+    pub(crate) fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub(crate) fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;

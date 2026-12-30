@@ -304,6 +304,24 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    /// Hardware-accelerated rotating linear-gradient border stroke for fluid voice/AI glow.
+    pub fn stroke_gradient_angle(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)], angle_rad: f32) {
+        if a.w <= 0.0 || a.h <= 0.0 || stops.is_empty() {
+            return;
+        }
+        let q = (self.corner(a, radius) - width / 2.0).max(0.0);
+        let inset = a.inset(width / 2.0, width / 2.0);
+        let cx = inset.x + inset.w * 0.5;
+        let cy = inset.y + inset.h * 0.5;
+        let rx = inset.w * 0.55;
+        let ry = inset.h * 0.55;
+        let (s, c) = angle_rad.sin_cos();
+        let start = (cx - rx * c, cy - ry * s);
+        let end = (cx + rx * c, cy + ry * s);
+        if let Some(b) = self.gradient(stops, start, end) {
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(inset), radiusX: q, radiusY: q }, &b, width, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }

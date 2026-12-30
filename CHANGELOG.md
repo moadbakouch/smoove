@@ -3,6 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 1.1.2
+
+### New
+
+- **One-click AI setup**: install and sign in to Claude, Codex, or Antigravity right inside Smoove with a progress bar and direct browser sign-in.
+- **Pick your bar on first run**: new users can choose presets or toggle bar pills during setup and watch the bar update live.
+- **End task on Network**: CPU, Memory, and Network flyouts now share a cleaner **End** button.
+
+### Better
+
+- **Cleaner AI settings & Tour**: simplified the AI page, clearer Antigravity label, and a smoother hidden-features tour with a progress bar and keyboard navigation.
+- **Works out of the box on fresh PCs & VMs**: no longer requires extra Windows runtime files to launch.
+
+### Fixed
+
+- **AI detection & answers**: fixed missing AI apps, false offline errors on VPNs, and permission errors when asking questions.
+
 ## 1.1.1
 
 ### Fixed

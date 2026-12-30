@@ -917,11 +917,14 @@ fn assistants(l: &mut List) {
                 |c| c.search.warm ^= true,
             );
         }
-        let any_warm = matches!(st.warm_status, WarmStatus::Warm(_)) || !st.model_live.is_empty() || st.model_meta.get(&Tool::LmStudio).is_some_and(|v| v.iter().any(|m| m.loaded));
+        let any_warm = matches!(st.warm_status, WarmStatus::Warm(_)) || st.voice_warm || !st.model_live.is_empty() || st.model_meta.get(&Tool::LmStudio).is_some_and(|v| v.iter().any(|m| m.loaded));
         if any_warm {
             let mut parts: Vec<String> = Vec::new();
             if let WarmStatus::Warm(t) = st.warm_status {
                 parts.push(format!("{} (~150 MB)", tool_label(t)));
+            }
+            if st.voice_warm {
+                parts.push("Whisper (~120 MB)".into());
             }
             if !st.model_live.is_empty() {
                 let vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
@@ -1026,6 +1029,70 @@ fn assistants(l: &mut List) {
             } else {
                 l.button(tr("Delete all"), "", tr("Delete…"), Act::AskForgetAll(false));
             }
+        }
+    });
+}
+
+fn voice_settings(l: &mut List) {
+    let st = l.ui.st;
+    let v = &st.cfg.voice;
+    const VTAGS: &str = "voice mic microphone speech whisper speak talk dictation audio";
+    l.group(tr("Local voice assistant"), |l| {
+        l.tags(VTAGS).toggle(tr("Enable local voice"), tr("100% on-device speech recognition. Audio stays in RAM and never leaves this PC."), v.enabled, |c| c.voice.enabled ^= true);
+        l.tags(VTAGS).pick(
+            tr("Speech model"),
+            tr("Fast (~60 MB) is instant; Accurate (~190 MB) handles accents and French better"),
+            picks!(v.model, voice.model; tr("Fast (~60 MB)") => VoiceModel::Fast, tr("Accurate (~190 MB)") => VoiceModel::Accurate),
+        );
+        if st.voice_download.active {
+            let pct = (st.voice_download.pct * 100.0).round() as u32;
+            let detail = format!("{pct}% · {}", st.voice_download.detail);
+            l.tags(VTAGS).button(tr("Downloading voice model"), &detail, tr("Cancel"), Act::VoiceDownloadCancel);
+        } else if !st.voice_ready {
+            let sub = st.voice_download.error.as_deref().unwrap_or_else(|| tr("Downloaded once into your user folder; delete anytime"));
+            l.tags(VTAGS).button(tr("Voice engine not installed"), sub, tr("Download model"), Act::VoiceDownload);
+        } else {
+            let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
+            l.tags(VTAGS).button(tr("Local voice model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
+        }
+        if v.enabled || st.voice_ready {
+            l.tags(VTAGS).pick(
+                tr("How to trigger voice"),
+                tr("Hold Win past 420 ms without another key; Win+E/V/Tab keep working normally"),
+                picks!(
+                    v.trigger,
+                    voice.trigger;
+                    tr("Both") => VoiceTrigger::Both,
+                    tr("Hold Win") => VoiceTrigger::WinHold,
+                    tr("Hands-free") => VoiceTrigger::WinLatch
+                ),
+            );
+            l.tags(VTAGS).toggle(tr("Also allow Alt + Space"), tr("Optional extra shortcut to toggle listening"), v.alt_space, |c| c.voice.alt_space ^= true);
+            l.tags(VTAGS).pick(tr("Voice language"), "", picks!(v.language, voice.language; tr("Auto") => VoiceLang::Auto, tr("English") => VoiceLang::En, tr("French") => VoiceLang::Fr));
+            l.tags(VTAGS).toggle(tr("Lower music while listening"), tr("Smoothly ducks background audio to 20% and restores it after"), v.duck_media, |c| c.voice.duck_media ^= true);
+            l.tags(VTAGS).toggle(tr("Soft start and stop chime"), tr("Respects Do Not Disturb and mute"), v.chime, |c| c.voice.chime ^= true);
+            l.tags(VTAGS).toggle(tr("Auto-send after silence"), tr("Sends automatically after 1.3 s of quiet in hands-free mode"), v.auto_send, |c| c.voice.auto_send ^= true);
+            l.tags(VTAGS).toggle(tr("Smart Smoove actions"), tr("Handle calendar, to-dos, timers, workspaces and system toggles offline first"), v.smart_actions, |c| c.voice.smart_actions ^= true);
+
+            // Input microphone picker (defaults to Windows default).
+            let mut in_opts: Vec<(String, bool, Change)> = vec![(tr("Windows default").into(), v.input_device.is_empty(), Rc::new(|c: &mut Config| c.voice.input_device.clear()))];
+            for dev in st.voice_devices.0.iter().take(3) {
+                let id = dev.id.clone();
+                in_opts.push((dev.name.clone(), v.input_device == dev.id, Rc::new(move |c: &mut Config| c.voice.input_device = id.clone())));
+            }
+            let in_refs: Vec<(&str, bool, Change)> = in_opts.iter().map(|(n, on, ch)| (n.as_str(), *on, ch.clone())).collect();
+            l.tags("voice microphone input device").pick(tr("Input microphone"), "", &in_refs);
+
+            // Output speaker picker (defaults to Windows default).
+            let mut out_opts: Vec<(String, bool, Change)> = vec![(tr("Windows default").into(), v.output_device.is_empty(), Rc::new(|c: &mut Config| c.voice.output_device.clear()))];
+            for dev in st.voice_devices.1.iter().take(3) {
+                let id = dev.id.clone();
+                out_opts.push((dev.name.clone(), v.output_device == dev.id, Rc::new(move |c: &mut Config| c.voice.output_device = id.clone())));
+            }
+            let out_refs: Vec<(&str, bool, Change)> = out_opts.iter().map(|(n, on, ch)| (n.as_str(), *on, ch.clone())).collect();
+            l.tags("voice speaker output device").pick(tr("Output device"), tr("Used for music ducking and soft chime"), &out_refs);
+
+            l.tags("voice refresh audio devices").button(tr("Audio devices"), tr("Scan microphones and speakers again"), tr("Refresh"), Act::VoiceRefreshDevices);
         }
     });
 }
@@ -1938,6 +2005,7 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             assistants(l);
+            voice_settings(l);
             use crate::jobs::AuthState;
             use smooth_core::ask::Tool;
             l.group(tr("Usage limits"), |l| {
@@ -2099,6 +2167,7 @@ fn rows(l: &mut List, p: Page) {
                         Wipe::Groups => (tr("Workspaces and app folders"), ""),
                         Wipe::Faults => (tr("Notes about faults"), ""),
                         Wipe::Habits => (tr("What was counted for suggestions"), ""),
+                        Wipe::Voice => (tr("Local voice model"), tr("Downloaded speech engine and models")),
                         Wipe::All => (tr("All of this"), tr("Your settings stay. Each page can put its own back.")),
                     };
                     l.tags("delete clear erase forget remove data privacy history");
@@ -2138,6 +2207,12 @@ fn rows(l: &mut List, p: Page) {
                 if cfg.general.suggest {
                     l.tags("suggestions reset forget start over").button(tr("Start over"), tr("Forgets what was counted, and what you never wanted to see again"), tr("Start over"), Act::HintsForget);
                 }
+                l.tags("tips hidden features shortcuts periodic notifications").toggle(
+                    tr("Hidden feature tips"),
+                    tr("Every 2–3 hours, never during games or Do Not Disturb"),
+                    cfg.general.tips_enabled,
+                    |c| c.general.tips_enabled ^= true,
+                );
                 l.note(tr("Only numbers are counted, on this PC, and no names of apps, files or searches."));
             });
             for (n, (_, name, _)) in super::features::chapters().into_iter().enumerate() {

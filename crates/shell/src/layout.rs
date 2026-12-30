@@ -284,6 +284,17 @@ pub fn floating(st: &State, sh: &Shared, ctx: Ctx, what: &What, from: Rect, magn
     let s = views::size(st, sh, ctx, what);
     match what {
         What::Start | What::StartApps if st.start_style() == StartStyle::Pill => spotlight(ctx, s),
+        What::Voice => {
+            let eg = edge_gap(st);
+            let bar_h = bar::pill_h(st).max(bar::H);
+            let x = ((ctx.w - s.0) * 0.5).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
+            let y = if st.cfg.bar.edge == Edge::Bottom {
+                (ctx.h - eg - bar_h - s.1 - 18.0).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN))
+            } else {
+                (ctx.h - s.1 - 36.0).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN))
+            };
+            rect(x, y, s.0, s.1)
+        }
         w if crate::overlay::in_the_middle(st, w) => middle(ctx, s),
         What::Menu(_) => at(st, ctx, from.x, from.y, s),
         What::FolderMenu(_) => {

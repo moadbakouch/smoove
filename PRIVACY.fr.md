@@ -22,6 +22,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Notes sur les pannes** (`crash.txt`, `winkey.txt`) : où Smoove a planté en dernier, et les 200 dernières fois où la touche Windows a été pressée dans un jeu ou n'est pas arrivée comme il faut. Aucune autre touche n'est notée.
 - **Suggestions** (`habits.json`) : combien de fois, et quels jours, vous avez fait quelque chose pour lequel il existe un geste plus rapide. Seulement des nombres et des jours, sans noms d'applications, de fichiers ou de recherches. Vous pouvez le désactiver.
 - **Mises à jour** (`update.json`) : quelle version a tourné en dernier, quelles pages de l'introduction vous avez vues, et quelle version de ce texte vous avez acceptée et quand.
+- **Voix locale** (`voice`) : moteur Whisper et modèles vocaux locaux optionnels, téléchargés uniquement si vous choisissez d'activer la voix locale. L'audio du micro reste en RAM uniquement pendant que vous parlez et n'est jamais envoyé.
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.
 
@@ -37,6 +38,7 @@ Les fichiers récents et les tâches affichés dans le menu d'une application so
 - **Limites de vos abonnements d'IA, seulement si activé :** quand vous êtes connecté à Claude, Codex ou Antigravity sur ce PC, Smoove interroge leurs points d'usage avec votre propre compte local pour afficher votre quota restant.
 - **Recherche sur le web :** ce que vous avez tapé va à votre navigateur et au moteur de recherche choisi, quand vous pressez la touche prévue.
 - **Questions à une IA, seulement quand vous en envoyez une :** la question, et ce qui a été dit avant dans la même conversation, vont au programme que vous avez choisi, comme Codex, Claude Code ou Gemini, avec votre propre compte et selon ses conditions. Smoove n'ajoute aucun fichier ni rien d'autre sur vous. Ollama et LM Studio répondent sur ce PC, et Smoove ne propose pas les modèles d'Ollama qui tournent dans son cloud.
+- **Voix locale, seulement si vous téléchargez le modèle :** Smoove télécharge le binaire Whisper open-source depuis GitHub et le modèle vocal choisi depuis `huggingface.co` une seule fois dans `%LOCALAPPDATA%\Smoove\voice`. La reconnaissance vocale tourne ensuite 100% hors ligne sur ce PC.
 - **Un rapport de bug, seulement quand vous pressez Envoyer :** ce que vous avez écrit, les fichiers ajoutés, votre nom si vous l'avez donné, et les lignes sous *Ceci est joint*. Plus de détails ci-dessous.
 
 ## Rapports de bugs

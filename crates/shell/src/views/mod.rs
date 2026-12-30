@@ -19,6 +19,7 @@ pub mod start;
 pub mod switcher;
 pub mod tour;
 pub mod update;
+pub mod voice;
 pub mod welcome;
 pub mod widgets;
 
@@ -89,6 +90,7 @@ pub fn title(st: &State, w: &What) -> String {
             Some(f) => format!("{}. {} {}", f.title, f.whom, f.text),
             None => tr("Get to know Smoove").into(),
         },
+        What::Voice => tr("Voice").into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
@@ -147,6 +149,7 @@ pub fn topics(w: &What) -> u32 {
         What::Settings(_) => VIEW | EDIT | ICONS | UPDATE | LIMITS,
         What::Welcome(_) | What::Privacy(_) => VIEW | EDIT | ICONS | UPDATE,
         What::Tour(_) => VIEW | ICONS | SCENE,
+        What::Voice => VIEW | SEARCH,
     }
 }
 
@@ -244,6 +247,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Welcome(_) => welcome::SIZE,
         What::Privacy(all) => privacy::size(*all, ctx),
         What::Tour(_) => tour::SIZE,
+        What::Voice => voice::size(st, ctx),
     }
 }
 
@@ -290,6 +294,7 @@ pub fn radius(st: &State, w: &What, h: f32) -> f32 {
         What::Banner(_) => banner::RADIUS,
         What::Start if h <= start::PILL_H + 6.0 => h / 2.0,
         What::Start | What::StartApps => 26.0,
+        What::Voice => 28.0,
         What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) => 24.0,
         _ => 28.0,
     };
@@ -335,6 +340,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Welcome(n) => welcome::draw(ui, *n),
         What::Privacy(all) => privacy::draw(ui, *all),
         What::Tour(n) => tour::draw(ui, *n),
+        What::Voice => voice::draw(ui),
     }
 }
 

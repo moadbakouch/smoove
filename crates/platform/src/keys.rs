@@ -58,6 +58,14 @@ pub enum Key {
     /// C4: Spacebar pressed/released on a selected file in Explorer/Desktop for Smoove Preview.
     PreviewDown,
     PreviewUp,
+    /// Voice assistant: Win held for 420 ms without another key.
+    VoiceDown,
+    /// Voice assistant: Win released after VoiceDown fired.
+    VoiceUp,
+    /// Voice assistant: another key was pressed after VoiceDown while Win was still held.
+    VoiceCancel,
+    /// Voice assistant: optional Alt+Space toggle.
+    VoiceToggle,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -74,6 +82,10 @@ pub static LOCK_KEYS: AtomicBool = AtomicBool::new(false);
 pub static EMOJI: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW: AtomicBool = AtomicBool::new(false);
 pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
+/// Enables Win-key hold-to-speak / hold-and-release (420 ms threshold).
+pub static VOICE_WIN: AtomicBool = AtomicBool::new(false);
+/// Enables optional Alt+Space voice toggle.
+pub static VOICE_ALT_SPACE: AtomicBool = AtomicBool::new(false);
 static LAST_TYPING: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_EATEN: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
@@ -110,6 +122,8 @@ struct Machine {
     used: bool,
     /// Something was pressed and we kept it, so Windows thinks Win was pressed alone.
     kept: bool,
+    /// Voice hold timer fired during this Win press.
+    voice_win_active: bool,
     alt: bool,
     shift: bool,
     alt_kept: bool,
@@ -119,7 +133,20 @@ struct Machine {
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, by_hand: false, win_async: false, win_at: 0, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self {
+            win: false,
+            by_hand: false,
+            win_async: false,
+            win_at: 0,
+            used: false,
+            kept: false,
+            voice_win_active: false,
+            alt: false,
+            shift: false,
+            alt_kept: false,
+            down: [false; 256],
+            eaten: [false; 256],
+        }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -146,6 +173,8 @@ struct On {
     staying: bool,
     win_lock_key: bool,
     win_locked: bool,
+    voice_win: bool,
+    voice_alt_space: bool,
 }
 
 /// The modifiers as Windows sees them.
@@ -245,12 +274,16 @@ impl Machine {
                 }
                 if down {
                     if !was && !self.win {
-                        (self.win, self.win_async, self.used, self.kept, self.win_at) = (true, false, false, false, now);
+                        (self.win, self.win_async, self.used, self.kept, self.voice_win_active, self.win_at) = (true, false, false, false, false, now);
                     }
                 } else if !self.down[VK_LWIN.0 as usize] && !self.down[VK_RWIN.0 as usize] {
                     self.win_async = false;
                     let active = std::mem::replace(&mut self.win, false);
-                    if active && (self.kept || !self.used && (on.win || on.start)) {
+                    let was_voice = std::mem::take(&mut self.voice_win_active);
+                    if was_voice {
+                        out.mask = true;
+                        out.key = Some(Key::VoiceUp);
+                    } else if active && (self.kept || !self.used && (on.win || on.start)) {
                         out.mask = true;
                         if !self.kept {
                             out.key = Some(Key::Win);
@@ -323,6 +356,10 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::StageToggle) };
         }
+        if on.voice_alt_space && v == VK_SPACE && left && !self.win && !self.shift && !ctrl {
+            self.alt_kept = true;
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::VoiceToggle) };
+        }
         if on.switching && (self.alt || on.staying && !self.win) {
             self.alt_kept |= self.alt;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
@@ -373,6 +410,44 @@ impl Machine {
 
 thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
+    static VOICE_TIMER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn disarm_voice_timer() {
+    VOICE_TIMER.with(|t| {
+        let id = t.replace(0);
+        if id != 0 {
+            unsafe {
+                let _ = KillTimer(None, id);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn voice_hold_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+    unsafe {
+        let _ = KillTimer(None, id);
+    }
+    VOICE_TIMER.with(|t| {
+        if t.get() == id {
+            t.set(0);
+        }
+    });
+    if !VOICE_WIN.load(Relaxed) || WIN_LOCKED.load(Relaxed) {
+        return;
+    }
+    let post = STATE.with_borrow_mut(|(m, post)| {
+        if m.win && !m.used && !m.kept && !m.voice_win_active {
+            m.voice_win_active = true;
+            m.kept = true;
+            post.clone()
+        } else {
+            None
+        }
+    });
+    if let Some(p) = post {
+        p(Key::VoiceDown);
+    }
 }
 
 const OURS: usize = 0x534d_4f4f;
@@ -508,7 +583,32 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     staying: STAYING.load(Relaxed),
                     win_lock_key: WIN_LOCK_KEY.load(Relaxed),
                     win_locked: WIN_LOCKED.load(Relaxed),
+                    voice_win: VOICE_WIN.load(Relaxed),
+                    voice_alt_space: VOICE_ALT_SPACE.load(Relaxed),
                 };
+                if is_win && down && !injected && on.voice_win && !on.win_locked {
+                    let should_arm = STATE.with_borrow(|(m, _)| !m.win && !m.used && !m.kept);
+                    if should_arm {
+                        disarm_voice_timer();
+                        let id = SetTimer(None, 0, 420, Some(voice_hold_timer));
+                        VOICE_TIMER.with(|t| t.set(id));
+                    }
+                } else if !is_win && down {
+                    disarm_voice_timer();
+                    let cancel_post = STATE.with_borrow_mut(|(m, post)| {
+                        if m.voice_win_active {
+                            m.voice_win_active = false;
+                            post.clone()
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(p) = cancel_post {
+                        p(Key::VoiceCancel);
+                    }
+                } else if is_win && !down {
+                    disarm_voice_timer();
+                }
                 let (v, post) = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -632,6 +732,8 @@ mod tests {
         staying: false,
         win_lock_key: false,
         win_locked: false,
+        voice_win: false,
+        voice_alt_space: false,
     };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
@@ -882,6 +984,8 @@ mod tests {
             staying: false,
             win_lock_key: false,
             win_locked: false,
+            voice_win: false,
+            voice_alt_space: false,
         };
         let win = Held { win: true, alt: false, shift: false, ctrl: false };
         for on in [ALL, GAME] {
@@ -928,6 +1032,8 @@ mod tests {
             staying: false,
             win_lock_key: false,
             win_locked: false,
+            voice_win: false,
+            voice_alt_space: false,
         };
         let mut m = Machine::default();
         assert_eq!(run(&mut m, &GAME, &[(LWIN, true), (LWIN, false)])[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -958,6 +1064,8 @@ mod tests {
             staying: false,
             win_lock_key: false,
             win_locked: false,
+            voice_win: false,
+            voice_alt_space: false,
         };
         let mut m = Machine::default();
         // Alt+Tab triggers our switcher and masks Alt release.
@@ -1035,5 +1143,19 @@ mod tests {
         assert!(run(&mut Machine::default(), &off, &[(VK_LCONTROL.0, true), (ALT, true), (0x53, true), (0x53, false), (ALT, false), (VK_LCONTROL.0, false)])
             .iter()
             .all(|v| v.key.is_none() && !v.swallow));
+
+        // Voice Alt+Space toggle when enabled, pass-through when disabled.
+        let on_voice = On { voice_win: true, voice_alt_space: true, ..ALL };
+        let v = run(&mut Machine::default(), &on_voice, &[(ALT, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (ALT, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::VoiceToggle) });
+        assert!(v[3].mask);
+        assert!(run(&mut Machine::default(), &ALL, &[(ALT, true), (VK_SPACE.0, true), (VK_SPACE.0, false), (ALT, false)]).iter().all(|v| v.key.is_none() && !v.swallow));
+
+        // Voice Win hold active masks Win release and emits VoiceUp instead of Key::Win.
+        let mut mv = Machine::default();
+        assert_eq!(mv.step(LWIN, true, &on_voice, 0, false), Verdict::default());
+        mv.voice_win_active = true;
+        mv.kept = true;
+        assert_eq!(mv.step(LWIN, false, &on_voice, 500, false), Verdict { swallow: false, mask: true, key: Some(Key::VoiceUp) });
     }
 }

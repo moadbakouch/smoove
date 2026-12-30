@@ -77,6 +77,8 @@ pub enum What {
     Privacy(bool),
     /// Interactive post-update feature tour (`0..tour::STEPS`).
     Tour(u8),
+    /// Standalone floating voice pill (`WS_EX_NOACTIVATE`) when Floating Search is closed.
+    Voice,
 }
 impl What {
     /// Start, or the choice of its apps, which takes its place.
@@ -238,19 +240,20 @@ impl Page {
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 to.general.emoji_key = c.general.emoji_key;
                 (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
-                to.general.preview_key = c.general.preview_key;
+                (to.general.preview_key, to.general.shortcuts_v12) = (c.general.preview_key, c.general.shortcuts_v12);
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
                 (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.warm, to.search.places) =
                     (c.search.ai, c.search.talks, c.search.models, c.search.fast, c.search.local_idle, c.search.warm, c.search.places);
                 to.ai = c.ai;
+                to.voice = c.voice;
                 same_place(Island::Ai, from, to);
             }
             Page::Feeds => (to.weather, to.feeds.calendars) = (c.weather, c.feeds.calendars),
             Page::Privacy => to.feeds.clipboard = c.feeds.clipboard,
             Page::About => (to.general.updates, to.general.auto_update, to.general.soft_patches) = (c.general.updates, c.general.auto_update, c.general.soft_patches),
-            Page::Hints => to.general.suggest = c.general.suggest,
+            Page::Hints => (to.general.suggest, to.general.tips_enabled) = (c.general.suggest, c.general.tips_enabled),
             Page::Report | Page::Users => {}
         }
         to.repair();
@@ -719,6 +722,21 @@ pub enum Act {
     /// Ask before something that was saved is deleted.
     WipeAsk(Option<Wipe>),
     Wipe(Wipe),
+    /// Voice assistant controls.
+    VoiceToggle,
+    VoiceStop,
+    VoiceCancel,
+    VoiceDownload,
+    VoiceDownloadCancel,
+    VoiceDeleteData,
+    VoiceRefreshDevices,
+    VoiceUndo,
+    /// Periodic hidden-feature & shortcut tips.
+    TipOpen(usize),
+    TipNever,
+    /// One-time "What do you want on your bar?" upgrade prompt.
+    BarPromptKeep,
+    BarPromptChoose,
     Quit,
     RestartExplorer,
 }
@@ -819,10 +837,12 @@ pub enum Wipe {
     Faults,
     /// What was counted for the suggestions.
     Habits,
+    /// Downloaded local Whisper voice engine & models.
+    Voice,
     All,
 }
 impl Wipe {
-    pub const EACH: [Wipe; 8] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults, Wipe::Habits];
+    pub const EACH: [Wipe; 9] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults, Wipe::Habits, Wipe::Voice];
 }
 impl State {
     /// Whether the text that is in this version was accepted.
@@ -892,6 +912,11 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+    /// Optional replace-in-place key for Smoove's own status/toggle/progress toasts so repeated
+    /// toggles never stack, while real incoming app/person notifications (`None`) still stack.
+    pub replace_key: Option<&'static str>,
+    /// Optional progress bar fraction (`0.0..=1.0`) for progress notifications.
+    pub progress: Option<f32>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -913,6 +938,16 @@ pub enum To {
     Try,
     /// A quicker way for something that is done often.
     Hint(smooth_core::habits::Habit),
+    /// A Smoove toggle/status/progress notification that replaces itself in place.
+    SelfToggle,
+    /// Voice action completed with a 1-click Undo button.
+    VoiceUndo,
+    /// Voice needs setup/model download (opens Settings → AI).
+    VoiceSetup,
+    /// Periodic hidden-feature / shortcut tip with "Check it out" & "Never show again".
+    Tip(usize),
+    /// One-time "What do you want on your bar?" prompt for upgrading users (5 s guard on Choose now).
+    BarPrompt,
 }
 
 /// Which pages of the introduction somebody goes through.
@@ -1038,6 +1073,49 @@ pub struct AiSetupState {
     pub detail: String,
     pub url: Option<String>,
     pub code: Option<String>,
+}
+
+/// Live state of Smoove's local voice assistant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum VoicePhase {
+    #[default]
+    Idle,
+    Listening {
+        latched: bool,
+    },
+    Thinking,
+    Done(String),
+    Error(String),
+}
+
+impl VoicePhase {
+    pub fn active(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+    pub fn listening(&self) -> bool {
+        matches!(self, Self::Listening { .. })
+    }
+}
+
+/// Live state of local Whisper model download.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceDownload {
+    pub active: bool,
+    pub pct: f32,
+    pub detail: String,
+    pub error: Option<String>,
+}
+
+/// Reversible last voice action for 1-click Undo.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VoiceUndo {
+    RemoveLastTodo,
+    RemoveLastEvent,
+    ToggleNightLight,
+    ToggleDnd,
+    ToggleStage,
+    StopTimer,
+    RestoreVolume(f32),
 }
 
 pub struct State {
@@ -1317,6 +1395,25 @@ pub struct State {
     pub color_picker: Option<ColorKind>,
     /// `(hue, sat, lit)` of each picker: black and white have no hue to read back.
     pub picker_hsl: [Option<(f32, f32, f32)>; 2],
+    /// Local voice assistant live state & fluid wall-clock animation phase.
+    pub voice_phase: VoicePhase,
+    pub voice_level: f32,
+    pub voice_glow: f32,
+    pub voice_text: String,
+    pub voice_started: Option<Instant>,
+    pub voice_silent_since: Option<Instant>,
+    pub voice_until: Option<Instant>,
+    pub voice_download: VoiceDownload,
+    pub voice_devices: (Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
+    pub voice_ready: bool,
+    pub voice_disk_bytes: u64,
+    pub voice_warm: bool,
+    pub voice_undo: Option<VoiceUndo>,
+    /// One-time "What do you want on your bar?" prompt for upgrading users (5 s countdown on Choose now).
+    pub bar_prompt_until: Option<Instant>,
+    /// Periodic 2–3 hour hidden-feature & shortcut tips cursor + next schedule.
+    pub tip_idx: usize,
+    pub next_tip_at: Option<Instant>,
 }
 
 impl State {
@@ -1522,6 +1619,22 @@ impl State {
             win_locked: false,
             color_picker: None,
             picker_hsl: [None, None],
+            voice_phase: VoicePhase::Idle,
+            voice_level: 0.0,
+            voice_glow: 0.0,
+            voice_text: String::new(),
+            voice_started: None,
+            voice_silent_since: None,
+            voice_until: None,
+            voice_download: VoiceDownload::default(),
+            voice_devices: (vec![], vec![]),
+            voice_ready: false,
+            voice_disk_bytes: 0,
+            voice_warm: false,
+            voice_undo: None,
+            bar_prompt_until: None,
+            tip_idx: 0,
+            next_tip_at: None,
         }
     }
     /// Whether Smoove animations are enabled (independent of Windows "Adjust for best performance").
@@ -1726,12 +1839,29 @@ impl State {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
     pub fn push_toast(&mut self, note: os::notify::Note, until: Instant, to: To) -> &mut Toast {
+        self.push_toast_inner(None, None, note, until, to)
+    }
+    /// Push a Smoove status/toggle/progress toast that replaces any existing toast with the same
+    /// `key` in place rather than stacking duplicates.
+    pub fn push_toast_keyed(&mut self, key: &'static str, progress: Option<f32>, note: os::notify::Note, until: Instant, to: To) -> &mut Toast {
+        self.push_toast_inner(Some(key), progress, note, until, to)
+    }
+    fn push_toast_inner(&mut self, replace_key: Option<&'static str>, progress: Option<f32>, note: os::notify::Note, until: Instant, to: To) -> &mut Toast {
+        if let Some(key) = replace_key {
+            if let Some(idx) = self.toasts.iter().position(|t| t.replace_key == Some(key)) {
+                self.toasts[idx].note = note;
+                self.toasts[idx].until = until;
+                self.toasts[idx].to = to;
+                self.toasts[idx].progress = progress;
+                return &mut self.toasts[idx];
+            }
+        }
         if note.id != 0 {
             self.toasts.retain(|t| t.note.id != note.id);
         }
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        self.toasts.insert(0, Toast { seq, note, until, to });
+        self.toasts.insert(0, Toast { seq, note, until, to, replace_key, progress });
         while self.toasts.len() > MAX_TOASTS {
             // The card of what is being tried stays until it is done.
             let last = self.toasts.iter().rposition(|t| t.to != To::Try).unwrap_or(0);
@@ -1762,6 +1892,22 @@ impl State {
             To::Users => vec![(tr("Read"), Act::ToastOpen(t.seq))],
             To::Shutdown => vec![(tr("Cancel the shutdown"), Act::ShutdownStop)],
             To::Hint(h) => vec![(tr("Show me"), Act::TourShow(h.id())), (tr("Never show again"), Act::HintNever(*h))],
+            To::SelfToggle => vec![],
+            To::VoiceUndo => vec![(tr("Undo"), Act::VoiceUndo)],
+            To::VoiceSetup => vec![(tr("Open AI settings"), Act::Open(What::Settings(Page::Ai)))],
+            To::Tip(idx) => vec![(tr("Check it out"), Act::TipOpen(*idx)), (tr("Never show again"), Act::TipNever)],
+            To::BarPrompt => {
+                let left = self.bar_prompt_until.map(|u| u.saturating_duration_since(Instant::now()).as_secs()).unwrap_or(0);
+                let choose = match left {
+                    5.. => tr("Choose now (5s)"),
+                    4 => tr("Choose now (4s)"),
+                    3 => tr("Choose now (3s)"),
+                    2 => tr("Choose now (2s)"),
+                    1 => tr("Choose now (1s)"),
+                    0 => tr("Choose now"),
+                };
+                vec![(tr("Keep my current bar"), Act::BarPromptKeep), (choose, Act::BarPromptChoose)]
+            }
             To::Try => {
                 let done = self.trying.as_ref().is_some_and(|t| t.done);
                 let mut v = vec![(if done { tr("Go on") } else { tr("Skip") }, Act::TryOn)];
@@ -1774,6 +1920,9 @@ impl State {
     }
     /// How far the version it is about has come, and what is being done.
     pub fn progress(&self, t: &Toast) -> Option<(f32, &'static str)> {
+        if let Some(p) = t.progress {
+            return Some((p.clamp(0.0, 1.0), tr("Working…")));
+        }
         match self.update.stage {
             _ if t.to != To::Offer => None,
             Stage::Fetching(v) => Some((v, tr("Fetching the new version"))),
@@ -2293,8 +2442,30 @@ warn = false
         c.search.local_idle = LocalIdle::Long;
         c.search.warm = true;
         c.general.switcher_style = SwitcherStyle::Icons;
+        c.general.win_x_key = false;
+        c.general.run_key = false;
+        c.general.lock_keys = false;
+        c.general.emoji_key = false;
+        c.general.desktop_menu = false;
+        c.general.file_menu = false;
+        c.general.preview_key = false;
+        c.general.shortcuts_v12 = false;
+        c.general.tips_enabled = false;
         c.bar.stage.remember_sizes = true;
         c.bar.edge_gap = 24.0;
+        c.voice = VoiceCfg {
+            enabled: true,
+            trigger: VoiceTrigger::WinHold,
+            alt_space: true,
+            model: VoiceModel::Accurate,
+            language: VoiceLang::Fr,
+            auto_send: false,
+            smart_actions: false,
+            duck_media: false,
+            chime: false,
+            input_device: "mic-1".into(),
+            output_device: "spk-1".into(),
+        };
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {
@@ -2478,5 +2649,22 @@ warn = false
         assert_eq!(st.pill_toast().map(|t| t.note.title.as_str()), Some("live"));
         st.cfg.alerts.place = smooth_core::config::AlertPlace::Off;
         assert!(st.pill_toast().is_none());
+    }
+
+    #[test]
+    fn keyed_self_toasts_replace_in_place_while_app_toasts_stack() {
+        let look = os::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, french: false };
+        let mut st = State::new(Config::default(), look);
+        let soon = Instant::now() + Duration::from_secs(10);
+        // Real incoming app notifications stack normally.
+        st.push_toast(os::notify::Note { id: 1, title: "Alice".into(), ..Default::default() }, soon, To::Sender);
+        st.push_toast(os::notify::Note { id: 2, title: "Bob".into(), ..Default::default() }, soon, To::Sender);
+        assert_eq!(st.toasts.len(), 2);
+        // Rapid Smoove self-toggles with the same replace_key update in place instead of stacking.
+        st.push_toast_keyed("toggle-stage", None, os::notify::Note { title: "StageFlow on".into(), ..Default::default() }, soon, To::SelfToggle);
+        st.push_toast_keyed("toggle-stage", None, os::notify::Note { title: "StageFlow off".into(), ..Default::default() }, soon, To::SelfToggle);
+        st.push_toast_keyed("toggle-stage", None, os::notify::Note { title: "StageFlow on".into(), ..Default::default() }, soon, To::SelfToggle);
+        assert_eq!(st.toasts.len(), 3);
+        assert_eq!(st.toasts.iter().filter(|t| t.replace_key == Some("toggle-stage")).count(), 1);
     }
 }

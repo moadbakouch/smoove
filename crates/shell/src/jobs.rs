@@ -120,6 +120,13 @@ pub enum Msg {
     ChosenFolderIcon(u64, Option<u64>, Option<String>),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Local voice assistant events.
+    VoiceLevel(u64, f32),
+    VoiceError(u64, String),
+    VoiceTranscribed(u64, Result<String, String>),
+    VoiceDownloadProgress(f32, String),
+    VoiceDownloadDone(Result<(), String>),
+    VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
 }
 
 /// A way back to the interface's thread, which it wakes up.

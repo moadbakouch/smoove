@@ -124,6 +124,8 @@ mod tests {
             ("chatgpt.com", "AI plan limits"),
             // Official CLI installer scripts run only when the user clicks Install & sign in.
             ("claude.ai", "Claude Code"),
+            // Optional on-device Whisper speech model, downloaded only when the user enables Local voice.
+            ("huggingface.co", "Local voice"),
             // The name of a format, not a place.
             ("www.microsoft.com", ""),
         ];

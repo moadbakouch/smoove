@@ -227,6 +227,10 @@ pub struct Memory {
     pub privacy_at: i64,
     /// Whom something was asked, knowing that it goes there.
     pub told_ai: Vec<String>,
+    /// True once the user has seen the one-time "What do you want on your bar?" prompt.
+    pub bar_prompted: bool,
+    /// First-use contextual guides already shown (e.g. "stageflow", "voice", "vertical-bar", "preview").
+    pub seen_guides: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {

@@ -1871,7 +1871,7 @@ impl App {
                     smooth_core::ask::commands(&query, &self.st.ai, &self.st.models).first().and_then(|(key, _)| smooth_core::search::tab_complete(&query, &format!("/{key}"), true, false))
                 } else if searching {
                     self.st.results.get(self.st.selected).and_then(|h| {
-                        let is_ai = matches!(h.act, Act::Ask(..) | Act::AskUsual(..));
+                        let is_ai = matches!(h.act, Act::Ask(..) | Act::AskUsual(..) | Act::AskLinked(..));
                         let web_fallback = h.kind == tr("Web") && h.sub.starts_with(tr("Search with"));
                         smooth_core::search::tab_complete(&query, &h.title, is_ai, web_fallback)
                     })

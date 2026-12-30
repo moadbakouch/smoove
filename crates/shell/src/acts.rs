@@ -978,6 +978,10 @@ impl App {
                 self.close(false);
                 jobs::ai_login(tool);
             }
+            Act::AskInstall(tool) => {
+                self.say(tool.name(), tr("Installing and opening sign-in…"));
+                jobs::ai_install(&self.link, tool, &self.st.cfg.search.places);
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),

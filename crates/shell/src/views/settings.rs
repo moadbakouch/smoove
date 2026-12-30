@@ -802,9 +802,14 @@ fn assistants(l: &mut List) {
             if t != Tool::GeminiCli && !st.ai.contains(&t) {
                 let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
                     Some((_, app)) => tr("The {} app is here, but the search needs {}").replacen("{}", app, 1).replacen("{}", t.product(), 1),
+                    None if t.install_ps().is_some() => tr("Not on this PC. Installs {} and opens sign-in for inline answers").replace("{}", t.product()),
                     None => tr("Not on this PC. It needs {}").replace("{}", t.product()),
                 };
-                l.tags(TAGS).button(t.name(), &sub, tr("Get it"), Act::Url(t.site().into()));
+                if t.install_ps().is_some() {
+                    l.tags(TAGS).button(t.name(), &sub, tr("Install & sign in"), Act::AskInstall(t));
+                } else {
+                    l.tags(TAGS).button(t.name(), &sub, tr("Get it"), Act::Url(t.site().into()));
+                }
             }
         }
         if usual.is_none() && linked_def.is_none() && (!all.is_empty() || !active_linked.is_empty()) {

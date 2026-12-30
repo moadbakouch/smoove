@@ -1379,6 +1379,43 @@ pub fn ai_login(tool: Tool) {
         }
     });
 }
+/// Install an official CLI assistant in a visible PowerShell window, launch sign-in, and rescan once available.
+pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
+    let Some(script) = tool.install_ps() else {
+        os::util::open(tool.site());
+        return;
+    };
+    let link = link.clone();
+    let places = places.clone();
+    thread("ai install", move || {
+        let mut child = match std::process::Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]).spawn() {
+            Ok(c) => c,
+            Err(_) => {
+                os::util::open(tool.site());
+                return;
+            }
+        };
+        let mut detected = false;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if !detected && Instant::now() < deadline {
+                        FOUND.lock().unwrap().remove(&tool);
+                        if ai_available(tool) {
+                            detected = true;
+                            ai_tools_fresh(&link, &places);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                Err(_) => break,
+            }
+        }
+        ai_tools_fresh(&link, &places);
+    });
+}
 pub fn files(link: &Link, query: String, only: crate::state::Only) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;

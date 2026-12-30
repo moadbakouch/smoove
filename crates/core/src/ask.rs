@@ -322,6 +322,48 @@ impl Tool {
             _ => "",
         }
     }
+    /// A PowerShell command that installs the official CLI, refreshes `PATH`, and launches sign-in.
+    /// Returns `None` for desktop-only local model apps (`Ollama`, `LM Studio`) or legacy `GeminiCli`.
+    pub fn install_ps(self) -> Option<&'static str> {
+        match self {
+            Tool::Claude => Some(concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "try { ",
+                "Write-Host 'Installing Claude Code...' -ForegroundColor Cyan; ",
+                "irm https://claude.ai/install.ps1 | iex; ",
+                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:USERPROFILE\\.local\\bin\"; ",
+                "if (Get-Command claude -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & claude auth login } ",
+                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
+                "} catch { Write-Host $_ -ForegroundColor Red }; ",
+                "Write-Host ''; Read-Host 'Press Enter to close'"
+            )),
+            Tool::Codex => Some(concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "try { ",
+                "Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Cyan; ",
+                "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @openai/codex } ",
+                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { winget install -e --id OpenAI.Codex --accept-package-agreements --accept-source-agreements } ",
+                "else { irm https://chatgpt.com/codex/install.ps1 | iex }; ",
+                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); ",
+                "if (Get-Command codex -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & codex login } ",
+                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
+                "} catch { Write-Host $_ -ForegroundColor Red }; ",
+                "Write-Host ''; Read-Host 'Press Enter to close'"
+            )),
+            Tool::Gemini => Some(concat!(
+                "$ErrorActionPreference = 'Stop'; ",
+                "try { ",
+                "Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Cyan; ",
+                "irm https://antigravity.google/cli/install.ps1 | iex; ",
+                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:LOCALAPPDATA\\agy\\bin\"; ",
+                "if (Get-Command agy -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & agy login } ",
+                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
+                "} catch { Write-Host $_ -ForegroundColor Red }; ",
+                "Write-Host ''; Read-Host 'Press Enter to close'"
+            )),
+            Tool::GeminiCli | Tool::Ollama | Tool::LmStudio => None,
+        }
+    }
 }
 
 /// A name that can be handed to a program: nothing it could take for an option or a command.
@@ -1728,5 +1770,18 @@ mod tests {
         // When the real CLI IS installed, linked_command yields to the inline CLI.
         assert_eq!(linked_command("/claude hi", &linked, &[Tool::Claude]), None);
         assert_eq!(linked_commands("/ch", &linked, &[]), vec![("chatgpt".into(), LinkedAi::ChatGpt)]);
+    }
+
+    #[test]
+    fn install_ps_covers_cloud_clis_only() {
+        for t in [Tool::Claude, Tool::Codex, Tool::Gemini] {
+            let s = t.install_ps().expect("cloud CLI should have install script");
+            assert!(s.contains("try {"), "{t:?} missing try block");
+            assert!(s.contains("catch {"), "{t:?} missing catch block");
+            assert!(s.contains("login"), "{t:?} missing login step");
+        }
+        assert!(Tool::GeminiCli.install_ps().is_none());
+        assert!(Tool::Ollama.install_ps().is_none());
+        assert!(Tool::LmStudio.install_ps().is_none());
     }
 }

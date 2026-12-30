@@ -1493,3 +1493,6 @@ Link AI apps & web = Lier les applis et sites IA
 Open in desktop app when installed = Ouvrir dans l’appli bureau si installée
 Copies your prompt and opens the installed app instead of the browser = Copie votre question et ouvre l’appli installée au lieu du navigateur
 Works without installing any CLI — ask from search and jump straight into ChatGPT, Claude or Gemini. = Fonctionne sans installer de CLI — posez votre question dans la recherche pour ouvrir directement ChatGPT, Claude ou Gemini.
+Installing and opening sign-in… = Installation et ouverture de la connexion…
+Not on this PC. Installs {} and opens sign-in for inline answers = Pas sur ce PC. Installe {} et ouvre la connexion pour des réponses intégrées
+Install & sign in = Installer et se connecter

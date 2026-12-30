@@ -15,7 +15,17 @@ macro_rules! choice {
     };
 }
 
-choice!(Edge { Bottom, Top });
+choice!(Edge { Bottom, Top, Left, Right });
+impl Edge {
+    /// True when the bar runs vertically along the left or right screen edge.
+    pub fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+    /// True when anchored on the far edge of its cross axis (`Bottom` or `Right`).
+    pub fn is_far(self) -> bool {
+        matches!(self, Self::Bottom | Self::Right)
+    }
+}
 choice!(
     /// When the bar leaves by itself. `Floating` never does: it lies over the apps, and folds into one button when it is told to.
     Hide { Never, Covered, Always, Floating }
@@ -380,6 +390,8 @@ pub const PILL_WIDTH: (f32, f32) = (140.0, 560.0);
 /// What it really gets depends on how many apps there are, and on the screen.
 pub const APPS_WIDTH: (f32, f32) = (80.0, 6000.0);
 pub const MAX_GAP: f32 = 60.0;
+pub const MAX_EDGE_GAP: f32 = 48.0;
+pub const DEFAULT_EDGE_GAP: f32 = 8.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -525,6 +537,8 @@ pub struct Bar {
     pub apps_width: f32,
     /// Between the islands, in units.
     pub gap: f32,
+    /// Distance between the bar and its anchored screen edge (0–48 px, default 8 px).
+    pub edge_gap: f32,
     /// Every island stays where it is dropped, in place of one row in the middle.
     /// Until 0.8 it was called `free` and defaulted to `false`: under `free_pills` it defaults to `true`
     /// once for all upgrading users (while preserving existing `spots`/`placed`), and respects explicit toggles after.
@@ -777,6 +791,15 @@ impl Default for Look {
     }
 }
 impl Bar {
+    /// Effective StageFlow side strip edge: automatically placed on the opposite side of a vertical bar
+    /// (`Left` bar → `Right` strip; `Right` bar → `Left` strip), respecting user choice on `Bottom`/`Top`.
+    pub fn effective_stage_side(&self) -> StageSide {
+        match self.edge {
+            Edge::Left => StageSide::Right,
+            Edge::Right => StageSide::Left,
+            Edge::Bottom | Edge::Top => self.stage.side,
+        }
+    }
     /// Turn the pill `a` into `b`, right where it is. If `b` is on the bar already, they change places, so there are never two of
     /// one kind and none gets lost. Returns whether anything changed.
     pub fn switch(&mut self, a: Island, b: Island) -> bool {
@@ -836,6 +859,7 @@ impl Default for Bar {
             pill_width: 0.0,
             apps_width: 0.0,
             gap: 8.0,
+            edge_gap: DEFAULT_EDGE_GAP,
             free: true,
             spots: BTreeMap::new(),
             placed: vec![],
@@ -1050,6 +1074,7 @@ impl Config {
         self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
         self.bar.apps_width = if self.bar.apps_width.is_finite() && self.bar.apps_width >= 10.0 { self.bar.apps_width.clamp(APPS_WIDTH.0, APPS_WIDTH.1) } else { 0.0 };
         self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
+        self.bar.edge_gap = if self.bar.edge_gap.is_finite() { self.bar.edge_gap.clamp(0.0, MAX_EDGE_GAP) } else { DEFAULT_EDGE_GAP };
         self.bar.spots.retain(|_, at| at.is_finite());
         let mut seen_placed = std::collections::HashSet::new();
         self.bar.placed.retain(|i| seen_placed.insert(*i));
@@ -1397,5 +1422,22 @@ claude = "C:\\tools\\claude.exe"
         assert_eq!(c.search.models.get(&crate::ask::Tool::Ollama).map(String::as_str), Some("llama3"));
         assert!(!c.search.places.contains_key(&crate::ask::Tool::Codex));
         assert_eq!(c.search.places.get(&crate::ask::Tool::Claude).map(String::as_str), Some("C:\\tools\\claude.exe"));
+    }
+
+    #[test]
+    fn edge_gap_clamps_and_stage_side_flips_for_vertical_bar() {
+        let mut c = Config::parse("[bar]\nedge = \"left\"\nedge_gap = 120.0\n");
+        assert_eq!(c.bar.edge, Edge::Left);
+        assert!(c.bar.edge.vertical());
+        assert_eq!(c.bar.edge_gap, MAX_EDGE_GAP);
+        c.bar.stage.side = StageSide::Left;
+        assert_eq!(c.bar.effective_stage_side(), StageSide::Right);
+        c.bar.edge = Edge::Right;
+        c.bar.stage.side = StageSide::Right;
+        assert_eq!(c.bar.effective_stage_side(), StageSide::Left);
+        c.bar.edge = Edge::Bottom;
+        assert_eq!(c.bar.effective_stage_side(), StageSide::Right);
+        let neg = Config::parse("[bar]\nedge_gap = -10.0\n");
+        assert_eq!(neg.bar.edge_gap, 0.0);
     }
 }

@@ -3048,12 +3048,17 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        (util::monitor_at(x, y) == s.m.id).then_some(match self.st.cfg.bar.edge {
+            Edge::Bottom => s.m.y + s.m.h - y,
+            Edge::Top => y - s.m.y,
+            Edge::Left => x - s.m.x,
+            Edge::Right => s.m.x + s.m.w - x,
+        })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
+        (util::monitor_at(x, y) == s.m.id).then(|| if self.st.cfg.bar.edge.vertical() { s.point(0, y - s.m.y).1 } else { s.point(x - s.m.x, 0).0 })
     }
     /// Look again soon whether the pointer wants the bar.
     fn watch_edge(&mut self) {
@@ -3932,7 +3937,7 @@ impl App {
         // Stage Manager live drag-back-to-strip feedback (auto-reveals occluded strip + glowing drop zone!).
         // Never draw drop-zone overlay or reveal strip during a border resize or over a fullscreen/borderless game!
         if want_stage && !shift && !is_resize {
-            let side = self.st.cfg.bar.stage.side;
+            let side = self.st.cfg.bar.effective_stage_side();
             let hit = self
                 .screens
                 .iter()
@@ -4047,7 +4052,7 @@ impl App {
                     })
                     .and_then(|s| {
                         let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-                        let dist = match self.st.cfg.bar.stage.side {
+                        let dist = match self.st.cfg.bar.effective_stage_side() {
                             smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
                             smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
                         };
@@ -4395,7 +4400,7 @@ impl App {
                             self.screens.iter().find(|s| s.m.id == mon).and_then(|s| {
                                 let layouts = self.stage_strip_layouts(s);
                                 let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
-                                let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.cfg.bar.stage.side == smooth_core::config::StageSide::Right, &poses);
+                                let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.cfg.bar.effective_stage_side() == smooth_core::config::StageSide::Right, &poses);
                                 let gid = self.stage_mgr.revealed_group_id(mon).or_else(|| self.stage_mgr.active_group_id(mon))?;
                                 layouts.into_iter().find(|c| c.group_id == gid).map(|c| (rect(c.rect.x + peek_x, c.rect.y, c.rect.w, c.rect.h), c.tilt_y_deg, c.tilt_x_deg))
                             })
@@ -5206,6 +5211,9 @@ impl App {
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             self.start_over();
+            if was.bar.edge != now.bar.edge && now.bar.stage.enabled {
+                self.stage_sync_strips();
+            }
         }
         if was.general.clocks != now.general.clocks {
             self.places();
@@ -5218,7 +5226,17 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key), c.bar.reserve_space, c.bar.hide)
+            (
+                g.replace_taskbar,
+                (g.quiet_windows, g.welcomed),
+                g.win_key,
+                g.alt_tab,
+                g.media_keys,
+                (g.clips_key && c.feeds.clipboard, g.fold_key),
+                c.bar.reserve_space,
+                c.bar.hide,
+                c.bar.edge_gap.to_bits(),
+            )
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -6012,7 +6030,7 @@ impl App {
         // intersect a currently visible Stage Strip (prevents baking occluding windows or the strip into snapshots).
         let strip_band = target_mon.and_then(|mid| self.screens.iter().find(|s| s.m.id == mid)).map(|s| {
             let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-            match self.st.cfg.bar.stage.side {
+            match self.st.cfg.bar.effective_stage_side() {
                 smooth_core::config::StageSide::Left => rect(s.m.x as f32, s.m.y as f32, sw, s.m.h as f32),
                 smooth_core::config::StageSide::Right => rect((s.m.x + s.m.w) as f32 - sw, s.m.y as f32, sw, s.m.h as f32),
             }
@@ -6242,7 +6260,7 @@ impl App {
         //   the returning miniature vanishes in the exact same DWM vblank that its Frame 0 appears on `fx_hwnd`!
         // - For desktop-reveal tucks (`fx.restore.is_empty()`), defer the strip bezel-peek slide until `StageLaunch`
         //   so the existing strip cards and the active window glide to the bezel peek on the exact same vblank!
-        let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.stage.side, *bar, &flights));
+        let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.effective_stage_side(), *bar, &flights));
         if anim_started {
             // Only suppress groups whose windows ACTUALLY have an active outgoing flight visual on `m`.
             self.stage_flying_out = flights.iter().map(|f| f.source_hwnd).filter(|h| fx.tuck.contains(h)).collect();
@@ -6681,7 +6699,7 @@ impl App {
                 let h = (w / aspect).clamp(110.0 * s.scale, 180.0 * s.scale).round();
                 let lx = (px - m.x) as f32 - w * 0.5;
                 let ly = (py - m.y) as f32 - h * 0.5;
-                let side = self.st.cfg.bar.stage.side;
+                let side = self.st.cfg.bar.effective_stage_side();
                 let base_tilt = match side {
                     smooth_core::config::StageSide::Left => 18.0,
                     smooth_core::config::StageSide::Right => -18.0,
@@ -6756,7 +6774,7 @@ impl App {
                         return;
                     }
                     let sw = smooth_core::stage::strip_width(ds.m.w as f32, ds.m.h as f32, ds.scale);
-                    let dist = match self.st.cfg.bar.stage.side {
+                    let dist = match self.st.cfg.bar.effective_stage_side() {
                         smooth_core::config::StageSide::Left => (px - ds.m.x) as f32,
                         smooth_core::config::StageSide::Right => (ds.m.x + ds.m.w - px) as f32,
                     };

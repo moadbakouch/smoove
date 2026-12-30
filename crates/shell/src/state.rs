@@ -201,7 +201,7 @@ impl Page {
                 // Where the apps live (bar vs inside pill) belongs to `Page::Apps`.
                 let apps_on_bar = to.bar.order.contains(&Island::Apps);
                 let apps_in_pill = to.home.apps;
-                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap);
+                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap, to.bar.edge_gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap, c.bar.edge_gap);
                 (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 (to.bar.folded, to.bar.folds) = (c.bar.folded, c.bar.folds);
@@ -376,6 +376,7 @@ pub enum Slide {
     PillSize,
     Corners,
     Gap,
+    EdgeGap,
     Shutdown,
     ColorHue(ColorKind),
     ColorSat(ColorKind),
@@ -2277,6 +2278,7 @@ warn = false
         c.search.local_idle = LocalIdle::Long;
         c.general.switcher_style = SwitcherStyle::Icons;
         c.bar.stage.remember_sizes = true;
+        c.bar.edge_gap = 24.0;
         c
     }
     fn flat(c: &Config) -> std::collections::BTreeMap<String, String> {

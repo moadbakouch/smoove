@@ -1553,3 +1553,7 @@ All features = Toutes les fonctions
 Try it live = Essayer en direct
 Set up AI = Configurer l’IA
 Add pill = Ajouter la pilule
+Distance from edge = Distance du bord
+How far the bar floats from the screen edge = À quelle distance du bord flotte la barre
+Tip: on multi-monitor setups, place the bar on an outer edge so it does not sit between screens. = Astuce : sur plusieurs écrans, placez la barre sur un bord extérieur pour éviter qu’elle ne soit entre deux écrans.
+Strip side is placed automatically on the opposite side of your bar. = La bande latérale est placée automatiquement du côté opposé à votre barre.

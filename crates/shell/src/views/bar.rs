@@ -142,6 +142,24 @@ pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32, f32) {
     (least_pill(st, sh), f.x.ceil(), smooth_core::config::PILL_WIDTH.1)
 }
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    if st.cfg.bar.edge.vertical() {
+        let thick = pill_h(st).max(H);
+        let len = match i {
+            Island::Apps => 10.0 + app_slots(st, ctx.monitor, ctx.apps) as f32 * SLOT,
+            Island::Folders => (10.0 + st.folders.len().max(1) as f32 * 38.0).min(240.0),
+            Island::Status => {
+                if st.battery.is_some() {
+                    114.0
+                } else {
+                    88.0
+                }
+            }
+            Island::Pill => 52.0,
+            Island::Notifications => 44.0,
+            _ => 50.0,
+        };
+        return (thick, len);
+    }
     let h = if i == Island::Pill { pill_height(st) } else { H };
     if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
         return (fixed_pill(st, sh, st.cfg.bar.pill_width).2, h);
@@ -189,6 +207,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
     }
+    if st.cfg.bar.edge.vertical() {
+        draw_vertical(ui, i);
+        return;
+    }
     let (x, room) = if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
         // It may have got less than the settings say.
         let (x, room, _) = fixed_pill(st, sh, st.cfg.bar.pill_width.min(ui.p.area().w));
@@ -201,6 +223,194 @@ pub fn draw(ui: &mut Ui, i: Island) {
         slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.monitor, ctx.apps) as f32).max(SLOT);
     }
     island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
+}
+
+/// Vertical stack renderer for all islands when the bar sits on `Edge::Left` or `Edge::Right`.
+fn draw_vertical(ui: &mut Ui, i: Island) {
+    let (st, ctx, c) = (ui.st, ui.ctx, ui.c);
+    let mut a = ui.p.area();
+    match i {
+        Island::Apps => {
+            a.cut_top(5.0);
+            let start_r = a.cut_top(SLOT);
+            let sa = start_r.center(34.0, 34.0);
+            ui.out.sprites.push(Sprite { key: START.into(), r: sa.center(ICON, ICON), draw: Drawn::Mark, magnify: true });
+            let s = ui.spot(sa, tr("Start"), 11.0, Act::Toggle(What::Start));
+            s.alt = Act::Open(What::Menu(Menu::Home));
+            s.pic = Some(START.into());
+            if !st.cfg.bar.icon_hover {
+                s.glow = None;
+            }
+            let (dock, plain) = (st.dock_on(ctx.monitor), st.cfg.bar.launcher);
+            if dock.is_empty() && plain {
+                let r = a.cut_top(SLOT);
+                let s = ui.icon_button(r.center(34.0, 34.0), g::ADD, tr("Choose apps"), Act::Open(What::BarApps));
+                s.tip = Some(tr("Choose apps").into());
+            }
+            let n = dock.len().min(ctx.apps);
+            let on_right = st.cfg.bar.edge == smooth_core::config::Edge::Right;
+            for t in &dock[..n] {
+                let r = a.cut_top(SLOT);
+                let name = st.app_name(&t.id);
+                let wins_here = st.windows_on(&t.id, ctx.monitor);
+                let everywhere = st.monitor_count <= 1 || !st.cfg.bar.all_screens || ctx.monitor == 0 || st.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere;
+                let count = if everywhere { t.windows.len() } else { wins_here.len() };
+                let on = if everywhere { t.windows.contains(&st.active) } else { wins_here.iter().any(|w| w.hwnd == st.active) };
+                let alert = st.alert(t);
+                let open = if count == 0 { String::new() } else { format!(", {}", plural(count as u64, "window", "windows", ["fenêtre", "fenêtres"])) };
+                let s = ui.spot(r.center(36.0, 36.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+                s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+                s.tip = Some(name.clone());
+                s.drag = Some(t.id.clone());
+                s.pic = s.drag.clone();
+                if !st.cfg.bar.icon_hover {
+                    s.glow = None;
+                }
+                let icon = rect(r.cx() - ICON / 2.0, r.cy() - ICON / 2.0, ICON, ICON);
+                let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+                let draw = match ui.st.icon(key) {
+                    Some(b) => Drawn::Icon(b, 1.0),
+                    None => Drawn::Letter(name),
+                };
+                let (_progress, draw) = marked(ui, t, draw);
+                ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+                if count > 0 && !plain {
+                    let h = if on {
+                        16.0
+                    } else if count > 1 {
+                        9.0
+                    } else {
+                        4.0
+                    };
+                    let col = if alert {
+                        c.warn
+                    } else if on {
+                        c.accent
+                    } else {
+                        c.faint
+                    };
+                    let x = if on_right { r.right() - 5.0 } else { r.x + 2.0 };
+                    ui.p.fill(rect(x, r.cy() - h / 2.0, 3.0, h), 1.5, col);
+                }
+            }
+            if n < dock.len() {
+                let r = a.cut_top(SLOT);
+                let more = dock.len() - n;
+                let s = ui.spot(r.center(34.0, 34.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+                s.tip = Some(format!("+{more}"));
+                ui.center(&format!("+{more}"), r, 11.5, 600, c.dim);
+            }
+        }
+        Island::Folders => {
+            a.cut_top(5.0);
+            if st.folders.is_empty() {
+                let r = a.cut_top(38.0);
+                let s = ui.icon_button(r.center(34.0, 34.0), g::FOLDER, tr("App folders"), Act::Open(What::Folders));
+                s.tip = Some(tr("App folders").into());
+            } else {
+                for f in &st.folders {
+                    if a.h < 34.0 {
+                        break;
+                    }
+                    let r = a.cut_top(38.0);
+                    let s = ui.spot(r.center(34.0, 34.0), &f.name, 10.0, Act::Toggle(What::FolderMenu(f.id)));
+                    s.tip = Some(f.name.clone());
+                    s.alt = Act::Open(What::Menu(Menu::Folder(f.id)));
+                    match crate::ui::icon_for_folder(&f.icon) {
+                        IconRef::Glyph(gl) => ui.p.icon(gl, r.center(22.0, 22.0), 16.0, c.text),
+                        other => ui.picture(&other, r.center(20.0, 20.0)),
+                    }
+                }
+            }
+        }
+        Island::Status => {
+            a.cut_top(6.0);
+            let s_clock = ui.spot(a, tr("Calendar"), 12.0, Act::Toggle(What::Calendar));
+            s_clock.alt = Act::Open(What::Menu(Menu::Clock));
+            let hour = (st.now / 3600).rem_euclid(24);
+            let min = (st.now / 60).rem_euclid(60);
+            let h24 = match st.cfg.general.clock {
+                smooth_core::config::Clock::Auto => st.look.h24,
+                smooth_core::config::Clock::H24 => true,
+                smooth_core::config::Clock::H12 => false,
+            };
+            let hh = if h24 {
+                format!("{hour:02}")
+            } else {
+                format!(
+                    "{:02}",
+                    match hour % 12 {
+                        0 => 12,
+                        x => x,
+                    }
+                )
+            };
+            let mm = format!("{min:02}");
+            ui.center(&hh, a.cut_top(16.0), 13.0, 600, c.text);
+            ui.center(&mm, a.cut_top(15.0), 12.0, 400, c.dim);
+            a.cut_top(4.0);
+            ui.p.icon(net_glyph(st), a.cut_top(20.0), 13.0, if st.net.name.is_empty() { c.dim } else { c.text });
+            ui.p.icon(volume_glyph(st), a.cut_top(20.0), 13.0, if st.sound.muted { c.dim } else { c.text });
+            if let Some(b) = &st.battery {
+                let col = if b.percent <= 10 && !b.plugged { c.bad } else { c.text };
+                ui.p.icon(battery_glyph(b), a.cut_top(20.0), 14.0, col);
+            }
+        }
+        Island::Pill => {
+            let icon = a.center(26.0, 26.0);
+            house(ui.p, &c, icon);
+            door(ui.p, &c, doorway(icon));
+            let playing = st.pill() == Pill::Media;
+            if playing || st.timer.is_some() || st.unread() > 0 {
+                let dot_col = if st.timer.is_some() {
+                    c.accent
+                } else if playing {
+                    music_color(st)
+                } else {
+                    c.warn
+                };
+                ui.p.circle(a.cx(), a.bottom() - 8.0, 3.0, dot_col);
+            }
+        }
+        Island::Notifications => {
+            let n = st.unread();
+            let col = if st.cfg.alerts.do_not_disturb {
+                c.dim
+            } else if n > 0 {
+                c.accent
+            } else {
+                c.text
+            };
+            ui.p.icon(g::BELL, a.center(22.0, 22.0), 15.0, col);
+            if n > 0 && !st.cfg.alerts.do_not_disturb {
+                ui.p.circle(a.cx() + 8.0, a.cy() - 7.0, 3.5, c.accent);
+            }
+        }
+        Island::Cpu | Island::Memory | Island::Disk | Island::Network | Island::Ai | Island::ScreenTime | Island::Spaces | Island::Wallpaper => {
+            let mem = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
+            let (glyph, label, col) = match i {
+                Island::Cpu => (g::CPU, percent(st.stats.cpu), load_color(&c, st.stats.cpu)),
+                Island::Memory => (g::MEMORY, percent(mem), load_color(&c, mem)),
+                Island::Disk => {
+                    let frac = st.stats.disks.first().map_or(0.0, |d| 1.0 - d.free as f32 / d.total.max(1) as f32);
+                    (g::DISK, percent(frac), c.text)
+                }
+                Island::Network => (net_glyph(st), speed(st.stats.down.max(st.stats.up)), c.accent),
+                Island::Ai => {
+                    let pct = on_bar(st).next().map(|(_, w)| limit(&st.cfg.ai, w.used)).unwrap_or_else(|| "AI".into());
+                    (g::BOLT, pct, c.accent)
+                }
+                Island::ScreenTime => (g::CLOCK, span(st.screen.total(Date::of(st.now))), c.text),
+                Island::Spaces => (g::SPACES, st.spaces.len().to_string(), c.text),
+                _ => (g::PICTURE, String::new(), c.text),
+            };
+            a.cut_top(6.0);
+            ui.p.icon(glyph, a.cut_top(18.0), 14.0, col);
+            if !label.is_empty() {
+                ui.center(&label, a.cut_top(16.0), 10.0, 600, c.dim);
+            }
+        }
+    }
 }
 
 /// What an island says, in words.
@@ -971,7 +1181,12 @@ fn fold_away(f: &mut Flow, st: &State, back: f32) {
     // The end of the pill has room to spare.
     f.x -= back;
     f.add(24.0, |ui, r| {
-        let glyph = if ui.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { g::DOWN } else { g::UP };
+        let glyph = match ui.st.cfg.bar.edge {
+            smooth_core::config::Edge::Bottom => g::DOWN,
+            smooth_core::config::Edge::Top => g::UP,
+            smooth_core::config::Edge::Left => g::LEFT,
+            smooth_core::config::Edge::Right => g::RIGHT,
+        };
         ui.p.icon(glyph, r, 10.0, ui.c.dim);
         let s = ui.spot(r.center(24.0, 28.0), tr("Hide the bar"), 9.0, Act::Fold);
         s.tip = Some(tr("Hide the bar").into());

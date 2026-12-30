@@ -215,7 +215,7 @@ impl Page {
             }
             Page::Apps => {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
-                to.bar.apps_width = c.bar.apps_width;
+                (to.bar.apps_width, to.bar.apps_auto_fit) = (c.bar.apps_width, c.bar.apps_auto_fit);
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
                 (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.apps_on) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.apps_on);
                 (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
@@ -2453,6 +2453,7 @@ warn = false
         c.general.tips_enabled = false;
         c.bar.stage.remember_sizes = true;
         c.bar.edge_gap = 24.0;
+        c.bar.apps_auto_fit = false;
         c.voice = VoiceCfg {
             enabled: true,
             trigger: VoiceTrigger::WinHold,

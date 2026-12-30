@@ -1,7 +1,8 @@
 //! A program without a window that is asked something, and that can be stopped at any time: it and whatever it has
 //! started, but nothing else, whatever that may be called.
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,13 +10,338 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, SetHandleInformation, E_ACCESSDENIED, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Pipes::CreatePipe;
+use windows::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+/// Headless ConPTY child process whose descendants (e.g. `node.exe`, `agy.exe --bg-updater`,
+/// `powershell.exe`) inherit an invisible PseudoConsole instead of spawning visible `conhost.exe` windows.
+struct HiddenProc {
+    process: HANDLE,
+    pid: u32,
+    pty: Option<HPCON>,
+    pty_in: Option<HANDLE>,
+}
+// Kernel process/ConPTY handles are exclusively owned by `HiddenProc` and safe to move across threads.
+unsafe impl Send for HiddenProc {}
+
+impl HiddenProc {
+    fn raw_handle(&self) -> HANDLE {
+        self.process
+    }
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+    fn is_alive(&self) -> bool {
+        let mut code = 0u32;
+        unsafe { GetExitCodeProcess(self.process, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32 }
+    }
+    fn kill(&self) {
+        unsafe {
+            let _ = TerminateProcess(self.process, 1);
+        }
+    }
+    fn wait(&self) {
+        unsafe {
+            let _ = WaitForSingleObject(self.process, 5000);
+        }
+    }
+}
+
+impl Drop for HiddenProc {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(p) = self.pty.take() {
+                ClosePseudoConsole(p);
+            }
+            if let Some(h) = self.pty_in.take() {
+                let _ = CloseHandle(h);
+            }
+            let _ = CloseHandle(self.process);
+        }
+    }
+}
+
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..backslashes * 2 + 1 {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn build_env_block(exe: &Path) -> Vec<u16> {
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    // Fresh PATH + node fallback dirs
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+        let s = p.to_string_lossy();
+        if !s.contains(['"', ';']) && !list.iter().any(|x| x.as_os_str().eq_ignore_ascii_case(p.as_os_str())) {
+            list.push(p);
+        }
+    };
+    if let Some(parent) = exe.parent().filter(|p| p.is_absolute()) {
+        push_unique(&mut dirs, parent.to_path_buf());
+    }
+    for d in path() {
+        push_unique(&mut dirs, d);
+    }
+    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if is_script && !dirs.iter().any(|d| d.join("node.exe").is_file()) {
+        for cand in fallback_node_dirs() {
+            if cand.join("node.exe").is_file() {
+                push_unique(&mut dirs, cand);
+                break;
+            }
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        let key = vars.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or_else(|| "PATH".into());
+        vars.insert(key, joined.to_string_lossy().into_owned());
+    }
+    for key in [
+        "OLLAMA_HOST",
+        "OLLAMA_MODELS",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
+        if !vars.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+            if let Some(val) = crate::util::env_var(key) {
+                vars.insert(key.to_string(), val);
+            }
+        }
+    }
+    // Suppress background self-updaters and interactive prompts in AI CLIs.
+    for (k, v) in [("AGY_NO_AUTO_UPDATE", "1"), ("AGY_DISABLE_AUTO_UPDATE", "1"), ("NO_UPDATE_NOTIFIER", "1"), ("CI", "1")] {
+        vars.insert(k.to_string(), v.to_string());
+    }
+
+    let mut block: Vec<u16> = Vec::new();
+    for (k, v) in vars {
+        if k.is_empty() || k.contains('\0') || v.contains('\0') {
+            continue;
+        }
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn make_pipe(inherit_read: bool, inherit_write: bool) -> std::io::Result<(HANDLE, HANDLE)> {
+    let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: true.into() };
+    let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
+    unsafe {
+        CreatePipe(&mut r, &mut w, Some(&sa), 0).map_err(std::io::Error::from)?;
+        if !inherit_read {
+            let _ = SetHandleInformation(r, HANDLE_FLAG_INHERIT.0, Default::default());
+        }
+        if !inherit_write {
+            let _ = SetHandleInformation(w, HANDLE_FLAG_INHERIT.0, Default::default());
+        }
+    }
+    Ok((r, w))
+}
+
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Spawn `exe` with clean redirected `stdin`/`stdout`/`stderr` pipes attached to an invisible
+/// Windows PseudoConsole (ConPTY) so grandchildren never flash visible `conhost.exe` windows.
+fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Result<(HiddenProc, File, File, File)> {
+    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let mut cmdline = if is_script { format!("cmd.exe /C {}", quote_win_arg(&exe.to_string_lossy())) } else { quote_win_arg(&exe.to_string_lossy()) };
+    for a in args {
+        cmdline.push(' ');
+        cmdline.push_str(&quote_win_arg(a));
+    }
+    let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
+    let dir_w: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let env_w = build_env_block(exe);
+
+    // Serialize inheritable pipe creation + CreateProcessW + child-end close so concurrent spawns
+    // never leak stdout/stderr write handles into sibling processes.
+    let _spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // Create headless ConPTY BEFORE the inheritable stdio pipes so `conhost.exe` never inherits
+    // `in_r`/`out_w`/`err_w`.
+    let pty_setup = (|| -> Option<(HPCON, HANDLE, HANDLE)> {
+        let (pty_in_r, pty_in_w) = make_pipe(false, false).ok()?;
+        let (pty_out_r, pty_out_w) = make_pipe(false, false).ok()?;
+        let hpc = unsafe { CreatePseudoConsole(COORD { X: 120, Y: 30 }, pty_in_r, pty_out_w, 0).ok() };
+        unsafe {
+            let _ = CloseHandle(pty_in_r);
+            let _ = CloseHandle(pty_out_w);
+        }
+        match hpc {
+            Some(p) => Some((p, pty_in_w, pty_out_r)),
+            None => {
+                unsafe {
+                    let _ = CloseHandle(pty_in_w);
+                    let _ = CloseHandle(pty_out_r);
+                }
+                None
+            }
+        }
+    })();
+
+    let (in_r, in_w) = make_pipe(true, false)?;
+    let (out_r, out_w) = make_pipe(false, true)?;
+    let (err_r, err_w) = make_pipe(false, true)?;
+    let mut inherit_list = [in_r, out_w, err_w];
+
+    let mut si = STARTUPINFOEXW::default();
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.StartupInfo.wShowWindow = SW_HIDE.0 as u16;
+    si.StartupInfo.hStdInput = in_r;
+    si.StartupInfo.hStdOutput = out_w;
+    si.StartupInfo.hStdError = err_w;
+
+    let mut attr_buf: Vec<u8> = Vec::new();
+    let mut attr_init = false;
+    let mut flags = CREATE_UNICODE_ENVIRONMENT;
+    let mut pty_handle = None;
+    let mut pty_in_keep = None;
+    let mut pty_out_drain = None;
+
+    let attr_count = if pty_setup.is_some() { 2 } else { 1 };
+    let mut size = 0usize;
+    unsafe {
+        let _ = InitializeProcThreadAttributeList(None, attr_count, None, &mut size);
+    }
+    if size > 0 {
+        attr_buf.resize(size, 0);
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut _);
+        if unsafe { InitializeProcThreadAttributeList(Some(list), attr_count, None, &mut size) }.is_ok() {
+            attr_init = true;
+            let _ = unsafe { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, Some(inherit_list.as_mut_ptr() as *const _), size_of_val(&inherit_list), None, None) };
+            si.lpAttributeList = list;
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+            if let Some((hpc, pin, pout)) = pty_setup {
+                if unsafe { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, Some(hpc.0 as *const _), size_of::<HPCON>(), None, None) }.is_ok() {
+                    pty_handle = Some(hpc);
+                    pty_in_keep = Some(pin);
+                    pty_out_drain = Some(pout);
+                } else {
+                    unsafe {
+                        ClosePseudoConsole(hpc);
+                        let _ = CloseHandle(pin);
+                        let _ = CloseHandle(pout);
+                    }
+                    flags |= CREATE_NO_WINDOW;
+                }
+            } else {
+                flags |= CREATE_NO_WINDOW;
+            }
+        }
+    }
+    if !attr_init {
+        if let Some((hpc, pin, pout)) = pty_setup {
+            unsafe {
+                ClosePseudoConsole(hpc);
+                let _ = CloseHandle(pin);
+                let _ = CloseHandle(pout);
+            }
+        }
+        flags |= CREATE_NO_WINDOW;
+    }
+
+    let mut pi = PROCESS_INFORMATION::default();
+    let res = unsafe { CreateProcessW(PCWSTR::null(), Some(PWSTR(cmd_w.as_mut_ptr())), None, None, true, flags, Some(env_w.as_ptr() as *const _), PCWSTR(dir_w.as_ptr()), &si.StartupInfo, &mut pi) };
+
+    if attr_init {
+        unsafe {
+            DeleteProcThreadAttributeList(si.lpAttributeList);
+        }
+    }
+    // Always close child ends in parent.
+    unsafe {
+        let _ = CloseHandle(in_r);
+        let _ = CloseHandle(out_w);
+        let _ = CloseHandle(err_w);
+    }
+
+    if let Err(e) = res {
+        unsafe {
+            let _ = CloseHandle(in_w);
+            let _ = CloseHandle(out_r);
+            let _ = CloseHandle(err_r);
+            if let Some(p) = pty_handle {
+                ClosePseudoConsole(p);
+            }
+            if let Some(h) = pty_in_keep {
+                let _ = CloseHandle(h);
+            }
+            if let Some(h) = pty_out_drain {
+                let _ = CloseHandle(h);
+            }
+        }
+        return Err(std::io::Error::from(e));
+    }
+
+    unsafe {
+        let _ = CloseHandle(pi.hThread);
+    }
+    // Drain PTY output pipe on a tiny detached thread so grandchildren writing to CONOUT$ never block.
+    if let Some(pout) = pty_out_drain {
+        let mut f = unsafe { File::from_raw_handle(pout.0 as _) };
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while f.read(&mut buf).is_ok_and(|n| n > 0) {}
+        });
+    }
+
+    let proc = HiddenProc { process: pi.hProcess, pid: pi.dwProcessId, pty: pty_handle, pty_in: pty_in_keep };
+    let stdin = unsafe { File::from_raw_handle(in_w.0 as _) };
+    let stdout = unsafe { File::from_raw_handle(out_r.0 as _) };
+    let stderr = unsafe { File::from_raw_handle(err_r.0 as _) };
+    Ok((proc, stdin, stdout, stderr))
+}
 
 fn create_job() -> Option<HANDLE> {
     unsafe {
@@ -91,35 +417,26 @@ impl Leash {
 /// and terminates its entire Job Object tree on drop or cancel.
 pub struct WarmChild {
     leash: Arc<Leash>,
-    child: std::process::Child,
-    stdin: std::process::ChildStdin,
-    stdout: std::io::BufReader<std::process::ChildStdout>,
+    child: HiddenProc,
+    stdin: File,
+    stdout: BufReader<File>,
 }
 
 impl WarmChild {
     pub fn spawn(exe: &Path, args: &[String], dir: &Path) -> std::io::Result<Self> {
         let leash = Leash::new().ok_or_else(|| std::io::Error::other("could not create job object"))?;
-        let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        let mut cmd = if is_script {
-            let mut c = Command::new("cmd.exe");
-            c.arg("/C").arg(exe).args(args);
-            c
-        } else {
-            let mut c = Command::new(exe);
-            c.args(args);
-            c
-        };
-        cmd.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
-        inject_fresh_env(&mut cmd, exe);
-        let mut child = cmd.spawn()?;
-        let _ = leash.attach(&child);
-        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("missing stdin"))?;
-        let stdout = std::io::BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("missing stdout"))?);
-        Ok(Self { leash, child, stdin, stdout })
+        let (child, stdin, stdout, mut stderr) = spawn_hidden_conpty(exe, args, dir)?;
+        let _ = unsafe { AssignProcessToJobObject(leash.job(), child.raw_handle()) };
+        // Drain stderr so warm child never blocks on a full stderr pipe.
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while stderr.read(&mut buf).is_ok_and(|n| n > 0) {}
+        });
+        Ok(Self { leash, child, stdin, stdout: BufReader::new(stdout) })
     }
 
     pub fn is_alive(&mut self) -> bool {
-        !self.leash.is_cut() && matches!(self.child.try_wait(), Ok(None))
+        !self.leash.is_cut() && self.child.is_alive()
     }
 
     /// Write one NDJSON turn and stream stdout lines until `on_line` returns `false` (turn complete),
@@ -182,8 +499,8 @@ impl WarmChild {
 impl Drop for WarmChild {
     fn drop(&mut self) {
         self.leash.cut();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.kill();
+        self.child.wait();
     }
 }
 impl Drop for Leash {
@@ -288,21 +605,18 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     if leash.is_cut() {
         return Ok(End::Cut);
     }
-    let mut cmd = Command::new(exe);
-    cmd.args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
-    inject_fresh_env(&mut cmd, exe);
-    let mut p = cmd.spawn()?;
+    let (p, mut to, out, err) = spawn_hidden_conpty(exe, args, dir)?;
 
     // Use a dedicated per-call Job Object so terminating this child never poisons subsequent retries on `leash`.
     let call_job = create_job();
     let mut job_assigned = false;
     if let Some(cj) = call_job {
-        if let Err(e) = unsafe { AssignProcessToJobObject(cj, HANDLE(p.as_raw_handle())) } {
+        if let Err(e) = unsafe { AssignProcessToJobObject(cj, p.raw_handle()) } {
             // Fast-exiting wrappers or MSIX/AppContainer processes can return E_ACCESSDENIED:
             // never discard stdout/stderr or kill a healthy MSIX child!
-            if e.code() != E_ACCESSDENIED && !matches!(p.try_wait(), Ok(Some(_))) {
-                let _ = p.kill();
-                let _ = p.wait();
+            if e.code() != E_ACCESSDENIED && p.is_alive() {
+                p.kill();
+                p.wait();
                 unsafe {
                     let _ = CloseHandle(cj);
                 }
@@ -324,16 +638,18 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
                 }
             }
         } else {
-            let _ = p.kill();
+            p.kill();
         }
     }
-    let (mut to, out, err) = (p.stdin.take(), p.stdout.take(), p.stderr.take());
     let input = input.to_string();
     // On threads of their own, so that nobody waits for a pipe that is full.
-    std::thread::spawn(move || to.take().map(|mut i| i.write_all(input.as_bytes())));
+    std::thread::spawn(move || {
+        let _ = to.write_all(input.as_bytes());
+        drop(to);
+    });
     let complaint = std::thread::spawn(move || {
         let mut all = vec![];
-        let _ = err.map(|e| e.take(1 << 20).read_to_end(&mut all));
+        let _ = err.take(1 << 20).read_to_end(&mut all);
         let s = String::from_utf8_lossy(&all).trim().to_string();
         let from = s.char_indices().rev().nth(2000).map_or(0, |c| c.0);
         s[from..].to_string()
@@ -341,7 +657,7 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     let (over, wait) = channel::<()>();
     let l = leash.clone();
     let job_raw = if job_assigned { call_job.map(|h| h.0 as isize) } else { None };
-    let child_pid = p.id();
+    let child_pid = p.pid();
     let clock = std::thread::spawn(move || {
         let late = wait.recv_timeout(time) == Err(RecvTimeoutError::Timeout);
         if late && !l.is_cut() {
@@ -356,7 +672,7 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
         }
         false
     });
-    let mut out = BufReader::new(out.expect("piped"));
+    let mut out = BufReader::new(out);
     let mut b = vec![];
     while out.read_until(b'\n', &mut b).is_ok_and(|n| n > 0) {
         let more = line(String::from_utf8_lossy(&b).trim());
@@ -382,9 +698,9 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
         }
     }
     if !job_assigned {
-        let _ = p.kill();
+        p.kill();
     }
-    let _ = p.wait();
+    p.wait();
     let said = complaint.join().unwrap_or_default();
     Ok(if leash.is_cut() {
         End::Cut

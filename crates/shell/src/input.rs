@@ -227,13 +227,15 @@ impl App {
                 self.point(n, Some((x, y)));
                 self.point_clip();
             }
-            Grab::Press { slot, place, x: px, button: Button::Left, .. } if self.edge_at(n, *slot, *px).is_some() => {
-                let (slot, place, px) = (*slot, *place, *px);
-                if (x - px).abs() > EDGE_DRAG {
+            Grab::Press { slot, place, x: px, y: py, button: Button::Left, .. } if self.edge_at(n, *slot, *px, *py).is_some() => {
+                let (slot, place, px, py) = (*slot, *place, *px, *py);
+                let vertical = self.st.cfg.bar.edge.vertical();
+                let (cur, start) = if vertical { (y, py) } else { (x, px) };
+                if (cur - start).abs() > EDGE_DRAG {
                     self.squeeze(n, slot, false);
                     self.feel(n, slot, place, None);
-                    self.take_edge(n, slot, px);
-                    self.drag_edge(n, x);
+                    self.take_edge(n, slot, px, py);
+                    self.drag_edge(n, x, y);
                 }
             }
             Grab::Press { slot, place, x: px, y: py, take: Some(what), button: Button::Left, .. } => {
@@ -311,17 +313,21 @@ impl App {
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && self.screens[n].folded(&self.st) => {
                         let (i, place) = (*i, *place);
-                        let off = x - self.screens[n].island(i).map_or(x, |r| r.cx());
+                        let vertical = self.st.cfg.bar.edge.vertical();
+                        let cur = if vertical { y } else { x };
+                        let off = cur - self.screens[n].island(i).map_or(cur, |r| if vertical { r.cy() } else { r.cx() });
                         self.hide_tip();
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Folded(off);
-                        self.drag_button(n, x - off);
+                        self.drag_button(n, cur - off);
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && self.is_island(n, *slot) => {
                         let (i, place) = (*i, *place);
+                        let vertical = self.st.cfg.bar.edge.vertical();
+                        let cur = if vertical { y } else { x };
                         // From where it is, so it does not jump.
-                        let off = x - self.screens[n].island(i).map_or(x, |r| r.cx());
+                        let off = cur - self.screens[n].island(i).map_or(cur, |r| if vertical { r.cy() } else { r.cx() });
                         self.hide_tip();
                         if self.panel().is_some_and(|p| !crate::overlay::in_the_middle(&self.st, p)) {
                             self.close(false);
@@ -329,7 +335,7 @@ impl App {
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Island(i, off);
-                        self.drag_island(n, i, x - off);
+                        self.drag_island(n, i, cur - off);
                     }
                     (Slot::Banner(i), None) if self.st.cfg.alerts.swipe && (x - px).abs() > BANNER_DRAG => {
                         let (i, place, px) = (*i, *place, *px);
@@ -383,13 +389,15 @@ impl App {
             Grab::FolderEntry(..) => self.drag_folder_entry(n, x, y),
             Grab::Island(i, off) => {
                 let (i, off) = (*i, *off);
-                self.drag_island(n, i, x - off);
+                let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                self.drag_island(n, i, cur - off);
             }
             Grab::Folded(off) => {
                 let off = *off;
-                self.drag_button(n, x - off);
+                let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                self.drag_button(n, cur - off);
             }
-            Grab::Edge(_) => self.drag_edge(n, x),
+            Grab::Edge(_) => self.drag_edge(n, x, y),
             Grab::Banner { seq, start_x, width, .. } => {
                 let (seq, width, delta) = (*seq, *width, x - *start_x);
                 if let Grab::Banner { dx, .. } = &mut self.grab {
@@ -451,7 +459,8 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
-        win::edge_cursor(at.zip(hit).is_some_and(|((x, _), (_, slot, _))| self.edge_at(n, slot, x).is_some()));
+        let vertical = self.st.cfg.bar.edge.vertical();
+        win::edge_cursor_axis(at.zip(hit).is_some_and(|((x, y), (_, slot, _))| self.edge_at(n, slot, x, y).is_some()), vertical);
         // While something is dragged the icons keep their size: a ring fills around the one it rests on.
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _))) && self.carry.is_none();
         self.dots_shut &= hit.is_some_and(|h| self.on_dots(h));
@@ -680,9 +689,9 @@ impl App {
             return;
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
-            if button == Button::Left && self.edge_at(n, slot, x).is_some() {
+            if button == Button::Left && self.edge_at(n, slot, x, y).is_some() {
                 win::capture(Some(h));
-                self.take_edge(n, slot, x);
+                self.take_edge(n, slot, x, y);
                 return;
             }
             // On an empty part of the bar the right button still means the bar's menu.
@@ -1287,9 +1296,10 @@ impl App {
     /// The button has a place of its own on every screen, and the pill keeps its own. `x`: where its middle would be.
     fn drag_button(&mut self, n: usize, x: f32) {
         let s = &self.screens[n];
-        let (name, w, d) = (s.m.name.clone(), s.ctx.w, crate::views::bar::pill_h(&self.st));
+        let vertical = self.st.cfg.bar.edge.vertical();
+        let (name, span, d) = (s.m.name.clone(), if vertical { s.ctx.h } else { s.ctx.w }, crate::views::bar::pill_h(&self.st));
         self.shown.held = Some((crate::overlay::home_island(&self.st), x));
-        self.st.cfg.bar.folds.insert(name, pin(x - d / 2.0, d, w, MARGIN));
+        self.st.cfg.bar.folds.insert(name, pin(x - d / 2.0, d, span, MARGIN));
         self.dirty |= topic::VIEW;
     }
     fn drop_button(&mut self) {
@@ -1298,26 +1308,33 @@ impl App {
         self.keep_config();
     }
 
-    /// `x`: where the middle of the island would be.
+    /// `x`: where the middle of the island would be along the bar's main axis (horizontal X or vertical Y).
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
+        let vertical = self.st.cfg.bar.edge.vertical();
         if self.st.cfg.bar.free {
             let Some(r) = self.screens[n].island(i) else { return };
-            let (w, left) = (self.screens[n].ctx.w, x - r.w / 2.0);
-            let to = pull(left, r.w, w, MARGIN);
+            let (span, len) = if vertical { (self.screens[n].ctx.h, r.h) } else { (self.screens[n].ctx.w, r.w) };
+            let left = x - len / 2.0;
+            let to = pull(left, len, span, MARGIN);
             // Whoever is in the middle already makes way to the side this one does not come from, and stays there
             // while it is held. So the two are never quite level.
-            let side = self.shown.centred.map_or(0.01f32.copysign(x - w / 2.0), |c| c.1);
+            let side = self.shown.centred.map_or(0.01f32.copysign(x - span / 2.0), |c| c.1);
             self.shown.centred = to.middle.then_some((self.screens[n].m.id, side));
             let at = if to.middle { to.x + side } else { to.x };
             self.st.lead = Some(i);
             // Not through `set`: that looks at every setting and paints everything, for each step of the mouse.
-            self.st.cfg.bar.spots.insert(i, pin(at, r.w, w, MARGIN));
+            self.st.cfg.bar.spots.insert(i, pin(at, len, span, MARGIN));
             return;
         }
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        // The first island after the pointer along the main axis comes after it.
+        let next = self.screens[n]
+            .bar
+            .iter()
+            .filter(|b| b.0 != i && (if vertical { b.1.rect.cy() } else { b.1.rect.cx() }) > x)
+            .min_by(|a, b| (if vertical { a.1.rect.y } else { a.1.rect.x }).total_cmp(&(if vertical { b.1.rect.y } else { b.1.rect.x })))
+            .map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
@@ -1341,19 +1358,21 @@ impl App {
         }
         self.keep_config();
         let Some(((i, x), n)) = held.zip(n) else { return };
-        let w = self.screens[n].ctx.w;
+        let vertical = self.st.cfg.bar.edge.vertical();
+        let span = if vertical { self.screens[n].ctx.h } else { self.screens[n].ctx.w };
         if let Some(r) = self.screens[n].island(i) {
-            let to = pull(x - r.w / 2.0, r.w, w, MARGIN);
+            let len = if vertical { r.h } else { r.w };
+            let to = pull(x - len / 2.0, len, span, MARGIN);
             // A hair beside the middle, so that whoever was there stays on the side it went to.
             let at = to.to.unwrap_or(to.x) + centred.filter(|_| to.middle).map_or(0.0, |c| c.1);
-            self.st.cfg.bar.spots.insert(i, pin(at, r.w, w, MARGIN));
+            self.st.cfg.bar.spots.insert(i, pin(at, len, span, MARGIN));
         }
         self.st.cfg.bar.placed.retain(|p| *p != i);
         self.st.cfg.bar.placed.push(i);
         crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
     }
 
-    /// Whether `x` is on an edge by which this pill can be resized, and whether that is the right one.
+    /// Whether `(x, y)` is on an edge by which this pill can be resized, and whether that is the far one (right or bottom).
     /// For a place on a pill that has no menu of its own.
     fn menu_of(&self, slot: Slot) -> Menu {
         match slot {
@@ -1362,33 +1381,42 @@ impl App {
             _ => Menu::Home,
         }
     }
-    fn edge_at(&self, n: usize, slot: Slot, x: f32) -> Option<bool> {
+    fn edge_at(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<bool> {
         let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
         let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot) && !self.screens[n].folded(&self.st))?;
-        if x < r.x + EDGE {
+        if self.st.cfg.bar.edge.vertical() {
+            if y < r.y + EDGE {
+                Some(false)
+            } else {
+                (y > r.bottom() - EDGE).then_some(true)
+            }
+        } else if x < r.x + EDGE {
             Some(false)
         } else {
             (x > r.right() - EDGE).then_some(true)
         }
     }
-    fn take_edge(&mut self, n: usize, slot: Slot, x: f32) {
-        let (Slot::Bar(island), Some(right)) = (slot, self.edge_at(n, slot, x)) else { return };
+    fn take_edge(&mut self, n: usize, slot: Slot, x: f32, y: f32) {
+        let (Slot::Bar(island), Some(right)) = (slot, self.edge_at(n, slot, x, y)) else { return };
         let Some(from) = self.screens[n].island(island) else { return };
+        let vertical = self.st.cfg.bar.edge.vertical();
+        let pos = if vertical { y } else { x };
         self.hide_tip();
         if self.panel().is_some_and(|p| !crate::overlay::in_the_middle(&self.st, p)) {
             self.close(false);
         }
         // The icons rest while the glass around them moves.
         self.point(n, None);
-        win::edge_cursor(true);
+        win::edge_cursor_axis(true, vertical);
         if self.st.cfg.bar.free {
             crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
         }
-        self.grab = Grab::Edge(Edge { island, right, x, from });
+        self.grab = Grab::Edge(Edge { island, right, x: pos, from });
     }
-    fn drag_edge(&mut self, n: usize, x: f32) {
+    fn drag_edge(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Edge(e) = self.grab else { return };
-        let by = if e.right { x - e.x } else { e.x - x };
+        let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+        let by = if e.right { cur - e.x } else { e.x - cur };
         crate::layout::resize(&mut self.st, &self.gfx.shared, self.screens[n].ctx, e.island, e.right, e.from, by);
         self.shown.sized = Some(e.island);
         self.dirty |= topic::VIEW;
@@ -1767,6 +1795,15 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Field::SettingsSearch => self.dirty |= topic::VIEW,
+            Field::FolderName => {
+                if let Some(id) = self.st.folder_edit {
+                    let t = self.st.draft(Field::FolderName).trim().to_string();
+                    if !t.is_empty() && smooth_core::folders::rename_folder(&mut self.st.folders, id, &t) {
+                        self.folders_changed();
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
             Field::FolderAppSearch => {
                 self.st.folder_search_selected = 0;
                 if self.st.draft(f).trim().chars().count() < 2 {

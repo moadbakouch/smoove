@@ -145,18 +145,36 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     if st.cfg.bar.edge.vertical() {
         let thick = pill_h(st).max(H);
         let len = match i {
-            Island::Apps => 10.0 + app_slots(st, ctx.monitor, ctx.apps) as f32 * SLOT,
+            Island::Apps => {
+                let nat = 10.0 + app_slots(st, ctx.monitor, ctx.apps) as f32 * SLOT;
+                if !st.cfg.bar.apps_auto_fit && st.cfg.bar.apps_width > 0.0 {
+                    st.cfg.bar.apps_width.max(nat)
+                } else {
+                    nat
+                }
+            }
             Island::Folders => (10.0 + st.folders.len().max(1) as f32 * 38.0).min(240.0),
             Island::Status => {
                 if st.battery.is_some() {
-                    114.0
+                    152.0
                 } else {
-                    88.0
+                    128.0
                 }
             }
-            Island::Pill => 52.0,
+            Island::Pill => {
+                let nat = match st.pill() {
+                    Pill::Media => 108.0,
+                    Pill::Timer => 76.0,
+                    _ => 54.0,
+                };
+                if st.cfg.bar.pill_width > 0.0 {
+                    st.cfg.bar.pill_width.clamp(54.0, 260.0).max(nat)
+                } else {
+                    nat
+                }
+            }
             Island::Notifications => 44.0,
-            _ => 50.0,
+            _ => 52.0,
         };
         return (thick, len);
     }
@@ -219,7 +237,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         (0.0, None)
     };
     let mut slot = SLOT;
-    if i == Island::Apps && st.cfg.bar.apps_width > 0.0 {
+    if i == Island::Apps && !st.cfg.bar.apps_auto_fit && st.cfg.bar.apps_width > 0.0 {
         slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.monitor, ctx.apps) as f32).max(SLOT);
     }
     island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
@@ -324,8 +342,25 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
             }
         }
         Island::Status => {
+            a.cut_top(8.0);
+            let icons_h = if st.battery.is_some() { 66.0 } else { 44.0 };
+            let mut top_r = a.cut_top(icons_h);
+            let s_quick = ui.spot(top_r, tr("Quick settings"), 10.0, Act::Toggle(What::Quick(Quick::Main)));
+            s_quick.alt = Act::Open(What::Menu(Menu::Quick));
+            ui.p.icon(net_glyph(st), top_r.cut_top(22.0), 13.5, if st.net.name.is_empty() { c.dim } else { c.text });
+            ui.p.icon(volume_glyph(st), top_r.cut_top(22.0), 13.5, if st.sound.muted { c.dim } else { c.text });
+            if let Some(b) = &st.battery {
+                let col = if b.percent <= 10 && !b.plugged { c.bad } else { c.text };
+                ui.p.icon(battery_glyph(b), top_r.cut_top(22.0), 14.0, col);
+            }
+            // Subtle separator between system controls and the clock at the bottom.
+            a.cut_top(4.0);
+            let div = a.cut_top(1.0);
+            ui.p.fill(rect(div.x + 10.0, div.y, (div.w - 20.0).max(0.0), 1.0), 0.5, c.line);
             a.cut_top(6.0);
-            let s_clock = ui.spot(a, tr("Calendar"), 12.0, Act::Toggle(What::Calendar));
+            // Clock sits cleanly at the very bottom (the last element in the vertical Status pill).
+            let mut clk_r = a.inset(2.0, 0.0);
+            let s_clock = ui.spot(clk_r, tr("Calendar"), 10.0, Act::Toggle(What::Calendar));
             s_clock.alt = Act::Open(What::Menu(Menu::Clock));
             let hour = (st.now / 3600).rem_euclid(24);
             let min = (st.now / 60).rem_euclid(60);
@@ -346,30 +381,40 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 )
             };
             let mm = format!("{min:02}");
-            ui.center(&hh, a.cut_top(16.0), 13.0, 600, c.text);
-            ui.center(&mm, a.cut_top(15.0), 12.0, 400, c.dim);
-            a.cut_top(4.0);
-            ui.p.icon(net_glyph(st), a.cut_top(20.0), 13.0, if st.net.name.is_empty() { c.dim } else { c.text });
-            ui.p.icon(volume_glyph(st), a.cut_top(20.0), 13.0, if st.sound.muted { c.dim } else { c.text });
-            if let Some(b) = &st.battery {
-                let col = if b.percent <= 10 && !b.plugged { c.bad } else { c.text };
-                ui.p.icon(battery_glyph(b), a.cut_top(20.0), 14.0, col);
-            }
+            ui.center(&hh, clk_r.cut_top(20.0), 14.5, 600, c.text);
+            ui.center(&mm, clk_r.cut_top(18.0), 13.5, 500, c.dim);
         }
         Island::Pill => {
-            let icon = a.center(26.0, 26.0);
-            house(ui.p, &c, icon);
-            door(ui.p, &c, doorway(icon));
-            let playing = st.pill() == Pill::Media;
-            if playing || st.timer.is_some() || st.unread() > 0 {
-                let dot_col = if st.timer.is_some() {
-                    c.accent
-                } else if playing {
-                    music_color(st)
+            if st.pill() == Pill::Media {
+                a.cut_top(8.0);
+                let art_r = a.cut_top(38.0).center(34.0, 34.0);
+                let col = music_color(st);
+                if let Some((_, bmp, _)) = &st.cover {
+                    ui.p.image(bmp, art_r, 9.0, 1.0);
                 } else {
-                    c.warn
-                };
-                ui.p.circle(a.cx(), a.bottom() - 8.0, 3.0, dot_col);
+                    ui.p.fill(art_r, 9.0, col.alpha(0.22));
+                    ui.p.icon(g::PLAY, art_r, 15.0, col);
+                }
+                a.cut_top(6.0);
+                let wave_r = a.cut_top(28.0).center(26.0, 22.0);
+                ui.out.wave = Some((wave_r, col));
+                if st.timer.is_some() {
+                    ui.p.circle(a.cx(), a.bottom() - 7.0, 3.0, c.accent);
+                }
+            } else if let Some(tm) = &st.timer {
+                a.cut_top(8.0);
+                let col = if tm.focus { c.accent } else { c.text };
+                ui.p.icon(if tm.focus { g::FOCUS } else { g::TIMER }, a.cut_top(22.0), 15.0, col);
+                let secs = tm.left().as_secs() as i64;
+                let lbl = format!("{}:{:02}", secs / 60, secs % 60);
+                ui.center(&lbl, a.cut_top(18.0), 11.0, 600, col);
+            } else {
+                let icon = a.center(26.0, 26.0);
+                house(ui.p, &c, icon);
+                door(ui.p, &c, doorway(icon));
+                if st.unread() > 0 {
+                    ui.p.circle(a.cx(), a.bottom() - 8.0, 3.0, c.warn);
+                }
             }
         }
         Island::Notifications => {

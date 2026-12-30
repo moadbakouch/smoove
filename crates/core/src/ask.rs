@@ -265,33 +265,42 @@ impl Tool {
     pub fn install_ps(self) -> Option<&'static str> {
         match self {
             Tool::Claude => Some(concat!(
-                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
-                "Write-Output '@@SMOOVE:15:Downloading Claude Code...'; ",
-                "irm https://claude.ai/install.ps1 | iex; ",
+                "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
+                "Write-Output '@@SMOOVE:15:Downloading Claude Code installer...'; ",
+                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://claude.ai/install.ps1').Content; ",
+                "Write-Output '@@SMOOVE:30:Running Claude Code installer...'; ",
+                "Invoke-Expression $s; ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:USERPROFILE\\.local\\bin\"; ",
                 "if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { throw 'Claude Code installed, but claude.exe was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed'"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
             )),
             Tool::Codex => Some(concat!(
-                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
-                "Write-Output '@@SMOOVE:15:Downloading OpenAI Codex CLI...'; ",
-                "if (Get-Command npm -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:40:Installing via npm...'; npm install -g @openai/codex --no-fund --no-audit } ",
-                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:40:Installing via winget...'; winget install -e --id OpenAI.Codex --accept-package-agreements --accept-source-agreements --disable-interactivity } ",
-                "else { Write-Output '@@SMOOVE:40:Running official installer...'; irm https://chatgpt.com/codex/install.ps1 | iex }; ",
+                "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
+                "Write-Output '@@SMOOVE:15:Preparing OpenAI Codex CLI...'; ",
+                "if (Get-Command npm -ErrorAction SilentlyContinue) { ",
+                "$env:NPM_CONFIG_PREFIX = \"$env:APPDATA\\npm\"; New-Item -ItemType Directory -Force -Path $env:NPM_CONFIG_PREFIX | Out-Null; ",
+                "Write-Output '@@SMOOVE:35:Installing via npm (user scope)...'; npm install -g @openai/codex --no-fund --no-audit --loglevel=error } ",
+                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:35:Installing via winget (user scope)...'; winget install -e --id OpenAI.Codex --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity } ",
+                "else { Write-Output '@@SMOOVE:35:Downloading official Codex installer...'; $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://chatgpt.com/codex/install.ps1').Content; Invoke-Expression $s }; ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
-                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); ",
+                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:APPDATA\\npm\"; ",
                 "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { throw 'Codex CLI installed, but codex was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed'"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
             )),
             Tool::Gemini => Some(concat!(
-                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
-                "Write-Output '@@SMOOVE:15:Downloading Antigravity CLI...'; ",
-                "irm https://antigravity.google/cli/install.ps1 | iex; ",
+                "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
+                "Write-Output '@@SMOOVE:15:Downloading Antigravity CLI installer...'; ",
+                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://antigravity.google/cli/install.ps1').Content; ",
+                "Write-Output '@@SMOOVE:30:Running Antigravity CLI installer...'; ",
+                "Invoke-Expression $s; ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:LOCALAPPDATA\\agy\\bin\"; ",
                 "if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { throw 'Antigravity CLI installed, but agy.exe was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed'"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
             )),
             Tool::GeminiCli | Tool::Ollama | Tool::LmStudio => None,
         }

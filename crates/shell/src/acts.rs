@@ -1190,7 +1190,9 @@ impl App {
                 self.st.folder_edit = Some(id);
                 self.st.folder_item_edit = None;
                 self.st.folder_adding_item = false;
-                self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
+                let mut tb = TextBox::new(&name);
+                tb.select_all();
+                self.st.drafts.insert(Field::FolderName, tb);
                 self.set_field(Some(Field::FolderName));
                 self.folders_changed();
             }
@@ -1240,11 +1242,17 @@ impl App {
                 }
             }
             Act::FolderMove(id, delta) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
                 if smooth_core::folders::shift_folder(&mut self.st.folders, id, delta) {
                     self.folders_changed();
                 }
             }
             Act::FolderParent(id, parent) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
                 if smooth_core::folders::set_parent(&mut self.st.folders, id, parent) {
                     // Its pill is gone from the bar, and the menu below that with it.
                     if self.panel() == Some(&What::FolderMenu(id)) {
@@ -1254,6 +1262,9 @@ impl App {
                 }
             }
             Act::FolderLayout(id, layout, cols, rows) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
                 if smooth_core::folders::set_layout(&mut self.st.folders, id, layout, cols, rows) {
                     self.folders_changed();
                 }
@@ -1263,19 +1274,21 @@ impl App {
                     self.commit_field();
                 }
                 if smooth_core::folders::set_folder_view(&mut self.st.folders, id, view) {
-                    if self.st.folder_edit == Some(id) {
-                        let name = self.st.folder(id).map_or(String::new(), |f| f.name.clone());
-                        self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
-                    }
                     self.folders_changed();
                 }
             }
             Act::FolderIcon(id, icon) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
                 if smooth_core::folders::set_folder_icon(&mut self.st.folders, id, &icon) {
                     self.folders_changed();
                 }
             }
             Act::FolderChooseIcon(id) => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                }
                 self.reopen_menu = if let Some(What::FolderMenu(root)) = self.panel() { Some((*root, self.st.folder_at)) } else { None };
                 if !self.folders_open() {
                     self.close(false);

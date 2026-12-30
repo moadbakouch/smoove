@@ -1055,44 +1055,49 @@ fn voice_settings(l: &mut List) {
             let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
             l.tags(VTAGS).button(tr("Local voice model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
         }
-        if v.enabled || st.voice_ready {
-            l.tags(VTAGS).pick(
-                tr("How to trigger voice"),
-                tr("Hold Win past 420 ms without another key; Win+E/V/Tab keep working normally"),
-                picks!(
-                    v.trigger,
-                    voice.trigger;
-                    tr("Both") => VoiceTrigger::Both,
-                    tr("Hold Win") => VoiceTrigger::WinHold,
-                    tr("Hands-free") => VoiceTrigger::WinLatch
-                ),
-            );
-            l.tags(VTAGS).toggle(tr("Also allow Alt + Space"), tr("Optional extra shortcut to toggle listening"), v.alt_space, |c| c.voice.alt_space ^= true);
-            l.tags(VTAGS).pick(tr("Voice language"), "", picks!(v.language, voice.language; tr("Auto") => VoiceLang::Auto, tr("English") => VoiceLang::En, tr("French") => VoiceLang::Fr));
-            l.tags(VTAGS).toggle(tr("Lower music while listening"), tr("Smoothly ducks background audio to 20% and restores it after"), v.duck_media, |c| c.voice.duck_media ^= true);
-            l.tags(VTAGS).toggle(tr("Soft start and stop chime"), tr("Respects Do Not Disturb and mute"), v.chime, |c| c.voice.chime ^= true);
-            l.tags(VTAGS).toggle(tr("Auto-send after silence"), tr("Sends automatically after 1.3 s of quiet in hands-free mode"), v.auto_send, |c| c.voice.auto_send ^= true);
-            l.tags(VTAGS).toggle(tr("Smart Smoove actions"), tr("Handle calendar, to-dos, timers, workspaces and system toggles offline first"), v.smart_actions, |c| c.voice.smart_actions ^= true);
-
-            // Input microphone picker (defaults to Windows default).
-            let mut in_opts: Vec<(String, bool, Change)> = vec![(tr("Windows default").into(), v.input_device.is_empty(), Rc::new(|c: &mut Config| c.voice.input_device.clear()))];
-            for dev in st.voice_devices.0.iter().take(3) {
-                let id = dev.id.clone();
-                in_opts.push((dev.name.clone(), v.input_device == dev.id, Rc::new(move |c: &mut Config| c.voice.input_device = id.clone())));
-            }
-            let in_refs: Vec<(&str, bool, Change)> = in_opts.iter().map(|(n, on, ch)| (n.as_str(), *on, ch.clone())).collect();
-            l.tags("voice microphone input device").pick(tr("Input microphone"), "", &in_refs);
-
-            // Output speaker picker (defaults to Windows default).
-            let mut out_opts: Vec<(String, bool, Change)> = vec![(tr("Windows default").into(), v.output_device.is_empty(), Rc::new(|c: &mut Config| c.voice.output_device.clear()))];
-            for dev in st.voice_devices.1.iter().take(3) {
-                let id = dev.id.clone();
-                out_opts.push((dev.name.clone(), v.output_device == dev.id, Rc::new(move |c: &mut Config| c.voice.output_device = id.clone())));
-            }
-            let out_refs: Vec<(&str, bool, Change)> = out_opts.iter().map(|(n, on, ch)| (n.as_str(), *on, ch.clone())).collect();
-            l.tags("voice speaker output device").pick(tr("Output device"), tr("Used for music ducking and soft chime"), &out_refs);
-
-            l.tags("voice refresh audio devices").button(tr("Audio devices"), tr("Scan microphones and speakers again"), tr("Refresh"), Act::VoiceRefreshDevices);
+        l.tags(VTAGS).pick(
+            tr("How to trigger voice"),
+            tr("Hold Win past 420 ms without another key; Win+E/V/Tab keep working normally"),
+            picks!(
+                v.trigger,
+                voice.trigger;
+                tr("Both") => VoiceTrigger::Both,
+                tr("Hold Win") => VoiceTrigger::WinHold,
+                tr("Hands-free") => VoiceTrigger::WinLatch
+            ),
+        );
+        l.tags(VTAGS).toggle(tr("Also allow Alt + Space"), tr("Optional extra shortcut to toggle listening"), v.alt_space, |c| c.voice.alt_space ^= true);
+        l.tags(VTAGS).pick(tr("Voice language"), "", picks!(v.language, voice.language; tr("Auto") => VoiceLang::Auto, tr("English") => VoiceLang::En, tr("French") => VoiceLang::Fr));
+        l.tags(VTAGS).toggle(tr("Lower music while listening"), tr("Smoothly ducks background audio to 20% and restores it after"), v.duck_media, |c| c.voice.duck_media ^= true);
+        l.tags(VTAGS).toggle(tr("Soft start and stop chime"), tr("Respects Do Not Disturb and mute"), v.chime, |c| c.voice.chime ^= true);
+        l.tags(VTAGS).toggle(tr("Auto-send after silence"), tr("Sends automatically after 1.3 s of quiet in hands-free mode"), v.auto_send, |c| c.voice.auto_send ^= true);
+        l.tags(VTAGS).toggle(tr("Smart Smoove actions"), tr("Handle calendar, to-dos, timers, workspaces and system toggles offline first"), v.smart_actions, |c| c.voice.smart_actions ^= true);
+        l.tags("voice refresh audio devices").button(tr("Audio devices"), tr("Scan microphones and speakers again"), tr("Refresh"), Act::VoiceRefreshDevices);
+    });
+    l.group(tr("Input microphone"), |l| {
+        l.tags("voice microphone input device").choice(
+            tr("Windows default"),
+            tr("Follows the system default microphone"),
+            v.input_device.is_empty(),
+            Act::Set(Rc::new(|c: &mut Config| c.voice.input_device.clear())),
+        );
+        for dev in &st.voice_devices.0 {
+            let id = dev.id.clone();
+            let sub = if dev.default { tr("System default") } else { "" };
+            l.tags("voice microphone input device").choice(&dev.name, sub, v.input_device == dev.id, Act::Set(Rc::new(move |c: &mut Config| c.voice.input_device = id.clone())));
+        }
+    });
+    l.group(tr("Output device"), |l| {
+        l.tags("voice speaker output device").choice(
+            tr("Windows default"),
+            tr("Used for music ducking and soft chime"),
+            v.output_device.is_empty(),
+            Act::Set(Rc::new(|c: &mut Config| c.voice.output_device.clear())),
+        );
+        for dev in &st.voice_devices.1 {
+            let id = dev.id.clone();
+            let sub = if dev.default { tr("System default") } else { "" };
+            l.tags("voice speaker output device").choice(&dev.name, sub, v.output_device == dev.id, Act::Set(Rc::new(move |c: &mut Config| c.voice.output_device = id.clone())));
         }
     });
 }
@@ -1546,12 +1551,28 @@ fn rows(l: &mut List, p: Page) {
                     tr("Inside the pill they show when you open it"),
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
+                if dock {
+                    l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
+                        tr("Auto-fit apps pill"),
+                        tr("Expands with your open apps and stops cleanly at nearby pills"),
+                        cfg.bar.apps_auto_fit,
+                        |c| {
+                            c.bar.apps_auto_fit ^= true;
+                            if c.bar.apps_auto_fit {
+                                c.bar.apps_width = 0.0;
+                            }
+                        },
+                    );
+                }
                 if dock && cfg.bar.apps_width > 0.0 {
                     l.tags("apps pill width reset resize edge").button(
                         tr("Width of the app pill"),
                         &format!("{:.0} px", cfg.bar.apps_width),
                         tr("Fit to the apps"),
-                        Act::Set(Rc::new(|c| c.bar.apps_width = 0.0)),
+                        Act::Set(Rc::new(|c| {
+                            c.bar.apps_width = 0.0;
+                            c.bar.apps_auto_fit = true;
+                        })),
                     );
                 }
             });

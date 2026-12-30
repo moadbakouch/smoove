@@ -1157,5 +1157,15 @@ mod tests {
         mv.voice_win_active = true;
         mv.kept = true;
         assert_eq!(mv.step(LWIN, false, &on_voice, 500, false), Verdict { swallow: false, mask: true, key: Some(Key::VoiceUp) });
+
+        // Alt+Shift and Shift+Alt (Windows keyboard layout switch) must never be swallowed or masked.
+        for seq in [
+            [(ALT, true), (VK_LSHIFT.0, true), (VK_LSHIFT.0, false), (ALT, false)],
+            [(VK_LSHIFT.0, true), (ALT, true), (ALT, false), (VK_LSHIFT.0, false)],
+            [(VK_RMENU.0, true), (VK_RSHIFT.0, true), (VK_RSHIFT.0, false), (VK_RMENU.0, false)],
+        ] {
+            let v = run(&mut Machine::default(), &on_voice, &seq);
+            assert!(v.iter().all(|x| !x.swallow && !x.mask && x.key.is_none()), "Alt+Shift must pass through: {v:?}");
+        }
     }
 }

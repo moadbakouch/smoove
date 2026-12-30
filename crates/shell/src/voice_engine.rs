@@ -18,9 +18,36 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const WHISPER_BIN_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip";
+const WHISPER_RELEASES_API: &str = "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10";
+const WHISPER_BIN_FALLBACK_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
 const MODEL_FAST_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin";
 const MODEL_ACCURATE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
+
+/// Find the newest `whisper-bin-x64.zip` release asset on GitHub (skipping source-only tags),
+/// falling back to the verified `b5907` build asset if the API is rate-limited.
+fn resolve_whisper_bin_url() -> String {
+    if let Ok(json) = os::web::get(WHISPER_RELEASES_API) {
+        if let Ok(releases) = serde_json::from_str::<serde_json::Value>(&json) {
+            if let Some(arr) = releases.as_array() {
+                for rel in arr {
+                    if let Some(assets) = rel.get("assets").and_then(|a| a.as_array()) {
+                        for asset in assets {
+                            let name = asset.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                            if name.eq_ignore_ascii_case("whisper-bin-x64.zip") {
+                                if let Some(url) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
+                                    if url.starts_with("https://") {
+                                        return url.to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    WHISPER_BIN_FALLBACK_URL.to_string()
+}
 
 const FAST_BYTES_EST: usize = 60_000_000;
 const ACCURATE_BYTES_EST: usize = 190_000_000;
@@ -161,7 +188,8 @@ pub fn download_voice_assets(model: VoiceModel, cancel: Arc<AtomicBool>, on_prog
             return Err("Cancelled".into());
         }
         on_progress(0.04, "Downloading local voice engine…".into());
-        let zip_bytes = os::web::fetch(WHISPER_BIN_URL, 64 << 20, |got| {
+        let bin_url = resolve_whisper_bin_url();
+        let zip_bytes = os::web::fetch(&bin_url, 64 << 20, |got| {
             let frac = (got as f32 / BIN_BYTES_EST as f32).clamp(0.0, 1.0);
             on_progress(0.04 + frac * 0.22, format!("Downloading local voice engine ({:.1} MB)…", got as f32 / 1_048_576.0));
         })

@@ -1652,3 +1652,7 @@ Local Voice is ready = La voix locale est prête
 Hold Win anytime to speak. = Maintenez Win à tout moment pour parler.
 Local Voice download failed = Échec du téléchargement vocal
 Local Voice data deleted = Données vocales locales supprimées
+Follows the system default microphone = Suit le microphone par défaut du système
+System default = Par défaut du système
+Auto-fit apps pill = Ajuster automatiquement la pilule des applis
+Expands with your open apps and stops cleanly at nearby pills = S’agrandit avec vos applis ouvertes et s’arrête proprement près des autres pilules

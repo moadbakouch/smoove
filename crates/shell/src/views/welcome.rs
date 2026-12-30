@@ -24,13 +24,13 @@ impl Preset {
     fn islands(self) -> &'static [Island] {
         match self {
             Self::Minimal => &[Island::Status, Island::Pill, Island::Notifications, Island::Apps],
-            Self::Balanced => &[Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Spaces, Island::Memory],
-            Self::Power => &[Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Spaces, Island::Cpu, Island::Memory, Island::Network, Island::Ai],
+            Self::Balanced => &[Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Spaces, Island::Memory],
+            Self::Power => &[Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Spaces, Island::Cpu, Island::Memory, Island::Network, Island::Ai],
         }
     }
     fn matches(self, order: &[Island]) -> bool {
         let want = self.islands();
-        order.len() == want.len() && want.iter().all(|i| order.contains(i))
+        want.iter().all(|i| order.contains(i)) && order.iter().all(|i| want.contains(i) || *i == Island::Folders)
     }
 }
 
@@ -106,9 +106,15 @@ pub fn draw(ui: &mut Ui, step: u8) {
         2 => {
             head(ui, &mut a, tr("What do you want on your bar?"), tr("Click any preset or pill — your bar updates live."));
             let order = &st.cfg.bar.order;
+            let keep_folders = !st.folders.is_empty() || order.contains(&Island::Folders);
             let set_preset = |p: Preset| {
                 Act::Set(Rc::new(move |c| {
+                    let had_folders = keep_folders || c.bar.order.contains(&Island::Folders);
                     c.bar.order = p.islands().to_vec();
+                    if had_folders && !c.bar.order.contains(&Island::Folders) {
+                        let pos = c.bar.order.iter().position(|i| *i == Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+                        c.bar.order.insert(pos, Island::Folders);
+                    }
                     c.repair();
                 }))
             };

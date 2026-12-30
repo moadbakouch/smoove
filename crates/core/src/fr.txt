@@ -1478,3 +1478,4 @@ Choose your own sound for incoming notifications = Choisissez votre propre son p
 Coming soon = Bientôt disponible
 Minimize to bar = Réduire dans la barre
 Close app = Fermer l’appli
+Cannot play this format here — click Open = Impossible de lire ce format ici — cliquez sur Ouvrir

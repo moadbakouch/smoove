@@ -44,6 +44,7 @@ pub struct MediaUpdate {
     pub playing: bool,
     pub muted: bool,
     pub volume: f32,
+    pub error: Option<String>,
 }
 
 struct VideoSurfaces {
@@ -71,7 +72,7 @@ struct ActiveSession {
 
 impl ActiveSession {
     fn open(seq: u64, path: &str, is_video: bool, volume: f32, muted: bool) -> Option<Self> {
-        let norm = path.replace('/', "\\");
+        let norm = crate::preview::winrt_path(path);
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&norm)).ok()?.join().ok()?;
         let source = MediaSource::CreateFromStorageFile(&file).ok()?;
         let player = MediaPlayer::new().ok()?;
@@ -154,7 +155,7 @@ impl ActiveSession {
                 }
                 self.last_reported_playing = Some(playing);
                 self.last_sent = Instant::now();
-                post(MediaUpdate { seq: self.seq, frame: None, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
+                post(MediaUpdate { seq: self.seq, frame: None, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume, error: None });
                 return;
             }
         }
@@ -162,7 +163,7 @@ impl ActiveSession {
         if frame.is_some() || self.force_grab || state_changed || (playing && self.last_sent.elapsed() >= Duration::from_millis(180)) {
             self.last_reported_playing = Some(playing);
             self.last_sent = Instant::now();
-            post(MediaUpdate { seq: self.seq, frame, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
+            post(MediaUpdate { seq: self.seq, frame, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume, error: None });
         }
     }
 
@@ -222,7 +223,9 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                             }
                             active = ActiveSession::open(seq, &path, is_video, volume, muted);
                             if active.is_none() {
-                                post(MediaUpdate { seq, frame: None, position_ms: 0, duration_ms: 0, playing: false, muted, volume });
+                                post(MediaUpdate {
+                                    seq, frame: None, position_ms: 0, duration_ms: 0, playing: false, muted, volume, error: Some("Cannot play this format here — click Open".into())
+                                });
                             }
                         }
                         MediaCmd::TogglePause => {

@@ -157,6 +157,10 @@ pub fn draw(ui: &mut Ui) {
             }
             let click = ui.spot(r, if st.preview_playing { tr("Pause") } else { tr("Play") }, 8.0, Act::PreviewMediaToggle);
             click.glow = None;
+            if st.preview_media_error.is_some() {
+                let note = r.cut_bottom(24.0);
+                ui.center(tr("Cannot play this format here — click Open"), note, 11.5, 500, c.dim);
+            }
             // Glass transport bar: Play/Pause, elapsed, seek scrubber, duration, Mute, Volume slider.
             ui.p.fill(ctrl, 12.0, c.card);
             ctrl = ctrl.inset(8.0, 4.0);

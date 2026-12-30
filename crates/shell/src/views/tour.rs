@@ -88,7 +88,11 @@ pub fn next(st: &State, n: u8) -> Act {
 
 fn draw_start(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(30.0, 28.0);
+    let mut a = ui.p.area().inset(30.0, 26.0);
+    let all = all(st);
+    let seen = |f: &&Feature| st.seen.iter().any(|s| s == f.id);
+    let some = all.iter().filter(seen).count();
+
     let mut hero = a.cut_top(50.0);
     mark(ui, hero.cut_left(44.0).center(42.0, 42.0));
     hero.cut_left(14.0);
@@ -96,18 +100,20 @@ fn draw_start(ui: &mut Ui) {
     let w = ui.p.measure(label, 12.5, 600) + 24.0;
     ui.button(hero.cut_right(w).center(w, 30.0), None, label, Kind::Quiet, Act::TourSkip);
     ui.text(&if st.tour_new { tr("What's new in {}").replace("{}", &version()) } else { tr("Get to know Smoove").into() }, rect(hero.x, hero.y, hero.w, 28.0), 21.0, 600, c.text);
-    ui.text(tr("You can leave at any time, and go on later."), rect(hero.x, hero.y + 29.0, hero.w, 20.0), 13.0, 400, c.dim);
-    a.cut_top(20.0);
+    let sub = if some > 0 {
+        tr("{} of {} pages seen").replacen("{}", &some.to_string(), 1).replacen("{}", &all.len().to_string(), 1)
+    } else {
+        tr("Short, visual guides — try anything live on your bar.").into()
+    };
+    ui.text(&sub, rect(hero.x, hero.y + 29.0, hero.w, 20.0), 12.5, 400, c.dim);
+    a.cut_top(18.0);
 
-    let all = all(st);
-    let seen = |f: &&Feature| st.seen.iter().any(|s| s == f.id);
-    let some = all.iter().filter(seen).count();
-    let whole = if some > 0 && some < all.len() { tr("Continue") } else { tr("Everything (5 minutes)") };
-    let short = (tr("Short (1 minute)"), Act::TourGo(Round::Short));
-    let news = (if st.tour_new { tr("What is new (1 minute)") } else { tr("What is new") }, Act::TourGo(Round::New));
-    let whole = (whole, Act::TourGo(Round::All));
-    let row = if st.tour_new { [news, whole, short] } else { [short, whole, news] };
-    for (i, ((label, act), r)) in row.into_iter().zip(a.cut_top(40.0).columns(3, 10.0)).enumerate() {
+    let short = (tr("Quick tour (1 min)"), Act::TourGo(Round::Short));
+    let hidden = (tr("Hidden tricks"), Act::TourGo(Round::Chapter(3)));
+    let whole = (if some > 0 && some < all.len() { tr("Continue") } else { tr("All features") }, Act::TourGo(Round::All));
+    let news = (tr("What is new (1 minute)"), Act::TourGo(Round::New));
+    let row = if st.tour_new { [news, hidden, whole] } else { [short, hidden, whole] };
+    for (i, ((label, act), r)) in row.into_iter().zip(a.cut_top(38.0).columns(3, 10.0)).enumerate() {
         ui.button(r, None, label, if i == 0 { Kind::Primary } else { Kind::Normal }, act);
     }
     a.cut_top(12.0);
@@ -115,9 +121,9 @@ fn draw_start(ui: &mut Ui) {
     // Featured full-width StageFlow ELI5 tutorial banner.
     let sf_pages = stageflow_guide();
     let sf_done = sf_pages.iter().filter(|f| st.seen.iter().any(|s| s == f.id)).count();
-    let sf = a.cut_top(48.0);
-    ui.p.fill(sf, 14.0, c.accent.alpha(0.13));
-    ui.p.stroke(sf, 14.0, 1.0, c.accent.alpha(0.32));
+    let sf = a.cut_top(50.0);
+    ui.p.fill(sf, 14.0, c.accent.alpha(0.12));
+    ui.p.stroke(sf, 14.0, 1.0, c.accent.alpha(0.30));
     let sfs = ui.spot(sf, tr("StageFlow guide"), 14.0, Act::TourGo(Round::StageFlow));
     sfs.detail = tr("{} of {} pages seen").replacen("{}", &sf_done.to_string(), 1).replacen("{}", &sf_pages.len().to_string(), 1);
     let mut sq = sf.inset(14.0, 0.0);
@@ -147,37 +153,57 @@ fn draw_start(ui: &mut Ui) {
         ui.card(col);
         let s = ui.spot(col, name, 16.0, Act::TourGo(Round::Chapter(i as u8)));
         s.detail = tr("{} of {} pages seen").replacen("{}", &done.to_string(), 1).replacen("{}", &pages.len().to_string(), 1);
-        let mut q = col.inset(14.0, 0.0);
-        let ico = q.cut_left(36.0).center(36.0, 36.0);
-        ui.p.fill(ico, 11.0, c.accent.alpha(0.15));
-        ui.p.icon(glyph, ico, 16.0, c.accent);
-        q.cut_left(12.0);
-        let end = q.cut_right(36.0);
-        if done == pages.len() {
-            ui.p.icon(g::CHECK, rect(end.right() - 18.0, end.cy() - 9.0, 18.0, 18.0), 13.0, c.accent);
-        } else {
-            ui.p.text(
-                &format!("{done}/{}", pages.len()),
-                rect(end.x, end.cy() - 9.0, end.w, 18.0),
-                smooth_compose::TextStyle { size: 11.5, weight: 400, align: smooth_compose::Align::Right, color: c.faint, wrap: false },
-            );
+        let mut q = col.inset(14.0, 10.0);
+        // Subtle completion bar along the bottom of each chapter card.
+        let bar = q.cut_bottom(3.0);
+        ui.p.fill(bar, 1.5, c.track);
+        if !pages.is_empty() && done > 0 {
+            ui.p.fill(rect(bar.x, bar.y, bar.w * (done as f32 / pages.len() as f32), bar.h), 1.5, c.accent);
         }
-        ui.text(name, rect(q.x, q.cy() - 27.0, q.w, 20.0), 14.0, 600, c.text);
-        ui.para(about, rect(q.x, q.cy() - 6.0, q.w, 34.0), 12.0, c.dim);
+        q.cut_bottom(6.0);
+        let ico = q.cut_left(34.0).center(34.0, 34.0);
+        ui.p.fill(ico, 10.0, c.accent.alpha(0.14));
+        ui.p.icon(glyph, ico, 15.0, c.accent);
+        q.cut_left(10.0);
+        if done == pages.len() && !pages.is_empty() {
+            let end = q.cut_right(20.0);
+            ui.p.icon(g::CHECK, rect(end.x, end.cy() - 9.0, 18.0, 18.0), 13.0, c.accent);
+        }
+        ui.text(name, rect(q.x, q.cy() - 21.0, q.w, 19.0), 13.5, 600, c.text);
+        ui.para(about, rect(q.x, q.cy() - 1.0, q.w, 28.0), 11.5, c.dim);
     }
 }
 
 fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
     let (st, c) = (ui.st, ui.c);
     let count = st.tour.len() as u8;
-    let mut a = ui.p.area().inset(30.0, 26.0);
+    let mut a = ui.p.area().inset(30.0, 22.0);
 
-    // The chapter leads back to all of them.
+    // Clickable segmented progress rail across the very top.
+    if count > 1 {
+        let rail = a.cut_top(6.0);
+        let gap = 5.0;
+        let seg_w = ((rail.w - gap * (count - 1) as f32) / count as f32).max(8.0);
+        for idx in 1..=count {
+            let sr = rect(rail.x + (idx - 1) as f32 * (seg_w + gap), rail.y, seg_w, rail.h);
+            let col = if idx == n {
+                c.accent
+            } else if idx < n {
+                c.accent.alpha(0.42)
+            } else {
+                c.track
+            };
+            ui.p.fill(sr, 3.0, col);
+            ui.spot(sr.inset(0.0, -4.0), &format!("{idx}/{count}"), 3.0, Act::Open(What::Tour(idx)));
+        }
+        a.cut_top(12.0);
+    }
+
+    // Chapter pill + Skip / Settings.
     let mut top = a.cut_top(28.0);
     let skip = tr("Skip");
     let w = ui.p.measure(skip, 12.5, 600) + 24.0;
     ui.button(top.cut_right(w), None, skip, Kind::Quiet, Act::TourSkip);
-    // What can be chosen here needs no way to the settings beside it.
     if let Some(p) = f.page.filter(|_| f.pick == Pick::No) {
         let label = tr("Settings");
         let w = ui.p.measure(label, 12.5, 600) + 24.0;
@@ -190,33 +216,43 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
     ui.p.icon(g::BACK, rect(badge.x + 9.0, badge.y, 14.0, badge.h), 10.0, c.accent);
     ui.center(chapter, rect(badge.x + 18.0, badge.y, badge.w - 22.0, badge.h), 11.5, 600, c.accent);
     ui.spot(badge, tr("All chapters"), 12.0, Act::Open(What::Tour(0))).detail = chapter.into();
-    a.cut_top(12.0);
+    a.cut_top(10.0);
 
     let mut foot = a.cut_bottom(38.0);
-    a.cut_bottom(14.0);
+    a.cut_bottom(12.0);
     let last = n >= count;
     let label = if last { tr("Done") } else { tr("Next") };
-    let w = (ui.p.measure(label, 13.0, 600) + 36.0).max(108.0);
+    let w = (ui.p.measure(label, 13.0, 600) + 36.0).max(104.0);
     ui.button(foot.cut_right(w), None, label, Kind::Primary, next(st, n));
     foot.cut_right(8.0);
-    let w = (ui.p.measure(tr("Back"), 13.0, 600) + 28.0).max(84.0);
+    let w = (ui.p.measure(tr("Back"), 13.0, 600) + 28.0).max(80.0);
     ui.button(foot.cut_right(w), None, tr("Back"), Kind::Normal, Act::Open(What::Tour(n - 1)));
     let why = missing(st, f);
     if f.real.is_some() && why.is_none() {
-        let label = tr("Try it");
-        let w = ui.p.measure(label, 13.0, 600) + 54.0;
+        let label = tr("Try it live");
+        let w = ui.p.measure(label, 13.0, 600) + 52.0;
         ui.button(foot.cut_left(w), Some(g::PLAY), label, Kind::Normal, Act::TourTry(n));
-        foot.cut_left(14.0);
+        foot.cut_left(12.0);
     }
-    let at = tr("{} of {}").replacen("{}", &n.to_string(), 1).replacen("{}", &count.to_string(), 1);
-    ui.text(&at, foot, 12.0, 400, c.faint);
+    let at = format!("{} · ← →", tr("{} of {}").replacen("{}", &n.to_string(), 1).replacen("{}", &count.to_string(), 1));
+    ui.text(&at, foot, 11.5, 400, c.faint);
 
-    ui.text(f.title, a.cut_top(30.0), 21.0, 600, c.text);
+    // Title + keycap shortcut badge when present.
+    let mut title_row = a.cut_top(30.0);
+    if let Some(first_key) = f.keys.first() {
+        let kw = ui.p.measure(first_key, 11.5, 600) + 18.0;
+        let kr = title_row.cut_right(kw).center(kw, 24.0);
+        ui.p.fill(kr, 7.0, c.card);
+        ui.p.stroke(kr, 7.0, 1.0, c.line);
+        ui.center(first_key, kr, 11.5, 600, c.text);
+        title_row.cut_right(8.0);
+    }
+    ui.text(f.title, title_row, 20.5, 600, c.text);
     if !f.whom.is_empty() {
-        ui.text(f.whom, a.cut_top(20.0), 13.0, 600, c.accent);
+        ui.text(f.whom, a.cut_top(20.0), 12.5, 600, c.accent);
     }
     let high = ui.para(&f.text, a, 13.0, c.dim);
-    a.cut_top(high + 12.0);
+    a.cut_top(high + 10.0);
 
     let below = f.pick != Pick::No || why.is_some();
     if below {
@@ -224,6 +260,28 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
         a.cut_bottom(10.0);
         match (f.pick, why) {
             (Pick::No, Some(why)) => {
+                // Offer one-click action to unblock hidden pills or missing AI setup right inside the tour!
+                if matches!(f.id, "ask" | "commands") && st.ai.is_empty() {
+                    let lbl = tr("Set up AI");
+                    let bw = ui.p.measure(lbl, 12.0, 600) + 24.0;
+                    ui.button(row.cut_right(bw).center(bw, 30.0), None, lbl, Kind::Primary, Act::Open(What::Settings(Page::Ai)));
+                    row.cut_right(8.0);
+                } else if let Some(isl) = f.real.filter(|i| !st.cfg.bar.order.contains(i)) {
+                    let lbl = tr("Add pill");
+                    let bw = ui.p.measure(lbl, 12.0, 600) + 24.0;
+                    ui.button(
+                        row.cut_right(bw).center(bw, 30.0),
+                        None,
+                        lbl,
+                        Kind::Primary,
+                        set(move |c| {
+                            if !c.bar.order.contains(&isl) {
+                                c.bar.order.push(isl);
+                            }
+                        }),
+                    );
+                    row.cut_right(8.0);
+                }
                 ui.p.icon(g::INFO, rect(row.x, row.y, 18.0, row.h), 13.0, c.faint);
                 row.cut_left(24.0);
                 let h = ui.p.shared().measure(why, 12.0, 400, Some(row.w)).1;

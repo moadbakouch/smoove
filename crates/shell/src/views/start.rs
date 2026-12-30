@@ -503,21 +503,21 @@ fn draw_chat(ui: &mut Ui) {
         ui.right(chat.who().name(), foot.inset(SIDE, 0.0), 11.5, 400, c.faint);
     }
 }
-/// Number of rows shown in `AskView::Who` (CLIs + linked AIs, or quick-link options when none are set up).
+/// Number of rows shown in `AskView::Who` (installed CLIs, or the 3 one-click installable cloud CLIs when none are installed).
 fn who_count(st: &State) -> usize {
-    let n = st.answerers().len() + st.active_linked().len();
+    let n = st.answerers().len();
     if n == 0 {
-        smooth_core::ask::LinkedAi::ALL.len()
+        3
     } else {
         n
     }
 }
-/// The user says who is to answer, or links an AI app / web assistant in one click.
+/// The user says who is to answer, or installs an AI CLI in one click.
 fn who(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let none = st.ai.is_empty() && st.active_linked().is_empty();
+    let none = st.ai.is_empty();
     let (title, sub) = if none {
-        (tr("Link an AI to get started"), tr("Works right away with ChatGPT, Claude or Gemini — no CLI needed."))
+        (tr("Set up an AI assistant"), tr("Install once for fast inline answers right inside Smoove."))
     } else {
         (tr("Who should answer?"), tr("From now on, too. The settings can change it."))
     };
@@ -527,33 +527,30 @@ fn who(ui: &mut Ui, mut a: Rect) {
     ui.out.body = Some((a, who_count(st) as f32 * WHO));
 }
 fn who_body(ui: &mut Ui) {
-    use smooth_core::ask::LinkedAi;
     let (st, c) = (ui.st, ui.c);
     let clis = st.answerers();
-    let linked = st.active_linked();
-    let none = clis.is_empty() && linked.is_empty();
     let mut a = ui.p.area();
-    if none {
-        for (i, ai) in LinkedAi::ALL.into_iter().enumerate() {
+    if clis.is_empty() {
+        for (i, t) in [Tool::Codex, Tool::Claude, Tool::Gemini].into_iter().enumerate() {
             let q = a.cut_top(WHO).inset(0.0, 2.0);
             let on = i == st.selected;
             if on {
                 ui.out.ring = Some((q, 13.0));
             }
-            ui.spot(q, ai.name(), 13.0, Act::AskLinkChoose(ai)).role = Role::Radio(on);
+            let label = match t {
+                Tool::Gemini => "Antigravity (agy)",
+                _ => t.name(),
+            };
+            ui.spot(q, label, 13.0, Act::AskInstall(t)).role = Role::Radio(on);
             let mut r = q.inset(12.0, 0.0);
-            letter(ui.p, &ui.c, ai.name(), r.cut_left(32.0).center(32.0, 32.0));
+            letter(ui.p, &ui.c, label, r.cut_left(32.0).center(32.0, 32.0));
             r.cut_left(12.0);
-            let side = tr("Link");
+            let side = if st.ai_setup.contains_key(&t) { tr("Installing…") } else { tr("Install & sign in") };
             let n = (ui.p.measure(side, 12.5, 600) + 6.0).min(r.w * 0.45);
             ui.right(side, r.cut_right(n), 12.5, 600, c.accent);
             r.cut_right(8.0);
-            ui.text(ai.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
-            let sub = if st.cfg.search.linked_app && st.linked_desktop_app(ai).is_some() {
-                tr("Opens the {} app on this PC").replace("{}", ai.name())
-            } else {
-                tr("Opens {} in your browser").replace("{}", ai.name())
-            };
+            ui.text(label, rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
+            let sub = tr("Installs {} and opens sign-in for inline answers").replace("{}", t.product());
             ui.text(&sub, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
         }
         return;
@@ -576,25 +573,6 @@ fn who_body(ui: &mut Ui) {
         ui.text(w.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
         let how = if w.model.is_empty() { how(t) } else { format!("{} · {}", how(t), t.name()) };
         ui.text(&how, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
-    }
-    for (j, ai) in linked.into_iter().enumerate() {
-        let i = clis.len() + j;
-        let q = a.cut_top(WHO).inset(0.0, 2.0);
-        let on = i == st.selected;
-        if on {
-            ui.out.ring = Some((q, 13.0));
-        }
-        ui.spot(q, ai.name(), 13.0, Act::AskLinkChoose(ai)).role = Role::Radio(on);
-        let mut r = q.inset(12.0, 0.0);
-        letter(ui.p, &ui.c, ai.name(), r.cut_left(32.0).center(32.0, 32.0));
-        r.cut_left(12.0);
-        let side = ai.command();
-        let n = (ui.p.measure(side, 12.5, 600) + 6.0).min(r.w * 0.45);
-        ui.right(side, r.cut_right(n), 12.5, 600, c.faint);
-        r.cut_right(8.0);
-        ui.text(ai.name(), rect(r.x, r.y + 6.0, r.w, 20.0), 13.5, 600, c.text);
-        let sub = if st.cfg.search.linked_app && st.linked_desktop_app(ai).is_some() { tr("Linked · Desktop app") } else { tr("Linked · Web") };
-        ui.text(sub, rect(r.x, r.y + 25.0, r.w, 17.0), 12.0, 400, c.dim);
     }
 }
 /// Where the answer comes from.
@@ -660,7 +638,7 @@ fn chat_body(ui: &mut Ui, chat: &Chat) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    let ask = st.default_ai_name().map_or(tr("Ask an AI").to_string(), |n| tr("Ask {}").replace("{}", &n));
+    let ask = st.answers_usually().map_or(tr("Ask an AI").to_string(), |w| tr("Ask {}").replace("{}", w.name()));
     let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
     let other = if st.enter_asks() { tr("Search the web") } else { &ask };
     let mut hints = vec![(tr("Enter"), tr("Open")), (tr("Shift + Enter"), other)];

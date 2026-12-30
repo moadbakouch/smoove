@@ -1954,6 +1954,21 @@ impl App {
                     self.st.about = self.about_this();
                 }
             }
+            Msg::AiSetup(tool, state) => {
+                let done = state.as_ref().is_some_and(|s| s.phase == smooth_core::ask::SetupPhase::Done);
+                match state {
+                    Some(s) => {
+                        st.ai_setup.insert(tool, s);
+                    }
+                    None => {
+                        st.ai_setup.remove(&tool);
+                    }
+                }
+                if done {
+                    jobs::limits(&self.link, &self.st.cfg.ai, true);
+                }
+                self.dirty |= topic::VIEW;
+            }
             Msg::AiModels(v) => {
                 // Those that are not running say nothing, and what they had last time still counts.
                 let mut all = st.models.clone();

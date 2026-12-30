@@ -547,6 +547,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
+        "welcome3" => What::Welcome(3),
         "privacy" | "privacy-new" => {
             st.new_here = name == "privacy-new";
             What::Privacy(false)

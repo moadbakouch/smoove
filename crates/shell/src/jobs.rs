@@ -88,6 +88,8 @@ pub enum Msg {
     AiModels(BTreeMap<Tool, Vec<String>>),
     /// Metadata + optional live Ollama VRAM/RAM residency + GPU VRAM capacity + whether this is a full local refresh.
     AiModelInfo(BTreeMap<Tool, Vec<smooth_core::ask::ModelMeta>>, Option<Vec<smooth_core::ask::LiveModelUsage>>, u64, bool),
+    /// In-app CLI install or browser OAuth login progress update (`None` clears the card).
+    AiSetup(Tool, Option<crate::state::AiSetupState>),
     /// Serialized Match Windows worker updated the themed folder count.
     MatchFolders(usize),
     /// What has come of the question with this number.
@@ -1356,64 +1358,317 @@ fn forget(tool: Tool, exe: &Path, session: &str) {
     let args = ["conversations", "clean", "--yes", session].map(String::from);
     let _ = os::child::talk(&leash, exe, &args, &ask_dir(), "", Duration::from_secs(20), |_| true);
 }
-/// Sign in to a tool in a window of its own, injecting fresh merged `PATH` so `.cmd`/`.bat` wrappers always find `node.exe`.
-pub fn ai_login(tool: Tool) {
-    thread("ai login", move || {
-        if let Some(exe) = ai_program(tool) {
-            let mut dirs = os::child::path();
-            if let Some(p) = exe.parent() {
-                if !dirs.iter().any(|d| d == p) {
-                    dirs.insert(0, p.to_path_buf());
+static AI_SETUP_LEASHES: std::sync::LazyLock<Mutex<BTreeMap<Tool, Arc<os::child::Leash>>>> = std::sync::LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Cancel any running in-app AI CLI install or browser sign-in for `tool`.
+pub fn ai_setup_cancel(link: &Link, tool: Tool) {
+    if let Some(leash) = AI_SETUP_LEASHES.lock().unwrap().remove(&tool) {
+        leash.cut();
+    }
+    link.send(Msg::AiSetup(tool, None));
+}
+
+fn fresh_path_for(exe: Option<&Path>) -> Option<std::ffi::OsString> {
+    let mut dirs = os::child::path();
+    if let Some(p) = exe.and_then(|e| e.parent()) {
+        if !dirs.iter().any(|d| d == p) {
+            dirs.insert(0, p.to_path_buf());
+        }
+    }
+    for extra in [var("USERPROFILE").map(|u| u.join(r".local\bin")), var("LOCALAPPDATA").map(|l| l.join(r"agy\bin"))].into_iter().flatten() {
+        if extra.is_dir() && !dirs.iter().any(|d| d == &extra) {
+            dirs.push(extra);
+        }
+    }
+    std::env::join_paths(&dirs).ok()
+}
+
+/// Run the tool's OAuth login hidden (`CREATE_NO_WINDOW`), automatically capturing any OAuth URL
+/// to launch the user's browser directly and surfacing any device code + progress inside Smoove.
+fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, places: &BTreeMap<Tool, String>) {
+    use smooth_core::ask::{extract_device_code, extract_login_url, SetupPhase};
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let send = |phase: SetupPhase, pct: u8, detail: String, url: Option<String>, code: Option<String>| {
+        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct, detail, url, code })));
+    };
+
+    FOUND.lock().unwrap().remove(&tool);
+    let Some(exe) = ai_program(tool) else {
+        send(SetupPhase::Failed(format!("{} not found", tool.product())), 0, format!("{} not found", tool.product()), None, None);
+        return;
+    };
+
+    send(SetupPhase::OpeningBrowser, 88, smooth_core::i18n::tr("Opening browser sign-in…").into(), None, None);
+
+    let login_args: Vec<&str> = tool.login().split_whitespace().collect();
+    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let mut cmd = if is_script {
+        let mut c = Command::new("cmd.exe");
+        c.arg("/C").arg(&exe).args(&login_args);
+        c
+    } else {
+        let mut c = Command::new(&exe);
+        c.args(&login_args);
+        c
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(p) = fresh_path_for(Some(&exe)) {
+        cmd.env("PATH", p);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            send(SetupPhase::Failed(e.to_string()), 0, e.to_string(), None, None);
+            return;
+        }
+    };
+    // Register child on leash so Cancel kills the whole process tree cleanly.
+    let _ = leash.attach(&child);
+
+    type LoginShared = Arc<Mutex<(Option<String>, Option<String>, bool)>>;
+    let shared: LoginShared = Arc::new(Mutex::new((None, None, false)));
+    let mut handles = Vec::new();
+    let pipe_reader = |reader: Box<dyn std::io::Read + Send>, link: Link, shared: LoginShared| {
+        std::thread::spawn(move || {
+            let mut last_line = String::new();
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                last_line = trimmed.to_string();
+                let mut g = shared.lock().unwrap();
+                let mut changed = false;
+                if let Some(u) = extract_login_url(trimmed) {
+                    if g.0.as_deref() != Some(u.as_str()) {
+                        g.0 = Some(u.clone());
+                        changed = true;
+                    }
+                    if !g.2 {
+                        g.2 = true;
+                        os::util::open(&u);
+                    }
+                }
+                if let Some(code) = extract_device_code(trimmed) {
+                    if g.1.as_deref() != Some(code.as_str()) {
+                        g.1 = Some(code);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let detail = if g.1.is_some() {
+                        smooth_core::i18n::tr("Enter the code in your browser to finish signing in").into()
+                    } else {
+                        smooth_core::i18n::tr("Finish signing in in your browser…").into()
+                    };
+                    link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::WaitingSignIn, pct: 92, detail, url: g.0.clone(), code: g.1.clone() })));
                 }
             }
-            let joined = std::env::join_paths(&dirs).ok();
-            let args: Vec<&str> = tool.login().split_whitespace().collect();
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.args(&args);
-            if let Some(p) = joined {
-                cmd.env("PATH", p);
+            last_line
+        })
+    };
+
+    if let Some(out) = child.stdout.take() {
+        handles.push(pipe_reader(Box::new(out), link.clone(), shared.clone()));
+    }
+    if let Some(err) = child.stderr.take() {
+        handles.push(pipe_reader(Box::new(err), link.clone(), shared.clone()));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let status = loop {
+        if leash.is_cut() {
+            let _ = child.kill();
+            let _ = child.wait();
+            link.send(Msg::AiSetup(tool, None));
+            return;
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("Timed out waiting for browser sign-in".to_string());
             }
-            if cmd.spawn().is_err() {
-                os::util::run(&exe.to_string_lossy(), tool.login(), false);
+            Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+
+    let mut tail = String::new();
+    for h in handles {
+        if let Ok(s) = h.join() {
+            if !s.is_empty() {
+                tail = s;
             }
+        }
+    }
+
+    if leash.is_cut() {
+        link.send(Msg::AiSetup(tool, None));
+        return;
+    }
+
+    match status {
+        Ok(s) if s.success() => {
+            ai_tools_fresh(link, places);
+            send(SetupPhase::Done, 100, smooth_core::i18n::tr("Signed in and ready!").into(), None, None);
+            std::thread::sleep(Duration::from_secs(3));
+            link.send(Msg::AiSetup(tool, None));
+        }
+        Ok(_) => {
+            let msg = if tail.is_empty() { smooth_core::i18n::tr("Sign-in did not complete").into() } else { tail };
+            let (url, code, _) = shared.lock().unwrap().clone();
+            send(SetupPhase::Failed(msg.clone()), 0, msg, url, code);
+        }
+        Err(msg) => {
+            let (url, code, _) = shared.lock().unwrap().clone();
+            send(SetupPhase::Failed(msg.clone()), 0, msg, url, code);
+        }
+    }
+}
+
+/// Sign in to a tool directly via browser OAuth with in-app progress (no PowerShell popup).
+pub fn ai_login(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
+    let Some(leash) = os::child::Leash::new() else { return };
+    if let Some(prev) = AI_SETUP_LEASHES.lock().unwrap().insert(tool, leash.clone()) {
+        prev.cut();
+    }
+    let link = link.clone();
+    let places = places.clone();
+    thread("ai login", move || {
+        run_hidden_login(&link, &leash, tool, &places);
+        let mut map = AI_SETUP_LEASHES.lock().unwrap();
+        if map.get(&tool).is_some_and(|l| Arc::ptr_eq(l, &leash)) {
+            map.remove(&tool);
         }
     });
 }
-/// Install an official CLI assistant in a visible PowerShell window, launch sign-in, and rescan once available.
+
+/// Install an official CLI assistant completely hidden (`CREATE_NO_WINDOW`) with real in-app progress,
+/// then automatically launch browser sign-in.
 pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
+    use smooth_core::ask::{parse_install_progress, SetupPhase};
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let Some(script) = tool.install_ps() else {
         os::util::open(tool.site());
         return;
     };
+    let Some(leash) = os::child::Leash::new() else { return };
+    if let Some(prev) = AI_SETUP_LEASHES.lock().unwrap().insert(tool, leash.clone()) {
+        prev.cut();
+    }
     let link = link.clone();
     let places = places.clone();
     thread("ai install", move || {
-        let mut child = match std::process::Command::new("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]).spawn() {
+        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Downloading, pct: 8, detail: smooth_core::i18n::tr("Starting installer…").into(), url: None, code: None })));
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(p) = fresh_path_for(None) {
+            cmd.env("PATH", p);
+        }
+
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(_) => {
-                os::util::open(tool.site());
+            Err(e) => {
+                let msg = e.to_string();
+                link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Failed(msg.clone()), pct: 0, detail: msg, url: None, code: None })));
                 return;
             }
         };
-        let mut detected = false;
-        let deadline = Instant::now() + Duration::from_secs(300);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if !detected && Instant::now() < deadline {
-                        FOUND.lock().unwrap().remove(&tool);
-                        if ai_available(tool) {
-                            detected = true;
-                            ai_tools_fresh(&link, &places);
-                        }
+        let _ = leash.attach(&child);
+
+        let mut handles = Vec::new();
+        let spawn_reader = |reader: Box<dyn std::io::Read + Send>, link: Link| {
+            std::thread::spawn(move || {
+                let mut last_err = String::new();
+                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                    let t = line.trim();
+                    if t.is_empty() {
+                        continue;
                     }
-                    std::thread::sleep(Duration::from_secs(3));
+                    if let Some((phase, pct, detail)) = parse_install_progress(t) {
+                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct: pct.min(85), detail, url: None, code: None })));
+                    } else {
+                        last_err = t.to_string();
+                    }
                 }
-                Err(_) => break,
+                last_err
+            })
+        };
+        if let Some(out) = child.stdout.take() {
+            handles.push(spawn_reader(Box::new(out), link.clone()));
+        }
+        if let Some(err) = child.stderr.take() {
+            handles.push(spawn_reader(Box::new(err), link.clone()));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let status = loop {
+            if leash.is_cut() {
+                let _ = child.kill();
+                let _ = child.wait();
+                link.send(Msg::AiSetup(tool, None));
+                return;
+            }
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("Installer timed out".to_string());
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+
+        let mut last_err = String::new();
+        for h in handles {
+            if let Ok(s) = h.join() {
+                if !s.is_empty() {
+                    last_err = s;
+                }
             }
         }
-        ai_tools_fresh(&link, &places);
+
+        if leash.is_cut() {
+            link.send(Msg::AiSetup(tool, None));
+            return;
+        }
+
+        match status {
+            Ok(s) if s.success() => {
+                ai_tools_fresh(&link, &places);
+                run_hidden_login(&link, &leash, tool, &places);
+            }
+            Ok(_) => {
+                let msg = if last_err.is_empty() { smooth_core::i18n::tr("Installation failed").into() } else { last_err };
+                link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Failed(msg.clone()), pct: 0, detail: msg, url: None, code: None })));
+            }
+            Err(msg) => {
+                link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Failed(msg.clone()), pct: 0, detail: msg, url: None, code: None })));
+            }
+        }
+
+        let mut map = AI_SETUP_LEASHES.lock().unwrap();
+        if map.get(&tool).is_some_and(|l| Arc::ptr_eq(l, &leash)) {
+            map.remove(&tool);
+        }
     });
 }
 pub fn files(link: &Link, query: String, only: crate::state::Only) {

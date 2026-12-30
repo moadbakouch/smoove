@@ -81,6 +81,10 @@ impl Leash {
     pub fn is_cut(&self) -> bool {
         self.cut.load(SeqCst)
     }
+    /// Attach an already-spawned child process to this leash's Job Object so `cut()` terminates its whole tree.
+    pub fn attach(&self, child: &std::process::Child) -> bool {
+        unsafe { AssignProcessToJobObject(self.job(), HANDLE(child.as_raw_handle())).is_ok() }
+    }
 }
 impl Drop for Leash {
     fn drop(&mut self) {

@@ -614,6 +614,82 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    /// Inline progress card for an active in-app AI CLI install or browser OAuth login.
+    fn setup_progress(&mut self, title: &str, tool: smooth_core::ask::Tool, s: &AiSetupState, installed: bool) {
+        use smooth_core::ask::SetupPhase;
+        if !self.begin_item(title, &s.detail) {
+            return;
+        }
+        let has_extra = s.url.is_some() || s.code.is_some();
+        let h = if has_extra { 92.0 } else { 76.0 };
+        let r = self.a.cut_top(h);
+        if self.is_dry() {
+            return;
+        }
+        let c = self.ui.c;
+        if self.in_group {
+            if self.group_rows > 0 {
+                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
+            }
+            self.group_rows += 1;
+        }
+        let mut q = r.inset(ROW_PAD, 10.0);
+        let mut top = q.cut_top(22.0);
+        let failed = matches!(s.phase, SetupPhase::Failed(_));
+        let done = s.phase == SetupPhase::Done;
+        if s.phase.busy() {
+            let lbl = tr("Cancel");
+            let w = self.ui.p.measure(lbl, 12.0, 600) + 22.0;
+            self.ui.button(rect(top.right() - w, top.y - 3.0, w, 28.0), None, lbl, Kind::Quiet, Act::AskSetupCancel(tool));
+            top.cut_right(w + 6.0);
+        } else if failed {
+            let d_lbl = tr("Dismiss");
+            let dw = self.ui.p.measure(d_lbl, 12.0, 600) + 20.0;
+            self.ui.button(rect(top.right() - dw, top.y - 3.0, dw, 28.0), None, d_lbl, Kind::Quiet, Act::AskSetupCancel(tool));
+            top.cut_right(dw + 6.0);
+            let r_lbl = tr("Retry");
+            let rw = self.ui.p.measure(r_lbl, 12.0, 600) + 22.0;
+            let retry_act = if installed { Act::AskLogin(tool) } else { Act::AskInstall(tool) };
+            self.ui.button(rect(top.right() - rw, top.y - 3.0, rw, 28.0), None, r_lbl, Kind::Normal, retry_act);
+            top.cut_right(rw + 6.0);
+        }
+        let pct_txt = if failed {
+            tr("Failed").to_string()
+        } else if done {
+            tr("Ready").to_string()
+        } else {
+            format!("{}%", s.pct)
+        };
+        let pw = self.ui.p.measure(&pct_txt, 12.0, 600) + 8.0;
+        self.ui.right(&pct_txt, top.cut_right(pw), 12.0, 600, if failed { c.bad } else { c.accent });
+        self.ui.text(title, top, 13.5, 600, c.text);
+
+        let sub_r = q.cut_top(18.0);
+        self.ui.text(&s.detail, sub_r, 12.0, 400, if failed { c.bad } else { c.dim });
+
+        q.cut_top(6.0);
+        let bar = q.cut_top(6.0);
+        self.ui.p.fill(bar, 3.0, c.track);
+        let fill_frac = if failed { 1.0 } else { (s.pct as f32 / 100.0).clamp(0.06, 1.0) };
+        let fill_col = if failed { c.bad.alpha(0.65) } else { c.accent };
+        self.ui.p.fill(rect(bar.x, bar.y, bar.w * fill_frac, bar.h), 3.0, fill_col);
+
+        if has_extra {
+            q.cut_top(8.0);
+            let mut row = q.cut_top(26.0);
+            if let Some(u) = &s.url {
+                let lbl = tr("Open browser");
+                let w = self.ui.p.measure(lbl, 12.0, 600) + 26.0;
+                self.ui.button(row.cut_left(w), None, lbl, Kind::Primary, Act::Url(u.clone()));
+                row.cut_left(8.0);
+            }
+            if let Some(code) = &s.code {
+                let lbl = tr("Copy code: {}").replace("{}", code);
+                let w = self.ui.p.measure(&lbl, 12.0, 600) + 26.0;
+                self.ui.button(row.cut_left(w), None, &lbl, Kind::Normal, Act::Copy(code.clone()));
+            }
+        }
+    }
     pub fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -778,15 +854,13 @@ fn tool_label(t: smooth_core::ask::Tool) -> &'static str {
         Tool::LmStudio => "LM Studio",
     }
 }
-/// Who answers, web/app links, local models, and search history.
+/// Who answers, local models, and history.
 fn assistants(l: &mut List) {
     use crate::jobs::AuthState;
-    use smooth_core::ask::{LinkedAi, Tool};
+    use smooth_core::ask::Tool;
     let st = l.ui.st;
     let (all, usual) = (st.answerers(), st.usual_row());
-    let active_linked = st.active_linked();
-    let linked_def = st.linked_default_ai();
-    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity agy ollama lm studio local link web app install";
+    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity agy ollama lm studio local install";
     let need_login = |t: Tool| match t {
         Tool::Claude => st.found.claude == AuthState::NeedLogin,
         Tool::Gemini => st.found.antigravity == AuthState::NeedLogin,
@@ -795,13 +869,18 @@ fn assistants(l: &mut List) {
     };
     l.group(tr("Assistants"), |l| {
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
-            if st.ai.contains(&t) {
+            let installed = st.ai.contains(&t);
+            if let Some(setup) = st.ai_setup.get(&t) {
+                l.tags(TAGS).setup_progress(tool_label(t), t, setup, installed);
+                continue;
+            }
+            if installed {
                 for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
                     let sub = if need_login(t) { format!("{} · {}", tr("Sign in needed"), st.command_of(w)) } else { format!("{} · {}", how(t), st.command_of(w)) };
                     l.tags(TAGS).choice(tool_label(t), &sub, usual == Some(i), Act::AskChoose(w.clone()));
                 }
                 if need_login(t) && !t.login().is_empty() {
-                    l.tags(TAGS).button(tool_label(t), tr("Sign in to answer inline and read limits"), tr("Sign in"), Act::AskLogin(t));
+                    l.tags(TAGS).button(tool_label(t), tr("Opens your browser to sign in"), tr("Sign in"), Act::AskLogin(t));
                 }
                 continue;
             }
@@ -815,7 +894,7 @@ fn assistants(l: &mut List) {
             };
             l.tags(TAGS).button(tool_label(t), &sub, tr("Install & sign in"), Act::AskInstall(t));
         }
-        if usual.is_none() && linked_def.is_none() && (!all.is_empty() || !active_linked.is_empty()) {
+        if usual.is_none() && !all.is_empty() {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
         if st.ai.iter().any(|t| !t.local()) {
@@ -832,107 +911,80 @@ fn assistants(l: &mut List) {
             l.note(&st.ai_found(tr).join(" · "));
         }
     });
-    let linkable: Vec<LinkedAi> = LinkedAi::ALL.into_iter().filter(|la| !st.ai.contains(&la.tool())).collect();
-    if !linkable.is_empty() || !active_linked.is_empty() {
-        l.group(tr("Web & app links"), |l| {
-            for ai in &linkable {
-                let is_linked = st.cfg.search.linked.contains(ai);
-                let has_app = st.linked_desktop_app(*ai).is_some();
-                if is_linked {
-                    let mode = if st.cfg.search.linked_app && has_app { tr("Desktop app") } else { tr("Browser") };
-                    let sub = format!("{mode} · {}", ai.command());
-                    l.tags(TAGS).choice(ai.name(), &sub, linked_def == Some(*ai), Act::AskLinkChoose(*ai));
-                    l.tags(TAGS).button(ai.name(), tr("Remove from search"), tr("Unlink"), Act::AskLinkToggle(*ai));
+    let local_installed = st.ai.iter().any(|t| t.local());
+    l.group(tr("Local models"), |l| {
+        for t in [Tool::Ollama, Tool::LmStudio] {
+            if !st.ai.contains(&t) {
+                l.tags(TAGS).button(t.name(), tr("Run models privately on this PC"), tr("Get it"), Act::Url(t.site().into()));
+                continue;
+            }
+            let mut found_any = false;
+            for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
+                found_any = true;
+                let sub = if !w.model.is_empty() {
+                    let base = format!("{} · {}", t.name(), st.command_of(w));
+                    if let Some(est) = st.model_idle_estimate(t, &w.model) {
+                        format!("{base} · {}", smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french()))
+                    } else {
+                        base
+                    }
                 } else {
-                    let sub = if has_app && st.cfg.search.linked_app { tr("Opens the {} app on this PC").replace("{}", ai.name()) } else { tr("Opens {} in your browser").replace("{}", ai.name()) };
-                    l.tags(TAGS).button(ai.name(), &sub, tr("Link"), Act::AskLinkToggle(*ai));
-                }
-            }
-            if !active_linked.is_empty() {
-                l.tags(TAGS).toggle(tr("Open in desktop app when installed"), tr("Copies your prompt and opens the installed app instead of the browser"), st.cfg.search.linked_app, |c| {
-                    c.search.linked_app ^= true
-                });
-            }
-            l.note(tr("Opens your prompt in the app or browser — no CLI install needed."));
-        });
-    }
-    if st.ai.iter().any(|t| t.local()) || !st.ai.contains(&Tool::Ollama) || !st.ai.contains(&Tool::LmStudio) {
-        let local_installed = st.ai.iter().any(|t| t.local());
-        l.group(tr("Local models"), |l| {
-            for t in [Tool::Ollama, Tool::LmStudio] {
-                if !st.ai.contains(&t) {
-                    l.tags(TAGS).button(t.name(), tr("Run models privately on this PC"), tr("Get it"), Act::Url(t.site().into()));
-                    continue;
-                }
-                let mut found_any = false;
-                for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
-                    found_any = true;
-                    let sub = if !w.model.is_empty() {
-                        let base = format!("{} · {}", t.name(), st.command_of(w));
-                        if let Some(est) = st.model_idle_estimate(t, &w.model) {
-                            format!("{base} · {}", smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french()))
-                        } else {
-                            base
-                        }
-                    } else {
-                        tr("Its models appear here once it is running").into()
-                    };
-                    l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
-                }
-                if !found_any {
-                    l.tags(TAGS).choice(t.name(), tr("Its models appear here once it is running"), false, Act::None);
-                }
-            }
-            if local_installed {
-                use smooth_core::config::LocalIdle;
-                let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
-                let idle_note = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
-                    Some((mname, est)) => {
-                        let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
-                        let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
-                        format!("{mname}: {usage}{gpu_note}. {}", tr("Always unloads automatically when a game starts."))
-                    }
-                    None => tr("Local models always unload automatically as soon as a game starts so your graphics card stays free.").into(),
+                    tr("Its models appear here once it is running").into()
                 };
-                l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
-                    tr("Keep local model ready"),
-                    tr("Faster replies; unloads in games"),
-                    picks!(
-                        st.cfg.search.local_idle,
-                        search.local_idle;
-                        tr("2 min") => LocalIdle::Short,
-                        tr("10 min") => LocalIdle::Medium,
-                        tr("30 min") => LocalIdle::Long,
-                        tr("Always") => LocalIdle::Always
-                    ),
-                );
-                let lms_loaded: Vec<&str> = st.model_meta.get(&Tool::LmStudio).into_iter().flatten().filter(|m| m.loaded).map(|m| m.name.as_str()).collect();
-                if !st.model_live.is_empty() || !lms_loaded.is_empty() {
-                    let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
-                    let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
-                    let mut names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
-                    for n in &lms_loaded {
-                        if !names.contains(n) {
-                            names.push(*n);
-                        }
-                    }
-                    let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
-                        format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
-                    } else if total_vram > 0 {
-                        format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
-                    } else if total_ram > 0 {
-                        format!("{} · {} RAM", names.join(", "), bytes(total_ram))
-                    } else {
-                        format!("{} · LM Studio", names.join(", "))
-                    };
-                    l.tags("ai ollama lm studio unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
-                }
-                l.note(&idle_note);
+                l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
             }
-        });
-    }
-    l.group(tr("Search & history"), |l| {
-        what_enter_does(l);
+            if !found_any {
+                l.tags(TAGS).choice(t.name(), tr("Its models appear here once it is running"), false, Act::None);
+            }
+        }
+        if local_installed {
+            use smooth_core::config::LocalIdle;
+            let active_local = usual.and_then(|i| all.get(i)).filter(|w| w.tool.local() && !w.model.is_empty()).or_else(|| all.iter().find(|w| w.tool.local() && !w.model.is_empty()));
+            let idle_note = match active_local.and_then(|w| st.model_idle_estimate(w.tool, &w.model).map(|e| (w.name(), e))) {
+                Some((mname, est)) => {
+                    let usage = smooth_core::ask::format_idle_usage(&est, smooth_core::i18n::french());
+                    let gpu_note = if st.gpu_vram >= 1024 * 1024 * 1024 { format!(" ({} GPU)", bytes(st.gpu_vram)) } else { String::new() };
+                    format!("{mname}: {usage}{gpu_note}. {}", tr("Always unloads automatically when a game starts."))
+                }
+                None => tr("Local models always unload automatically as soon as a game starts so your graphics card stays free.").into(),
+            };
+            l.tags("ai ollama lm studio local idle warm keep alive vram ram memory fast speed").pick(
+                tr("Keep local model ready"),
+                tr("Faster replies; unloads in games"),
+                picks!(
+                    st.cfg.search.local_idle,
+                    search.local_idle;
+                    tr("2 min") => LocalIdle::Short,
+                    tr("10 min") => LocalIdle::Medium,
+                    tr("30 min") => LocalIdle::Long,
+                    tr("Always") => LocalIdle::Always
+                ),
+            );
+            let lms_loaded: Vec<&str> = st.model_meta.get(&Tool::LmStudio).into_iter().flatten().filter(|m| m.loaded).map(|m| m.name.as_str()).collect();
+            if !st.model_live.is_empty() || !lms_loaded.is_empty() {
+                let total_vram: u64 = st.model_live.iter().map(|m| m.vram_bytes).sum();
+                let total_ram: u64 = st.model_live.iter().map(|m| m.size_bytes.saturating_sub(m.vram_bytes)).sum();
+                let mut names: Vec<&str> = st.model_live.iter().map(|m| m.name.as_str()).collect();
+                for n in &lms_loaded {
+                    if !names.contains(n) {
+                        names.push(*n);
+                    }
+                }
+                let detail = if total_vram > 0 && total_ram > 256 * 1024 * 1024 {
+                    format!("{} · {} VRAM + {} RAM", names.join(", "), bytes(total_vram), bytes(total_ram))
+                } else if total_vram > 0 {
+                    format!("{} · {} VRAM", names.join(", "), bytes(total_vram))
+                } else if total_ram > 0 {
+                    format!("{} · {} RAM", names.join(", "), bytes(total_ram))
+                } else {
+                    format!("{} · LM Studio", names.join(", "))
+                };
+                l.tags("ai ollama lm studio unload vram ram memory free").button(tr("Local model in memory"), &detail, tr("Unload now"), Act::AskUnload);
+            }
+            l.note(&idle_note);
+        }
+    });
+    l.group(tr("History"), |l| {
         l.tags("ai history questions answers remember privacy")
             .toggle(tr("Remember questions and answers"), tr("On this PC only, to read them again or go on asking"), st.cfg.search.talks, |c| c.search.talks ^= true);
         let n = st.talks.all.len();
@@ -1891,27 +1943,11 @@ fn rows(l: &mut List, p: Page) {
                         &[(tr("On the bar"), Seat::Bar), (tr("In the panel"), Seat::Panel), (tr("Hidden"), Seat::Hidden)].map(|(n, s)| (n, seat == s, to(s))),
                     );
                 }
-                for (i, s) in cfg.ai.sources.iter().enumerate() {
-                    let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
-                    let sub = match st.found.own.get(i) {
-                        Some(0) => tr("No limits in there").to_string(),
-                        Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["compte avec limites", "comptes avec limites"]),
-                        None => String::new(),
-                    };
-                    let gone = s.clone();
-                    l.tags("custom ai source json url limits").button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
-                }
-                l.tags("custom json url file ai limits source").field(tr("Custom source"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
-                l.tags("example json format ai limits copy").button(tr("Example file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             });
             l.group(tr("Limits on the bar"), |l| {
-                let on = cfg.bar.order.contains(&Island::Ai);
-                l.tags("ai island widget show bar").switch(
-                    tr("Show this island"),
-                    "",
-                    on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })),
-                );
+                if !cfg.bar.order.contains(&Island::Ai) {
+                    l.tags("ai island widget show bar").button(tr("AI limits pill is hidden"), tr("Enable it under Bar and pill"), tr("Open Bar settings"), Act::Open(What::Settings(Page::Bar)));
+                }
                 l.tags("ai detail rings numbers names bar").pick(
                     tr("How much to show"),
                     tr("A click always shows everything"),
@@ -1927,6 +1963,20 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week),
                 );
+            });
+            l.group(tr("Advanced"), |l| {
+                for (i, s) in cfg.ai.sources.iter().enumerate() {
+                    let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
+                    let sub = match st.found.own.get(i) {
+                        Some(0) => tr("No limits in there").to_string(),
+                        Some(n) => plural(*n as u64, "account with limits", "accounts with limits", ["compte avec limites", "comptes avec limites"]),
+                        None => String::new(),
+                    };
+                    let gone = s.clone();
+                    l.tags("custom ai source json url limits").button(&name, &sub, tr("Remove"), Act::Set(Rc::new(move |c| c.ai.sources.retain(|x| *x != gone))));
+                }
+                l.tags("custom json url file ai limits source").field(tr("Custom source"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
+                l.tags("example json format ai limits copy").button(tr("Example file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
             });
         }
         Page::Feeds => {

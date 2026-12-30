@@ -228,18 +228,7 @@ impl Page {
             Page::Search => {
                 let own = to.search.clone();
                 (to.search, to.bar.start_pins) = (c.search, c.bar.start_pins);
-                (
-                    to.search.ai,
-                    to.search.talks,
-                    to.search.models,
-                    to.search.enter,
-                    to.search.fast,
-                    to.search.local_idle,
-                    to.search.places,
-                    to.search.linked,
-                    to.search.linked_default,
-                    to.search.linked_app,
-                ) = (own.ai, own.talks, own.models, own.enter, own.fast, own.local_idle, own.places, own.linked, own.linked_default, own.linked_app);
+                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.places) = (own.ai, own.talks, own.models, own.fast, own.local_idle, own.places);
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
@@ -252,18 +241,8 @@ impl Page {
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
-                (
-                    to.search.ai,
-                    to.search.talks,
-                    to.search.models,
-                    to.search.enter,
-                    to.search.fast,
-                    to.search.local_idle,
-                    to.search.places,
-                    to.search.linked,
-                    to.search.linked_default,
-                    to.search.linked_app,
-                ) = (c.search.ai, c.search.talks, c.search.models, c.search.enter, c.search.fast, c.search.local_idle, c.search.places, c.search.linked, c.search.linked_default, c.search.linked_app);
+                (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.places) =
+                    (c.search.ai, c.search.talks, c.search.models, c.search.fast, c.search.local_idle, c.search.places);
                 to.ai = c.ai;
                 same_place(Island::Ai, from, to);
             }
@@ -619,12 +598,6 @@ pub enum Act {
     LimitsRefresh,
     /// Ask an AI, or only get ready to when there is no question yet.
     Ask(smooth_core::ask::Who, String),
-    /// Open a linked web/desktop AI (ChatGPT, Claude, Gemini) directly without a CLI.
-    AskLinked(smooth_core::ask::LinkedAi, String),
-    /// Link or unlink a web/desktop AI (`ChatGPT`, `Claude`, `Gemini`).
-    AskLinkToggle(smooth_core::ask::LinkedAi),
-    /// Choose a linked AI as the default assistant (also links it if not yet linked).
-    AskLinkChoose(smooth_core::ask::LinkedAi),
     /// The same with the usual one. Where there is none yet, the user chooses.
     AskUsual(String),
     /// This one from now on, and what stands in the field right away.
@@ -654,8 +627,10 @@ pub enum Act {
     /// Back to the search.
     AskLeave,
     AskLogin(smooth_core::ask::Tool),
-    /// Install a CLI assistant in a visible PowerShell window, sign in, and rescan automatically.
+    /// Install a CLI assistant in the background with in-app progress and direct browser sign-in.
     AskInstall(smooth_core::ask::Tool),
+    /// Cancel an active in-app AI CLI install or browser sign-in.
+    AskSetupCancel(smooth_core::ask::Tool),
     /// Ask for a new version now.
     LookForUpdate,
     /// Turn a pill into another one, or let them change places.
@@ -1042,6 +1017,16 @@ pub enum Pill {
     Idle,
 }
 
+/// Live state for an in-app AI CLI installation or browser sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiSetupState {
+    pub phase: smooth_core::ask::SetupPhase,
+    pub pct: u8,
+    pub detail: String,
+    pub url: Option<String>,
+    pub code: Option<String>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -1248,6 +1233,8 @@ pub struct State {
     pub ai_apps: Vec<(smooth_core::ask::Tool, &'static str)>,
     /// Somebody has asked to look for them again, and wants to know what was found.
     pub ai_looked: bool,
+    /// Active in-app CLI install / browser OAuth sign-in progress per tool.
+    pub ai_setup: BTreeMap<smooth_core::ask::Tool, AiSetupState>,
     pub chat: Option<Chat>,
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
@@ -1478,6 +1465,7 @@ impl State {
             chatting: false,
             ai_apps: vec![],
             ai_looked: false,
+            ai_setup: BTreeMap::new(),
             last_answer: false,
             ask_view: AskView::Talk,
             only: Only::All,
@@ -1534,60 +1522,7 @@ impl State {
     }
     /// Who answers when nobody is named.
     pub fn answers_usually(&self) -> Option<Who> {
-        // When the user explicitly chose a linked web/app AI as default, don't override it with an unchosen CLI.
-        if self.cfg.search.ai.is_none() && self.cfg.search.linked_default.is_some_and(|l| self.active_linked().contains(&l)) {
-            return None;
-        }
         ask::usual(self.cfg.search.ai, &self.ai).map(|t| self.with_model(t))
-    }
-    /// Linked web/desktop AIs whose CLI is not currently installed.
-    pub fn active_linked(&self) -> Vec<ask::LinkedAi> {
-        self.cfg.search.linked.iter().copied().filter(|l| !self.ai.contains(&l.tool())).collect()
-    }
-    /// Default linked AI when no CLI is selected (explicit choice, or the sole linked AI when no CLI is installed).
-    pub fn linked_default_ai(&self) -> Option<ask::LinkedAi> {
-        if self.answers_usually().is_some() {
-            return None;
-        }
-        let active = self.active_linked();
-        if let Some(d) = self.cfg.search.linked_default.filter(|d| active.contains(d)) {
-            return Some(d);
-        }
-        if self.ai.is_empty() && active.len() == 1 {
-            return Some(active[0]);
-        }
-        None
-    }
-    /// Display name of whichever AI (CLI or linked web/app) answers by default.
-    pub fn default_ai_name(&self) -> Option<String> {
-        self.answers_usually().map(|w| w.name().to_string()).or_else(|| self.linked_default_ai().map(|l| l.name().to_string()))
-    }
-    /// Find an installed desktop app ID (in `self.apps`) for a linked AI, if present on this PC.
-    pub fn linked_desktop_app(&self, ai: ask::LinkedAi) -> Option<String> {
-        let prefixes: &[&str] = match ai {
-            ask::LinkedAi::ChatGpt => &["openai.chatgpt-desktop_"],
-            ask::LinkedAi::Claude => &["claude_"],
-            ask::LinkedAi::Gemini => &["google.gemini_"],
-        };
-        let exe_hints: &[&str] = match ai {
-            ask::LinkedAi::ChatGpt => &["\\chatgpt\\chatgpt.exe", "\\openai\\chatgpt\\chatgpt.exe"],
-            ask::LinkedAi::Claude => &["\\anthropicclaude\\claude.exe", "\\programs\\claude\\claude.exe"],
-            ask::LinkedAi::Gemini => &["\\google\\gemini\\gemini.exe"],
-        };
-        let exact_names: &[&str] = match ai {
-            ask::LinkedAi::ChatGpt => &["chatgpt"],
-            ask::LinkedAi::Claude => &["claude"],
-            ask::LinkedAi::Gemini => &["gemini", "google gemini"],
-        };
-        self.apps
-            .iter()
-            .find(|a| {
-                let id_low = a.id.to_ascii_lowercase();
-                let tgt_low = a.target.to_ascii_lowercase();
-                let name_low = a.name.trim().to_ascii_lowercase();
-                prefixes.iter().any(|p| id_low.starts_with(p)) || exe_hints.iter().any(|h| tgt_low.ends_with(h)) || exact_names.iter().any(|n| name_low == *n)
-            })
-            .map(|a| a.id.clone())
     }
     /// The bar lies over the apps and is folded by hand.
     pub fn floating(&self) -> bool {
@@ -2340,9 +2275,6 @@ warn = false
         c.look.widgets.clock.x = 120.0;
         c.look.reduce_motion = true;
         c.search.local_idle = LocalIdle::Long;
-        c.search.linked = vec![ask::LinkedAi::ChatGpt];
-        c.search.linked_default = Some(ask::LinkedAi::ChatGpt);
-        c.search.linked_app = false;
         c.general.switcher_style = SwitcherStyle::Icons;
         c.bar.stage.remember_sizes = true;
         c

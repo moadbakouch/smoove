@@ -938,9 +938,6 @@ impl App {
             }
             Act::Install => self.install_and_handover(false),
             Act::Ask(who, q) => self.ask_new(who, &q),
-            Act::AskLinked(ai, q) => self.ask_linked(ai, &q),
-            Act::AskLinkToggle(ai) => self.ask_link_toggle(ai),
-            Act::AskLinkChoose(ai) => self.ask_link_choose(ai),
             Act::AskUsual(q) => self.ask_usual(&q),
             Act::AskChoose(who) => self.ask_choose(who),
             Act::AskNew => self.ask_fresh(),
@@ -975,12 +972,16 @@ impl App {
             Act::AskCopy => self.ask_copy(),
             Act::AskLeave => self.ask_leave(),
             Act::AskLogin(tool) => {
-                self.close(false);
-                jobs::ai_login(tool);
+                jobs::ai_login(&self.link, tool, &self.st.cfg.search.places);
             }
             Act::AskInstall(tool) => {
-                self.say(tool.name(), tr("Installing and opening sign-in…"));
+                if self.panel() != Some(&What::Settings(Page::Ai)) {
+                    self.open(What::Settings(Page::Ai), None, None);
+                }
                 jobs::ai_install(&self.link, tool, &self.st.cfg.search.places);
+            }
+            Act::AskSetupCancel(tool) => {
+                jobs::ai_setup_cancel(&self.link, tool);
             }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {

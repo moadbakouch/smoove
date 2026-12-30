@@ -1871,7 +1871,7 @@ impl App {
                     smooth_core::ask::commands(&query, &self.st.ai, &self.st.models).first().and_then(|(key, _)| smooth_core::search::tab_complete(&query, &format!("/{key}"), true, false))
                 } else if searching {
                     self.st.results.get(self.st.selected).and_then(|h| {
-                        let is_ai = matches!(h.act, Act::Ask(..) | Act::AskUsual(..) | Act::AskLinked(..));
+                        let is_ai = matches!(h.act, Act::Ask(..) | Act::AskUsual(..));
                         let web_fallback = h.kind == tr("Web") && h.sub.starts_with(tr("Search with"));
                         smooth_core::search::tab_complete(&query, &h.title, is_ai, web_fallback)
                     })
@@ -2053,7 +2053,7 @@ impl App {
                 } else if let Some(What::FolderMenu(root)) = self.panel().cloned().filter(|_| !menu) {
                     self.folder_key(root, k, ctrl);
                 } else if let Some(What::Welcome(n)) = self.panel() {
-                    let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
+                    let next = if *n < 3 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
                     self.act(next, self.keyboard());
                 } else if let Some(&What::Tour(n)) = self.panel() {
                     self.act(crate::views::tour::next(&self.st, n), self.keyboard());

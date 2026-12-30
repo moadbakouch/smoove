@@ -3,111 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// A web/desktop AI linked directly into Smoove Search without needing any CLI installed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LinkedAi {
-    ChatGpt,
-    Claude,
-    Gemini,
-}
-
-impl LinkedAi {
-    pub const ALL: [LinkedAi; 3] = [LinkedAi::ChatGpt, LinkedAi::Claude, LinkedAi::Gemini];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ChatGpt => "ChatGPT",
-            Self::Claude => "Claude",
-            Self::Gemini => "Gemini",
-        }
-    }
-
-    pub fn tool(self) -> Tool {
-        match self {
-            Self::ChatGpt => Tool::Codex,
-            Self::Claude => Tool::Claude,
-            Self::Gemini => Tool::Gemini,
-        }
-    }
-
-    pub fn of_tool(t: Tool) -> Option<Self> {
-        match t {
-            Tool::Codex => Some(Self::ChatGpt),
-            Tool::Claude => Some(Self::Claude),
-            Tool::Gemini => Some(Self::Gemini),
-            _ => None,
-        }
-    }
-
-    pub fn keys(self) -> &'static [&'static str] {
-        match self {
-            Self::ChatGpt => &["chatgpt", "gpt", "codex"],
-            Self::Claude => &["claude"],
-            Self::Gemini => &["gemini"],
-        }
-    }
-
-    pub fn command(self) -> &'static str {
-        match self {
-            Self::ChatGpt => "/chatgpt",
-            Self::Claude => "/claude",
-            Self::Gemini => "/gemini",
-        }
-    }
-
-    /// True when the web URL natively pre-fills the prompt without needing clipboard copy.
-    pub fn web_prefills(self) -> bool {
-        matches!(self, Self::ChatGpt | Self::Claude)
-    }
-
-    pub fn web_url(self, question: &str) -> String {
-        let q = question.trim();
-        match self {
-            Self::ChatGpt => {
-                if q.is_empty() {
-                    "https://chatgpt.com/".to_string()
-                } else {
-                    format!("https://chatgpt.com/?q={}", crate::search::encode(q))
-                }
-            }
-            Self::Claude => {
-                if q.is_empty() {
-                    "https://claude.ai/new".to_string()
-                } else {
-                    format!("https://claude.ai/new?q={}", crate::search::encode(q))
-                }
-            }
-            Self::Gemini => "https://gemini.google.com/app".to_string(),
-        }
-    }
-}
-
-/// Parse a `/chatgpt`, `/claude`, or `/gemini` command targeting a linked AI whose CLI is not installed.
-pub fn linked_command(query: &str, linked: &[LinkedAi], have: &[Tool]) -> Option<(LinkedAi, String)> {
-    let (key, rest) = split(query)?;
-    let ai = linked.iter().copied().find(|l| !have.contains(&l.tool()) && l.keys().contains(&key.as_str()))?;
-    Some((ai, rest.to_string()))
-}
-
-/// Slash-command completions for linked AIs whose CLI is not installed.
-pub fn linked_commands(query: &str, linked: &[LinkedAi], have: &[Tool]) -> Vec<(String, LinkedAi)> {
-    let Some(rest) = query.trim_start().strip_prefix('/') else { return vec![] };
-    if rest.contains(char::is_whitespace) {
-        return vec![];
-    }
-    let low = rest.to_lowercase();
-    linked
-        .iter()
-        .copied()
-        .filter(|l| !have.contains(&l.tool()))
-        .filter_map(|l| {
-            let key = l.keys()[0];
-            (low.is_empty() || key.starts_with(&low)).then(|| (key.to_string(), l))
-        })
-        .collect()
-}
-
 /// Somebody who answers: a command line tool with the account the user already has in it, or a program that runs models
 /// on this computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -322,48 +217,134 @@ impl Tool {
             _ => "",
         }
     }
-    /// A PowerShell command that installs the official CLI, refreshes `PATH`, and launches sign-in.
-    /// Returns `None` for desktop-only local model apps (`Ollama`, `LM Studio`) or legacy `GeminiCli`.
+    /// A hidden PowerShell script that installs the official CLI silently and emits `@@SMOOVE:<pct>:<msg>`
+    /// progress lines for the in-app installer UI. Returns `None` for desktop-only local model apps or legacy `GeminiCli`.
     pub fn install_ps(self) -> Option<&'static str> {
         match self {
             Tool::Claude => Some(concat!(
-                "$ErrorActionPreference = 'Stop'; ",
-                "try { ",
-                "Write-Host 'Installing Claude Code...' -ForegroundColor Cyan; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
+                "Write-Output '@@SMOOVE:15:Downloading Claude Code...'; ",
                 "irm https://claude.ai/install.ps1 | iex; ",
+                "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:USERPROFILE\\.local\\bin\"; ",
-                "if (Get-Command claude -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & claude auth login } ",
-                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
-                "} catch { Write-Host $_ -ForegroundColor Red }; ",
-                "Write-Host ''; Read-Host 'Press Enter to close'"
+                "if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { throw 'Claude Code installed, but claude.exe was not found in PATH.' }; ",
+                "Write-Output '@@SMOOVE:100:Installed'"
             )),
             Tool::Codex => Some(concat!(
-                "$ErrorActionPreference = 'Stop'; ",
-                "try { ",
-                "Write-Host 'Installing OpenAI Codex CLI...' -ForegroundColor Cyan; ",
-                "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g @openai/codex } ",
-                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { winget install -e --id OpenAI.Codex --accept-package-agreements --accept-source-agreements } ",
-                "else { irm https://chatgpt.com/codex/install.ps1 | iex }; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
+                "Write-Output '@@SMOOVE:15:Downloading OpenAI Codex CLI...'; ",
+                "if (Get-Command npm -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:40:Installing via npm...'; npm install -g @openai/codex --no-fund --no-audit } ",
+                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:40:Installing via winget...'; winget install -e --id OpenAI.Codex --accept-package-agreements --accept-source-agreements --disable-interactivity } ",
+                "else { Write-Output '@@SMOOVE:40:Running official installer...'; irm https://chatgpt.com/codex/install.ps1 | iex }; ",
+                "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); ",
-                "if (Get-Command codex -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & codex login } ",
-                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
-                "} catch { Write-Host $_ -ForegroundColor Red }; ",
-                "Write-Host ''; Read-Host 'Press Enter to close'"
+                "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { throw 'Codex CLI installed, but codex was not found in PATH.' }; ",
+                "Write-Output '@@SMOOVE:100:Installed'"
             )),
             Tool::Gemini => Some(concat!(
-                "$ErrorActionPreference = 'Stop'; ",
-                "try { ",
-                "Write-Host 'Installing Antigravity CLI (agy)...' -ForegroundColor Cyan; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; ",
+                "Write-Output '@@SMOOVE:15:Downloading Antigravity CLI...'; ",
                 "irm https://antigravity.google/cli/install.ps1 | iex; ",
+                "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:LOCALAPPDATA\\agy\\bin\"; ",
-                "if (Get-Command agy -ErrorAction SilentlyContinue) { Write-Host 'Opening sign-in...' -ForegroundColor Green; & agy login } ",
-                "else { Write-Host 'Installed. Reopen your terminal or click Look again in Smoove.' -ForegroundColor Yellow } ",
-                "} catch { Write-Host $_ -ForegroundColor Red }; ",
-                "Write-Host ''; Read-Host 'Press Enter to close'"
+                "if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { throw 'Antigravity CLI installed, but agy.exe was not found in PATH.' }; ",
+                "Write-Output '@@SMOOVE:100:Installed'"
             )),
             Tool::GeminiCli | Tool::Ollama | Tool::LmStudio => None,
         }
     }
+}
+
+/// Live progress phase of an in-app CLI install or browser OAuth login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupPhase {
+    Downloading,
+    Installing,
+    Verifying,
+    OpeningBrowser,
+    WaitingSignIn,
+    Done,
+    Failed(String),
+}
+
+impl SetupPhase {
+    pub fn busy(&self) -> bool {
+        !matches!(self, Self::Done | Self::Failed(_))
+    }
+}
+
+/// Parse an `@@SMOOVE:<pct>:<message>` line emitted by our hidden install scripts.
+pub fn parse_install_progress(line: &str) -> Option<(SetupPhase, u8, String)> {
+    let rest = line.trim().strip_prefix("@@SMOOVE:")?;
+    let (pct_s, msg) = rest.split_once(':')?;
+    let pct: u8 = pct_s.trim().parse().ok()?;
+    let pct = pct.min(100);
+    let msg = msg.trim().to_string();
+    let phase = if pct >= 100 {
+        SetupPhase::OpeningBrowser
+    } else if pct >= 80 {
+        SetupPhase::Verifying
+    } else if pct >= 35 {
+        SetupPhase::Installing
+    } else {
+        SetupPhase::Downloading
+    };
+    Some((phase, pct, msg))
+}
+
+/// Extract the first `https://` OAuth/login URL from a line of CLI output, stripping ANSI escapes and trailing punctuation.
+pub fn extract_login_url(line: &str) -> Option<String> {
+    let clean = strip_ansi(line);
+    let start = clean.find("https://")?;
+    let raw = &clean[start..];
+    let end = raw.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '`')).unwrap_or(raw.len());
+    let url = raw[..end].trim_end_matches(['.', ',', ';', ':']);
+    // Ignore bare homepage or installer URLs; accept real OAuth / login / auth / device links.
+    if url.len() < 16 || url.ends_with("/install.ps1") {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+/// Extract a one-time device login code (e.g. `ABCD-1234` or `WXYZ-9876`) from a line of CLI output.
+pub fn extract_device_code(line: &str) -> Option<String> {
+    let clean = strip_ansi(line);
+    let low = clean.to_ascii_lowercase();
+    if !low.contains("code") && !low.contains("enter") && !low.contains("device") {
+        return None;
+    }
+    for tok in clean.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ':' | ',' | '.' | '(' | ')' | '[' | ']' | '`')) {
+        if let Some((a, b)) = tok.split_once('-') {
+            if (3..=5).contains(&a.len())
+                && (3..=5).contains(&b.len())
+                && a.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && tok.chars().any(|c| c.is_ascii_uppercase())
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Strip basic ANSI escape sequences (`ESC [ ... m` etc.) so URL/code parsing never breaks on coloured CLI output.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A name that can be handed to a program: nothing it could take for an option or a command.
@@ -1754,34 +1735,27 @@ mod tests {
     }
 
     #[test]
-    fn linked_ai_urls_and_commands_work_without_clis() {
-        assert_eq!(LinkedAi::ChatGpt.web_url("how to cook"), "https://chatgpt.com/?q=how%20to%20cook");
-        assert_eq!(LinkedAi::Claude.web_url("hello world"), "https://claude.ai/new?q=hello%20world");
-        assert_eq!(LinkedAi::Gemini.web_url("hi"), "https://gemini.google.com/app");
-        assert!(LinkedAi::ChatGpt.web_prefills());
-        assert!(LinkedAi::Claude.web_prefills());
-        assert!(!LinkedAi::Gemini.web_prefills());
-
-        let linked = [LinkedAi::ChatGpt, LinkedAi::Claude, LinkedAi::Gemini];
-        // Without CLIs, all linked commands resolve cleanly.
-        assert_eq!(linked_command("/chatgpt test prompt", &linked, &[]), Some((LinkedAi::ChatGpt, "test prompt".into())));
-        assert_eq!(linked_command("/claude hi", &linked, &[]), Some((LinkedAi::Claude, "hi".into())));
-        assert_eq!(linked_command("/gemini hi", &linked, &[]), Some((LinkedAi::Gemini, "hi".into())));
-        // When the real CLI IS installed, linked_command yields to the inline CLI.
-        assert_eq!(linked_command("/claude hi", &linked, &[Tool::Claude]), None);
-        assert_eq!(linked_commands("/ch", &linked, &[]), vec![("chatgpt".into(), LinkedAi::ChatGpt)]);
-    }
-
-    #[test]
     fn install_ps_covers_cloud_clis_only() {
         for t in [Tool::Claude, Tool::Codex, Tool::Gemini] {
             let s = t.install_ps().expect("cloud CLI should have install script");
-            assert!(s.contains("try {"), "{t:?} missing try block");
-            assert!(s.contains("catch {"), "{t:?} missing catch block");
-            assert!(s.contains("login"), "{t:?} missing login step");
+            assert!(s.contains("@@SMOOVE:15:"), "{t:?} missing download marker");
+            assert!(s.contains("@@SMOOVE:100:"), "{t:?} missing completion marker");
         }
         assert!(Tool::GeminiCli.install_ps().is_none());
         assert!(Tool::Ollama.install_ps().is_none());
         assert!(Tool::LmStudio.install_ps().is_none());
+    }
+
+    #[test]
+    fn setup_parsers_extract_progress_urls_and_codes() {
+        assert_eq!(parse_install_progress("@@SMOOVE:15:Downloading Claude Code..."), Some((SetupPhase::Downloading, 15, "Downloading Claude Code...".into())));
+        assert_eq!(parse_install_progress("@@SMOOVE:85:Verifying installation..."), Some((SetupPhase::Verifying, 85, "Verifying installation...".into())));
+        assert_eq!(parse_install_progress("@@SMOOVE:100:Installed"), Some((SetupPhase::OpeningBrowser, 100, "Installed".into())));
+        assert_eq!(parse_install_progress("plain output"), None);
+
+        assert_eq!(extract_login_url("\x1b[36mOpen https://auth.openai.com/oauth/authorize?state=abc123.\x1b[0m"), Some("https://auth.openai.com/oauth/authorize?state=abc123".into()));
+        assert_eq!(extract_login_url("https://claude.ai/install.ps1"), None);
+        assert_eq!(extract_device_code("Enter one-time code: ABCD-1234 in your browser"), Some("ABCD-1234".into()));
+        assert_eq!(extract_device_code("Connecting to server..."), None);
     }
 }

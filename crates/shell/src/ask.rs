@@ -72,70 +72,11 @@ impl App {
     pub fn ask_usual(&mut self, question: &str) {
         if let Some(w) = self.st.answers_usually() {
             self.ask_new(w, question);
-        } else if let Some(linked) = self.st.linked_default_ai() {
-            self.ask_linked(linked, question);
         } else {
             self.ask_drop();
             self.st.drafts.insert(Field::Search, TextBox::new(question));
             self.ask_view(AskView::Who);
             jobs::ai_tools(&self.link, &self.st.cfg.search.places);
-        }
-    }
-    /// Launch a linked AI (installed desktop app or browser) directly with `question` — zero CLI required.
-    pub fn ask_linked(&mut self, ai: ask::LinkedAi, question: &str) {
-        let q = question.trim();
-        let app_id = self.st.cfg.search.linked_app.then(|| self.st.linked_desktop_app(ai)).flatten();
-        if let Some(id) = app_id {
-            if !q.is_empty() {
-                smooth_platform::clipboard::write(self.link_host(), &smooth_platform::clipboard::Clip::Text(q.to_string()));
-            }
-            self.close(false);
-            self.launch(id, false);
-            if !q.is_empty() {
-                self.say(&tr("Opened {}").replace("{}", ai.name()), tr("Prompt copied — press Ctrl+V to paste"));
-            }
-            return;
-        }
-        let url = ai.web_url(q);
-        if !q.is_empty() && !ai.web_prefills() {
-            smooth_platform::clipboard::write(self.link_host(), &smooth_platform::clipboard::Clip::Text(q.to_string()));
-        }
-        self.close(false);
-        util::open(&url);
-        if !q.is_empty() && !ai.web_prefills() {
-            self.say(&tr("Opened {}").replace("{}", ai.name()), tr("Prompt copied — press Ctrl+V to paste"));
-        }
-    }
-    /// Link or unlink a web/desktop AI in settings.
-    pub fn ask_link_toggle(&mut self, ai: ask::LinkedAi) {
-        self.set(|c| {
-            if let Some(pos) = c.search.linked.iter().position(|x| *x == ai) {
-                c.search.linked.remove(pos);
-                if c.search.linked_default == Some(ai) {
-                    c.search.linked_default = None;
-                }
-            } else {
-                c.search.linked.push(ai);
-                if c.search.ai.is_none() && c.search.linked_default.is_none() {
-                    c.search.linked_default = Some(ai);
-                }
-            }
-        });
-        self.others_answer();
-    }
-    /// Choose a linked AI as default (linking it if needed) and answer any pending question in Search.
-    pub fn ask_link_choose(&mut self, ai: ask::LinkedAi) {
-        self.set(|c| {
-            if !c.search.linked.contains(&ai) {
-                c.search.linked.push(ai);
-            }
-            c.search.ai = None;
-            c.search.linked_default = Some(ai);
-        });
-        self.others_answer();
-        if self.st.chatting && self.st.ask_view == AskView::Who {
-            let q = self.st.draft(Field::Search).trim().to_string();
-            self.ask_linked(ai, &q);
         }
     }
     /// Shift + Enter: what was typed goes to an AI, or to the web where Enter asks already.
@@ -155,17 +96,12 @@ impl App {
         }
     }
     fn is_command(&self, text: &str) -> bool {
-        let linked = self.st.active_linked();
-        ask::command(text, &self.st.ai, &self.st.models).is_some()
-            || !ask::commands(text, &self.st.ai, &self.st.models).is_empty()
-            || ask::linked_command(text, &linked, &self.st.ai).is_some()
-            || !ask::linked_commands(text, &linked, &self.st.ai).is_empty()
+        ask::command(text, &self.st.ai, &self.st.models).is_some() || !ask::commands(text, &self.st.ai, &self.st.models).is_empty()
     }
     /// From now on this one answers, beginning with what stands in the field.
     pub fn ask_choose(&mut self, who: Who) {
         self.set(|c| {
             c.search.ai = Some(who.tool);
-            c.search.linked_default = None;
             if !who.model.is_empty() {
                 c.search.models.insert(who.tool, who.model.clone());
             } else {
@@ -199,9 +135,9 @@ impl App {
         match self.st.ask_view {
             AskView::Talk => 0,
             AskView::Who => {
-                let n = self.st.answerers().len() + self.st.active_linked().len();
+                let n = self.st.answerers().len();
                 if n == 0 {
-                    ask::LinkedAi::ALL.len()
+                    3
                 } else {
                     n
                 }
@@ -215,15 +151,12 @@ impl App {
             AskView::Talk => self.ask_next(text),
             AskView::Who => {
                 let clis = self.st.answerers();
-                let linked = self.st.active_linked();
-                if clis.is_empty() && linked.is_empty() {
-                    if let Some(&ai) = ask::LinkedAi::ALL.get(self.st.selected) {
-                        self.ask_link_choose(ai);
+                if clis.is_empty() {
+                    if let Some(&t) = [ask::Tool::Codex, ask::Tool::Claude, ask::Tool::Gemini].get(self.st.selected) {
+                        self.act(Act::AskInstall(t), self.keyboard());
                     }
                 } else if let Some(w) = clis.get(self.st.selected).cloned() {
                     self.ask_choose(w);
-                } else if let Some(&ai) = linked.get(self.st.selected.saturating_sub(clis.len())) {
-                    self.ask_link_choose(ai);
                 }
             }
             AskView::Past => {

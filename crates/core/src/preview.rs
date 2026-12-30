@@ -246,6 +246,23 @@ pub fn format_media_time(ms: u64) -> String {
     }
 }
 
+/// Heuristic for unknown-extension files: reject binary/compressed blobs with NULs or >2% C0 control bytes.
+pub fn is_likely_text(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    // UTF-16 BOMs are valid text even though they contain NUL bytes.
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(4096)];
+    if sample.contains(&0) {
+        return false;
+    }
+    let ctrl = sample.iter().filter(|&&b| matches!(b, 0x01..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F)).count();
+    ctrl * 50 <= sample.len() && decode_text(sample).is_some()
+}
+
 /// Auto-detect encoding (UTF-8 BOM, UTF-16 LE/BE BOM, UTF-8, Latin-1) and reject binary files with NULs.
 pub fn decode_text(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {

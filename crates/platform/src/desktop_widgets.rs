@@ -237,6 +237,8 @@ unsafe extern "system" fn widget_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 }
                 if let Some(spec) = st.last_spec.as_mut() {
                     (spec.x, spec.y, spec.w, spec.h) = st.rect;
+                    clamp_to_virtual_desktop(spec);
+                    st.rect = (spec.x, spec.y, spec.w, spec.h);
                     repaint = Some(spec.clone());
                 }
             });

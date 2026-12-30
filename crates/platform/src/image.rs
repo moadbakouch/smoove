@@ -196,7 +196,9 @@ pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
         let s = f.CreateStream()?;
         s.InitializeFromMemory(bytes)?;
         let d = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        copy_out(&f, &d.GetFrame(0)?.cast()?, max)
+        let fr = d.GetFrame(0)?;
+        let oriented = apply_exif_orientation(&f, &fr).unwrap_or_else(|| fr.cast().unwrap());
+        copy_out(&f, &oriented, max)
     }
 }
 pub fn save_png(path: &std::path::Path, p: &Pixels) -> Result<()> {
@@ -244,13 +246,19 @@ pub fn encode_png(p: &Pixels) -> Result<Vec<u8>> {
         fr.WriteSource(&c, std::ptr::null())?;
         fr.Commit()?;
         e.Commit()?;
+        let mut stat = STATSTG::default();
+        stream.Stat(&mut stat, STATFLAG_NONAME)?;
         let hmem = GetHGlobalFromStream(&stream)?;
-        let size = GlobalSize(hmem);
-        let ptr = GlobalLock(hmem) as *const u8;
-        if ptr.is_null() || size == 0 {
+        let cap = GlobalSize(hmem);
+        let actual = (stat.cbSize as usize).min(cap);
+        if actual == 0 {
             return Err(E_FAIL.into());
         }
-        let out = std::slice::from_raw_parts(ptr, size).to_vec();
+        let ptr = GlobalLock(hmem) as *const u8;
+        if ptr.is_null() {
+            return Err(E_FAIL.into());
+        }
+        let out = std::slice::from_raw_parts(ptr, actual).to_vec();
         let _ = GlobalUnlock(hmem);
         Ok(out)
     }

@@ -133,6 +133,9 @@ pub fn move_into(folders: &mut [Folder], folder: u64, id: EntryId, to: u64) -> b
             if !folders.iter().any(|x| x.id == f && x.parent == folder) || !set_parent(folders, f, to) {
                 return false;
             }
+            if let Some(src) = folders.iter_mut().find(|x| x.id == folder) {
+                src.order.retain(|e| *e != id);
+            }
             order.push(id);
             if let Some(t) = folders.iter_mut().find(|x| x.id == to) {
                 t.order = order;

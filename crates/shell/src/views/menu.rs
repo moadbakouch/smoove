@@ -473,7 +473,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }
                 for entry in group {
                     let low = entry.label.to_ascii_lowercase();
-                    if low.contains("shut down") || low.contains("arrêter") || low.contains("sign out") {
+                    if low.contains("shut down") || low.contains("arrêter") || low.contains("sign out") || low.contains("déconnect") {
                         continue;
                     }
                     let glyph = if low.contains("terminal") || low.contains("powershell") || low.contains("command") {
@@ -698,7 +698,7 @@ fn mute(st: &State) -> Option<Item> {
     Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false, off: false, extra: vec![] })
 }
 
-pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
+pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, m);
     let w = v.iter().flatten().map(|i| {
         let base = if i.glyph == HEADER {
@@ -709,21 +709,41 @@ pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
         base + if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 }
     });
     let w = w.fold(120.0, f32::max).min(340.0);
-    let h: f32 = v
-        .iter()
+    let h = items_height(&v);
+    let max_h = (ctx.h - 24.0).max(ROW * 3.0 + 14.0);
+    (w.ceil() + 68.0, (h + 14.0).min(max_h))
+}
+
+fn items_height(v: &[Option<Item>]) -> f32 {
+    v.iter()
         .map(|i| match i {
             None => GAP,
             Some(item) if item.glyph == HEADER => HEAD_ROW,
             Some(_) => ROW,
         })
-        .sum();
-    (w.ceil() + 68.0, h + 14.0)
+        .sum()
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
+    let a = ui.p.area().inset(7.0, 7.0);
+    let v = items(ui.st, m);
+    let total_h = items_height(&v);
+    if total_h > a.h + 0.5 {
+        ui.out.body = Some((a, total_h));
+    } else {
+        draw_items(ui, a, v);
+    }
+}
+
+pub fn body(ui: &mut Ui, m: &Menu) {
+    let a = ui.p.area();
+    let v = items(ui.st, m);
+    draw_items(ui, a, v);
+}
+
+fn draw_items(ui: &mut Ui, mut a: smooth_core::Rect, v: Vec<Option<Item>>) {
     let c = ui.c;
-    let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, m) {
+    for i in v {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);

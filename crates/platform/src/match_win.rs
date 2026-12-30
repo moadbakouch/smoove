@@ -578,19 +578,13 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
     set.retain(|&h| unsafe { IsWindow(Some(util::hwnd(h))).as_bool() });
 
     // Reset windows previously touched that are no longer in `hwnds` (e.g. went borderless fullscreen on
-    // another monitor, or cloaked on another Virtual Desktop when one of A3/A4 was toggled off).
+    // another monitor, or left the active managed list) so they never retain stale Smoove tinting.
     let mut prune = Vec::new();
     for &h in set.iter() {
         if !hwnds.contains(&h) {
-            if borders.is_none() {
-                let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
-            }
-            if caption.is_none() {
-                let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
-            }
-            if borders.is_none() && caption.is_none() {
-                prune.push(h);
-            }
+            let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
+            let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+            prune.push(h);
         }
     }
     for h in prune {

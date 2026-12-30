@@ -293,7 +293,7 @@ pub fn body(ui: &mut Ui) {
         for row in ordered[..asked(st)].chunks(2) {
             for (t, mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
-                let q = &t.turns[0].question;
+                let q = t.turns.first().map_or("", |turn| turn.question.as_str());
                 let s = ui.spot(r, q, 12.0, Act::AskTalk(t.id));
                 s.detail = t.who().name().into();
                 s.alt = Act::Open(What::Menu(Menu::Talk(t.id)));
@@ -580,14 +580,14 @@ fn past_body(ui: &mut Ui) {
         let mut r = q;
         let bin = r.cut_right(38.0).center(32.0, 32.0);
         let pin = r.cut_right(38.0).center(32.0, 32.0);
-        let asked = &t.turns[0].question;
+        let asked = t.turns.first().map_or("", |turn| turn.question.as_str());
         let s = ui.spot(r, asked, 13.0, Act::AskTalk(t.id));
         s.role = Role::Radio(i == st.selected);
         s.alt = Act::Open(What::Menu(Menu::Talk(t.id)));
         let (pin_gl, pin_lbl, pin_col) = if t.pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Pin"), c.dim) };
         ui.p.icon(pin_gl, pin, 14.0, pin_col);
         ui.spot(pin, pin_lbl, pin.h / 2.0, Act::AskPin(t.id)).tip = Some(pin_lbl.into());
-        ui.icon_button(bin, g::DELETE, tr("Delete"), Act::AskForget(t.id)).detail = asked.clone();
+        ui.icon_button(bin, g::DELETE, tr("Delete"), Act::AskForget(t.id)).detail = asked.to_string();
         let r = r.inset(12.0, 0.0);
         ui.text(asked, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
         let n = plural(t.turns.len() as u64, "question", "questions", ["question", "questions"]);

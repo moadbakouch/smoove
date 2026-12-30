@@ -717,6 +717,8 @@ impl StageStripScene {
                 if !dur.is_zero() && (from_x - target_x).abs() > 0.5 {
                     if let Ok(ax) = tree.curve(from_x, target_x, dur) {
                         let _ = tx.SetOffsetX(&ax);
+                    } else {
+                        let _ = tx.SetOffsetX2(target_x);
                     }
                 } else {
                     let _ = tx.SetOffsetX2(target_x);

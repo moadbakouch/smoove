@@ -188,6 +188,12 @@ pub fn suppress_toast_now(h: HWND) -> bool {
     unsafe {
         if suppress_banners() && IsWindowVisible(h).as_bool() {
             let _ = ShowWindow(h, SW_HIDE);
+            if let Ok(mut list) = HID_TOASTS.try_lock() {
+                let id = crate::util::id(h);
+                if !list.contains(&id) {
+                    list.push(id);
+                }
+            }
         }
     }
     wake();
@@ -203,7 +209,7 @@ pub fn parse_guid(s: &str) -> Option<GUID> {
     let d3 = u16::from_str_radix(parts.next()?, 16).ok()?;
     let p4 = parts.next()?;
     let p5 = parts.next()?;
-    if parts.next().is_some() || p4.len() != 4 || p5.len() != 12 {
+    if parts.next().is_some() || p4.len() != 4 || p5.len() != 12 || !p4.is_ascii() || !p5.is_ascii() {
         return None;
     }
     let mut d4 = [0u8; 8];

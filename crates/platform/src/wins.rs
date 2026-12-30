@@ -929,7 +929,7 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
             let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
             let _ = GetWindowPlacement(w, &mut p);
             p.length = size_of::<WINDOWPLACEMENT>() as u32;
-            p.flags = if is_cloaked { WPF_ASYNCWINDOWPLACEMENT } else { WINDOWPLACEMENT_FLAGS(0) };
+            p.flags = WPF_ASYNCWINDOWPLACEMENT;
             p.showCmd = if is_fg { SW_SHOWNORMAL.0 as u32 } else { SW_SHOWNOACTIVATE.0 as u32 };
             p.rcNormalPosition = RECT { left: work_r.x.round() as i32, top: work_r.y.round() as i32, right: work_r.right().round() as i32, bottom: work_r.bottom().round() as i32 };
             let ok = SetWindowPlacement(w, &p).is_ok();

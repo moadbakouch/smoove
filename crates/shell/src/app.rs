@@ -1816,7 +1816,7 @@ impl App {
                     self.st.preview_media_error = None;
                     if let Some((path, is_video)) = media_start {
                         self.st.preview_playing = true;
-                        self.preview_media_send(os::preview_media::MediaCmd::Play { seq, path, is_video });
+                        self.preview_media_send(os::preview_media::MediaCmd::Play { seq, path, is_video, volume: self.st.preview_media_vol, muted: self.st.preview_media_muted });
                     } else {
                         self.st.preview_playing = false;
                         self.preview_media_stop();
@@ -2726,11 +2726,17 @@ impl App {
                 self.reached.push(s.m.id);
             }
             // Determine whether a fullscreen window is genuinely ON TOP of this screen (never let a borderless
-            // fullscreen game sitting in the background behind a desktop window block the taskbar!).
-            let full_h = if front != 0 && wins::monitor_of(front) == s.m.id {
-                (wins::fullscreen(front) == Some(s.m.id)).then_some(front)
+            // fullscreen game sitting in the background behind a desktop window block the taskbar, AND never
+            // let a tiny focused dialog/popup hide a borderless fullscreen game right behind it!).
+            let mon_area = (s.m.w as f32 * s.m.h as f32).max(1.0);
+            let front_on_mon = front != 0 && wins::monitor_of(front) == s.m.id;
+            let front_is_full = front_on_mon && wins::fullscreen(front) == Some(s.m.id);
+            let front_covers_desk = front_on_mon && wins::frame_info(front).is_some_and(|(r, max)| max || (r.w * r.h) >= mon_area * 0.25);
+            let full_h = if front_is_full {
+                Some(front)
+            } else if front_covers_desk {
+                None
             } else {
-                let mon_area = (s.m.w as f32 * s.m.h as f32).max(1.0);
                 let mut found = None;
                 for w in self.st.wins.iter().filter(|w| w.monitor == s.m.id && !w.minimized).take(8) {
                     if wins::fullscreen(w.hwnd) == Some(s.m.id) {
@@ -2846,7 +2852,8 @@ impl App {
             }
         } else {
             self.take_over();
-            if self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
+            // Never re-engage StageFlow or reload multi-GB local models into VRAM during a brief `Win` key press in a game!
+            if self.called.is_none() && self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
                 if !self.stage_mgr.is_current_desktop_engaged() {
                     self.stage_engage();
                 } else {
@@ -2858,7 +2865,6 @@ impl App {
                     self.stage_sync_strips();
                 }
             }
-            // Never reload multi-GB local models into VRAM during a brief `Win` key press in a game!
             if self.called.is_none() && self.st.cfg.search.local_idle == smooth_core::config::LocalIdle::Always && !self.ai_manually_unloaded {
                 if let Some(model) = self.preferred_ollama_model() {
                     jobs::update_local_idle(&self.link, smooth_core::config::LocalIdle::Always, Some(model));
@@ -3306,9 +3312,15 @@ impl App {
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
         if let What::Settings(page) = what {
+            if self.panel() == Some(&What::Preview) {
+                self.close_preview();
+            }
             return self.open_desk(Desk::Settings(page));
         }
         if what == What::Folders {
+            if self.panel() == Some(&What::Preview) {
+                self.close_preview();
+            }
             return self.open_desk(Desk::Folders);
         }
         if matches!(what, What::Start | What::Menu(Menu::Home | Menu::Power)) {
@@ -4352,12 +4364,16 @@ impl App {
                 }
             }
             os::shell_menu::MouseHit::DesktopLeft(px, py) => {
-                // Never tuck the active stage when the user clicked empty desktop merely to dismiss an open Smoove panel/menu!
-                if self.shown.panel.is_some() || self.shown.menu.is_some() || self.tray_menu.is_some() {
+                // Never tuck the active stage when the user clicked empty desktop merely to dismiss an open Smoove panel/menu,
+                // or while a game / fullscreen app / active window drag is in progress!
+                if self.game || self.stage_win_drag.is_some() || self.shown.panel.is_some() || self.shown.menu.is_some() || self.tray_menu.is_some() {
                     return;
                 }
                 if self.st.cfg.bar.stage.enabled && self.st.cfg.bar.stage.desktop_click && !os::shell_menu::desktop_point_has_icon(px, py) {
                     if let Some((mon, _, _)) = find_mon(px, py) {
+                        if self.played.contains(&mon) || self.covered.contains(&mon) {
+                            return;
+                        }
                         // When restoring from desktop reveal, launch the incoming flight directly from its bezel-peek pose!
                         let was_revealed = self.stage_mgr.is_desktop_revealed(mon);
                         let peek_from = if was_revealed {
@@ -5834,7 +5850,12 @@ impl App {
         if !tucked.is_empty() && self.st.active != 0 && wins::exists(self.st.active) {
             wins::activate(self.st.active);
         }
-        wins::reset_tracked_stage_transitions();
+        // Delay re-enabling DWM transitions slightly so async `restore_silent` messages execute
+        // without triggering Windows' native bottom-taskbar zoom animation.
+        util::thread("stage-reset-dwm", || {
+            std::thread::sleep(Duration::from_millis(260));
+            wins::reset_tracked_stage_transitions();
+        });
     }
 
     fn stage_on_focus(&mut self, h: isize) {
@@ -5904,16 +5925,18 @@ impl App {
 
     /// Cleanly interrupt any in-flight StageFlow transition when a new rapid click arrives,
     /// without stalling on stale `BitBlt`/`flush_dwm` captures or bouncing windows that are about to be tucked.
-    fn stage_interrupt_pending(&mut self, incoming_tucks: &[isize]) {
+    fn stage_interrupt_pending(&mut self, incoming_tucks: &[isize], mon_hint: Option<isize>) {
         self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageFinish);
-        self.cancel(Tick::StageWaitReady);
-        self.cancel(Tick::StageCleanup);
         self.stage_launch = None;
-        self.stage_wait = None;
+        if mon_hint.is_none() || self.stage_wait.as_ref().is_some_and(|w| Some(w.monitor) == mon_hint) {
+            self.cancel(Tick::StageWaitReady);
+            self.cancel(Tick::StageCleanup);
+            self.stage_wait = None;
+        }
         self.stage_flying_out.clear();
         self.stage_just_landed.clear();
-        self.stage_host.finish_flights(None);
+        self.stage_host.finish_flights(mon_hint);
         if let Some(mut p) = self.stage_anim.take() {
             p.restore.retain(|h| !incoming_tucks.contains(h));
             p.place.retain(|(h, _)| !incoming_tucks.contains(h));
@@ -5940,7 +5963,7 @@ impl App {
     /// Execute a stage switch/merge/split with zero Windows bottom-taskbar zoom and full-monitor GPU 3D sideways flight!
     fn stage_animate_and_execute(&mut self, fx: smooth_core::stage::StageActions, mon_hint: Option<isize>, from_card: Option<(Rect, f32, f32)>) {
         if self.stage_launch.is_some() || self.stage_anim.is_some() || self.stage_wait.is_some() {
-            self.stage_interrupt_pending(&fx.tuck);
+            self.stage_interrupt_pending(&fx.tuck, mon_hint);
         }
         if fx.is_empty() {
             self.stage_sync_strips();
@@ -6399,7 +6422,10 @@ impl App {
                 }
             }
             if let Some(f) = w.focus {
-                if wins::foreground() != f && wins::exists(f) && !wins::is_iconic(f) {
+                let fg = wins::foreground();
+                // Only re-assert focus if nothing else (besides Smoove/Desktop) took foreground intentionally.
+                let fg_is_ours_or_none = fg == 0 || self.stage_host.is_own_window(fg) || self.screens.iter().any(|s| s.input == fg);
+                if fg != f && fg_is_ours_or_none && wins::exists(f) && !wins::is_iconic(f) {
                     wins::front(f);
                 }
             }
@@ -6411,7 +6437,9 @@ impl App {
             return;
         }
         if let Some(f) = w.focus.take() {
-            if wins::foreground() != f && wins::exists(f) && !wins::is_iconic(f) {
+            let fg = wins::foreground();
+            let fg_is_ours_or_none = fg == 0 || self.stage_host.is_own_window(fg) || self.screens.iter().any(|s| s.input == fg);
+            if fg != f && fg_is_ours_or_none && wins::exists(f) && !wins::is_iconic(f) {
                 wins::front(f);
             }
         }
@@ -6454,12 +6482,12 @@ impl App {
         self.cancel(Tick::StageCleanup);
         self.cancel(Tick::StageWaitReady);
         self.stage_launch = None;
-        self.stage_wait = None;
         if self.stage_anim.is_some() {
+            // Let `stage_finish_pending` own the handover shield and arm `StageWaitReady` / `StageCleanup`.
             self.stage_finish_pending();
-            self.stage_wait = None;
-            self.cancel(Tick::StageWaitReady);
+            return;
         }
+        self.stage_wait = None;
         self.stage_flying_out.clear();
         self.stage_host.finish_flights(None);
         self.stage_in_flight.clear();
@@ -6479,7 +6507,11 @@ impl App {
     }
 
     pub fn stage_park(&mut self, hwnd: isize) {
-        if !self.st.cfg.bar.stage.enabled {
+        if !self.st.cfg.bar.stage.enabled || self.game {
+            return;
+        }
+        let full = wins::fullscreen(hwnd).is_some();
+        if full || self.plays(hwnd, full).2 {
             return;
         }
         let mon = self.st.wins.iter().find(|w| w.hwnd == hwnd).map(|w| w.monitor);

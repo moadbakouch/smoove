@@ -233,6 +233,18 @@ impl Ears {
         out
     }
 }
+impl Drop for Ears {
+    fn drop(&mut self) {
+        let (on_new, on_state): (IAudioSessionNotification, IAudioSessionEvents) = (self.listener.to_interface(), self.listener.to_interface());
+        unsafe {
+            for (m, list) in self.held.drain(..) {
+                let _ = m.UnregisterSessionNotification(&on_new);
+                list.iter().for_each(|c| drop(c.0.UnregisterAudioSessionNotification(&on_state)));
+            }
+            let _ = self.e.UnregisterEndpointNotificationCallback(&self.listener.to_interface::<IMMNotificationClient>());
+        }
+    }
+}
 
 /// So long after the last value of a slider everything is looked up again.
 const SETTLE: Duration = Duration::from_millis(120);
@@ -422,8 +434,10 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         let f = c.GetMixFormat()?;
         let (tag, cb_size, channels, rate, bits) = ((*f).wFormatTag, (*f).cbSize, (*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
         const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
-        let is_float = tag == 3 || (tag == 0xFFFE && cb_size >= 22 && std::ptr::read_unaligned((f as *const u8).add(24) as *const GUID) == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
-        let is_pcm32 = !is_float && bits == 32;
+        const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+        let subtype = (tag == 0xFFFE && cb_size >= 22).then(|| std::ptr::read_unaligned((f as *const u8).add(24) as *const GUID));
+        let is_float = tag == 3 || subtype == Some(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        let is_pcm32 = bits == 32 && (tag == 1 || subtype == Some(KSDATAFORMAT_SUBTYPE_PCM));
         let r = if (is_float && bits == 32) || is_pcm32 {
             c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None)
         } else {

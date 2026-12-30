@@ -1,0 +1,4 @@
+# Statically link the MSVC C runtime so smoove.exe runs on fresh Windows PCs and VMs
+# (e.g. Parallels on Apple Silicon) without requiring the Visual C++ Redistributable.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

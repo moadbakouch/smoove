@@ -170,28 +170,28 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::DesktopView(sz) => {
-                util::thread("desktop-view", move || smooth_platform::shell_menu::desktop_set_icon_size(sz));
+                util::thread_sta("desktop-view", move || smooth_platform::shell_menu::desktop_set_icon_size(sz));
             }
             Act::DesktopAutoArrange => {
-                util::thread("desktop-arrange", smooth_platform::shell_menu::desktop_toggle_auto_arrange);
+                util::thread_sta("desktop-arrange", smooth_platform::shell_menu::desktop_toggle_auto_arrange);
             }
             Act::DesktopToggleIcons => {
-                util::thread("desktop-icons", smooth_platform::shell_menu::desktop_toggle_icons);
+                util::thread_sta("desktop-icons", smooth_platform::shell_menu::desktop_toggle_icons);
             }
             Act::DesktopSort(by) => {
-                util::thread("desktop-sort", move || smooth_platform::shell_menu::desktop_sort(by));
+                util::thread_sta("desktop-sort", move || smooth_platform::shell_menu::desktop_sort(by));
             }
             Act::DesktopRefresh => {
-                util::thread("desktop-refresh", smooth_platform::shell_menu::desktop_refresh);
+                util::thread_sta("desktop-refresh", smooth_platform::shell_menu::desktop_refresh);
             }
             Act::DesktopPaste => {
                 let owner = self.link_host();
-                util::thread("desktop-paste", move || {
+                util::thread_sta("desktop-paste", move || {
                     let _ = smooth_platform::shell_menu::desktop_paste(owner);
                 });
             }
             Act::DesktopNew(kind) => {
-                util::thread("desktop-new", move || {
+                util::thread_sta("desktop-new", move || {
                     let _ = smooth_platform::shell_menu::desktop_create_new(kind);
                 });
             }
@@ -217,7 +217,7 @@ impl App {
             }
             Act::FilesOpenWith => {
                 if let Some(p) = self.st.explorer_files.first().cloned() {
-                    util::thread("file-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
+                    util::thread_sta("file-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
                 }
             }
             Act::FilesCopy(cut) => {
@@ -247,12 +247,16 @@ impl App {
             }
             Act::FilesProperties => {
                 if let Some(p) = self.st.explorer_files.first().cloned() {
-                    util::thread("file-props", move || smooth_platform::shell_menu::show_properties(&p));
+                    util::thread_sta("file-props", move || {
+                        smooth_platform::shell_menu::show_properties(&p);
+                        // Keep the STA COM apartment alive long enough for the modeless property sheet to initialize.
+                        std::thread::sleep(Duration::from_secs(3));
+                    });
                 }
             }
             Act::FilesRecycle => {
                 let files = self.st.explorer_files.clone();
-                util::thread("file-recycle", move || {
+                util::thread_sta("file-recycle", move || {
                     let _ = smooth_platform::shell_menu::recycle_files(&files);
                 });
             }
@@ -265,7 +269,7 @@ impl App {
             Act::PreviewPath(path) => self.open_preview_for(path, at.monitor),
             Act::PreviewOpenWith => {
                 if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {
-                    util::thread("preview-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
+                    util::thread_sta("preview-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
                 }
             }
             Act::PreviewShare => {
@@ -277,6 +281,8 @@ impl App {
             Act::PreviewPin => {
                 self.preview_hold.toggle_pin();
                 self.st.preview_pinned = self.preview_hold.is_pinned();
+                // Keep Spacebar free for normal typing while Preview is pinned.
+                smooth_platform::keys::PREVIEW_OPEN.store(!self.st.preview_pinned && self.panel() == Some(&What::Preview), std::sync::atomic::Ordering::Relaxed);
                 self.dirty |= topic::VIEW;
             }
             Act::PreviewClose => self.close_preview(),
@@ -421,11 +427,11 @@ impl App {
                 let mut ended_any = false;
                 let mut refused_any = false;
                 if smooth_core::stats::can_end_process_exe(&exe) {
-                    for pid in pids {
+                    for (pid, created) in pids {
                         if pid <= 4 || pid == own {
                             continue;
                         }
-                        if wins::end_task(pid) {
+                        if wins::end_task_verified(pid, &exe, created) {
                             ended_any = true;
                         } else {
                             refused_any = true;

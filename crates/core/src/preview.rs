@@ -44,8 +44,8 @@ impl HoldState {
                 *self = Self::Holding { down_ms: now_ms };
                 PreviewAction::Open
             }
-            Self::Holding { .. } => PreviewAction::None, // key repeat while held
-            Self::Tapped | Self::Pinned => {
+            Self::Holding { .. } | Self::Pinned => PreviewAction::None, // key repeat while held, or pinned (Esc/Close only)
+            Self::Tapped => {
                 *self = Self::Closed;
                 PreviewAction::Close
             }
@@ -108,6 +108,12 @@ pub enum PreviewKind {
 pub fn classify_path(path: &Path, is_dir: bool) -> PreviewKind {
     if is_dir {
         return PreviewKind::Folder;
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let low = name.to_ascii_lowercase();
+        if matches!(low.as_str(), ".gitignore" | ".gitattributes" | ".editorconfig" | ".env" | "dockerfile" | "makefile" | "cmakelists.txt" | "cargo.lock") {
+            return PreviewKind::Code;
+        }
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -208,7 +214,7 @@ pub fn parse_clipboard_paths(text: &str) -> Vec<String> {
         let is_drive = bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/');
         let is_unc = s.starts_with(r"\\") && s.len() > 4;
         if is_drive || is_unc {
-            out.push(s.to_string());
+            out.push(s.replace('/', "\\"));
         }
     }
     out
@@ -249,6 +255,7 @@ pub fn decode_text(bytes: &[u8]) -> Option<String> {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => Some(s.to_string()),
+        Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok().map(str::to_string),
         Err(_) => Some(bytes.iter().map(|&b| b as char).collect()),
     }
 }

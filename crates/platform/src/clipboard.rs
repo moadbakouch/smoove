@@ -36,9 +36,9 @@ pub enum Clip {
     Png(Vec<u8>),
 }
 
-struct Open;
+pub(crate) struct Open;
 impl Open {
-    fn new(owner: isize) -> Option<Open> {
+    pub(crate) fn new(owner: isize) -> Option<Open> {
         // Another program may be holding it for a moment.
         for _ in 0..8 {
             if unsafe { OpenClipboard(Some(crate::util::hwnd(owner))) }.is_ok() {
@@ -149,8 +149,31 @@ pub fn has_excluded_format() -> bool {
         }
         let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
         if has(history) {
-            if let Some(_open) = Open::new(0) {
-                if bytes(history, 16).is_some_and(|b| b.first() == Some(&0)) {
+            // Fail closed under clipboard contention while a password manager may be writing.
+            let Some(_open) = Open::new(0) else { return true };
+            if bytes(history, 16).is_some_and(|b| if b.len() >= 4 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 0 } else { b.first() == Some(&0) }) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// True when the clipboard holds rich formatting, a pending Cut (`Preferred DropEffect`), or >200 KB text
+/// that cannot be losslessly round-tripped by `read_direct`/`write`.
+pub fn has_rich_or_cut_format() -> bool {
+    unsafe {
+        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
+        for name in [w!("Preferred DropEffect"), w!("HTML Format"), w!("Rich Text Format")] {
+            if has(RegisterClipboardFormatW(name)) {
+                return true;
+            }
+        }
+        if has(CF_UNICODETEXT.0 as u32) {
+            let Some(_open) = Open::new(0) else { return true };
+            if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+                let sz = GlobalSize(HGLOBAL(h.0));
+                if sz >= LONGEST.saturating_mul(2) {
                     return true;
                 }
             }
@@ -159,34 +182,22 @@ pub fn has_excluded_format() -> bool {
     }
 }
 
-/// True when the clipboard currently contains zero formats or only blank whitespace text.
+/// True only when the clipboard currently contains zero formats.
 pub fn is_empty() -> bool {
-    unsafe {
-        if CountClipboardFormats() == 0 {
-            return true;
-        }
-        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok() || IsClipboardFormatAvailable(RegisterClipboardFormatW(PNG)).is_ok() {
-            return false;
-        }
-        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok() {
-            if let Some(_open) = Open::new(0) {
-                if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
-                    return text_in(HGLOBAL(h.0)).is_none();
-                }
-            }
-        }
-        false
-    }
+    unsafe { CountClipboardFormats() == 0 }
 }
 
 /// Empty the clipboard (used only to restore an originally-empty clipboard after a 3rd-party preview probe).
 pub fn clear(owner: isize) {
     unsafe {
-        if OpenClipboard(Some(crate::util::hwnd(owner))).is_ok() {
-            let _ = EmptyClipboard();
-            let _ = CloseClipboard();
-        }
+        let Some(_open) = Open::new(owner) else { return };
+        let _ = EmptyClipboard();
     }
+}
+
+/// End any active internal clipboard suppression window immediately.
+pub fn clear_suppression() {
+    SUPPRESS_UNTIL_MS.store(0, Relaxed);
 }
 
 fn read_open() -> Option<Clip> {
@@ -251,14 +262,17 @@ fn dib(b: &[u8]) -> Option<Pixels> {
         if h.biCompression != BI_RGB.0 && h.biCompression != BI_BITFIELDS.0 {
             return None;
         }
+        if h.biClrUsed > 256 {
+            return None;
+        }
         let colors = if h.biBitCount <= 8 {
             if h.biClrUsed > 0 {
-                h.biClrUsed.min(256)
+                h.biClrUsed
             } else {
                 1 << h.biBitCount
             }
         } else {
-            h.biClrUsed.min(256)
+            h.biClrUsed
         };
         let masks: usize = if h.biCompression == BI_BITFIELDS.0 && h.biSize == 40 { 12 } else { 0 };
         let start = (h.biSize as usize).checked_add(masks)?.checked_add((colors as usize).checked_mul(4)?)?;
@@ -310,10 +324,19 @@ fn put(format: u32, data: &[u8]) -> bool {
     }
 }
 pub fn write(owner: isize, c: &Clip) -> bool {
+    write_with_flags(owner, c, false)
+}
+
+/// Restore a clipboard item privately so Windows `Win+V` / Cloud Clipboard history does not log a duplicate.
+pub fn write_private(owner: isize, c: &Clip) -> bool {
+    write_with_flags(owner, c, true)
+}
+
+fn write_with_flags(owner: isize, c: &Clip, exclude_history: bool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
-        match c {
+        let ok = match c {
             Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
             Clip::Files(f) => {
                 // DROPFILES: offset 20, unicode names, a double zero at the end.
@@ -329,7 +352,14 @@ pub fn write(owner: isize, c: &Clip) -> bool {
                 let plain = crate::image::decode(b, 0).is_ok_and(|p| put(CF_DIB.0 as u32, &as_dib(&p)));
                 put(RegisterClipboardFormatW(PNG), b) || plain
             }
+        };
+        if ok && exclude_history {
+            let zero = 0u32.to_le_bytes();
+            let _ = put(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
+            let _ = put(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
+            let _ = put(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
         }
+        ok
     }
 }
 

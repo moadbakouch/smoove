@@ -469,13 +469,22 @@ pub fn launch_item(target: &str, args: &str, admin: bool) -> bool {
         return crate::util::open(target);
     }
     let args = args.trim();
-    if admin && lower.ends_with(".lnk") {
+    // Normalize forward-slash drive/UNC paths (e.g. `C:/Tools/app.exe`) to Windows backslashes.
+    let normalized;
+    let target = if (target.len() >= 3 && target.as_bytes()[0].is_ascii_alphabetic() && target.as_bytes()[1] == b':' && target.as_bytes()[2] == b'/') || target.starts_with("//") {
+        normalized = target.replace('/', "\\");
+        normalized.as_str()
+    } else {
+        target
+    };
+    let lower = target.to_ascii_lowercase();
+    if (admin || !args.is_empty()) && lower.ends_with(".lnk") {
         let (resolved_target, resolved_args) = behind(target);
         if !resolved_target.is_empty() {
             let effective_args = if args.is_empty() { resolved_args.as_str() } else { args };
-            return crate::util::run(&resolved_target, effective_args, true);
+            return crate::util::run(&resolved_target, effective_args, admin);
         }
-        return crate::util::run(target, args, true);
+        return crate::util::run(target, args, admin);
     }
     if target.contains(":\\") || target.starts_with("\\\\") || [".exe", ".bat", ".cmd", ".com", ".msi"].iter().any(|ext| lower.ends_with(ext)) {
         return crate::util::run(target, args, admin);

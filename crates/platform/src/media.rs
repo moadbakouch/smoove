@@ -170,7 +170,8 @@ fn read(s: &Session, song: &Song, sources: usize) -> Result<Track> {
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
     let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
+    let start = t.StartTime()?.Duration as f64 / TICKS;
+    let end = t.EndTime()?.Duration as f64 / TICKS - start;
     // The position is as old as its timestamp says.
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -181,7 +182,7 @@ fn read(s: &Session, song: &Song, sources: usize) -> Result<Track> {
         artist: song.1.clone(),
         cover: song.2.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
+        position: ((t.Position()?.Duration as f64 / TICKS - start) + age).max(0.0),
         duration: end.max(0.0),
         at: Instant::now(),
         can_next: c.IsNextEnabled()?,
@@ -298,7 +299,10 @@ pub fn start(post: Post<MediaState>) -> Sender<Cmd> {
                     Cmd::Toggle | Cmd::ForApp(_, Transport::Toggle) => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Cmd::Next | Cmd::ForApp(_, Transport::Next) => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev | Cmd::ForApp(_, Transport::Prev) => s.TrySkipPreviousAsync().map(|_| ()),
-                    Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((*t * TICKS) as i64).map(|_| ()),
+                    Cmd::Seek(t) => {
+                        let start = s.GetTimelineProperties().and_then(|tl| tl.StartTime()).map_or(0i64, |st| st.Duration);
+                        s.TryChangePlaybackPositionAsync(start.saturating_add((*t * TICKS) as i64)).map(|_| ())
+                    }
                     _ => Ok(()),
                 };
             }

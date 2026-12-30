@@ -31,6 +31,10 @@ pub fn get(url: &str) -> Result<String> {
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
 }
+/// The server refused or throttled the request (e.g. GitHub API unauthenticated IP rate limit).
+pub fn rate_limited(e: &Error) -> bool {
+    e.code() == status(403) || e.code() == status(429)
+}
 fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }
@@ -82,8 +86,9 @@ fn crack_https(url: &str) -> Result<(HSTRING, HSTRING, u16)> {
 }
 
 /// Not more than `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
-    let (code, body) = ask("GET", url, "", &[], limit, |_| {}, so_far)?;
+pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    let recv_ms = if limit > LIMIT { 45_000 } else { 15_000 };
+    let (code, body) = ask_with_proxy_fallback("GET", url, "", &[], limit, recv_ms, |_| {}, &mut so_far)?;
     if code == 200 {
         Ok(body)
     } else {
@@ -92,16 +97,44 @@ pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u
 }
 /// Send something and hear what comes back, whatever the server thinks of it: its code and its words. `headers` end with a line
 /// break each. `sent` hears how much is on its way.
-pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, sent: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
-    ask(method, url, headers, body, limit, sent, |_| {})
+pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, mut sent: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
+    ask_with_proxy_fallback(method, url, headers, body, limit, 30_000, &mut sent, |_| {})
 }
-fn ask(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, mut sent: impl FnMut(usize), mut so_far: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
+#[allow(clippy::too_many_arguments)]
+fn ask_with_proxy_fallback(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, recv_ms: i32, mut sent: impl FnMut(usize), mut so_far: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
+    match ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, &mut sent, &mut so_far) {
+        Ok(r) => Ok(r),
+        Err(e) => {
+            // Retry direct (NO_PROXY) when Windows WPAD / auto-proxy service is disabled or broken
+            // (common on debloated Windows installs, VPNs, and home networks without a WPAD server).
+            let code = (e.code().0 as u32) & 0xFFFF;
+            let proxy_err = matches!(code, 12180 | 12167 | 12166 | 12178 | 12002 | 12029);
+            if proxy_err {
+                ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_NO_PROXY, sent, so_far)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn ask(
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    limit: usize,
+    recv_ms: i32,
+    proxy: WINHTTP_ACCESS_TYPE,
+    mut sent: impl FnMut(usize),
+    mut so_far: impl FnMut(usize),
+) -> Result<(u32, Vec<u8>)> {
     let (host, path, port) = crack_https(url)?;
     unsafe {
         let agent = HSTRING::from(concat!("Smoove/", env!("CARGO_PKG_VERSION")));
-        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
-        // A file takes its time on a slow line.
-        WinHttpSetTimeouts(s.0, 5000, 5000, if body.is_empty() { 5000 } else { 30000 }, if body.is_empty() { 10000 } else { 30000 })?;
+        let s = Handle::new(WinHttpOpen(&agent, proxy, None, None, 0))?;
+        // A file takes its time on a slow line or antivirus scanning proxy.
+        WinHttpSetTimeouts(s.0, 10_000, 10_000, if body.is_empty() { 10_000 } else { 30_000 }, recv_ms)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, port, 0))?;
         let r = Handle::new(WinHttpOpenRequest(c.0, &HSTRING::from(method), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;

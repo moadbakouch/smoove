@@ -1031,7 +1031,7 @@ fn rows(l: &mut List, p: Page) {
                     cfg.look.match_win.enabled,
                     |c| {
                         c.look.match_win.enabled ^= true;
-                        if c.look.match_win.enabled && !c.look.match_win.accent && !c.look.match_win.theme && !c.look.match_win.borders && !c.look.match_win.title_bars {
+                        if c.look.match_win.enabled && !c.look.match_win.any_active() {
                             c.look.match_win.accent = true;
                             c.look.match_win.theme = true;
                             c.look.match_win.borders = true;

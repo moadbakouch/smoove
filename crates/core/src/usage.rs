@@ -79,7 +79,7 @@ impl Plan {
         let from = from.into_iter().map(|w| w.current(now));
         match which {
             Number::Fullest => from.max_by(|a, b| a.used.total_cmp(&b.used)),
-            Number::Session => from.min_by_key(|w| w.length),
+            Number::Session => from.min_by_key(|w| if w.length == 0 { i64::MAX } else { w.length }),
             Number::Week => from.min_by_key(|w| (w.length - 7 * DAY).abs()),
         }
     }
@@ -152,7 +152,9 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let limits = v.get("rate_limits")?;
     let win = |k: &str, length: i64| {
         let w = limits.get(k)?;
-        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
+        let used = (num(w, &["used_percentage"])? as f32).clamp(0.0, 100.0);
+        let resets_at = w.get("resets_at").and_then(moment).unwrap_or(0);
+        Some(Window { label: String::new(), used, resets_at, length })
     };
     let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
@@ -246,9 +248,11 @@ pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
         let mut windows = vec![];
         for k in ["primary", "secondary"] {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
+            let Some(used) = num(w, &["used_percent", "usedPercent"]) else { continue };
             let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
-            let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t))).unwrap_or(0);
-            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long });
+            let resets_at =
+                w.get("resets_at").or_else(|| w.get("resetsAt")).or_else(|| w.get("reset_at")).and_then(moment).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t))).unwrap_or(0);
+            windows.push(Window { label: String::new(), used: (used as f32).clamp(0.0, 100.0), resets_at, length: long });
         }
         (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
     })

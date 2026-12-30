@@ -376,8 +376,13 @@ fn hdr(m: isize, set: Option<f32>) -> Option<f32> {
         unsafe {
             if let Some(v) = set {
                 let s = SetWhite { header: header::<SetWhite>(SET_WHITE, &t), white: white_of(v), last: 1 };
-                if DisplayConfigSetDeviceInfo(&s.header) != 0 {
-                    REFUSED.store(true, Ordering::Relaxed);
+                let code = DisplayConfigSetDeviceInfo(&s.header);
+                if code != 0 {
+                    // Only latch REFUSED permanently when Windows explicitly reports ERROR_NOT_SUPPORTED (50);
+                    // transient wake/HDR/mode-switch errors must not disable HDR brightness until restart.
+                    if code == 50 {
+                        REFUSED.store(true, Ordering::Relaxed);
+                    }
                     return None;
                 }
                 out = set;

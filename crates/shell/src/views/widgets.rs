@@ -384,7 +384,7 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         let kill_r = r.cut_right(28.0).center(26.0, 26.0);
-        let killable = smooth_core::stats::can_end_process_exe(&p.exe) && p.pids.iter().any(|&pid| pid > 4 && pid != own);
+        let killable = smooth_core::stats::can_end_process_exe(&p.exe) && p.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
         if killable {
             let name = st.app_name(&p.exe);
             let s = ui.icon_button(kill_r, g::STOP, &format!("{} {name}", tr("End task")), Act::EndExe(p.exe.clone(), p.pids.clone()));
@@ -988,9 +988,9 @@ mod app_media_tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut st = State::new(Default::default(), look);
         st.top = vec![
-            smooth_platform::stats::Process { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![4242, 4243], cpu: 0.35, memory: 900 << 20 },
-            smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![1200], cpu: 0.08, memory: 200 << 20 },
-            smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![std::process::id()], cpu: 0.01, memory: 40 << 20 },
+            smooth_platform::stats::Process { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1), (4243, 2)], cpu: 0.35, memory: 900 << 20 },
+            smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![(1200, 1)], cpu: 0.08, memory: 200 << 20 },
+            smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![(std::process::id(), 1)], cpu: 0.01, memory: 40 << 20 },
         ];
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         for island in [Island::Cpu, Island::Memory] {

@@ -550,6 +550,11 @@ impl StageManager {
         out
     }
 
+    /// Group ID containing `hwnd` on the current virtual desktop, if managed.
+    pub fn group_of(&self, hwnd: isize) -> Option<u64> {
+        self.desk()?.groups.iter().find(|g| g.windows.contains(&hwnd)).map(|g| g.id)
+    }
+
     /// All currently managed window HWNDs on the current virtual desktop (used for `DWMWA_TRANSITIONS_FORCEDISABLED`).
     pub fn managed_hwnds(&self) -> Vec<isize> {
         self.desk().map(|d| d.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default()

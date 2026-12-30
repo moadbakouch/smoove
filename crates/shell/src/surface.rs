@@ -111,6 +111,8 @@ impl Moves {
             };
             if let Some((scroller, view, total)) = soft.filter(|s| s.2 >= s.1 + k) {
                 p.soften(scroller, view, total, SOFT * k)?;
+            } else {
+                p.unsoften()?;
             }
             self.list.insert(m.key.clone(), (p, m.under));
         }

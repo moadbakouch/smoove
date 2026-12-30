@@ -122,7 +122,7 @@ fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: 
     }
     if file_on && ctrl {
         let root = unsafe { GetAncestor(h, GA_ROOT) };
-        if !root.is_invalid() && class_of(root) == "CabinetWClass" && matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView") {
+        if !root.is_invalid() && class_of(root) == "CabinetWClass" && matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView" | "UIItemsView") {
             return Some(MouseHit::Explorer(id(root), pt.x, pt.y));
         }
     }
@@ -155,6 +155,10 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
                         return LRESULT(1);
                     }
                 }
+                // Clear any stale SWALLOW_UP (e.g. if previous RBUTTONUP was lost over an elevated window).
+                if info.dwExtraInfo != OURS {
+                    SWALLOW_UP.store(false, Relaxed);
+                }
             } else if STAGE_DESKTOP_CLICK.load(Relaxed) && info.dwExtraInfo != OURS {
                 if msg == WM_LBUTTONDOWN {
                     let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
@@ -163,7 +167,7 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
                     // Never treat a click that dismisses a Windows popup context menu (`#32768`) or active menu loop as a desktop reveal toggle!
                     let menu_open = FindWindowW(w!("#32768"), None).is_ok_and(|mh| !mh.is_invalid() && IsWindowVisible(mh).as_bool()) || {
                         let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-                        GetGUIThreadInfo(0, &mut gui).is_ok() && gui.flags.contains(GUI_INMENUMODE | GUI_POPUPMENUMODE)
+                        GetGUIThreadInfo(0, &mut gui).is_ok() && (gui.flags.contains(GUI_INMENUMODE) || gui.flags.contains(GUI_POPUPMENUMODE))
                     };
                     if !shift && !ctrl && !alt && !menu_open && is_desktop_hwnd(WindowFromPoint(info.pt)) {
                         LEFT_DOWN.set(Some((info.pt.x, info.pt.y, info.time)));
@@ -245,12 +249,15 @@ pub fn stop_hook() {
 }
 
 /// Forward a real right-click at `(x, y)` to Windows (marked `OURS` so our hook ignores it).
+/// Respects `SM_SWAPBUTTON` for left-handed mouse setups.
 pub fn send_windows_right_click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) } else { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) };
         let inputs = [
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_RIGHTDOWN, dwExtraInfo: OURS, ..Default::default() } } },
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_RIGHTUP, dwExtraInfo: OURS, ..Default::default() } } },
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
         ];
         SendInput(&inputs, size_of::<INPUT>() as i32);
     }
@@ -500,10 +507,11 @@ pub fn desktop_paste(owner: isize) -> bool {
     };
     let ok = unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() };
     if ok {
-        if is_cut && unsafe { OpenClipboard(Some(hwnd(owner))).is_ok() } {
-            unsafe {
-                let _ = EmptyClipboard();
-                let _ = CloseClipboard();
+        if is_cut {
+            if let Some(_open) = crate::clipboard::Open::new(owner) {
+                unsafe {
+                    let _ = EmptyClipboard();
+                }
             }
         }
         desktop_refresh();
@@ -539,10 +547,25 @@ pub fn selected_files(target_hwnd: isize) -> Vec<String> {
             return Vec::new();
         }
 
-        // On Windows 11 tabbed Explorer, `CabinetWClass` hosts one `ShellTabWindowClass` child for the
-        // currently active tab (topmost in child Z-order). Match that active tab first; fall back to
-        // matching the root `CabinetWClass` on Windows 11 builds where `IShellBrowser::GetWindow` returns it.
-        let active_tab = FindWindowExW(Some(hwnd(target_hwnd)), None, w!("ShellTabWindowClass"), None).ok().filter(|h| !h.is_invalid()).map(id);
+        // On Windows 11 tabbed Explorer, `CabinetWClass` hosts one `ShellTabWindowClass` child per tab;
+        // inactive tabs remain as hidden children, so locate the currently *visible* `ShellTabWindowClass`.
+        let mut active_tab = None;
+        let mut first_tab = None;
+        let mut after: Option<HWND> = None;
+        while let Ok(child) = FindWindowExW(Some(hwnd(target_hwnd)), after, w!("ShellTabWindowClass"), None) {
+            if child.is_invalid() {
+                break;
+            }
+            if first_tab.is_none() {
+                first_tab = Some(id(child));
+            }
+            if IsWindowVisible(child).as_bool() {
+                active_tab = Some(id(child));
+                break;
+            }
+            after = Some(child);
+        }
+        let active_tab = active_tab.or(first_tab);
         let count = sw.Count().unwrap_or(0);
         let mut fallback: Option<Vec<String>> = None;
         for i in 0..count {
@@ -605,10 +628,8 @@ pub fn clipboard_files(owner: isize, paths: &[String], cut: bool) -> bool {
     if paths.is_empty() {
         return false;
     }
+    let Some(_open) = crate::clipboard::Open::new(owner) else { return false };
     unsafe {
-        if OpenClipboard(Some(hwnd(owner))).is_err() {
-            return false;
-        }
         let _ = EmptyClipboard();
         let mut drop = vec![0u8; 20];
         drop[0] = 20;
@@ -620,7 +641,6 @@ pub fn clipboard_files(owner: isize, paths: &[String], cut: bool) -> bool {
             let effect = 2u32.to_le_bytes(); // DROPEFFECT_MOVE
             let _ = put_clip_bytes(fmt, &effect);
         }
-        let _ = CloseClipboard();
         ok
     }
 }
@@ -729,14 +749,22 @@ pub fn zip_files(paths: &[String]) -> Option<PathBuf> {
 pub fn rename_in_explorer(explorer_hwnd: isize) {
     if explorer_hwnd != 0 && crate::wins::exists(explorer_hwnd) {
         crate::wins::activate(explorer_hwnd);
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let inputs = [
-                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwExtraInfo: OURS, ..Default::default() } } },
-                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwFlags: KEYEVENTF_KEYUP, dwExtraInfo: OURS, ..Default::default() } } },
-            ];
-            unsafe {
-                SendInput(&inputs, size_of::<INPUT>() as i32);
+        std::thread::spawn(move || {
+            let target = hwnd(explorer_hwnd);
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let fg_ok = unsafe { GetForegroundWindow() == target };
+                let ctrl_up = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) >= 0 };
+                if fg_ok && ctrl_up {
+                    let inputs = [
+                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwExtraInfo: OURS, ..Default::default() } } },
+                        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwFlags: KEYEVENTF_KEYUP, dwExtraInfo: OURS, ..Default::default() } } },
+                    ];
+                    unsafe {
+                        SendInput(&inputs, size_of::<INPUT>() as i32);
+                    }
+                    break;
+                }
             }
         });
     }

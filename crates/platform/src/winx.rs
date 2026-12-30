@@ -78,14 +78,31 @@ pub fn expand_env(s: &str) -> String {
     }
 }
 
-/// Execute a C2 *Run* command line (supports `%ENV%`, quoted paths, URIs, and Run as administrator).
+/// Execute a C2 *Run* command line (supports `%ENV%`, quoted paths, unquoted spaced paths with args, URIs, and Run as administrator).
 pub fn execute_run(raw: &str, admin: bool) -> bool {
     let expanded = expand_env(raw.trim());
     if expanded.is_empty() {
         return false;
     }
-    // If the entire expanded string is an existing file or directory (even with spaces), open it whole.
-    let (target, args) = if Path::new(&expanded).exists() { (expanded, String::new()) } else { smooth_core::run::split_command(&expanded) };
+    // 1) Whole string is an existing file or folder.
+    // 2) Longest existing file prefix before a space (handles unquoted `C:\Program Files\App\app.exe --flag`).
+    // 3) Fallback to standard command splitting.
+    let (target, args) = if Path::new(&expanded).exists() {
+        (expanded, String::new())
+    } else if !expanded.starts_with('"') {
+        let mut longest = None;
+        for (idx, ch) in expanded.char_indices() {
+            if ch.is_whitespace() && idx > 0 {
+                let prefix = &expanded[..idx];
+                if Path::new(prefix).is_file() {
+                    longest = Some((prefix.to_string(), expanded[idx..].trim().to_string()));
+                }
+            }
+        }
+        longest.unwrap_or_else(|| smooth_core::run::split_command(&expanded))
+    } else {
+        smooth_core::run::split_command(&expanded)
+    };
     if target.is_empty() {
         return false;
     }

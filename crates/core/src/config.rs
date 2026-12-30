@@ -983,10 +983,10 @@ impl Config {
     /// New defaults are for new users. Whoever has used it before, so has a file `t`, keeps what they are used to where it says nothing.
     fn as_it_was(&mut self, t: &toml::Table) {
         let said = |section: &str, key: &str| t.get(section).and_then(|s| s.get(key));
-        if said("search", "style").is_none() {
+        if said("search", "style").and_then(|v| v.clone().try_into::<StartStyle>().ok()).is_none() {
             self.search.style = StartStyle::Panel;
         }
-        if said("search", "big").is_none() {
+        if said("search", "big").and_then(|v| v.as_bool()).is_none() {
             self.search.big = false;
         }
         if said("bar", "hide").and_then(|v| v.clone().try_into::<Hide>().ok()).is_none() {
@@ -1000,6 +1000,10 @@ impl Config {
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        self.bar.folds.retain(|_, v| v.is_finite());
+        for v in self.bar.folds.values_mut() {
+            *v = v.clamp(0.0, 1.0);
+        }
         let mut seen_ctrl = std::collections::HashSet::new();
         self.quick.controls.retain(|c| seen_ctrl.insert(*c));
         // The apps can move into the pill, but not disappear altogether.

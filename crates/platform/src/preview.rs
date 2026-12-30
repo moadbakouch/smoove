@@ -62,9 +62,13 @@ pub fn is_explorer_file_list_focused() -> bool {
         if tid == 0 {
             return false;
         }
+        // Prefer the actual foreground keyboard thread (tid=0) on Windows 11 tabbed/XAML Explorer,
+        // falling back to the top-level window's thread if needed.
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        let has_gui = GetGUIThreadInfo(tid, &mut info).is_ok();
-        let caret_active = has_gui && (info.flags.0 & 1) != 0;
+        let has_gui = GetGUIThreadInfo(0, &mut info).is_ok() || GetGUIThreadInfo(tid, &mut info).is_ok();
+        // Only treat a caret as active when `hwndCaret` is a real, visible window (guards against the
+        // known Windows 11 stale `GUI_CARETBLINKING` flag on hidden/destroyed controls).
+        let caret_active = has_gui && (info.flags.0 & 1) != 0 && !info.hwndCaret.is_invalid() && IsWindow(Some(info.hwndCaret)).as_bool() && IsWindowVisible(info.hwndCaret).as_bool();
 
         if matches!(fcls.as_str(), "Progman" | "WorkerW") {
             // Desktop has no search/address bar — only inline icon rename (`Edit`).
@@ -81,24 +85,40 @@ pub fn is_explorer_file_list_focused() -> bool {
         }
 
         if fcls == "CabinetWClass" {
-            if !has_gui || caret_active || info.hwndFocus.is_invalid() {
+            if caret_active {
                 return false;
             }
-            let cls = class_of(info.hwndFocus);
-            // Reject EVERY text input / inline rename / search / address bar control!
-            let low = cls.to_ascii_lowercase();
-            if low.contains("edit")
-                || low.contains("search")
-                || low.contains("combo")
-                || low.contains("textbox")
-                || low.contains("breadcrumb")
-                || low.contains("richedit")
-                || low.contains("autosuggest")
-            {
-                return false;
+            if has_gui && !info.hwndFocus.is_invalid() {
+                let cls = class_of(info.hwndFocus);
+                // Reject EVERY text input / inline rename / search / address bar control!
+                let low = cls.to_ascii_lowercase();
+                if low.contains("edit")
+                    || low.contains("search")
+                    || low.contains("combo")
+                    || low.contains("textbox")
+                    || low.contains("breadcrumb")
+                    || low.contains("richedit")
+                    || low.contains("autosuggest")
+                {
+                    return false;
+                }
+                // Allow classic and Windows 11 WinUI/XAML tabbed Explorer file-list host surfaces.
+                return matches!(
+                    cls.as_str(),
+                    "DirectUIHWND"
+                        | "SysListView32"
+                        | "SHELLDLL_DefView"
+                        | "ShellTabWindowClass"
+                        | "UIItemsView"
+                        | "CabinetWClass"
+                        | "Windows.UI.Input.InputSite.WindowClass"
+                        | "DesktopWindowXamlSource"
+                        | "Microsoft.UI.Content.DesktopChildSiteBridge"
+                );
             }
-            // Allow the shell file list surfaces (including Windows 11 tabbed Explorer variants).
-            return matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView" | "ShellTabWindowClass" | "UIItemsView");
+            // On some Win11 XAML tabbed builds, `hwndFocus` can transiently be NULL even when a file is selected;
+            // `selected_files()` verifies an actual file selection and forwards Space if none is selected.
+            return true;
         }
 
         // Third-party file explorers (RustyFiles, Files, OneCommander, TotalCmd, Directory Opus, Everything, etc.).
@@ -147,17 +167,17 @@ pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
 }
 
 fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
-    // Never clobber password-manager / excluded clipboard contents.
-    if crate::clipboard::has_excluded_format() {
+    // Never clobber password-manager / excluded / rich / Cut / >200 KB clipboard contents.
+    if crate::clipboard::has_excluded_format() || crate::clipboard::has_rich_or_cut_format() {
         return Vec::new();
     }
     let was_empty = crate::clipboard::is_empty();
-    crate::clipboard::suppress_for(900);
     let saved = if was_empty { None } else { crate::clipboard::read_direct(owner_hwnd) };
     // If clipboard wasn't empty and holds an unsupported/rich format we can't restore, don't overwrite it.
     if !was_empty && saved.is_none() {
         return Vec::new();
     }
+    crate::clipboard::suppress_for(900);
     let seq0 = crate::clipboard::sequence_number();
     crate::keys::send_ctrl_c();
 
@@ -181,14 +201,16 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
         Vec::new()
     };
 
-    // Restore the user's previous clipboard silently while suppression is still active.
+    // Restore the user's previous clipboard silently while suppression is still active, then release suppression.
     if changed {
-        crate::clipboard::suppress_for(600);
+        crate::clipboard::suppress_for(250);
         if let Some(prev) = saved {
-            let _ = crate::clipboard::write(owner_hwnd, &prev);
+            let _ = crate::clipboard::write_private(owner_hwnd, &prev);
         } else if was_empty {
             crate::clipboard::clear(owner_hwnd);
         }
+    } else {
+        crate::clipboard::clear_suppression();
     }
     found
 }
@@ -309,9 +331,31 @@ pub fn inspect_file(path_str: &str) -> PreviewPayload {
     inspect_file_page(path_str, 0)
 }
 
+/// Resolve a `.lnk` Windows shortcut to its local filesystem target (never shows UI or blocks on network search).
+fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    let _com = crate::util::ComGuard::sta();
+    unsafe {
+        let link: IShellLinkW = windows::Win32::System::Com::CoCreateInstance(&ShellLink, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).ok()?;
+        let pf: windows::Win32::System::Com::IPersistFile = link.cast().ok()?;
+        pf.Load(&HSTRING::from(path.as_os_str()), windows::Win32::System::Com::STGM(0)).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut fd = windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW::default();
+        link.GetPath(&mut buf, &mut fd, 0).ok()?;
+        let target = crate::util::text(&buf);
+        let p = PathBuf::from(target);
+        (!p.as_os_str().is_empty() && p.exists()).then_some(p)
+    }
+}
+
 pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
-    let path = Path::new(path_str);
-    let name = path.file_name().map_or_else(|| path_str.to_string(), |n| n.to_string_lossy().into_owned());
+    let orig_path = Path::new(path_str);
+    let name = orig_path.file_name().map_or_else(|| path_str.to_string(), |n| n.to_string_lossy().into_owned());
+    let resolved = resolve_shortcut_target(orig_path);
+    let path = resolved.as_deref().unwrap_or(orig_path);
+    let inspect_str = path.to_string_lossy();
     let meta = std::fs::metadata(path).ok();
     let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
     let size = meta.as_ref().map_or(0, |m| m.len());
@@ -333,12 +377,12 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
     .to_string();
 
     if !is_dir && is_cloud_only(path) {
-        return PreviewPayload { path: path_str.into(), name, kind, kind_label, size, modified, content: PreviewContent::CloudOnly };
+        return PreviewPayload { path: inspect_str.into_owned(), name, kind, kind_label, size, modified, content: PreviewContent::CloudOnly };
     }
 
     let content = match kind {
         PreviewKind::Image => {
-            if let Ok(px) = crate::image::load(path_str, 1400) {
+            if let Ok(px) = crate::image::load(&inspect_str, 1400) {
                 if let Some(png) = pixels_to_png_bytes(&px) {
                     PreviewContent::Image { png_b64: preview::b64_encode(&png), w: px.w, h: px.h }
                 } else {
@@ -349,9 +393,12 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
             }
         }
         PreviewKind::Code | PreviewKind::Markdown => {
-            let mut buf = vec![0u8; MAX_TEXT_BYTES.min(size as usize + 1)];
-            let read_n = open_unshared_read(path).ok().and_then(|mut f| f.read(&mut buf).ok()).unwrap_or(0);
-            buf.truncate(read_n);
+            let cap = MAX_TEXT_BYTES.min(size as usize + 1);
+            let mut buf = Vec::with_capacity(cap);
+            if let Ok(f) = open_unshared_read(path) {
+                let _ = f.take(cap as u64).read_to_end(&mut buf);
+            }
+            let read_n = buf.len();
             let truncated = size as usize > read_n;
             if let Some(text) = preview::decode_text(&buf) {
                 if kind == PreviewKind::Markdown {
@@ -368,6 +415,7 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
             let mut items = Vec::new();
             let mut total_count = 0usize;
             let mut total_bytes = 0u64;
+            let started = Instant::now();
             if let Ok(rd) = std::fs::read_dir(path) {
                 for entry in rd.flatten() {
                     total_count += 1;
@@ -377,6 +425,9 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
                     total_bytes = total_bytes.saturating_add(sz);
                     if items.len() < 120 {
                         items.push(ArchiveItem { name: entry.file_name().to_string_lossy().into_owned(), size: sz, is_dir: dir });
+                    }
+                    if total_count >= 2_000 || (total_count % 128 == 0 && started.elapsed() >= Duration::from_millis(500)) {
+                        break;
                     }
                 }
             }
@@ -412,42 +463,48 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
         PreviewKind::Office | PreviewKind::Other => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
     };
 
-    PreviewPayload { path: path_str.into(), name, kind, kind_label, size, modified, content }
+    PreviewPayload { path: inspect_str.into_owned(), name, kind, kind_label, size, modified, content }
 }
 
 /// Render a single PDF page cleanly via Windows' built-in `Windows.Data.Pdf` WinRT API (zero external deps).
+/// Runs on a dedicated MTA helper thread so the worker's main thread stays STA for Shell COM thumbnails.
 fn render_pdf_page(path: &Path, page_idx: u32) -> Option<(String, u32, u32, u32, u32)> {
-    // WinRT `Windows.Data.Pdf` caches activation factories in the process MTA; keep MTA initialized on this thread.
-    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-    use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
-    use windows::Storage::StorageFile;
-    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str())).ok()?.join().ok()?;
-    let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
-    let total = doc.PageCount().ok()?;
-    if total == 0 {
-        return None;
-    }
-    let idx = page_idx.min(total - 1);
-    let page = doc.GetPage(idx).ok()?;
-    let size = page.Size().ok()?;
-    let scale = (1100.0 / size.Width.max(size.Height).max(1.0)).clamp(0.5, 2.0);
-    let rw = (size.Width * scale).round().max(1.0) as u32;
-    let rh = (size.Height * scale).round().max(1.0) as u32;
-    let opts = PdfPageRenderOptions::new().ok()?;
-    opts.SetDestinationWidth(rw).ok()?;
-    opts.SetDestinationHeight(rh).ok()?;
-    let stream = InMemoryRandomAccessStream::new().ok()?;
-    page.RenderWithOptionsToStreamAsync(&stream, &opts).ok()?.join().ok()?;
-    let n = stream.Size().ok()?;
-    if n == 0 || n > 20_000_000 {
-        return None;
-    }
-    let rd = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-    rd.LoadAsync(n as u32).ok()?.join().ok()?;
-    let mut b = vec![0u8; n as usize];
-    rd.ReadBytes(&mut b).ok()?;
-    Some((preview::b64_encode(&b), rw, rh, idx, total))
+    let norm = path.to_string_lossy().replace('/', "\\");
+    std::thread::spawn(move || {
+        let _com = crate::util::ComGuard::mta();
+        use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+        use windows::Storage::StorageFile;
+        use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&norm)).ok()?.join().ok()?;
+        let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
+        let total = doc.PageCount().ok()?;
+        if total == 0 {
+            return None;
+        }
+        let idx = page_idx.min(total - 1);
+        let page = doc.GetPage(idx).ok()?;
+        let size = page.Size().ok()?;
+        let scale = (1100.0 / size.Width.max(size.Height).max(1.0)).clamp(0.5, 2.0);
+        let rw = (size.Width * scale).round().max(1.0) as u32;
+        let rh = (size.Height * scale).round().max(1.0) as u32;
+        let opts = PdfPageRenderOptions::new().ok()?;
+        opts.SetDestinationWidth(rw).ok()?;
+        opts.SetDestinationHeight(rh).ok()?;
+        let stream = InMemoryRandomAccessStream::new().ok()?;
+        page.RenderWithOptionsToStreamAsync(&stream, &opts).ok()?.join().ok()?;
+        let n = stream.Size().ok()?;
+        if n == 0 || n > 20_000_000 {
+            return None;
+        }
+        let rd = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+        rd.LoadAsync(n as u32).ok()?.join().ok()?;
+        let mut b = vec![0u8; n as usize];
+        rd.ReadBytes(&mut b).ok()?;
+        Some((preview::b64_encode(&b), rw, rh, idx, total))
+    })
+    .join()
+    .ok()
+    .flatten()
 }
 
 fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
@@ -469,8 +526,10 @@ fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
 
 /// Entry point for `smoove.exe --preview-worker`: reads one file path per line on stdin,
 /// replies with one JSON `PreviewPayload` per line on stdout, and exits automatically after 60 s idle.
+/// Initialized as STA so Windows Shell thumbnail handlers (`IShellItemImageFactory`) and `.lnk`
+/// resolution (`IShellLinkW`) succeed reliably.
 pub fn run_worker() {
-    let _com = crate::util::ComGuard::mta();
+    let _com = crate::util::ComGuard::sta();
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -536,21 +595,22 @@ impl PreviewWorker {
     }
 
     pub fn request(&mut self, path: &str) -> Option<PreviewPayload> {
-        self.request_page(path, 0)
+        self.request_page(path, 0).ok()
     }
 
-    pub fn request_page(&mut self, path: &str, page: u32) -> Option<PreviewPayload> {
+    pub fn request_page(&mut self, path: &str, page: u32) -> std::result::Result<PreviewPayload, bool> {
         self.last_used = Instant::now();
         // Drain any stale response from a previously timed-out request.
         while self.rx.try_recv().is_ok() {}
-        if page == 0 {
-            writeln!(self.stdin, "{path}").ok()?;
-        } else {
-            writeln!(self.stdin, "{path}\t{page}").ok()?;
+        let write_ok = if page == 0 { writeln!(self.stdin, "{path}") } else { writeln!(self.stdin, "{path}\t{page}") };
+        if write_ok.is_err() || self.stdin.flush().is_err() {
+            return Err(false); // broken pipe -> safe to respawn and retry once
         }
-        self.stdin.flush().ok()?;
-        let line = self.rx.recv_timeout(Duration::from_secs(4)).ok()?;
-        PreviewPayload::from_json(&line)
+        match self.rx.recv_timeout(Duration::from_secs(4)) {
+            Ok(line) => PreviewPayload::from_json(&line).ok_or(false),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(true), // timed out -> do not double-stall for 8 s
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(false),
+        }
     }
 
     pub fn idle_for(&self) -> Duration {
@@ -598,8 +658,15 @@ pub fn inspect_isolated_page(worker: &mut Option<PreviewWorker>, path: &str, pag
         }
         if let Some(w) = worker.as_mut() {
             spawned_any = true;
-            if let Some(p) = w.request_page(path, page) {
-                return p;
+            match w.request_page(path, page) {
+                Ok(p) => return p,
+                Err(timed_out) => {
+                    *worker = None;
+                    if timed_out {
+                        break;
+                    }
+                    continue;
+                }
             }
         }
         *worker = None;

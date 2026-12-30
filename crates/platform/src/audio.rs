@@ -280,9 +280,11 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                     Cmd::Step(n) => {
                         let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+                        let was_muted = v.GetMute().is_ok_and(|m| m.as_bool());
                         let x = ((now * 100.0).round() + *n as f32) / 100.0;
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
-                        let _ = v.SetMute(x <= 0.001, std::ptr::null());
+                        let muted = if was_muted && *n < 0 { true } else { x <= 0.001 };
+                        let _ = v.SetMute(muted, std::ptr::null());
                     }
                     Cmd::StepApp(exe, n) => {
                         let all = controls(d).unwrap_or_default();
@@ -292,7 +294,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                             let was_muted = first.GetMute().is_ok_and(|m| m.as_bool());
                             let base = if was_muted && *n > 0 { 0.0 } else { cur };
                             let x = (((base * 100.0).round() + *n as f32) / 100.0).clamp(0.0, 1.0);
-                            let muted = x <= 0.001;
+                            let muted = if was_muted && *n < 0 { true } else { x <= 0.001 };
                             for (_, s, _) in matched {
                                 let _ = s.SetMasterVolume(x, std::ptr::null());
                                 let _ = s.SetMute(muted, std::ptr::null());
@@ -374,6 +376,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
         }
+        if let Some((_, v, _)) = open {
+            let _ = v.UnregisterControlChangeNotify(&on_volume);
+        }
         let _ = e.UnregisterEndpointNotificationCallback(&on_device);
     });
     tx
@@ -386,10 +391,22 @@ static LISTENING: AtomicU32 = AtomicU32::new(0);
 pub fn listen(post: Post<[f32; BANDS]>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
+        let mut backoff_ms = 500u64;
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
+            let started = Instant::now();
             let _ = capture(me, &post);
-            std::thread::sleep(Duration::from_millis(500));
+            // Back off when an endpoint rejects loopback or uses an unsupported format (e.g. 16-bit Bluetooth HFP).
+            if started.elapsed() < Duration::from_secs(1) {
+                backoff_ms = (backoff_ms * 2).min(5_000);
+            } else {
+                backoff_ms = 500;
+            }
+            let mut slept = 0u64;
+            while slept < backoff_ms && LISTENING.load(Relaxed) == me {
+                std::thread::sleep(Duration::from_millis(250));
+                slept += 250;
+            }
         }
     });
 }
@@ -403,12 +420,19 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         let d = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         let f = c.GetMixFormat()?;
-        let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
-        let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None);
+        let (tag, cb_size, channels, rate, bits) = ((*f).wFormatTag, (*f).cbSize, (*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
+        const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+        let is_float = tag == 3 || (tag == 0xFFFE && cb_size >= 22 && std::ptr::read_unaligned((f as *const u8).add(24) as *const GUID) == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        let is_pcm32 = !is_float && bits == 32;
+        let r = if (is_float && bits == 32) || is_pcm32 {
+            c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, f, None)
+        } else {
+            CoTaskMemFree(Some(f as _));
+            return Ok(());
+        };
         CoTaskMemFree(Some(f as _));
         r?;
-        // The shared mix is always 32-bit float.
-        if bits != 32 || channels == 0 {
+        if channels == 0 {
             return Ok(());
         }
         let cap: IAudioCaptureClient = c.GetService()?;
@@ -425,8 +449,16 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
                 cap.GetBuffer(&mut p, &mut n, &mut flags, None, None)?;
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null();
                 for i in 0..n as usize {
-                    let s = if silent { 0.0 } else { (0..channels).map(|k| *(p as *const f32).add(i * channels + k)).sum::<f32>() / channels as f32 };
-                    ring[at] = s;
+                    let s = if silent {
+                        0.0
+                    } else if is_float {
+                        let sum: f32 = (0..channels).map(|k| std::ptr::read_unaligned((p as *const f32).add(i * channels + k))).filter(|v| v.is_finite()).sum();
+                        sum / channels as f32
+                    } else {
+                        let sum: f32 = (0..channels).map(|k| std::ptr::read_unaligned((p as *const i32).add(i * channels + k)) as f32 / (i32::MAX as f32)).sum();
+                        sum / channels as f32
+                    };
+                    ring[at] = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
                     at = (at + 1) % N;
                 }
                 any |= n > 0 && !silent;
@@ -434,6 +466,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
             }
             let now = if any { bands(&ring, at, rate) } else { [0.0; BANDS] };
             for (o, n) in out.iter_mut().zip(now) {
+                let n = if n.is_finite() { n.clamp(0.0, 1.0) } else { 0.0 };
                 // Up at once, down gently.
                 *o = if n > *o { *o + (n - *o) * 0.65 } else { *o * 0.80 + n * 0.20 };
             }

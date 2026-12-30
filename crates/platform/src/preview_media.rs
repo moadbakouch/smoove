@@ -63,13 +63,16 @@ struct ActiveSession {
     volume: f32,
     muted: bool,
     force_grab: bool,
+    settle_until: Option<Instant>,
+    last_reported_playing: Option<bool>,
     opened_at: Instant,
     last_sent: Instant,
 }
 
 impl ActiveSession {
     fn open(seq: u64, path: &str, is_video: bool, volume: f32, muted: bool) -> Option<Self> {
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path)).ok()?.join().ok()?;
+        let norm = path.replace('/', "\\");
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&norm)).ok()?.join().ok()?;
         let source = MediaSource::CreateFromStorageFile(&file).ok()?;
         let player = MediaPlayer::new().ok()?;
         if is_video {
@@ -82,7 +85,20 @@ impl ActiveSession {
         let _ = player.Play();
         let d3d = if is_video { create_d3d11() } else { None };
         let now = Instant::now();
-        Some(Self { seq, is_video, player, d3d, surfaces: None, volume, muted, force_grab: true, opened_at: now, last_sent: now - Duration::from_secs(1) })
+        Some(Self {
+            seq,
+            is_video,
+            player,
+            d3d,
+            surfaces: None,
+            volume,
+            muted,
+            force_grab: true,
+            settle_until: None,
+            last_reported_playing: None,
+            opened_at: now,
+            last_sent: now - Duration::from_secs(1),
+        })
     }
 
     fn ensure_surfaces(&mut self) -> bool {
@@ -110,13 +126,20 @@ impl ActiveSession {
         let pos_ms = (sess.Position().map(|t| t.Duration).unwrap_or(0).max(0) / 10_000) as u64;
         let dur_ms = (sess.NaturalDuration().map(|t| t.Duration).unwrap_or(0).max(0) / 10_000) as u64;
 
+        let settling = self.settle_until.is_some_and(|u| Instant::now() < u);
+        if !settling {
+            self.settle_until = None;
+        }
+        let state_changed = self.last_reported_playing != Some(playing);
         let mut frame = None;
-        if self.is_video && (playing || self.force_grab) {
+        if self.is_video && (playing || self.force_grab || settling) {
             if self.ensure_surfaces() {
                 if let (Some((_, ctx)), Some(s)) = (&self.d3d, &self.surfaces) {
                     if self.player.CopyFrameToVideoSurface(&s.surface).is_ok() {
                         frame = readback_bgra(ctx, &s.gpu_tex, &s.staging, s.w, s.h);
-                        self.force_grab = false;
+                        if !settling {
+                            self.force_grab = false;
+                        }
                     }
                 }
             } else if self.force_grab && self.opened_at.elapsed() >= Duration::from_secs(4) {
@@ -125,15 +148,19 @@ impl ActiveSession {
             }
         } else if !self.is_video {
             // Audio never needs repeated video frame grabs.
-            if self.force_grab {
-                self.force_grab = false;
+            if self.force_grab || state_changed {
+                if !settling {
+                    self.force_grab = false;
+                }
+                self.last_reported_playing = Some(playing);
                 self.last_sent = Instant::now();
                 post(MediaUpdate { seq: self.seq, frame: None, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
                 return;
             }
         }
 
-        if frame.is_some() || self.force_grab || (playing && self.last_sent.elapsed() >= Duration::from_millis(180)) {
+        if frame.is_some() || self.force_grab || state_changed || (playing && self.last_sent.elapsed() >= Duration::from_millis(180)) {
+            self.last_reported_playing = Some(playing);
             self.last_sent = Instant::now();
             post(MediaUpdate { seq: self.seq, frame, position_ms: pos_ms, duration_ms: dur_ms, playing, muted: self.muted, volume: self.volume });
         }
@@ -167,12 +194,16 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                     Some(s) => {
                         let st = s.player.PlaybackSession().ok().and_then(|ps| ps.PlaybackState().ok()).unwrap_or(MediaPlaybackState::None);
                         let active_play = matches!(st, MediaPlaybackState::Playing | MediaPlaybackState::Opening | MediaPlaybackState::Buffering);
-                        if !active_play && !s.force_grab {
+                        let settling = s.settle_until.is_some_and(|u| Instant::now() < u);
+                        let needs_final = s.last_reported_playing != Some(active_play);
+                        if !active_play && !s.force_grab && !settling && !needs_final {
                             // 0% idle CPU while paused or ended!
                             match rx.recv() {
                                 Ok(c) => Some(c),
                                 Err(_) => break,
                             }
+                        } else if needs_final && !active_play && !settling {
+                            None
                         } else {
                             let wait = if s.is_video { Duration::from_millis(33) } else { Duration::from_millis(160) };
                             match rx.recv_timeout(wait) {
@@ -190,6 +221,9 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                                 old.close();
                             }
                             active = ActiveSession::open(seq, &path, is_video, volume, muted);
+                            if active.is_none() {
+                                post(MediaUpdate { seq, frame: None, position_ms: 0, duration_ms: 0, playing: false, muted, volume });
+                            }
                         }
                         MediaCmd::TogglePause => {
                             if let Some(s) = active.as_mut() {
@@ -197,6 +231,7 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                                     let is_playing = ps.PlaybackState().ok() == Some(MediaPlaybackState::Playing);
                                     let _ = if is_playing { s.player.Pause() } else { s.player.Play() };
                                     s.force_grab = true;
+                                    s.settle_until = Some(Instant::now() + Duration::from_millis(200));
                                 }
                             }
                         }
@@ -208,6 +243,7 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                                         let target = (dur as f64 * frac.clamp(0.0, 1.0) as f64).round() as i64;
                                         let _ = ps.SetPosition(TimeSpan { Duration: target });
                                         s.force_grab = true;
+                                        s.settle_until = Some(Instant::now() + Duration::from_millis(220));
                                     }
                                 }
                             }
@@ -259,6 +295,9 @@ fn create_d3d11() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
             let mut ctx = None;
             if D3D11CreateDevice(None, driver, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)).is_ok() {
                 if let (Some(d), Some(c)) = (dev, ctx) {
+                    if let Ok(mt) = d.cast::<ID3D11Multithread>() {
+                        let _ = mt.SetMultithreadProtected(true);
+                    }
                     return Some((d, c));
                 }
             }

@@ -147,11 +147,16 @@ pub fn move_into(folders: &mut [Folder], folder: u64, id: EntryId, to: u64) -> b
     let Some(from) = folders.iter_mut().find(|f| f.id == folder) else { return false };
     let Some(at) = from.items.iter().position(|i| i.id == item) else { return false };
     let mut item = from.items.remove(at);
+    from.order.retain(|e| *e != EntryId::Item(item.id));
     if let Some(f) = folders.iter_mut().find(|f| f.id == to) {
         if f.items.iter().any(|i| i.id == item.id) {
             item.id = next_id(f.items.iter().map(|i| i.id));
         }
+        let moved_id = item.id;
         f.items.push(item);
+        if !f.order.is_empty() && !f.order.contains(&EntryId::Item(moved_id)) {
+            f.order.push(EntryId::Item(moved_id));
+        }
     }
     true
 }
@@ -406,8 +411,11 @@ pub fn delete_folder(folders: &mut Vec<Folder>, id: u64) -> bool {
         return false;
     };
     let parent = folders.remove(pos).parent;
-    for f in folders.iter_mut().filter(|f| f.parent == id) {
-        f.parent = parent;
+    for f in folders.iter_mut() {
+        f.order.retain(|e| *e != EntryId::Folder(id));
+        if f.parent == id {
+            f.parent = parent;
+        }
     }
     true
 }
@@ -477,6 +485,7 @@ pub fn remove_item(folders: &mut [Folder], folder_id: u64, item_id: u64) -> bool
         return false;
     };
     f.items.remove(pos);
+    f.order.retain(|e| *e != EntryId::Item(item_id));
     true
 }
 

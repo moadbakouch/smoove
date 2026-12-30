@@ -1783,12 +1783,13 @@ fn rows(l: &mut List, p: Page) {
             use crate::jobs::AuthState;
             use smooth_core::ask::Tool;
             l.group(tr("Usage limits"), |l| {
+                let has_plan = |id: &str| st.accounts.iter().any(|p| p.id == id);
                 let claude_sub = match st.found.claude {
                     AuthState::NeedLogin => tr("Sign in needed to read live limits"),
                     _ => tr("Live limits from your local account and status line"),
                 };
                 l.tags("claude code anthropic ai limits usage oauth").toggle("Claude", claude_sub, cfg.ai.claude, |c| c.ai.claude ^= true);
-                if cfg.ai.claude && st.found.claude == AuthState::NeedLogin {
+                if cfg.ai.claude && (st.found.claude == AuthState::NeedLogin || (st.ai.contains(&Tool::Claude) && !has_plan("claude"))) {
                     l.tags("claude login sign in oauth").button("Claude", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Claude));
                 }
                 if cfg.ai.claude && !st.claude_ready {
@@ -1799,7 +1800,7 @@ fn rows(l: &mut List, p: Page) {
                     _ => tr("Live limits from Antigravity CLI"),
                 };
                 l.tags("antigravity gemini agy google ai limits quota").toggle("Antigravity", agy_sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
-                if cfg.ai.antigravity && st.found.antigravity == AuthState::NeedLogin {
+                if cfg.ai.antigravity && (st.found.antigravity == AuthState::NeedLogin || (st.ai.contains(&Tool::Gemini) && !has_plan("antigravity"))) {
                     l.tags("antigravity login sign in").button("Antigravity", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Gemini));
                 }
                 let codex_sub = match st.found.codex {
@@ -1807,7 +1808,7 @@ fn rows(l: &mut List, p: Page) {
                     _ => tr("Live limits from your local account and sessions"),
                 };
                 l.tags("codex openai chatgpt ai limits usage").toggle("Codex", codex_sub, cfg.ai.codex, |c| c.ai.codex ^= true);
-                if cfg.ai.codex && st.found.codex == AuthState::NeedLogin {
+                if cfg.ai.codex && (st.found.codex == AuthState::NeedLogin || (st.ai.contains(&Tool::Codex) && !has_plan("codex"))) {
                     l.tags("codex login sign in").button("Codex", tr("Sign in needed to read live limits"), tr("Sign in"), Act::AskLogin(Tool::Codex));
                 }
                 l.tags("refresh reload ai limits update").button(tr("Refresh limits"), "", tr("Refresh"), Act::LimitsRefresh);

@@ -145,6 +145,21 @@ fn entries() -> Vec<Entry> {
     }
     out
 }
+/// Look up a program registered under Windows `App Paths` (`HKCU` then `HKLM`), catching custom-drive installs.
+pub fn app_path_exe(exe_name: &str) -> Option<PathBuf> {
+    let sub = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}");
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if let Some(raw) = reg_text(root, &sub, "") {
+            let clean = crate::util::expand_env(raw.trim().trim_matches('"'));
+            let p = PathBuf::from(&clean);
+            if p.is_absolute() && crate::child::is_executable_file(&p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 /// The folders of the installed programs whose name has this in it, wherever they were put.
 pub fn folders_of(name: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![];

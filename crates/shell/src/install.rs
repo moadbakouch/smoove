@@ -120,12 +120,20 @@ fn stop(file: &Path) -> Done {
 
 fn copy_binary(from: &Path, to: &Path) -> Done {
     std::fs::create_dir_all(home()).map_err(wrong)?;
+    let mut moved_aside = None;
     if to.exists() {
         let aside = to.with_extension("old.exe");
         let _ = std::fs::remove_file(&aside);
-        let _ = std::fs::rename(to, &aside);
+        if std::fs::rename(to, &aside).is_ok() {
+            moved_aside = Some(aside);
+        }
     }
-    std::fs::copy(from, to).map_err(wrong)?;
+    if let Err(e) = std::fs::copy(from, to) {
+        if let Some(aside) = moved_aside {
+            let _ = std::fs::rename(&aside, to);
+        }
+        return Err(wrong(e));
+    }
     Ok(())
 }
 
@@ -358,7 +366,11 @@ fn claude_undo() -> Result<(), String> {
         return Ok(());
     }
     match std::fs::read_to_string(earlier_line()) {
-        Ok(c) => m["statusLine"]["command"] = c.into(),
+        Ok(c) => {
+            if let Some(obj) = m.get_mut("statusLine").and_then(|v| v.as_object_mut()) {
+                obj.insert("command".into(), c.into());
+            }
+        }
         Err(_) => {
             m.shift_remove("statusLine");
         }

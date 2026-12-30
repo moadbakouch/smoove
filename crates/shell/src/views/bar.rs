@@ -813,7 +813,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
             }
         }
         Pill::Volume => {
-            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+            let v = if st.sound.muted { 0.0 } else { st.sound.volume.clamp(0.0, 1.0) };
             f.gap(8.0);
             f.icon(volume_glyph(st), 15.0, c.text);
             f.gap(8.0);
@@ -1172,7 +1172,7 @@ fn face(f: &mut Flow, st: &State) {
             f.gap((16.0 * s).round());
         }
         Pill::Volume => {
-            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+            let v = if st.sound.muted { 0.0 } else { st.sound.volume.clamp(0.0, 1.0) };
             f.gap((16.0 * s).round());
             f.icon(volume_glyph(st), 16.0 * s, c.text);
             f.gap((12.0 * s).round());

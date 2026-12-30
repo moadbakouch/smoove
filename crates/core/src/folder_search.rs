@@ -277,9 +277,11 @@ pub fn meaningful_parent(path: &str) -> String {
 fn strip_binary_suffixes(stem: &str) -> String {
     let mut s = stem.trim().to_string();
     for suffix in ["-Win64-Shipping", "-Win32-Shipping", "_Win64_Shipping", "-Shipping", "_Shipping", "_Win64", "-Win64", "_x64", "-x64", "_dx12", "_dx11", "_vulkan"] {
-        if s.len() > suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
-            s.truncate(s.len() - suffix.len());
-            break;
+        if let Some(cut) = s.len().checked_sub(suffix.len()).filter(|&i| i > 0 && s.is_char_boundary(i)) {
+            if s[cut..].eq_ignore_ascii_case(suffix) {
+                s.truncate(cut);
+                break;
+            }
         }
     }
     s.trim_end_matches(['-', '_', ' ']).to_string()

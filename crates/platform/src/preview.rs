@@ -404,7 +404,7 @@ fn read_text_sniff_is_text(path: &Path) -> bool {
     if f.take(4096).read_to_end(&mut buf).is_err() || buf.is_empty() {
         return false;
     }
-    preview::decode_text(&buf).is_some()
+    preview::is_likely_text(&buf)
 }
 
 /// Seek-based ZIP Central Directory reader — lists ZIP/JAR/APK/EPUB files of ANY size (even 10 GB+)
@@ -590,9 +590,11 @@ impl PreviewWorker {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                if tx.send(std::mem::take(&mut line)).is_err() {
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                let line = String::from_utf8_lossy(&buf).into_owned();
+                buf.clear();
+                if tx.send(line).is_err() {
                     break;
                 }
             }

@@ -2405,8 +2405,8 @@ impl App {
                             self.st.selected = 0;
                             self.st.drafts.remove(&Field::Filter);
                             // If center stage is empty / desktop revealed, index 0 IS the most recent tucked stage:
-                            // don't skip past it on the first Alt+Tab tap!
-                            first_stage_step = self.stage_mgr.has_active_on(primary);
+                            // don't skip past it on the first forward Alt+Tab tap (but still wrap on Alt+Shift+Tab).
+                            first_stage_step = back || self.stage_mgr.has_active_on(primary);
                             // Quick tap switches whole stages immediately without flashing the overlay!
                             self.after(Tick::Switcher, 90);
                         } else {

@@ -82,7 +82,7 @@ impl App {
         let kept = |w: &wins::Win| {
             // What fills the screen is a game or a video, and neither is a place to come back to.
             // The settings are no part of it either.
-            if w.hwnd == self.st.desk || w.minimized || wins::fullscreen(w.hwnd).is_some() {
+            if w.hwnd == self.st.desk || w.minimized || wins::fullscreen(w.hwnd).is_some() || wins::is_topmost(w.hwnd) {
                 return None;
             }
             let app = self.st.owner.get(&w.hwnd).map(|s| s.trim()).unwrap_or("");
@@ -293,7 +293,7 @@ impl App {
             b.hid_others -= 1;
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {
-                if !w.minimized && b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() {
+                if !w.minimized && b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() && !wins::is_topmost(w.hwnd) {
                     if b.suppressed.insert(w.hwnd) {
                         wins::set_transitions_disabled(w.hwnd, true);
                     }

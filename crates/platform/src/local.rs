@@ -167,10 +167,10 @@ pub fn get_json(leash: &Arc<Leash>, port: u16, path: &str, time: Duration, max_b
             break;
         }
         let room = max_bytes.saturating_sub(out.len());
-        out.extend_from_slice(&buf[..n.min(room)]);
-        if out.len() >= max_bytes {
-            break;
+        if n > room {
+            return Err(std::io::Error::new(ErrorKind::InvalidData, "response exceeds size limit"));
         }
+        out.extend_from_slice(&buf[..n]);
     }
     drop(body_reader);
     if leash.is_cut() {

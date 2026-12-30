@@ -936,7 +936,7 @@ impl Heard {
             self.end = Some(self.good());
             return true;
         }
-        if tool == Tool::LmStudio && v.pointer("/choices/0/finish_reason").and_then(Value::as_str).is_some_and(|r| !r.is_empty()) && !self.text.trim().is_empty() {
+        if tool == Tool::LmStudio && v.pointer("/choices/0/finish_reason").and_then(Value::as_str).is_some_and(|r| !r.is_empty()) {
             self.end = Some(self.good());
             return true;
         }

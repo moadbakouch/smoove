@@ -950,13 +950,40 @@ impl Config {
             if let Ok(x) = v.clone().try_into() {
                 return x;
             }
-            // Drop the keys that do not parse, keep the rest.
+            // Drop the keys that do not parse, recursing into nested tables/arrays so one bad entry
+            // never wipes an entire nested section (`bar.spots`, `bar.placed`, `bar.stage`, `look.widgets`, etc.).
             let mut good = toml::Table::new();
             for (key, val) in v.as_table().into_iter().flatten() {
                 let mut one = toml::Table::new();
                 one.insert(key.clone(), val.clone());
                 if toml::Value::Table(one).try_into::<T>().is_ok() {
                     good.insert(key.clone(), val.clone());
+                } else if let Some(sub) = val.as_table() {
+                    let mut kept = toml::Table::new();
+                    for (sk, sv) in sub {
+                        let mut probe_sub = toml::Table::new();
+                        probe_sub.insert(sk.clone(), sv.clone());
+                        let mut probe = toml::Table::new();
+                        probe.insert(key.clone(), toml::Value::Table(probe_sub));
+                        if toml::Value::Table(probe).try_into::<T>().is_ok() {
+                            kept.insert(sk.clone(), sv.clone());
+                        }
+                    }
+                    if !kept.is_empty() {
+                        good.insert(key.clone(), toml::Value::Table(kept));
+                    }
+                } else if let Some(arr) = val.as_array() {
+                    let mut kept = Vec::new();
+                    for item in arr {
+                        let mut probe = toml::Table::new();
+                        probe.insert(key.clone(), toml::Value::Array(vec![item.clone()]));
+                        if toml::Value::Table(probe).try_into::<T>().is_ok() {
+                            kept.push(item.clone());
+                        }
+                    }
+                    if !kept.is_empty() {
+                        good.insert(key.clone(), toml::Value::Array(kept));
+                    }
                 }
             }
             toml::Value::Table(good).try_into().unwrap_or_default()
@@ -1032,6 +1059,17 @@ impl Config {
         }
         self.bar.spots.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
         self.look.corners = if self.look.corners.is_finite() { self.look.corners.clamp(0.0, 1.0) } else { 1.0 };
+        let def_w = DesktopWidgets::default();
+        for (w, d) in [(&mut self.look.widgets.clock, &def_w.clock), (&mut self.look.widgets.weather, &def_w.weather), (&mut self.look.widgets.music, &def_w.music)] {
+            if !w.x.is_finite() {
+                w.x = d.x;
+            }
+            if !w.y.is_finite() {
+                w.y = d.y;
+            }
+            w.w = if w.w.is_finite() && w.w > 0.0 { w.w.clamp(120.0, 1600.0) } else { d.w };
+            w.h = if w.h.is_finite() && w.h > 0.0 { w.h.clamp(60.0, 1200.0) } else { d.h };
+        }
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }

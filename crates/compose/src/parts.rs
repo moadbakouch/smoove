@@ -265,7 +265,7 @@ impl Wave {
         for (n, v) in BAR.iter().zip(levels) {
             let a = c.CreateScalarKeyFrameAnimation()?;
             a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
-            a.SetDuration(span(time))?;
+            a.SetDuration(span(time.max(Duration::from_millis(1))))?;
             self.props.StartAnimation(n, &a)?;
         }
         Ok(())

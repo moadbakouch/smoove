@@ -150,6 +150,10 @@ pub fn draw(ui: &mut Ui) {
             let mut r = inner;
             let mut ctrl = r.cut_bottom(46.0);
             r.cut_bottom(8.0);
+            if st.preview_media_error.is_some() {
+                let note = r.cut_bottom(24.0);
+                ui.center(tr("Cannot play this format here — click Open"), note, 11.5, 500, c.dim);
+            }
             if let Some(bmp) = &st.preview_image {
                 draw_zoomed_image(ui, bmp, r, 1.0);
             } else {
@@ -157,10 +161,6 @@ pub fn draw(ui: &mut Ui) {
             }
             let click = ui.spot(r, if st.preview_playing { tr("Pause") } else { tr("Play") }, 8.0, Act::PreviewMediaToggle);
             click.glow = None;
-            if st.preview_media_error.is_some() {
-                let note = r.cut_bottom(24.0);
-                ui.center(tr("Cannot play this format here — click Open"), note, 11.5, 500, c.dim);
-            }
             // Glass transport bar: Play/Pause, elapsed, seek scrubber, duration, Mute, Volume slider.
             ui.p.fill(ctrl, 12.0, c.card);
             ctrl = ctrl.inset(8.0, 4.0);

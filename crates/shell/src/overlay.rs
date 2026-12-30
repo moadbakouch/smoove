@@ -769,7 +769,13 @@ impl Overlay {
                     self.banners.push(b);
                 }
                 None => {
-                    let surface = Surface::new(&cx, &self.style, size, &what, r, (1.0, 0.0))?;
+                    let anchor = match st.cfg.alerts.place {
+                        smooth_core::config::AlertPlace::TopCenter => (0.5, 0.0),
+                        smooth_core::config::AlertPlace::BottomCenter => (0.5, 1.0),
+                        smooth_core::config::AlertPlace::BottomRight => (1.0, 1.0),
+                        _ => (1.0, 0.0),
+                    };
+                    let surface = Surface::new(&cx, &self.style, size, &what, r, anchor)?;
                     let carrier = Carrier::new(&self.gfx, &surface.glass)?;
                     self.banners_layer.Children()?.InsertAtTop(&carrier.visual)?;
                     surface.glass.show()?;

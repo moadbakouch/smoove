@@ -6,13 +6,15 @@
 //!   so previewed videos/audio are NEVER locked.
 use crate::image::Pixels;
 use crate::Post;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Foundation::TimeSpan;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Media::Core::MediaSource;
-use windows::Media::Playback::{MediaPlaybackState, MediaPlayer};
+use windows::Media::Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs};
 use windows::Storage::StorageFile;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -26,7 +28,7 @@ const MAX_VIDEO_H: u32 = 540;
 
 #[derive(Clone, Debug)]
 pub enum MediaCmd {
-    Play { seq: u64, path: String, is_video: bool },
+    Play { seq: u64, path: String, is_video: bool, volume: f32, muted: bool },
     TogglePause,
     Seek(f32),
     ToggleMute,
@@ -66,6 +68,8 @@ struct ActiveSession {
     force_grab: bool,
     settle_until: Option<Instant>,
     last_reported_playing: Option<bool>,
+    failed: Arc<AtomicBool>,
+    failed_reported: bool,
     opened_at: Instant,
     last_sent: Instant,
 }
@@ -76,6 +80,12 @@ impl ActiveSession {
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&norm)).ok()?.join().ok()?;
         let source = MediaSource::CreateFromStorageFile(&file).ok()?;
         let player = MediaPlayer::new().ok()?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let failed_cb = failed.clone();
+        let _ = player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(move |_, _| {
+            failed_cb.store(true, Relaxed);
+            Ok(())
+        }));
         if is_video {
             let _ = player.SetIsVideoFrameServerEnabled(true);
             let _ = player.SetIsLoopingEnabled(true);
@@ -97,6 +107,8 @@ impl ActiveSession {
             force_grab: true,
             settle_until: None,
             last_reported_playing: None,
+            failed,
+            failed_reported: false,
             opened_at: now,
             last_sent: now - Duration::from_secs(1),
         })
@@ -121,6 +133,25 @@ impl ActiveSession {
     }
 
     fn step(&mut self, post: &Post<MediaUpdate>) {
+        if self.failed.load(Relaxed) {
+            self.force_grab = false;
+            self.settle_until = None;
+            if !self.failed_reported {
+                self.failed_reported = true;
+                self.last_reported_playing = Some(false);
+                post(MediaUpdate {
+                    seq: self.seq,
+                    frame: None,
+                    position_ms: 0,
+                    duration_ms: 0,
+                    playing: false,
+                    muted: self.muted,
+                    volume: self.volume,
+                    error: Some("Cannot play this format here — click Open".into()),
+                });
+            }
+            return;
+        }
         let Ok(sess) = self.player.PlaybackSession() else { return };
         let state = sess.PlaybackState().unwrap_or(MediaPlaybackState::None);
         let playing = state == MediaPlaybackState::Playing || state == MediaPlaybackState::Opening || state == MediaPlaybackState::Buffering;
@@ -141,6 +172,9 @@ impl ActiveSession {
                         if !settling {
                             self.force_grab = false;
                         }
+                    } else if self.force_grab && !settling && (!playing || self.opened_at.elapsed() >= Duration::from_secs(4)) {
+                        // Never busy-spin at 30 Hz if CopyFrameToVideoSurface keeps failing.
+                        self.force_grab = false;
                     }
                 }
             } else if self.force_grab && self.opened_at.elapsed() >= Duration::from_secs(4) {
@@ -184,6 +218,7 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
         .spawn(move || {
             let _com = crate::util::ComGuard::mta();
             let mut active: Option<ActiveSession> = None;
+            #[allow(unused_assignments)]
             let mut volume = 0.85f32;
             let mut muted = false;
             loop {
@@ -217,10 +252,12 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                 };
                 if let Some(c) = cmd {
                     match c {
-                        MediaCmd::Play { seq, path, is_video } => {
+                        MediaCmd::Play { seq, path, is_video, volume: v, muted: m } => {
                             if let Some(old) = active.take() {
                                 old.close();
                             }
+                            volume = v.clamp(0.0, 1.0);
+                            muted = m;
                             active = ActiveSession::open(seq, &path, is_video, volume, muted);
                             if active.is_none() {
                                 post(MediaUpdate {
@@ -392,7 +429,7 @@ mod tests {
         });
         let ctl = start_service(post);
         let _ = ctl.send(MediaCmd::ToggleMute); // muted so test makes zero audio noise
-        let _ = ctl.send(MediaCmd::Play { seq: 1, path: mp4.to_string_lossy().into_owned(), is_video: true });
+        let _ = ctl.send(MediaCmd::Play { seq: 1, path: mp4.to_string_lossy().into_owned(), is_video: true, volume: 0.85, muted: true });
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut got_frame = false;
         let mut got_dur = false;

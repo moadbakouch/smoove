@@ -131,9 +131,22 @@ fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: 
 
 unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        let msg = w.0 as u32;
+        let raw_msg = w.0 as u32;
         // Zero-cost fast path for 1000 Hz mouse movement: single integer comparison!
-        if code == HC_ACTION as i32 && matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDOWN | WM_LBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
+        if code == HC_ACTION as i32 && matches!(raw_msg, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_LBUTTONDOWN | WM_LBUTTONUP) && THREAD.load(Relaxed) == GetCurrentThreadId() {
+            // WH_MOUSE_LL sees physical buttons before Windows swaps them for left-handed mice (`SM_SWAPBUTTON`).
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let msg = if swapped {
+                match raw_msg {
+                    WM_LBUTTONDOWN => WM_RBUTTONDOWN,
+                    WM_LBUTTONUP => WM_RBUTTONUP,
+                    WM_RBUTTONDOWN => WM_LBUTTONDOWN,
+                    WM_RBUTTONUP => WM_LBUTTONUP,
+                    other => other,
+                }
+            } else {
+                raw_msg
+            };
             let info = &*(l.0 as *const MSLLHOOKSTRUCT);
             if msg == WM_RBUTTONUP && info.dwExtraInfo != OURS {
                 if SWALLOW_UP.swap(false, Relaxed) {
@@ -464,11 +477,11 @@ pub fn desktop_create_new(kind: NewItemKind) -> Option<PathBuf> {
     None
 }
 
-/// Check whether the Windows clipboard has `Preferred DropEffect` set to `DROPEFFECT_MOVE` (Cut).
-fn clipboard_is_cut(owner: isize) -> bool {
+/// Check whether the already-open Windows clipboard has `Preferred DropEffect` set to `DROPEFFECT_MOVE` (Cut).
+unsafe fn clipboard_is_cut_open() -> bool {
     unsafe {
         let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
-        if fmt == 0 || OpenClipboard(Some(hwnd(owner))).is_err() {
+        if fmt == 0 {
             return false;
         }
         let mut is_move = false;
@@ -483,7 +496,6 @@ fn clipboard_is_cut(owner: isize) -> bool {
                 }
             }
         }
-        let _ = CloseClipboard();
         is_move
     }
 }
@@ -491,8 +503,18 @@ fn clipboard_is_cut(owner: isize) -> bool {
 /// Paste files from the clipboard onto the user's Desktop (respects Cut `DROPEFFECT_MOVE` vs Copy via `SHFileOperationW`).
 pub fn desktop_paste(owner: isize) -> bool {
     let Some(dir) = desktop_dir() else { return false };
-    let is_cut = clipboard_is_cut(owner);
-    let Some(crate::clipboard::Clip::Files(files)) = crate::clipboard::read(owner) else { return false };
+    let (is_cut, files) = {
+        let Some(_open) = crate::clipboard::Open::new(owner) else { return false };
+        unsafe {
+            let cut = clipboard_is_cut_open();
+            let list = if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() {
+                GetClipboardData(CF_HDROP.0 as u32).ok().map(|h| crate::clipboard::dropped(HDROP(h.0))).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (cut, list)
+        }
+    };
     if files.is_empty() {
         return false;
     }
@@ -583,7 +605,7 @@ pub fn selected_files(target_hwnd: isize) -> Vec<String> {
                 if active_tab.is_none() {
                     return paths_from_browser(&browser);
                 }
-                if fallback.is_none() {
+                if fallback.is_none() && browser.QueryActiveShellView().ok().and_then(|v| v.GetWindow().ok()).is_some_and(|vh| IsWindowVisible(vh).as_bool()) {
                     let paths = paths_from_browser(&browser);
                     if !paths.is_empty() {
                         fallback = Some(paths);

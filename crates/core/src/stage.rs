@@ -1162,9 +1162,13 @@ impl StageManager {
             .filter_map(|&h| {
                 let (work, scale) = work_areas.get(&dest_monitor).copied()?;
                 let w = wins.iter().find(|x| x.hwnd == h);
+                if w.is_some_and(|x| x.fullscreen || x.is_game) {
+                    return None;
+                }
                 let geom = self.remembered_geometry(h);
                 let cur_r = geom.map(|g| g.rect).or_else(|| w.map(|x| x.rect)).unwrap_or_default();
                 let insets = geom.map_or((7, 0, 7, 7), |g| g.insets);
+                let was_max = geom.is_some_and(|g| g.maximized) || w.is_some_and(|x| x.maximized);
                 let resizable = w.is_none_or(|x| x.resizable);
                 let sw = strip_width(work.w, work.h, scale);
                 let dst_r = if resizable { compute_stage_rect(work, cfg.side, sw, scale, cur_r, true, true, true, cfg.nudge_clear) } else { None }.unwrap_or_else(|| {
@@ -1182,7 +1186,7 @@ impl StageManager {
                     let cy = (work.y + pad + (avail_h - target_h) * 0.5).clamp(work.y, (work.bottom() - target_h).max(work.y)).round();
                     rect(cx, cy, target_w.round(), target_h.round())
                 });
-                Some((h, dst_r, insets))
+                Some((h, dst_r, insets, was_max))
             })
             .collect();
 
@@ -1202,9 +1206,9 @@ impl StageManager {
             }
         }
 
-        // Update remembered geometry & mark framed for the destination screen.
-        for &(h, dst_r, insets) in &places {
-            self.remember_geometry(h, dst_r, insets, false);
+        // Update remembered geometry & mark framed for the destination screen (preserving maximized flag when parked).
+        for &(h, dst_r, insets, was_max) in &places {
+            self.remember_geometry(h, dst_r, insets, park_only && was_max);
         }
         for &h in &g_wins {
             self.session_framed.insert(h);
@@ -1212,7 +1216,7 @@ impl StageManager {
 
         if park_only {
             let mut fx = StageActions::default();
-            for (h, dst_r, _) in places {
+            for (h, dst_r, _, _) in places {
                 let is_min = wins.iter().find(|w| w.hwnd == h).is_none_or(|w| w.minimized);
                 if is_min {
                     fx.rehome.push((h, dst_r));
@@ -1233,7 +1237,7 @@ impl StageManager {
             self.switch_to_inner(dest_monitor, group_id, (g_focus != 0).then_some(g_focus), false, wins, cfg, work_areas)
         };
         // Ensure every moved window lands explicitly on `dest_monitor`!
-        for (h, dst_r, _) in places {
+        for (h, dst_r, _, _) in places {
             if let Some(slot) = fx.place.iter_mut().find(|(ph, _)| *ph == h) {
                 slot.1 = dst_r;
             } else {

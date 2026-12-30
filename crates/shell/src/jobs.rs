@@ -584,7 +584,9 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
 /// The folders in this one whose name begins like that, the one that changed last first.
 fn newest_in(dir: Option<PathBuf>, begins: &str) -> Vec<PathBuf> {
     let Some(dir) = dir.filter(|d| d.is_absolute()) else { return vec![] };
-    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(begins)).collect();
+    let begins_low = begins.to_ascii_lowercase();
+    let mut all: Vec<_> =
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| begins_low.is_empty() || e.file_name().to_string_lossy().to_ascii_lowercase().starts_with(&begins_low)).collect();
     all.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
     all.into_iter().map(|e| e.path()).collect()
 }
@@ -678,7 +680,9 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
         if !t.local() {
             return None;
         }
-        os::child::running(&format!("{}.exe", t.program())).or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
+        os::child::running(&format!("{}.exe", t.program()))
+            .or_else(|| (t == Tool::Ollama).then(|| os::child::running("ollama app.exe")).flatten())
+            .or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
     };
     let accept = |p: &Path| !is_gui_ai(t, p);
     let p = os::child::find_where(t.program(), &dirs, accept).or_else(runs);
@@ -922,12 +926,19 @@ pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle, warm
                     return;
                 }
                 if serve(&exe).is_ok() {
+                    let spawned_gen = SERVED.lock().unwrap().1;
                     let since = Instant::now();
                     while still_current() && !os::local::answers(port(Tool::Ollama)) && since.elapsed() < Duration::from_secs(15) {
                         std::thread::sleep(Duration::from_millis(150));
                     }
                     if !still_current() {
-                        serve_no_more();
+                        // Only cut the server if we still own the same generation and no `/ai` request is active.
+                        let mut s = SERVED.lock().unwrap();
+                        if s.1 == spawned_gen && s.2 == 0 {
+                            if let Some(l) = s.0.take() {
+                                l.cut();
+                            }
+                        }
                         return;
                     }
                     ollama_up = os::local::answers(port(Tool::Ollama));
@@ -941,18 +952,24 @@ pub fn update_local_idle(link: &Link, idle: smooth_core::config::LocalIdle, warm
         if !still_current() {
             return;
         }
-        if loaded.is_empty() && idle == smooth_core::config::LocalIdle::Always {
-            if let Some(model) = warm_model.as_deref().filter(|m| !m.is_empty()) {
-                let body = smooth_core::ask::keep_alive_request(model, idle);
-                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(45), |_| true);
+        let mut warmed_target = false;
+        for m in &loaded {
+            if !still_current() {
+                return;
             }
-        } else {
-            for m in &loaded {
+            if warm_model.as_deref().is_some_and(|wm| wm.eq_ignore_ascii_case(&m.name)) {
+                warmed_target = true;
+            }
+            let body = smooth_core::ask::keep_alive_request(&m.name, idle);
+            let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(10), |_| true);
+        }
+        if idle == smooth_core::config::LocalIdle::Always && !warmed_target {
+            if let Some(model) = warm_model.as_deref().filter(|m| !m.is_empty()) {
                 if !still_current() {
                     return;
                 }
-                let body = smooth_core::ask::keep_alive_request(&m.name, idle);
-                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(10), |_| true);
+                let body = smooth_core::ask::keep_alive_request(model, idle);
+                let _ = os::local::talk(&leash, port(Tool::Ollama), "/api/generate", Some(&body), Duration::from_secs(45), |_| true);
             }
         }
         if !still_current() {
@@ -1119,7 +1136,7 @@ fn schedule_serve_idle(idle: smooth_core::config::LocalIdle, link: Option<Link>)
                     };
                     if cut {
                         if let Some(l) = lnk {
-                            l.send(Msg::AiModelInfo(BTreeMap::new(), Some(Vec::new()), 0, false));
+                            l.send(Msg::AiModelInfo(BTreeMap::new(), Some(Vec::new()), os::stats::gpu_vram_bytes(), false));
                         }
                     }
                 }
@@ -1236,6 +1253,9 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
             return Ok(os::child::End::Done(String::new()));
         }
     };
+    if q.tool == Tool::Ollama && !chosen_model.is_empty() {
+        WARM_CTRL.lock().unwrap_or_else(|e| e.into_inner()).2 = Some(chosen_model.clone());
+    }
     let path = if q.tool == Tool::Ollama { "/api/chat" } else { "/v1/chat/completions" };
     let body = smooth_core::ask::request(q.tool, &chosen_model, &q.before, &q.text, q.idle);
     let end = os::local::talk(leash, at, path, Some(&body), PATIENCE, |l| hears(link, leash, id, q.tool, h, l));
@@ -1489,13 +1509,20 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, force: bool) {
                 v.extend(api_plan);
                 (v, st)
             });
+            let own_handles: Vec<_> = cfg
+                .sources
+                .iter()
+                .map(|src| {
+                    s.spawn(move || match src.starts_with("https://") {
+                        true => usage::own(&fetched(src, force), src, os::util::now()),
+                        false => read_small(src.as_ref(), 2 << 20).map(|t| usage::own(&t, src, age(src.as_ref()).unwrap_or(0))).unwrap_or_default(),
+                    })
+                })
+                .collect();
             let mut own_counts = Vec::with_capacity(cfg.sources.len());
             let mut own_plans = Vec::new();
-            for src in &cfg.sources {
-                let own = match src.starts_with("https://") {
-                    true => usage::own(&fetched(src, force), src, os::util::now()),
-                    false => read_small(src.as_ref(), 2 << 20).map(|t| usage::own(&t, src, age(src.as_ref()).unwrap_or(0))).unwrap_or_default(),
-                };
+            for handle in own_handles {
+                let own = handle.join().unwrap_or_default();
                 own_counts.push(own.len());
                 own_plans.extend(own);
             }
@@ -1587,9 +1614,9 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     };
     if expires_ms > 0 && expires_ms <= now_ms {
         // Short-lived OAuth accessToken expired while refreshToken is still present: keep last known plan
-        // if we have one instead of falsely showing "Sign in needed" to a signed-in user.
-        if has_refresh && prev_good.is_some() {
-            return (prev_good, AuthState::Ready);
+        // (or Unknown after restart) instead of falsely showing "Sign in needed" to a signed-in user.
+        if has_refresh {
+            return (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown });
         }
         return (None, AuthState::NeedLogin);
     }
@@ -1599,7 +1626,16 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
             Some(p) => (Some(p), AuthState::Ready, 300, false),
             None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
         },
-        Ok((401 | 403, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((401, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((403, body)) => {
+            let txt = String::from_utf8_lossy(&body);
+            let waf = txt.trim_start().starts_with('<') || txt.contains("cloudflare") || txt.contains("Just a moment");
+            if waf {
+                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 60, false)
+            } else {
+                (None, AuthState::NeedLogin, 60, false)
+            }
+        }
         Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 90 }, true),
         _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
     };
@@ -1697,20 +1733,20 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
     });
     let now_s = os::util::now();
     let fresh = out.lines().rev().find_map(|l| usage::antigravity(l, now_s)).or_else(|| usage::antigravity(&out, now_s));
-    let (plan, st, ttl) = if let Some(p) = fresh {
-        (Some(p), AuthState::Ready, 300)
+    let (plan, st, ttl, rl) = if let Some(p) = fresh {
+        (Some(p), AuthState::Ready, 300, false)
     } else {
         let complaint = match end {
             Ok(os::child::End::Done(s)) => format!("{out}\n{s}"),
             _ => out,
         };
-        if matches!(Why::of(&complaint), Why::SignedOut) {
-            (None, AuthState::NeedLogin, 60)
-        } else {
-            (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20)
+        match Why::of(&complaint) {
+            Why::SignedOut => (None, AuthState::NeedLogin, 60, false),
+            Why::Limit => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 90, true),
+            _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20, false),
         }
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, false));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 

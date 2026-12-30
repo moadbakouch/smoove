@@ -654,6 +654,8 @@ pub enum Act {
     /// Back to the search.
     AskLeave,
     AskLogin(smooth_core::ask::Tool),
+    /// Install a CLI assistant in a visible PowerShell window, sign in, and rescan automatically.
+    AskInstall(smooth_core::ask::Tool),
     /// Ask for a new version now.
     LookForUpdate,
     /// Turn a pill into another one, or let them change places.

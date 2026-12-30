@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 1.1.1
+
+### Fixed
+
+- **Smoove Preview reliability & formats**: focused Spacebar Preview cleanly on Windows File Explorer and the desktop (direct Shell selection, zero clipboard touch), fixed worker crashes/timeouts on large files and noisy Shell extensions, added seek-based listing for ZIP archives of any size and `.7z`/`.rar`/`.tar`/`.gz`/`.cab` listing, added EXIF photo orientation, SVG XML fallback, automatic text sniffing for unknown extensions, Windows-1252 smart-quote decoding, 50+ additional code/media extensions, clear error messages when a video/audio codec is missing, and proper foreground-monitor placement.
+- **StageFlow, Workspaces & game safety**: fixed handover-shield blink races, smooth DWM transition resets when turning StageFlow off, fullscreen/game guards on desktop reveal, parking, and cross-monitor moves, small dialogs over borderless fullscreen games, `Win` key presses inside games no longer re-engaging StageFlow, Always-on-Top window exclusions in Workspaces, and async window placement to prevent UI stalls.
+- **AI, Local AI & Search**: fixed non-ASCII filename crashes in App Folders search, Ollama keep-warm races and model-switch pre-warming under *Always*, false Claude "Sign in needed" alerts on short-lived token refresh or transient 403/WAF pages, LM Studio thinking-only stream hangs, parallel custom limit URLs, and 429 rate-limit backoff.
+- **Menus, Updater, Audio & Windows compatibility**: made tall right-click menus scrollable on smaller or scaled displays, added left-handed mouse (`SM_SWAPBUTTON`) support to desktop/Explorer hooks, hardened `config.toml` parsing for nested sections, added automatic proxy-free fallback for GitHub update checks, fixed notification banner anchors and toast restoration, fixed audio session listener cleanup, and added safe binary rollback on install/update copy failure.
+
 ## 1.1.0
 
 ### New

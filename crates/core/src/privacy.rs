@@ -122,6 +122,9 @@ mod tests {
             // Live AI plan limits, only when enabled with your own local account.
             ("api.anthropic.com", "AI plan limits"),
             ("chatgpt.com", "AI plan limits"),
+            // Linked AI sites opened in the user's browser only when the user links and sends a question.
+            ("claude.ai", "linked AI site"),
+            ("gemini.google.com", "linked AI site"),
             // The name of a format, not a place.
             ("www.microsoft.com", ""),
         ];

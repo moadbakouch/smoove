@@ -768,10 +768,12 @@ fn what_enter_does(l: &mut List) {
 }
 /// Who answers, how to ask, and what was asked.
 fn assistants(l: &mut List) {
-    use smooth_core::ask::Tool;
+    use smooth_core::ask::{LinkedAi, Tool};
     let st = l.ui.st;
     let (all, usual) = (st.answerers(), st.usual_row());
-    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local";
+    let active_linked = st.active_linked();
+    let linked_def = st.linked_default_ai();
+    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity ollama lm studio local link web app";
     l.group(tr("Who answers"), |l| {
         // One list, and exactly one of them is the usual one.
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli, Tool::Ollama, Tool::LmStudio] {
@@ -790,6 +792,12 @@ fn assistants(l: &mut List) {
                 };
                 l.tags(TAGS).choice(w.name(), &sub, usual == Some(i), Act::AskChoose(w.clone()));
             }
+            if let Some(la) = LinkedAi::of_tool(t).filter(|la| active_linked.contains(la)) {
+                let mode = if st.cfg.search.linked_app && st.linked_desktop_app(la).is_some() { tr("Linked · Desktop app") } else { tr("Linked · Web") };
+                let sub = format!("{mode} · {}", la.command());
+                l.tags(TAGS).choice(la.name(), &sub, linked_def == Some(la), Act::AskLinkChoose(la));
+                continue;
+            }
             // The older one only where it is in use.
             if t != Tool::GeminiCli && !st.ai.contains(&t) {
                 let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
@@ -799,10 +807,7 @@ fn assistants(l: &mut List) {
                 l.tags(TAGS).button(t.name(), &sub, tr("Get it"), Act::Url(t.site().into()));
             }
         }
-        if st.ai_apps.iter().any(|a| !st.ai.contains(&a.0)) {
-            l.note(tr("An app with a window cannot answer in the search. What it needs is free to install and uses the same account."));
-        }
-        if usual.is_none() && !all.is_empty() {
+        if usual.is_none() && linked_def.is_none() && (!all.is_empty() || !active_linked.is_empty()) {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
         if st.ai.iter().any(|t| !t.local()) {
@@ -861,6 +866,24 @@ fn assistants(l: &mut List) {
             l.note(&idle_note);
         }
     });
+    let linkable: Vec<LinkedAi> = LinkedAi::ALL.into_iter().filter(|la| !st.ai.contains(&la.tool())).collect();
+    if !linkable.is_empty() {
+        l.group(tr("Link AI apps & web"), |l| {
+            for ai in &linkable {
+                let is_linked = st.cfg.search.linked.contains(ai);
+                let has_app = st.linked_desktop_app(*ai).is_some();
+                let sub = if has_app && st.cfg.search.linked_app { tr("Opens the {} app on this PC").replace("{}", ai.name()) } else { tr("Opens {} in your browser").replace("{}", ai.name()) };
+                let btn = if is_linked { tr("Unlink") } else { tr("Link") };
+                l.tags(TAGS).button(ai.name(), &sub, btn, Act::AskLinkToggle(*ai));
+            }
+            if !active_linked.is_empty() {
+                l.tags(TAGS).toggle(tr("Open in desktop app when installed"), tr("Copies your prompt and opens the installed app instead of the browser"), st.cfg.search.linked_app, |c| {
+                    c.search.linked_app ^= true
+                });
+            }
+            l.note(tr("Works without installing any CLI — ask from search and jump straight into ChatGPT, Claude or Gemini."));
+        });
+    }
     l.group(tr("How to ask"), |l| {
         what_enter_does(l);
         let (ask, web) = st.search_signs();

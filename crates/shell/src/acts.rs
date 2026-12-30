@@ -938,6 +938,9 @@ impl App {
             }
             Act::Install => self.install_and_handover(false),
             Act::Ask(who, q) => self.ask_new(who, &q),
+            Act::AskLinked(ai, q) => self.ask_linked(ai, &q),
+            Act::AskLinkToggle(ai) => self.ask_link_toggle(ai),
+            Act::AskLinkChoose(ai) => self.ask_link_choose(ai),
             Act::AskUsual(q) => self.ask_usual(&q),
             Act::AskChoose(who) => self.ask_choose(who),
             Act::AskNew => self.ask_fresh(),
@@ -1513,7 +1516,7 @@ impl App {
         self.st.strip_at = self.st.strip_at.min(end).saturating_add_signed(by as isize).min(end);
         self.dirty |= topic::VIEW;
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    pub(crate) fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);

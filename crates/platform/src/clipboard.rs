@@ -159,26 +159,68 @@ pub fn has_excluded_format() -> bool {
     }
 }
 
-/// True when the clipboard holds rich formatting, a pending Cut (`Preferred DropEffect`), or >200 KB text
-/// that cannot be losslessly round-tripped by `read_direct`/`write`.
-pub fn has_rich_or_cut_format() -> bool {
+/// Raw snapshot of all HGLOBAL-backed clipboard formats so 3rd-party Preview probes can
+/// round-trip rich text, HTML, >200 KB text, PNG/DIB, and Cut (`Preferred DropEffect`) losslessly.
+pub struct RawSnapshot {
+    formats: Vec<(u32, Vec<u8>)>,
+}
+
+/// Snapshot all copyable HGLOBAL-backed formats currently on the clipboard (up to 16 MiB total).
+/// Returns `Some(empty)` when the clipboard is empty, `Some(snap)` when all primary data was captured,
+/// or `None` if the clipboard holds non-copyable data that should not be overwritten.
+pub fn snapshot_raw() -> Option<RawSnapshot> {
+    const MAX_SNAP_TOTAL: usize = 16 << 20;
     unsafe {
-        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("Preferred DropEffect"), w!("HTML Format"), w!("Rich Text Format")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return true;
-            }
+        if CountClipboardFormats() == 0 {
+            return Some(RawSnapshot { formats: Vec::new() });
         }
-        if has(CF_UNICODETEXT.0 as u32) {
-            let Some(_open) = Open::new(0) else { return true };
-            if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
-                let sz = GlobalSize(HGLOBAL(h.0));
-                if sz >= LONGEST.saturating_mul(2) {
-                    return true;
+        let _open = Open::new(0)?;
+        let mut formats = Vec::new();
+        let mut total = 0usize;
+        let mut fmt = EnumClipboardFormats(0);
+        while fmt != 0 {
+            // Only copy HGLOBAL-backed standard formats (Unicode text, HDROP, DIB) and registered formats (>= 0xC000).
+            // Skip GDI handles (CF_BITMAP/CF_ENHMETAFILE/CF_PALETTE) and auto-synthesized legacy formats (CF_TEXT/CF_OEMTEXT/CF_LOCALE).
+            let copyable = fmt == CF_UNICODETEXT.0 as u32 || fmt == CF_HDROP.0 as u32 || fmt == CF_DIB.0 as u32 || fmt >= 0xC000;
+            if copyable {
+                let remain = MAX_SNAP_TOTAL.saturating_sub(total);
+                if remain > 0 {
+                    if let Some(data) = bytes(fmt, remain) {
+                        total = total.saturating_add(data.len());
+                        formats.push((fmt, data));
+                    }
                 }
             }
+            fmt = EnumClipboardFormats(fmt);
         }
-        false
+        if formats.is_empty() {
+            None
+        } else {
+            Some(RawSnapshot { formats })
+        }
+    }
+}
+
+/// Restore a `RawSnapshot` privately without polluting Windows `Win+V` or Cloud Clipboard history.
+pub fn restore_raw(owner: isize, snap: &RawSnapshot) {
+    unsafe {
+        let Some(_open) = Open::new(owner) else { return };
+        let _ = EmptyClipboard();
+        if snap.formats.is_empty() {
+            return;
+        }
+        let mut wrote_any = false;
+        for (fmt, data) in &snap.formats {
+            if put(*fmt, data) {
+                wrote_any = true;
+            }
+        }
+        if wrote_any {
+            let zero = 0u32.to_le_bytes();
+            let _ = put(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
+            let _ = put(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
+            let _ = put(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
+        }
     }
 }
 

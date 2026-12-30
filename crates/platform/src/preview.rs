@@ -167,16 +167,13 @@ pub fn selected_files_any(fg: isize, owner_hwnd: isize) -> Vec<String> {
 }
 
 fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
-    // Never clobber password-manager / excluded / rich / Cut / >200 KB clipboard contents.
-    if crate::clipboard::has_excluded_format() || crate::clipboard::has_rich_or_cut_format() {
+    // Never clobber password-manager / excluded clipboard contents.
+    if crate::clipboard::has_excluded_format() {
         return Vec::new();
     }
-    let was_empty = crate::clipboard::is_empty();
-    let saved = if was_empty { None } else { crate::clipboard::read_direct(owner_hwnd) };
-    // If clipboard wasn't empty and holds an unsupported/rich format we can't restore, don't overwrite it.
-    if !was_empty && saved.is_none() {
+    let Some(saved) = crate::clipboard::snapshot_raw() else {
         return Vec::new();
-    }
+    };
     crate::clipboard::suppress_for(900);
     let seq0 = crate::clipboard::sequence_number();
     crate::keys::send_ctrl_c();
@@ -201,14 +198,10 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
         Vec::new()
     };
 
-    // Restore the user's previous clipboard silently while suppression is still active, then release suppression.
+    // Restore every original clipboard format byte-for-byte while suppression is still active.
     if changed {
         crate::clipboard::suppress_for(250);
-        if let Some(prev) = saved {
-            let _ = crate::clipboard::write_private(owner_hwnd, &prev);
-        } else if was_empty {
-            crate::clipboard::clear(owner_hwnd);
-        }
+        crate::clipboard::restore_raw(owner_hwnd, &saved);
     } else {
         crate::clipboard::clear_suppression();
     }

@@ -72,7 +72,8 @@ pub enum Call {
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TEXT_CURSOR: Cell<bool> = const { Cell::new(false) };
-    static EDGE_CURSOR: Cell<bool> = const { Cell::new(false) };
+    /// 0 = off, 1 = horizontal (`IDC_SIZEWE`), 2 = vertical (`IDC_SIZENS`).
+    static EDGE_CURSOR: Cell<u8> = const { Cell::new(0) };
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
@@ -125,19 +126,28 @@ pub fn text_cursor(on: bool) {
         show_cursor();
     }
 }
-/// The pointer over the edge of a pill that can be resized: arrows to both sides.
+/// The pointer over the edge of a pill that can be resized: arrows to both sides (or top/bottom when vertical).
 pub fn edge_cursor(on: bool) {
-    if EDGE_CURSOR.replace(on) != on {
+    edge_cursor_axis(on, false);
+}
+pub fn edge_cursor_axis(on: bool, vertical: bool) {
+    let next = if !on {
+        0
+    } else if vertical {
+        2
+    } else {
+        1
+    };
+    if EDGE_CURSOR.replace(next) != next {
         show_cursor();
     }
 }
 fn show_cursor() {
-    let shape = if EDGE_CURSOR.get() {
-        IDC_SIZEWE
-    } else if TEXT_CURSOR.get() {
-        IDC_IBEAM
-    } else {
-        IDC_ARROW
+    let shape = match EDGE_CURSOR.get() {
+        1 => IDC_SIZEWE,
+        2 => IDC_SIZENS,
+        _ if TEXT_CURSOR.get() => IDC_IBEAM,
+        _ => IDC_ARROW,
     };
     unsafe {
         if let Ok(c) = LoadCursorW(None, shape) {
@@ -196,12 +206,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 push(Ev::Key(w.0 as u16));
-                // Alt+F4 must reach nobody, F10 must not open a menu.
-                if m == WM_KEYDOWN {
+                // Block Alt+F4 and F10 menu activation, but forward all other WM_SYSKEYDOWN (e.g. Alt+Shift layout switch) to Windows.
+                if m == WM_KEYDOWN || matches!(VIRTUAL_KEY(w.0 as u16), VK_F4 | VK_F10) {
                     return LRESULT(0);
                 }
+                return DefWindowProcW(h, m, w, l);
             }
-            WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
+            WM_SYSCOMMAND if matches!(w.0 & 0xfff0, x if x == SC_CLOSE as usize || x == SC_KEYMENU as usize) => return LRESULT(0),
+            WM_CLOSE => return LRESULT(0),
+            WM_INPUTLANGCHANGE => {
+                push(Ev::Shell(8, me));
+                return DefWindowProcW(h, m, w, l);
+            }
             REHEARSE_KEY => push(Ev::Rehearse(w.0, l.0 as usize)),
             REHEARSE => return LRESULT(crate::drop::rehearse(me, w.0, x, y)),
             WM_CHAR => {

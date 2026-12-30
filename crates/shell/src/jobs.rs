@@ -1696,8 +1696,11 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
         };
         let _ = leash.attach(&child);
 
+        let started = Instant::now();
+        let last_activity = Arc::new(AtomicU64::new(0));
+        let cur_pct = Arc::new(std::sync::atomic::AtomicU8::new(15));
         let mut handles = Vec::new();
-        let spawn_reader = |reader: Box<dyn std::io::Read + Send>, link: Link| {
+        let spawn_reader = |reader: Box<dyn std::io::Read + Send>, link: Link, act: Arc<AtomicU64>, pct_atom: Arc<std::sync::atomic::AtomicU8>| {
             std::thread::spawn(move || {
                 let mut last_err = String::new();
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
@@ -1705,23 +1708,32 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
                     if t.is_empty() {
                         continue;
                     }
+                    act.store(started.elapsed().as_secs(), SeqCst);
                     if let Some((phase, pct, detail)) = parse_install_progress(t) {
-                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct: pct.min(85), detail, url: None, code: None })));
+                        let p = pct.min(85);
+                        pct_atom.store(p, SeqCst);
+                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct: p, detail, url: None, code: None })));
                     } else {
                         last_err = t.to_string();
+                        // Surface real installer activity so the progress bar never looks frozen at 15%.
+                        let prev = pct_atom.load(SeqCst);
+                        let next = (prev + 3).min(78);
+                        pct_atom.store(next, SeqCst);
+                        let shown: String = t.chars().take(72).collect();
+                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Installing, pct: next, detail: shown, url: None, code: None })));
                     }
                 }
                 last_err
             })
         };
         if let Some(out) = child.stdout.take() {
-            handles.push(spawn_reader(Box::new(out), link.clone()));
+            handles.push(spawn_reader(Box::new(out), link.clone(), last_activity.clone(), cur_pct.clone()));
         }
         if let Some(err) = child.stderr.take() {
-            handles.push(spawn_reader(Box::new(err), link.clone()));
+            handles.push(spawn_reader(Box::new(err), link.clone(), last_activity.clone(), cur_pct.clone()));
         }
 
-        let deadline = Instant::now() + Duration::from_secs(300);
+        let deadline = started + Duration::from_secs(240);
         let status = loop {
             if leash.is_cut() {
                 let _ = child.kill();
@@ -1729,9 +1741,17 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
                 link.send(Msg::AiSetup(tool, None));
                 return;
             }
+            let idle_secs = started.elapsed().as_secs().saturating_sub(last_activity.load(SeqCst));
             match child.try_wait() {
                 Ok(Some(s)) => break Ok(s),
+                Ok(None) if idle_secs >= 60 => {
+                    leash.cut();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("Installer stopped responding (check permissions or internet)".to_string());
+                }
                 Ok(None) if Instant::now() >= deadline => {
+                    leash.cut();
                     let _ = child.kill();
                     let _ = child.wait();
                     break Err("Installer timed out".to_string());

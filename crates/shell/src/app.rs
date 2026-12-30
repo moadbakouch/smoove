@@ -5283,8 +5283,14 @@ impl App {
             }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+            if was.bar.edge != now.bar.edge && now.bar.edge.vertical() {
+                // Smartly keep StageFlow on the opposite edge whenever the bar moves to Left/Right.
+                self.st.cfg.bar.stage.side = self.st.cfg.bar.effective_stage_side();
+                self.unsaved.config = true;
+            }
             self.start_over();
-            if was.bar.edge != now.bar.edge && now.bar.stage.enabled {
+            if was.bar.edge != now.bar.edge && self.st.cfg.bar.stage.enabled {
+                self.stage_host.hide_all();
                 self.stage_sync_strips();
             }
         }
@@ -5746,7 +5752,12 @@ impl App {
             self.pair_restore = None;
             self.cancel(Tick::PairSettle);
         }
-        self.set(|c| c.bar.stage.enabled = on);
+        self.set(|c| {
+            c.bar.stage.enabled = on;
+            if on && c.bar.edge.vertical() {
+                c.bar.stage.side = c.bar.effective_stage_side();
+            }
+        });
         self.notify_self("toggle-stage", if on { tr("StageFlow on") } else { tr("StageFlow off") }, "", 3, To::SelfToggle, None);
         if on {
             self.maybe_first_use_guide("stageflow", "StageFlow is on", "Click a side stage to switch, or drag a card into the center to group apps.");

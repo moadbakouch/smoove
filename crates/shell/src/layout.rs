@@ -50,30 +50,52 @@ pub fn settle(st: &mut State, sh: &Shared, mut ctx: Ctx) {
 const EDGE_PULL: f32 = 8.0;
 /// One edge of a pill was pulled outwards by `by`, or pushed in, since it stood at `from`.
 pub fn resize(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island, right: bool, from: Rect, by: f32) {
+    let vertical = st.cfg.bar.edge.vertical();
+    let span = if vertical { ctx.h } else { ctx.w };
+    let from_pos = if vertical { from.y } else { from.x };
+    let from_len = if vertical { from.h } else { from.w };
+    let from_end = if vertical { from.bottom() } else { from.right() };
     // The row stays in the middle and grows to both sides, so for the edge to be where the pointer is it takes twice as much.
     // A pill with a place of its own keeps its other edge there.
-    let (by, most) = if st.cfg.bar.free { (by, if right { ctx.w - MARGIN - from.x } else { from.right() - MARGIN }) } else { (by * 2.0, f32::MAX) };
-    let (least, own, wide) = bar::widths(st, sh, ctx, who);
-    let want = (from.w + by).min(most).min(wide).max(least.min(own)).round();
+    let (by, most) = if st.cfg.bar.free { (by, if right { span - MARGIN - from_pos } else { from_end - MARGIN }) } else { (by * 2.0, f32::MAX) };
+    let (least, own, wide) = if vertical {
+        let nat = bar::size(st, sh, ctx, who).1;
+        if who == Island::Apps {
+            (10.0 + bar::SLOT, nat, (span - 2.0 * MARGIN).max(nat))
+        } else {
+            (54.0, nat, 260.0)
+        }
+    } else {
+        bar::widths(st, sh, ctx, who)
+    };
+    let want = (from_len + by).min(most).min(wide).max(least.min(own)).round();
     // By itself it may be narrower than any width that can be chosen.
     let back = (want - own).abs() < EDGE_PULL || want < (own + least) / 2.0 && own < least;
+    if who == Island::Apps {
+        st.cfg.bar.apps_auto_fit = back;
+    }
     *width(st, who) = if back { 0.0 } else { want.max(least) };
     // Where there is no room for that, going back to it would only take some away.
-    if back && want >= from.w && islands(st, sh, &mut ctx).iter().any(|p| p.0 == who && p.1.w < from.w - 1.0) {
+    if back && want >= from_len && islands(st, sh, &mut ctx).iter().any(|p| p.0 == who && (if vertical { p.1.h } else { p.1.w }) < from_len - 1.0) {
+        if who == Island::Apps {
+            st.cfg.bar.apps_auto_fit = false;
+        }
         *width(st, who) = want.max(least);
     }
     if st.cfg.bar.free {
         st.lead = Some(who);
         if let Some((_, r)) = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who) {
-            let left = if right { from.x } else { from.right() - r.w };
-            st.cfg.bar.spots.insert(who, pin(left, r.w, ctx.w, MARGIN));
+            let r_len = if vertical { r.h } else { r.w };
+            let start = if right { from_pos } else { from_end - r_len };
+            st.cfg.bar.spots.insert(who, pin(start, r_len, span, MARGIN));
         }
     }
 }
 /// The edge was let go.
 pub fn resized(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island) {
+    let vertical = st.cfg.bar.edge.vertical();
     // No more than it really got here. Otherwise it would have to be pushed back a long way before anything happens.
-    let got = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who).map_or(0.0, |p| p.1.w);
+    let got = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who).map_or(0.0, |p| if vertical { p.1.h } else { p.1.w });
     let w = width(st, who);
     if *w > 0.0 {
         *w = got;
@@ -129,7 +151,32 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     let n = st.dock_on(ctx.monitor).len();
     let inline = if vertical { 0.0 } else { bar::inline_pill_width(st, sh) };
     let dock = order.contains(&Island::Apps);
-    let want = if vertical { f32::MAX } else { Some(st.cfg.bar.apps_width).filter(|w| *w > 0.0).unwrap_or(f32::MAX) };
+    // When `apps_auto_fit` is enabled, keep compact SLOT spacing (no stretched empty gaps) and stop cleanly
+    // before colliding with neighboring pills when free-positioned.
+    let neighbor_cap = if st.cfg.bar.apps_auto_fit && st.cfg.bar.free && dock {
+        if let Some(&apps_at) = st.cfg.bar.spots.get(&Island::Apps) {
+            let apps_c = MARGIN + apps_at * (span - 2.0 * MARGIN);
+            let mut left_bound = MARGIN;
+            let mut right_bound = span - MARGIN;
+            for it in items.iter().filter(|it| it.kind != Island::Apps) {
+                if let Some(&at) = st.cfg.bar.spots.get(&it.kind) {
+                    let pos = MARGIN + at * (span - 2.0 * MARGIN - it.w).max(0.0);
+                    let mid_n = pos + it.w * 0.5;
+                    if mid_n < apps_c {
+                        left_bound = left_bound.max(pos + it.w + gap);
+                    } else if mid_n > apps_c {
+                        right_bound = right_bound.min(pos - gap);
+                    }
+                }
+            }
+            (right_bound - left_bound).max(10.0 + bar::SLOT * 2.0 + inline)
+        } else {
+            f32::MAX
+        }
+    } else {
+        f32::MAX
+    };
+    let want = if st.cfg.bar.apps_auto_fit { f32::MAX } else { Some(st.cfg.bar.apps_width).filter(|w| *w > 0.0).unwrap_or(f32::MAX) };
     let mut left;
     loop {
         // Start, and a button to choose apps where there are none.
@@ -147,9 +194,13 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
         let Some(out) = items.iter().filter(|i| !i.kind.fixed() && i.kind != Island::Pill).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
         items.retain(|i| i.kind != out);
     }
+    if st.cfg.bar.apps_auto_fit && neighbor_cap < left {
+        let least = 10.0 + bar::SLOT * if n == 0 && st.cfg.bar.launcher { 2.0 } else { 1.0 } + inline;
+        ctx.apps = fit_apps(n, bar::SLOT, least, neighbor_cap);
+    }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = main_len(Island::Apps, *ctx);
-        if !vertical && want < f32::MAX {
+        if !vertical && !st.cfg.bar.apps_auto_fit && want < f32::MAX {
             i.w = bar::apps_width(st, sh, ctx.monitor, ctx.apps, want.min(left)).floor();
         }
     }

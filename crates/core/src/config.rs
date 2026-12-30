@@ -552,6 +552,8 @@ pub struct Bar {
     pub pill_width: f32,
     /// The same for the apps: narrower leaves some to the button for more, wider puts them further apart.
     pub apps_width: f32,
+    /// Dynamically fit the Apps pill tightly to its open apps (expanding up to neighboring pills without empty gaps).
+    pub apps_auto_fit: bool,
     /// Between the islands, in units.
     pub gap: f32,
     /// Distance between the bar and its anchored screen edge (0–48 px, default 8 px).
@@ -924,6 +926,7 @@ impl Default for Bar {
             pill_size: 1.0,
             pill_width: 0.0,
             apps_width: 0.0,
+            apps_auto_fit: true,
             gap: 8.0,
             edge_gap: DEFAULT_EDGE_GAP,
             free: true,

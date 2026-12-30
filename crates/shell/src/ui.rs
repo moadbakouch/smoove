@@ -410,9 +410,14 @@ impl<'a, 'p> Ui<'a, 'p> {
             self.moving("s", &names, r, vec![plate], true);
         }
         for ((label, on, act), cell) in items.iter().zip(cells) {
-            self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
+            let weight = if *on { 600 } else { 400 };
+            let clipped = self.p.measure(label, 12.5, weight) > cell.w - 8.0;
+            self.center(label, cell.inset(4.0, 0.0), 12.5, weight, if *on { self.c.text } else { self.c.dim });
             let s = self.spot(cell, label, 9.5, act.clone());
             s.role = Role::Radio(*on);
+            if clipped {
+                s.tip = Some(label.clone());
+            }
         }
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {

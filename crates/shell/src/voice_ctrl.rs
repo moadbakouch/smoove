@@ -138,8 +138,8 @@ impl App {
         self.st.bar_prompt_until = None;
         self.st.toasts.retain(|t| t.replace_key != Some("smoove-bar-prompt"));
         self.dirty |= topic::NOTES | topic::PILL | topic::VIEW;
-        // Open Welcome step 1 ("What do you want on your bar?") live customizer.
-        self.act(Act::Open(What::Welcome(1)), self.keyboard());
+        // Open Welcome step 2 ("What do you want on your bar?") live customizer.
+        self.act(Act::Open(What::Welcome(2)), self.keyboard());
     }
 
     /// Sync voice hotkey atomics with current config and game state.
@@ -270,8 +270,7 @@ impl App {
         let search_open = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start && self.st.start_style() == StartStyle::Pill);
         if !search_open {
             let mon = self.keyboard().monitor;
-            self.shown.panel = Some(crate::overlay::Panel { what: What::Voice, monitor: mon, from: smooth_core::Rect::default() });
-            self.soft = true;
+            self.open_soft(What::Voice, mon, smooth_core::Rect::default());
         }
         self.dirty |= topic::VIEW | topic::SEARCH;
         self.later(Tick::VoiceFrame, 16);

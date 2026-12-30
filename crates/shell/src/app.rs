@@ -1220,7 +1220,7 @@ impl App {
             Tick::Carry => self.carry_rested(),
             Tick::Carried => self.carried(),
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.panel() != Some(&What::Voice) {
                     self.close(false);
                 }
             }
@@ -3613,6 +3613,9 @@ impl App {
             }
             What::Settings(Page::Keys) => {
                 self.st.quicklook = os::preview::quicklook_status();
+            }
+            What::Settings(Page::Ai) => {
+                self.voice_refresh_status();
             }
             What::Widget(Island::Spaces) => {
                 (self.st.space_edit, self.st.space_doomed) = (None, None);

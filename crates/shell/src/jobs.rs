@@ -467,31 +467,45 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
             at("CODEX_INSTALL_DIR", ""),
             at("CODEX_INSTALL_DIR", "bin"),
             at("LOCALAPPDATA", r"Programs\OpenAI\Codex"),
+            at("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"),
             at("LOCALAPPDATA", r"Programs\OpenAI\Codex\resources"),
+            at("ProgramFiles", r"OpenAI\Codex\bin"),
+            at("ProgramFiles", r"OpenAI\Codex\resources"),
             at("LOCALAPPDATA", r"Programs\Codex\bin"),
             at("LOCALAPPDATA", r"Programs\Codex\resources"),
+            at("ProgramFiles", r"Codex\bin"),
+            at("ProgramFiles", r"Codex\resources"),
             at("USERPROFILE", r".codex\bin"),
         ],
-        Tool::Claude => {
-            vec![at("USERPROFILE", r".claude\local"), at("USERPROFILE", r".claude\local\node_modules\.bin"), at("LOCALAPPDATA", r"Programs\claude-code"), at("LOCALAPPDATA", r"claude-code")]
-        }
+        Tool::Claude => vec![
+            at("USERPROFILE", r".claude\local"),
+            at("USERPROFILE", r".claude\local\node_modules\.bin"),
+            at("LOCALAPPDATA", r"Programs\claude-code"),
+            at("LOCALAPPDATA", r"claude-code"),
+            at("LOCALAPPDATA", r"Programs\Claude\resources"),
+            at("ProgramFiles", r"Claude\resources"),
+        ],
         Tool::Gemini => vec![
             at("USERPROFILE", r".agy\bin"),
             at("AGY_HOME", "bin"),
             at("USERPROFILE", r".antigravity\bin"),
             at("LOCALAPPDATA", r"Programs\Antigravity\bin"),
+            at("LOCALAPPDATA", r"Programs\Antigravity\resources\bin"),
             at("LOCALAPPDATA", r"Programs\Google\Antigravity\bin"),
             at("ProgramFiles", r"Antigravity\bin"),
+            at("ProgramFiles", r"Google\Antigravity\bin"),
         ],
+        Tool::GeminiCli => vec![at("USERPROFILE", r".gemini\bin"), at("LOCALAPPDATA", r"Programs\GeminiCLI"), at("LOCALAPPDATA", r"Programs\gemini-cli")],
         Tool::Ollama => vec![at("ProgramFiles", "Ollama")],
         // It writes down where it has been moved to.
         Tool::LmStudio => vec![
             var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".lmstudio-home-pointer")).ok()).map(|p| PathBuf::from(p.trim()).join("bin")),
             at("USERPROFILE", r".cache\lm-studio\bin"),
             at("LOCALAPPDATA", r"Programs\LM Studio"),
+            at("LOCALAPPDATA", r"Programs\LM Studio\resources\bin"),
             at("ProgramFiles", "LM Studio"),
+            at("ProgramFiles", r"LM Studio\resources\bin"),
         ],
-        _ => vec![],
     };
     let npm_rc = |p: Option<PathBuf>| p.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|txt| npm_prefix(&txt, var));
     let npm = npm_rc(at("USERPROFILE", ".npmrc")).or_else(|| npm_rc(at("APPDATA", r"npm\etc\npmrc")));
@@ -530,6 +544,9 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         at("APPDATA", r"Yarn\bin"),
         at("USERPROFILE", r".yarn\bin"),
         at("LOCALAPPDATA", r"mise\shims"),
+        at("APPDATA", r"fnm\aliases\default"),
+        at("LOCALAPPDATA", r"fnm\aliases\default"),
+        at("USERPROFILE", r".local\share\fnm\aliases\default"),
         at("USERPROFILE", r".proto\shims"),
         at("USERPROFILE", r".proto\bin"),
         at("USERPROFILE", r".asdf\shims"),
@@ -561,6 +578,8 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         (at("FNM_DIR", "node-versions"), "installation"),
         (at("APPDATA", r"fnm\node-versions"), "installation"),
         (at("LOCALAPPDATA", r"fnm\node-versions"), "installation"),
+        (at("USERPROFILE", r".local\share\fnm\node-versions"), "installation"),
+        (at("LOCALAPPDATA", r"mise\installs\node"), ""),
     ];
     for (dir, rest) in versions {
         out.extend(newest_in(dir, "v").into_iter().map(|d| d.join(rest)));
@@ -571,6 +590,13 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         out.extend(newest_in(at("APPDATA", r"Claude\claude-code"), ""));
         for pkg in newest_in(at("LOCALAPPDATA", "Packages"), "Claude_") {
             out.extend(newest_in(Some(pkg.join(r"LocalCache\Roaming\Claude\claude-code")), ""));
+            out.push(pkg.join(r"LocalCache\Local\AnthropicClaude"));
+        }
+    }
+    if t == Tool::Codex {
+        for pkg in newest_in(at("LOCALAPPDATA", "Packages"), "OpenAI.Codex_") {
+            out.push(pkg.join(r"LocalCache\Local\Codex\bin"));
+            out.push(pkg.join(r"LocalCache\Roaming\Codex\bin"));
         }
     }
     let ext: Option<(&str, &[&str])> = match t {
@@ -585,7 +611,7 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         _ => None,
     };
     if let Some((begins, rests)) = ext {
-        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".antigravity", ".vscode-oss"] {
+        for editor in [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".antigravity", ".vscode-oss", ".vscodium", ".trae", ".kiro", ".positron", ".pearai"] {
             // An update leaves the old one there for a while.
             for d in newest_in(at("USERPROFILE", editor).map(|d| d.join("extensions")), begins) {
                 for rest in rests {
@@ -725,7 +751,8 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
     };
     let dirs: Vec<PathBuf> = names.iter().flat_map(|n| os::apps::folders_of(n)).flat_map(|d| [d.join("bin"), d.join("resources"), d]).collect();
     let accept = |p: &Path| !is_gui_ai(t, p);
-    let p = os::child::find_where(t.program(), &dirs, accept).or_else(|| (t == Tool::LmStudio).then(|| os::child::find("LM Studio", &dirs)).flatten()).or_else(runs);
+    let app_path = os::apps::app_path_exe(&format!("{}.exe", t.program())).filter(|p| accept(p));
+    let p = app_path.or_else(|| os::child::find_where(t.program(), &dirs, accept)).or_else(|| (t == Tool::LmStudio).then(|| os::child::find("LM Studio", &dirs)).flatten()).or_else(runs);
     FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
     p
 }
@@ -769,6 +796,12 @@ fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
     }
     if (local.join(r"Programs\Codex\Codex.exe").is_file() || local.join(r"Programs\OpenAI\Codex\Codex.exe").is_file()) && !out.iter().any(|a| a.0 == Tool::Codex) {
         out.push((Tool::Codex, "Codex"));
+    }
+    if local.join(r"Programs\Antigravity\Antigravity.exe").is_file() && !out.iter().any(|a| a.0 == Tool::Gemini) {
+        out.push((Tool::Gemini, "Antigravity"));
+    }
+    if local.join(r"Google\Gemini\Gemini.exe").is_file() && !out.iter().any(|a| a.0 == Tool::GeminiCli) {
+        out.push((Tool::GeminiCli, "Gemini"));
     }
     out
 }

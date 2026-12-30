@@ -442,6 +442,9 @@ impl App {
                 }
                 if ended_any {
                     self.st.top.retain(|p| !p.exe.eq_ignore_ascii_case(&exe));
+                    if self.st.net_top.as_ref().is_some_and(|n| n.exe.eq_ignore_ascii_case(&exe)) {
+                        self.st.net_top = None;
+                    }
                     self.dirty |= topic::STATS | topic::VIEW;
                     self.later(Tick::Stats, 250);
                     self.after(Tick::Windows, 150);

@@ -151,7 +151,43 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
             }
         }
         let (_, fr) = best.ok_or(Error::from(E_FAIL))?;
-        copy_out(&f, &fr.cast()?, max)
+        let oriented = apply_exif_orientation(&f, &fr).unwrap_or_else(|| fr.cast().unwrap());
+        copy_out(&f, &oriented, max)
+    }
+}
+
+/// Apply EXIF orientation tag (`/app1/ifd/{ushort=274}`) via WIC `IWICBitmapFlipRotator` when present.
+fn apply_exif_orientation(f: &IWICImagingFactory, fr: &IWICBitmapFrameDecode) -> Option<IWICBitmapSource> {
+    unsafe {
+        let reader = fr.GetMetadataQueryReader().ok()?;
+        let mut prop = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+        reader.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut prop).ok()?;
+        let raw_ptr = &prop as *const _ as *const u8;
+        // PROPVARIANT layout on x64: vt (u16) at offset 0, value (u16) at offset 8.
+        let vt = std::ptr::read_unaligned(raw_ptr as *const u16);
+        let orientation = if vt == 18 /* VT_UI2 */ || vt == 2
+        /* VT_I2 */
+        {
+            std::ptr::read_unaligned(raw_ptr.add(8) as *const u16)
+        } else {
+            let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut prop);
+            return None;
+        };
+        let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut prop);
+        let opts = match orientation {
+            2 => WICBitmapTransformFlipHorizontal,
+            3 => WICBitmapTransformRotate180,
+            4 => WICBitmapTransformFlipVertical,
+            5 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+            6 => WICBitmapTransformRotate90,
+            7 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+            8 => WICBitmapTransformRotate270,
+            _ => return None,
+        };
+        let rot = f.CreateBitmapFlipRotator().ok()?;
+        let src: IWICBitmapSource = fr.cast().ok()?;
+        rot.Initialize(&src, opts).ok()?;
+        rot.cast().ok()
     }
 }
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {

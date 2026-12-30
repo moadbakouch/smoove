@@ -462,7 +462,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if PREVIEW.load(Relaxed) && !injected {
                     let vk = VIRTUAL_KEY(k.vkCode as u16);
                     let mods = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_LWIN.0 as i32) < 0 || GetAsyncKeyState(VK_RWIN.0 as i32) < 0;
-                    if down && !mods && (matches!(k.vkCode, 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xDF) || vk == VK_BACK) {
+                    if down && !mods && matches!(vk, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT) {
+                        // Moving selection with arrow/navigation keys ends any jump-to-name typing grace window.
+                        LAST_TYPING.store(0, Relaxed);
+                    } else if down && !mods && (matches!(k.vkCode, 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xDF) || vk == VK_BACK) {
                         LAST_TYPING.store(GetTickCount64(), Relaxed);
                     } else if vk == VK_SPACE && !down && PREVIEW_EATEN.swap(false, Relaxed) {
                         STATE.with_borrow(|(_, post)| {

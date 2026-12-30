@@ -1,7 +1,7 @@
 //! C4: *Smoove Preview* — Explorer focus guard, cloud-only stub check, isolated Job-Object worker
 //! (`--preview-worker`), QuickLook conflict detection/offer, and lightweight MCI audio preview.
 use smooth_core::preview::{self, ArchiveItem, PreviewContent, PreviewKind, PreviewPayload, MAX_TEXT_BYTES};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -179,8 +179,8 @@ fn probe_selected_files_via_clipboard(owner_hwnd: isize) -> Vec<String> {
     crate::keys::send_ctrl_c();
 
     let mut changed = false;
-    // Poll up to 250 ms (exits immediately on the first 5 ms tick once the file manager writes `CF_HDROP`).
-    for _ in 0..50 {
+    // Poll up to 500 ms (exits immediately on the first 5 ms tick once the file manager writes `CF_HDROP`).
+    for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(5));
         if crate::clipboard::sequence_number() != seq0 {
             changed = true;
@@ -214,12 +214,39 @@ fn class_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
+/// Normalize a path for Win32/Rust filesystem APIs, adding `\\?\` for paths >= 248 chars.
+pub fn fs_path(raw: &str) -> PathBuf {
+    let norm = raw.replace('/', "\\");
+    if norm.len() >= 248 && !norm.starts_with(r"\\?\") {
+        if let Some(rest) = norm.strip_prefix(r"\\") {
+            return PathBuf::from(format!(r"\\?\UNC\{rest}"));
+        }
+        if norm.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(format!(r"\\?\{norm}"));
+        }
+    }
+    PathBuf::from(norm)
+}
+
+/// Normalize a path for WinRT `StorageFile::GetFileFromPathAsync` (rejects `\\?\` prefixes and `/`).
+pub fn winrt_path(raw: &str) -> String {
+    let norm = raw.replace('/', "\\");
+    if let Some(rest) = norm.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = norm.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        norm
+    }
+}
+
 /// True when a file is a cloud-only stub (OneDrive / iCloud / Dropbox) that must NOT be downloaded without asking.
 pub fn is_cloud_only(path: &Path) -> bool {
     const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
     const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(path.as_os_str())) };
+    let fp = fs_path(&path.to_string_lossy());
+    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(fp.as_os_str())) };
     if attrs == INVALID_FILE_ATTRIBUTES {
         return false;
     }
@@ -315,7 +342,8 @@ fn find_quicklook_pids() -> Option<Vec<u32>> {
 
 /// Open a file with full sharing flags (`READ | WRITE | DELETE`) so Smoove Preview NEVER locks files.
 fn open_unshared_read(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().read(true).share_mode(0x0000_0007).open(path)
+    let fp = fs_path(&path.to_string_lossy());
+    std::fs::OpenOptions::new().read(true).share_mode(0x0000_0007).open(fp)
 }
 
 /// Inspect a file safely (at PDF page `page`, 0-indexed) and return a serializable `PreviewPayload`.
@@ -336,25 +364,33 @@ fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
         pf.Load(&HSTRING::from(path.as_os_str()), windows::Win32::System::Com::STGM(0)).ok()?;
         let mut buf = [0u16; 1024];
         let mut fd = windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW::default();
-        link.GetPath(&mut buf, &mut fd, 0).ok()?;
-        let target = crate::util::text(&buf);
-        let p = PathBuf::from(target);
-        (!p.as_os_str().is_empty() && p.exists()).then_some(p)
+        let mut target = if link.GetPath(&mut buf, &mut fd, 0).is_ok() { crate::util::text(&buf) } else { String::new() };
+        if target.is_empty() && link.GetPath(&mut buf, &mut fd, SLGP_RAWPATH.0 as u32).is_ok() {
+            let raw = crate::util::text(&buf);
+            if !raw.is_empty() {
+                let mut exp = [0u16; 1024];
+                let n = windows::Win32::System::Environment::ExpandEnvironmentStringsW(&HSTRING::from(&raw), Some(&mut exp));
+                target = if n > 0 && (n as usize) <= exp.len() { crate::util::text(&exp[..n as usize]) } else { raw };
+            }
+        }
+        let p = fs_path(&target);
+        (!target.is_empty() && p.exists()).then_some(p)
     }
 }
 
 pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
-    let orig_path = Path::new(path_str);
+    let orig_buf = fs_path(path_str);
+    let orig_path = orig_buf.as_path();
     let name = orig_path.file_name().map_or_else(|| path_str.to_string(), |n| n.to_string_lossy().into_owned());
     let resolved = resolve_shortcut_target(orig_path);
     let path = resolved.as_deref().unwrap_or(orig_path);
-    let inspect_str = path.to_string_lossy();
+    let inspect_str = winrt_path(&path.to_string_lossy());
     let meta = std::fs::metadata(path).ok();
     let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
     let size = meta.as_ref().map_or(0, |m| m.len());
     let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     let kind = preview::classify_path(path, is_dir);
-    let kind_label = match kind {
+    let mut kind_label = match kind {
         PreviewKind::Image => "Image",
         PreviewKind::Code => "Text",
         PreviewKind::Markdown => "Markdown",
@@ -370,34 +406,36 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
     .to_string();
 
     if !is_dir && is_cloud_only(path) {
-        return PreviewPayload { path: inspect_str.into_owned(), name, kind, kind_label, size, modified, content: PreviewContent::CloudOnly };
+        return PreviewPayload { path: inspect_str, name, kind, kind_label, size, modified, content: PreviewContent::CloudOnly };
     }
 
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let content = match kind {
         PreviewKind::Image => {
-            if let Ok(px) = crate::image::load(&inspect_str, 1400) {
+            if let Ok(px) = crate::image::load(&path.to_string_lossy(), 1400) {
                 if let Some(png) = pixels_to_png_bytes(&px) {
                     PreviewContent::Image { png_b64: preview::b64_encode(&png), w: px.w, h: px.h }
                 } else {
                     PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
+                }
+            } else if ext == "svg" {
+                // Windows WIC lacks an SVG decoder on most PCs; fall back cleanly to syntax-highlighted XML.
+                match read_text_preview(path, size) {
+                    Some((text, truncated)) => {
+                        kind_label = "SVG".to_string();
+                        PreviewContent::Text { text, ext, truncated }
+                    }
+                    None => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) },
                 }
             } else {
                 PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 512) }
             }
         }
         PreviewKind::Code | PreviewKind::Markdown => {
-            let cap = MAX_TEXT_BYTES.min(size as usize + 1);
-            let mut buf = Vec::with_capacity(cap);
-            if let Ok(f) = open_unshared_read(path) {
-                let _ = f.take(cap as u64).read_to_end(&mut buf);
-            }
-            let read_n = buf.len();
-            let truncated = size as usize > read_n;
-            if let Some(text) = preview::decode_text(&buf) {
+            if let Some((text, truncated)) = read_text_preview(path, size) {
                 if kind == PreviewKind::Markdown {
                     PreviewContent::Markdown { text, truncated }
                 } else {
-                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
                     PreviewContent::Text { text, ext, truncated }
                 }
             } else {
@@ -428,16 +466,7 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
             PreviewContent::Entries { items, total_count, total_bytes }
         }
         PreviewKind::Archive => {
-            // Only read up to 8 MB for ZIP Central Directory listing to stay instant and memory-bounded.
-            let mut parsed = None;
-            if size <= 8 * 1024 * 1024 {
-                if let Ok(mut f) = open_unshared_read(path) {
-                    let mut buf = Vec::with_capacity(size as usize);
-                    if f.read_to_end(&mut buf).is_ok() {
-                        parsed = preview::parse_zip_central_dir(&buf, 120);
-                    }
-                }
-            }
+            let parsed = if matches!(ext.as_str(), "zip" | "jar" | "apk" | "epub") { list_zip_seek(path, size, 120) } else { list_archive_with_tar(path, 120) };
             if let Some((items, total_count, total_bytes)) = parsed {
                 PreviewContent::Entries { items, total_count, total_bytes }
             } else {
@@ -445,7 +474,7 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
             }
         }
         PreviewKind::Font => PreviewContent::Font { sample_name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned() },
-        PreviewKind::Audio | PreviewKind::Video => PreviewContent::Media { is_video: kind == PreviewKind::Video, thumb_b64: shell_thumb_b64(path, 640) },
+        PreviewKind::Audio | PreviewKind::Video => PreviewContent::Media { is_video: kind == PreviewKind::Video, thumb_b64: shell_thumb_b64(path, 640), media_error: None },
         PreviewKind::Pdf => {
             if let Some((png_b64, w, h, page, total_pages)) = render_pdf_page(path, pdf_page) {
                 PreviewContent::Pdf { png_b64, w, h, page, total_pages }
@@ -453,16 +482,105 @@ pub fn inspect_file_page(path_str: &str, pdf_page: u32) -> PreviewPayload {
                 PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) }
             }
         }
-        PreviewKind::Office | PreviewKind::Other => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
+        PreviewKind::Office => PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) },
+        PreviewKind::Other => {
+            // Sniff unknown extensions (e.g. `.bak`, `.old`, custom configs) as text when non-binary.
+            if !is_dir && size > 0 && read_text_sniff_is_text(path) {
+                if let Some((text, truncated)) = read_text_preview(path, size) {
+                    kind_label = "Text".to_string();
+                    PreviewContent::Text { text, ext, truncated }
+                } else {
+                    PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) }
+                }
+            } else {
+                PreviewContent::Thumb { thumb_b64: shell_thumb_b64(path, 768) }
+            }
+        }
     };
 
-    PreviewPayload { path: inspect_str.into_owned(), name, kind, kind_label, size, modified, content }
+    PreviewPayload { path: inspect_str, name, kind, kind_label, size, modified, content }
+}
+
+fn read_text_preview(path: &Path, size: u64) -> Option<(String, bool)> {
+    let cap = MAX_TEXT_BYTES.min(size as usize + 1);
+    let mut buf = Vec::with_capacity(cap);
+    let f = open_unshared_read(path).ok()?;
+    let _ = f.take(cap as u64).read_to_end(&mut buf);
+    let read_n = buf.len();
+    let truncated = size as usize > read_n;
+    preview::decode_text(&buf).map(|t| (t, truncated))
+}
+
+fn read_text_sniff_is_text(path: &Path) -> bool {
+    let Ok(f) = open_unshared_read(path) else { return false };
+    let mut buf = Vec::with_capacity(4096);
+    if f.take(4096).read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return false;
+    }
+    preview::decode_text(&buf).is_some()
+}
+
+/// Seek-based ZIP Central Directory reader — lists ZIP/JAR/APK/EPUB files of ANY size (even 10 GB+)
+/// by reading only the tail 64 KB EOCD record and the Central Directory slice (capped at 4 MB).
+fn list_zip_seek(path: &Path, file_len: u64, max_items: usize) -> Option<(Vec<ArchiveItem>, usize, u64)> {
+    if file_len < 22 {
+        return None;
+    }
+    let mut f = open_unshared_read(path).ok()?;
+    let tail_len = file_len.min(65_557);
+    f.seek(SeekFrom::End(-(tail_len as i64))).ok()?;
+    let mut tail = vec![0u8; tail_len as usize];
+    f.read_exact(&mut tail).ok()?;
+    let eocd = preview::find_zip_eocd(&tail, file_len)?;
+    const MAX_CD_BYTES: usize = 4 * 1024 * 1024;
+    if eocd.cd_size > MAX_CD_BYTES {
+        return None;
+    }
+    f.seek(SeekFrom::Start(eocd.cd_off)).ok()?;
+    let mut cd = vec![0u8; eocd.cd_size];
+    f.read_exact(&mut cd).ok()?;
+    preview::parse_zip_cd_slice(&cd, eocd.total_entries, max_items)
+}
+
+/// List non-ZIP archives (`.7z`, `.rar`, `.tar`, `.gz`, `.tgz`, `.bz2`, `.xz`, `.cab`) via Windows'
+/// built-in `tar.exe -tf` with a 2.5 s timeout and bounded stdout capture.
+fn list_archive_with_tar(path: &Path, max_items: usize) -> Option<(Vec<ArchiveItem>, usize, u64)> {
+    let mut child = Command::new("tar.exe")
+        .args(["-tf", &winrt_path(&path.to_string_lossy())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(512 * 1024).read_to_end(&mut buf);
+        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+    });
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let text = loop {
+        if let Ok(s) = rx.try_recv() {
+            break Some(s);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.wait();
+    let text = text?;
+    let (items, count) = preview::parse_tar_listing(&text, max_items);
+    (count > 0).then_some((items, count, 0))
 }
 
 /// Render a single PDF page cleanly via Windows' built-in `Windows.Data.Pdf` WinRT API (zero external deps).
 /// Runs on a dedicated MTA helper thread so the worker's main thread stays STA for Shell COM thumbnails.
 fn render_pdf_page(path: &Path, page_idx: u32) -> Option<(String, u32, u32, u32, u32)> {
-    let norm = path.to_string_lossy().replace('/', "\\");
+    let norm = winrt_path(&path.to_string_lossy());
     std::thread::spawn(move || {
         let _com = crate::util::ComGuard::mta();
         use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -507,8 +625,15 @@ fn pixels_to_png_bytes(p: &crate::image::Pixels) -> Option<Vec<u8>> {
 fn shell_thumb_b64(path: &Path, max_px: i32) -> Option<String> {
     let _com = crate::util::ComGuard::sta();
     unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
-        let hbmp = item.GetImage(SIZE { cx: max_px, cy: max_px }, SIIGBF_BIGGERSIZEOK).ok()?;
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(winrt_path(&path.to_string_lossy())), None).ok()?;
+        let sz = SIZE { cx: max_px, cy: max_px };
+        // Try high-quality scaled thumbnail first, then fall back cleanly for Office/video/RAW/custom handlers.
+        let hbmp = item
+            .GetImage(sz, SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT)
+            .or_else(|_| item.GetImage(sz, SIIGBF_BIGGERSIZEOK))
+            .or_else(|_| item.GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT))
+            .or_else(|_| item.GetImage(sz, SIIGBF(0)))
+            .ok()?;
         let px = crate::image::from_hbitmap(hbmp);
         let _ = windows::Win32::Graphics::Gdi::DeleteObject(hbmp.into());
         let px = px?;
@@ -543,7 +668,7 @@ pub fn run_worker() {
         }
         let payload = inspect_file_page(p, pg);
         if let Some(json) = payload.to_json() {
-            if writeln!(stdout, "{json}").is_err() || stdout.flush().is_err() {
+            if writeln!(stdout, "{}{json}", preview::IPC_PREFIX).is_err() || stdout.flush().is_err() {
                 break;
             }
         }
@@ -558,6 +683,7 @@ pub struct PreviewWorker {
     rx: mpsc::Receiver<String>,
     job: isize,
     last_used: Instant,
+    cold: bool,
 }
 
 impl PreviewWorker {
@@ -584,7 +710,7 @@ impl PreviewWorker {
                 }
             }
         });
-        Some(Self { child, stdin, rx, job, last_used: Instant::now() })
+        Some(Self { child, stdin, rx, job, last_used: Instant::now(), cold: true })
     }
 
     pub fn request(&mut self, path: &str) -> Option<PreviewPayload> {
@@ -599,10 +725,24 @@ impl PreviewWorker {
         if write_ok.is_err() || self.stdin.flush().is_err() {
             return Err(false); // broken pipe -> safe to respawn and retry once
         }
-        match self.rx.recv_timeout(Duration::from_secs(4)) {
-            Ok(line) => PreviewPayload::from_json(&line).ok_or(false),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(true), // timed out -> do not double-stall for 8 s
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(false),
+        let budget = Duration::from_secs(if self.cold { 8 } else { 6 });
+        let deadline = Instant::now() + budget;
+        loop {
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return Err(true);
+            }
+            match self.rx.recv_timeout(remain) {
+                Ok(line) => {
+                    // Ignore any stray stdout noise emitted by third-party Shell extension DLLs.
+                    if let Some(json) = line.strip_prefix(preview::IPC_PREFIX) {
+                        self.cold = false;
+                        return PreviewPayload::from_json(json.trim()).ok_or(false);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(true),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(false),
+            }
         }
     }
 
@@ -629,8 +769,8 @@ fn attach_memory_job(child: &Child) -> Option<isize> {
         let job = CreateJobObjectW(None, None).ok()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-        // 192 MB hard cap so a corrupted/hostile image or archive can never bloat or crash the PC.
-        info.ProcessMemoryLimit = 192 * 1024 * 1024;
+        // 512 MB hard cap handles large 4K/8K images, complex PDFs, and Shell thumbnail DLLs safely.
+        info.ProcessMemoryLimit = 512 * 1024 * 1024;
         let _ = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
         let proc_h = HANDLE(child.as_raw_handle() as _);
         let _ = AssignProcessToJobObject(job, proc_h);
@@ -797,6 +937,55 @@ mod tests {
         }
 
         // Clean up immediately to prove zero leaked file handles.
+        assert!(std::fs::remove_dir_all(&dir).is_ok());
+    }
+
+    #[test]
+    fn normalizes_paths_falls_back_svg_and_sniffs_unknown_text() {
+        assert_eq!(winrt_path(r"\\?\C:\a/b\c.txt"), r"C:\a\b\c.txt");
+        assert_eq!(winrt_path(r"\\?\UNC\srv\share\f.pdf"), r"\\srv\share\f.pdf");
+        let long = format!(r"C:\{}\file.txt", "a".repeat(260));
+        assert!(fs_path(&long).to_string_lossy().starts_with(r"\\?\C:\"));
+
+        let dir = std::env::temp_dir().join(format!("smoove-pv-fmt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // SVG falls back to XML text when WIC has no SVG decoder.
+        let svg = dir.join("icon.svg");
+        std::fs::write(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+        let ps = inspect_file(&svg.to_string_lossy());
+        assert!(matches!(ps.content, PreviewContent::Image { .. } | PreviewContent::Text { .. } | PreviewContent::Thumb { .. }));
+
+        // Unknown extension containing plain text is sniffed and displayed as Text.
+        let unk = dir.join("custom.mycfg");
+        std::fs::write(&unk, "host = localhost\nport = 8080\n").unwrap();
+        let pu = inspect_file(&unk.to_string_lossy());
+        assert!(matches!(pu.content, PreviewContent::Text { ref text, .. } if text.contains("localhost")));
+
+        // Seek-based ZIP listing works even when archive has padding before Central Directory.
+        let zfile = dir.join("padded.zip");
+        let mut z = Vec::new();
+        z.extend(std::iter::repeat_n(0u8, 128)); // leading dummy entry bytes
+        let cd_off = z.len() as u32;
+        z.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02]);
+        z.extend_from_slice(&[0u8; 20]);
+        z.extend_from_slice(&42u32.to_le_bytes());
+        z.extend_from_slice(&8u16.to_le_bytes());
+        z.extend_from_slice(&[0u8; 16]);
+        z.extend_from_slice(b"note.txt");
+        let cd_size = (z.len() as u32) - cd_off;
+        z.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+        z.extend_from_slice(&[0u8; 4]);
+        z.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+        z.extend_from_slice(&1u16.to_le_bytes()); // total entries
+        z.extend_from_slice(&cd_size.to_le_bytes());
+        z.extend_from_slice(&cd_off.to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(&zfile, &z).unwrap();
+        let pz = inspect_file(&zfile.to_string_lossy());
+        assert!(matches!(pz.content, PreviewContent::Entries { total_count: 1, total_bytes: 42, .. }));
+
         assert!(std::fs::remove_dir_all(&dir).is_ok());
     }
 

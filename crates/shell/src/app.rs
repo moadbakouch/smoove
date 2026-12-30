@@ -1833,6 +1833,7 @@ impl App {
                     self.st.preview = Some(payload);
                     self.st.preview_media_pos = 0;
                     self.st.preview_media_dur = 0;
+                    self.st.preview_media_error = None;
                     if let Some((path, is_video)) = media_start {
                         self.st.preview_playing = true;
                         self.preview_media_send(os::preview_media::MediaCmd::Play { seq, path, is_video });
@@ -1862,6 +1863,11 @@ impl App {
                     self.st.preview_media_dur = u.duration_ms;
                     self.st.preview_media_muted = u.muted;
                     self.st.preview_media_vol = u.volume;
+                    if u.error.is_some() {
+                        self.st.preview_media_error = u.error;
+                    } else if u.playing || u.duration_ms > 0 {
+                        self.st.preview_media_error = None;
+                    }
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -3371,6 +3377,7 @@ impl App {
             self.st.preview_playing = false;
             self.st.preview_media_pos = 0;
             self.st.preview_media_dur = 0;
+            self.st.preview_media_error = None;
             self.st.preview_pinned = false;
             self.st.preview = None;
             self.st.preview_image = None;
@@ -3626,6 +3633,7 @@ impl App {
             self.st.preview_playing = false;
             self.st.preview_media_pos = 0;
             self.st.preview_media_dur = 0;
+            self.st.preview_media_error = None;
             self.st.preview_pinned = false;
             self.st.preview = None;
             self.st.preview_image = None;
@@ -4110,13 +4118,13 @@ impl App {
         if seq != self.preview_probe_seq {
             return;
         }
-        if !self.preview_hold.is_open() {
-            return;
-        }
         if selected.is_empty() {
             self.preview_hold.close();
             keys::PREVIEW_OPEN.store(false, Relaxed);
             keys::send_space();
+            return;
+        }
+        if !self.preview_hold.is_open() {
             return;
         }
         let first = selected[0].clone();
@@ -4135,10 +4143,12 @@ impl App {
         self.st.preview_playing = false;
         self.st.preview_media_pos = 0;
         self.st.preview_media_dur = 0;
+        self.st.preview_media_error = None;
         self.st.preview = None;
         self.st.preview_image = None;
         keys::PREVIEW_OPEN.store(true, Relaxed);
-        let mon = self.here();
+        let fg_mon = wins::monitor_of(wins::foreground());
+        let mon = if fg_mon != 0 && self.screens.iter().any(|s| s.ctx.monitor == fg_mon) { fg_mon } else { self.here() };
         self.open(What::Preview, Some(mon), None);
         self.load_preview_at(start_idx);
     }
@@ -4160,6 +4170,7 @@ impl App {
         self.st.preview_playing = false;
         self.st.preview_media_pos = 0;
         self.st.preview_media_dur = 0;
+        self.st.preview_media_error = None;
         let next = (self.st.preview_idx as isize + delta as isize).rem_euclid(n as isize) as usize;
         self.st.preview_idx = next;
         self.st.preview_zoom = 1.0;
@@ -4229,6 +4240,7 @@ impl App {
         self.st.preview_playing = false;
         self.st.preview_media_pos = 0;
         self.st.preview_media_dur = 0;
+        self.st.preview_media_error = None;
         self.st.preview_pinned = false;
         self.st.preview = None;
         self.st.preview_image = None;

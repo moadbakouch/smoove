@@ -462,11 +462,12 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         Tool::Ollama => at("LOCALAPPDATA", r"Programs\Ollama"),
         Tool::LmStudio => at("USERPROFILE", r".lmstudio\bin"),
     };
-    let mut more: Vec<Option<PathBuf>> = match t {
+    let more: Vec<Option<PathBuf>> = match t {
         Tool::Codex => vec![
             at("CODEX_INSTALL_DIR", ""),
             at("CODEX_INSTALL_DIR", "bin"),
             at("LOCALAPPDATA", r"Programs\OpenAI\Codex"),
+            at("LOCALAPPDATA", r"Programs\OpenAI\Codex\resources"),
             at("LOCALAPPDATA", r"Programs\Codex\bin"),
             at("LOCALAPPDATA", r"Programs\Codex\resources"),
             at("USERPROFILE", r".codex\bin"),
@@ -475,9 +476,10 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
             vec![at("USERPROFILE", r".claude\local"), at("USERPROFILE", r".claude\local\node_modules\.bin"), at("LOCALAPPDATA", r"Programs\claude-code"), at("LOCALAPPDATA", r"claude-code")]
         }
         Tool::Gemini => vec![
+            at("USERPROFILE", r".agy\bin"),
+            at("AGY_HOME", "bin"),
             at("USERPROFILE", r".antigravity\bin"),
             at("LOCALAPPDATA", r"Programs\Antigravity\bin"),
-            at("LOCALAPPDATA", r"Programs\Antigravity\resources\app\bin"),
             at("LOCALAPPDATA", r"Programs\Google\Antigravity\bin"),
             at("ProgramFiles", r"Antigravity\bin"),
         ],
@@ -486,15 +488,11 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         Tool::LmStudio => vec![
             var("USERPROFILE").and_then(|d| std::fs::read_to_string(d.join(".lmstudio-home-pointer")).ok()).map(|p| PathBuf::from(p.trim()).join("bin")),
             at("USERPROFILE", r".cache\lm-studio\bin"),
+            at("LOCALAPPDATA", r"Programs\LM Studio"),
+            at("ProgramFiles", "LM Studio"),
         ],
         _ => vec![],
     };
-    if t == Tool::Claude {
-        // Claude Desktop bundles a native Claude Code binary under `%APPDATA%\Claude\claude-code\<version>\claude.exe`.
-        for d in newest_in(at("APPDATA", r"Claude\claude-code"), "") {
-            more.push(Some(d));
-        }
-    }
     let npm_rc = |p: Option<PathBuf>| p.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|txt| npm_prefix(&txt, var));
     let npm = npm_rc(at("USERPROFILE", ".npmrc")).or_else(|| npm_rc(at("APPDATA", r"npm\etc\npmrc")));
     let npm_bin = npm.as_ref().map(|p| p.join("bin"));
@@ -518,6 +516,7 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         at("ProgramFiles", "nodejs"),
         at("ProgramFiles(x86)", "nodejs"),
         at("NPM_CONFIG_PREFIX", ""),
+        at("NPM_CONFIG_PREFIX", "bin"),
         at("NVM_SYMLINK", ""),
         nvm4w,
         at("BUN_INSTALL", "bin"),
@@ -527,6 +526,7 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         at("ChocolateyInstall", "bin"),
         at("ProgramData", r"chocolatey\bin"),
         at("LOCALAPPDATA", r"Yarn\bin"),
+        at("LOCALAPPDATA", r"Yarn\Data\global\node_modules\.bin"),
         at("APPDATA", r"Yarn\bin"),
         at("USERPROFILE", r".yarn\bin"),
         at("LOCALAPPDATA", r"mise\shims"),
@@ -542,8 +542,10 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     let winget_prefix = match t {
         Tool::Claude => Some("Anthropic.ClaudeCode_"),
         Tool::Codex => Some("OpenAI.Codex_"),
+        Tool::Gemini => Some("Google.AntigravityCLI_"),
         Tool::GeminiCli => Some("Google.GeminiCLI_"),
-        _ => None,
+        Tool::Ollama => Some("Ollama.Ollama_"),
+        Tool::LmStudio => Some("ElementLabs.LMStudio_"),
     };
     if let Some(prefix) = winget_prefix {
         for d in newest_in(at("LOCALAPPDATA", r"Microsoft\WinGet\Packages"), prefix) {
@@ -564,9 +566,22 @@ fn ai_places(t: Tool, var: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
         out.extend(newest_in(dir, "v").into_iter().map(|d| d.join(rest)));
     }
     out.extend(newest_in(at("LOCALAPPDATA", "fnm_multishells"), "").into_iter().take(4));
+    if t == Tool::Claude {
+        // Claude Desktop bundles a native Claude Code binary (both standard Roaming and MSIX LocalCache).
+        out.extend(newest_in(at("APPDATA", r"Claude\claude-code"), ""));
+        for pkg in newest_in(at("LOCALAPPDATA", "Packages"), "Claude_") {
+            out.extend(newest_in(Some(pkg.join(r"LocalCache\Roaming\Claude\claude-code")), ""));
+        }
+    }
     let ext: Option<(&str, &[&str])> = match t {
         Tool::Claude => Some(("anthropic.claude-code-", &[r"resources\native-binary"])),
-        Tool::Codex => Some(("openai.chatgpt-", &[r"bin\windows-x86_64", r"bin\windows-aarch64", r"resources\bin\windows-x86_64"])),
+        Tool::Codex => {
+            #[cfg(target_arch = "aarch64")]
+            let subs: &[&str] = &[r"bin\windows-aarch64", r"resources\bin\windows-aarch64", r"bin\windows-x86_64", r"resources\bin\windows-x86_64"];
+            #[cfg(not(target_arch = "aarch64"))]
+            let subs: &[&str] = &[r"bin\windows-x86_64", r"resources\bin\windows-x86_64", r"bin\windows-aarch64", r"resources\bin\windows-aarch64"];
+            Some(("openai.chatgpt-", subs))
+        }
         _ => None,
     };
     if let Some((begins, rests)) = ext {
@@ -592,7 +607,7 @@ fn newest_in(dir: Option<PathBuf>, begins: &str) -> Vec<PathBuf> {
 }
 /// Where npm puts its programs, if the user has told it so (handles `~`, `${VAR}`, and `%VAR%`).
 fn npm_prefix(rc: &str, var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
-    let raw = rc.lines().find_map(|l| l.trim().strip_prefix("prefix")?.trim_start().strip_prefix('='))?.trim().trim_matches('"').trim_matches('\'');
+    let raw = rc.trim_start_matches('\u{feff}').lines().find_map(|l| l.trim().strip_prefix("prefix")?.trim_start().strip_prefix('='))?.trim().trim_matches('"').trim_matches('\'');
     if raw.is_empty() {
         return None;
     }
@@ -616,20 +631,42 @@ fn npm_prefix(rc: &str, var: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf
 fn var(name: &str) -> Option<PathBuf> {
     os::util::env_var(name).map(PathBuf::from)
 }
-/// True if `p` points at a desktop GUI executable (Claude Desktop or Codex Desktop) rather than a CLI binary.
+/// True if `p` points at a desktop GUI executable (Claude Desktop, Codex Desktop, Google Gemini Desktop,
+/// Antigravity IDE launcher, or `ollama app.exe`) rather than a headless CLI binary.
 fn is_gui_ai(t: Tool, p: &Path) -> bool {
     let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    if matches!(t, Tool::Claude | Tool::Codex | Tool::Gemini | Tool::GeminiCli) && comps.iter().any(|c| c == "windowsapps") {
+        return true;
+    }
+    if matches!(t, Tool::Claude | Tool::Codex | Tool::Gemini | Tool::GeminiCli | Tool::Ollama) && os::child::is_windows_gui_exe(p) {
+        return true;
+    }
     match t {
-        Tool::Claude => comps.iter().any(|c| matches!(c.as_str(), "anthropicclaude" | "windowsapps")),
+        Tool::Claude => comps.iter().any(|c| c == "anthropicclaude"),
         Tool::Codex => {
-            if comps.iter().any(|c| c == "windowsapps") {
+            let n = comps.len();
+            n >= 3 && comps[n - 1] == "codex.exe" && comps[n - 2] == "codex" && matches!(comps[n - 3].as_str(), "programs" | "openai")
+        }
+        Tool::Gemini => {
+            // Reject Electron IDE's `resources\app\bin\agy.cmd` launcher scripts.
+            if comps.windows(3).any(|w| w[0] == "resources" && w[1] == "app" && w[2] == "bin") {
                 return true;
             }
-            // Reject `%LOCALAPPDATA%\Programs\Codex\Codex.exe` (Electron GUI) while allowing `...\Codex\resources\codex.exe` & `...\bin\codex.exe`.
-            let n = comps.len();
-            n >= 3 && comps[n - 1] == "codex.exe" && comps[n - 2] == "codex" && comps[n - 3] == "programs"
+            if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")) {
+                if let Some(txt) = read_small(p, 4096) {
+                    if txt.contains("ELECTRON_RUN_AS_NODE") || txt.contains(r"out\cli.js") {
+                        return true;
+                    }
+                }
+            }
+            false
         }
-        _ => false,
+        Tool::GeminiCli => {
+            let n = comps.len();
+            n >= 3 && comps[n - 1] == "gemini.exe" && comps[n - 2] == "gemini" && comps[n - 3] == "google"
+        }
+        Tool::Ollama => p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ollama app.exe")),
+        Tool::LmStudio => false,
     }
 }
 /// Where the user has shown them to be.
@@ -638,8 +675,9 @@ static SHOWN: Mutex<BTreeMap<Tool, String>> = Mutex::new(BTreeMap::new());
 /// Caches negative lookups (`None`) with a timestamp so non-installed tools don't re-scan the registry on every game focus.
 static FOUND: Mutex<BTreeMap<Tool, (Option<PathBuf>, Instant)>> = Mutex::new(BTreeMap::new());
 pub fn ai_program(t: Tool) -> Option<PathBuf> {
-    // What the user says counts, for as long as it is true.
-    let shown = SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| os::child::is_executable_file(p));
+    // What the user says counts, for as long as it is a valid CLI binary (never a GUI or extensionless script).
+    let shown =
+        SHOWN.lock().unwrap().get(&t).map(PathBuf::from).filter(|p| os::child::is_executable_file(p) && p.file_name().and_then(|n| Tool::of_file(&n.to_string_lossy())) == Some(t) && !is_gui_ai(t, p));
     if shown.is_some() {
         return shown;
     }
@@ -650,18 +688,29 @@ pub fn ai_program(t: Tool) -> Option<PathBuf> {
     os::child::find_where(t.program(), &path_dirs, accept)
         .or_else(|| {
             let extra = ai_places(t, &var);
-            os::child::find_where(t.program(), &extra, accept)
+            os::child::find_where(t.program(), &extra, accept).or_else(|| {
+                // Default LM Studio Windows installer puts `LM Studio.exe` under Programs\LM Studio even before `lms bootstrap`.
+                (t == Tool::LmStudio).then(|| os::child::find("LM Studio", &extra)).flatten()
+            })
         })
         .or_else(|| ai_elsewhere(t))
 }
 /// Wherever it was put: Windows knows where programs were installed and which ones run.
 fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
+    let runs = || -> Option<PathBuf> {
+        if !t.local() {
+            return None;
+        }
+        os::child::running(&format!("{}.exe", t.program()))
+            .or_else(|| (t == Tool::Ollama).then(|| os::child::running("ollama app.exe").and_then(|p| os::child::find("ollama", &[p.parent()?.to_path_buf()]))).flatten())
+            .or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
+    };
     {
         let found = FOUND.lock().unwrap();
         if let Some((cached, at)) = found.get(&t) {
             match cached {
-                Some(p) if os::child::is_executable_file(p) => return Some(p.clone()),
-                None if at.elapsed() < Duration::from_secs(300) => return None,
+                Some(p) if os::child::is_executable_file(p) && !is_gui_ai(t, p) => return Some(p.clone()),
+                None if at.elapsed() < Duration::from_secs(300) => return runs(),
                 _ => {}
             }
         }
@@ -675,23 +724,14 @@ fn ai_elsewhere(t: Tool) -> Option<PathBuf> {
         Tool::LmStudio => &["lm studio"],
     };
     let dirs: Vec<PathBuf> = names.iter().flat_map(|n| os::apps::folders_of(n)).flat_map(|d| [d.join("bin"), d.join("resources"), d]).collect();
-    // Only of these two is nobody else's program called the same: the app of Claude has a claude.exe too.
-    let runs = || {
-        if !t.local() {
-            return None;
-        }
-        os::child::running(&format!("{}.exe", t.program()))
-            .or_else(|| (t == Tool::Ollama).then(|| os::child::running("ollama app.exe")).flatten())
-            .or_else(|| (t == Tool::LmStudio).then(|| os::child::running("LM Studio.exe")).flatten())
-    };
     let accept = |p: &Path| !is_gui_ai(t, p);
-    let p = os::child::find_where(t.program(), &dirs, accept).or_else(runs);
+    let p = os::child::find_where(t.program(), &dirs, accept).or_else(|| (t == Tool::LmStudio).then(|| os::child::find("LM Studio", &dirs)).flatten()).or_else(runs);
     FOUND.lock().unwrap().insert(t, (p.clone(), Instant::now()));
     p
 }
-/// True when `t` is available to answer (for LM Studio, a live local server on port 1234 also counts even without `lms.exe`).
+/// True when `t` is available to answer (any local tool with a live localhost server counts even without a binary on PATH).
 fn ai_available(t: Tool) -> bool {
-    ai_program(t).is_some() || (t == Tool::LmStudio && os::local::answers(port(t)))
+    ai_program(t).is_some() || (t.local() && os::local::answers(port(t)))
 }
 /// Let the user show where one is.
 pub fn ai_show(link: &Link) {
@@ -705,13 +745,14 @@ pub fn ai_show(link: &Link) {
 /// What a file is that somebody has pointed at, and the program that answers.
 fn shown(p: &Path) -> Option<(Tool, String)> {
     let t = Tool::of_file(&p.file_name()?.to_string_lossy())?;
-    // The desktop apps of Claude / Codex are not the CLIs and would open a GUI window for every question.
-    if is_gui_ai(t, p) {
-        return None;
-    }
     let is = p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(t.program()));
     // LM Studio answers over localhost HTTP, so picking `LM Studio.exe` directly is valid even without `lms.exe`.
+    // Picking `ollama app.exe` resolves to its sibling `ollama.exe` CLI binary.
     let p = if is || t == Tool::LmStudio { p.to_path_buf() } else { os::child::find(t.program(), &[p.parent()?.to_path_buf()])? };
+    // The desktop apps of Claude / Codex / Gemini are not the CLIs and would open a GUI window for every question.
+    if is_gui_ai(t, &p) {
+        return None;
+    }
     Some((t, p.to_string_lossy().into_owned()))
 }
 /// The apps with a window of those who make the tools, which are easily taken for the tools themselves.
@@ -722,16 +763,27 @@ fn ai_apps(local: Option<PathBuf>) -> Vec<(Tool, &'static str)> {
     for t in Tool::ALL {
         out.extend(t.apps().iter().filter(|(_, begins)| packages.iter().any(|p| p.starts_with(begins))).map(|(name, _)| (t, *name)));
     }
-    // The one that does not come from the store.
+    // The ones that do not come from the store.
     if local.join(r"AnthropicClaude\claude.exe").is_file() && !out.iter().any(|a| a.0 == Tool::Claude) {
         out.push((Tool::Claude, "Claude"));
     }
+    if (local.join(r"Programs\Codex\Codex.exe").is_file() || local.join(r"Programs\OpenAI\Codex\Codex.exe").is_file()) && !out.iter().any(|a| a.0 == Tool::Codex) {
+        out.push((Tool::Codex, "Codex"));
+    }
     out
 }
+static AI_TOOLS_SEQ: AtomicU64 = AtomicU64::new(0);
 pub fn ai_tools(link: &Link, places: &BTreeMap<Tool, String>) {
     let link = link.clone();
     *SHOWN.lock().unwrap() = places.clone();
-    thread("ai tools", move || link.send(Msg::AiTools(Tool::ALL.into_iter().filter(|t| ai_available(*t)).collect(), ai_apps(var("LOCALAPPDATA")))));
+    let seq = AI_TOOLS_SEQ.fetch_add(1, SeqCst) + 1;
+    thread("ai tools", move || {
+        let tools = Tool::ALL.into_iter().filter(|t| ai_available(*t)).collect();
+        let apps = ai_apps(var("LOCALAPPDATA"));
+        if AI_TOOLS_SEQ.load(SeqCst) == seq {
+            link.send(Msg::AiTools(tools, apps));
+        }
+    });
 }
 /// Clear the 5-minute negative discovery cache and scan again immediately (for Settings -> Look again).
 pub fn ai_tools_fresh(link: &Link, places: &BTreeMap<Tool, String>) {
@@ -759,7 +811,7 @@ fn port(t: Tool) -> u16 {
     }
 }
 fn models_and_meta(leash: &Arc<os::child::Leash>, t: Tool) -> std::io::Result<(Vec<String>, Vec<smooth_core::ask::ModelMeta>)> {
-    let paths: &[&str] = if t == Tool::Ollama { &["/api/tags"] } else { &["/api/v1/models", "/v1/models"] };
+    let paths: &[&str] = if t == Tool::Ollama { &["/api/tags"] } else { &["/api/v1/models", "/api/v0/models", "/v1/models"] };
     let mut last_err: Option<std::io::Error> = None;
     let mut got_valid_empty = false;
     for path in paths {
@@ -799,14 +851,7 @@ fn ollama_ps(leash: &Arc<os::child::Leash>) -> Option<Vec<smooth_core::ask::Live
     if !os::local::answers(port(Tool::Ollama)) {
         return Some(Vec::new());
     }
-    let mut all = String::new();
-    match os::local::talk(leash, port(Tool::Ollama), "/api/ps", None, Duration::from_secs(3), |l| {
-        all += l;
-        all.len() < 1 << 19
-    }) {
-        Ok(os::child::End::Done(_)) => Some(smooth_core::ask::parse_ollama_ps(&all)),
-        _ => None,
-    }
+    os::local::get_json(leash, port(Tool::Ollama), "/api/ps", Duration::from_secs(3), 1 << 19).ok().map(|all| smooth_core::ask::parse_ollama_ps(&all))
 }
 /// The models of those that are running anyway, plus their dynamic size metadata & live VRAM/RAM usage. Nobody is started for this.
 pub fn ai_models(link: &Link) {
@@ -821,7 +866,7 @@ pub fn ai_models(link: &Link) {
                 metas.insert(t, ms);
             }
         }
-        let live = if ai_program(Tool::Ollama).is_some() { ollama_ps(&leash) } else { None };
+        let live = if ai_available(Tool::Ollama) { ollama_ps(&leash) } else { None };
         let vram = os::stats::gpu_vram_bytes();
         if !map.is_empty() {
             link.send(Msg::AiModels(map));
@@ -985,7 +1030,7 @@ pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, q: Question) {
     let link = link.clone();
     thread("ask", move || {
         let mut h = Heard::default();
-        let exe = ai_program(q.tool).or_else(|| (q.tool == Tool::LmStudio && os::local::answers(port(Tool::LmStudio))).then(PathBuf::new));
+        let exe = ai_program(q.tool).or_else(|| (q.tool.local() && os::local::answers(port(q.tool))).then(PathBuf::new));
         let Some(exe) = exe else {
             h.end = Some(Err(Why::Other(String::new())));
             return link.send(Msg::Asked(id, h));
@@ -1009,16 +1054,22 @@ pub fn ask(link: &Link, leash: Arc<os::child::Leash>, id: u64, q: Question) {
 }
 fn ask_dir() -> PathBuf {
     let dir = data_dir().join("ask");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    if std::fs::create_dir_all(&dir).is_ok() {
+        return dir;
+    }
+    let fb = std::env::temp_dir().join("smoove-ask");
+    let _ = std::fs::create_dir_all(&fb);
+    fb
 }
 fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
     const PATIENCE: Duration = Duration::from_secs(150);
     // A folder with nothing else in it, because these tools look at the one they are in.
     let dir = ask_dir();
     if let Some((name, text)) = q.tool.rules() {
-        // Without its rules it is not asked at all.
-        std::fs::write(dir.join(name), text)?;
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            std::fs::write(&path, text)?;
+        }
     }
     let input = q.tool.input(&smooth_core::ask::prompt(&q.before, &q.text));
     let model = ai_model(q.tool, q.fast).filter(|m| !REFUSED.lock().unwrap().contains(&(q.tool, m.clone())));
@@ -1179,7 +1230,7 @@ fn ask_local(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, 
         if leash.is_cut() {
             return Ok(os::child::End::Cut);
         }
-        if q.tool == Tool::Ollama {
+        if q.tool == Tool::Ollama && !exe.as_os_str().is_empty() {
             h.stage = smooth_core::ask::Stage::Starting;
             if !leash.is_cut() {
                 link.send(Msg::Asked(id, h.clone()));
@@ -1284,16 +1335,8 @@ pub fn ai_login(tool: Tool) {
             }
             let joined = std::env::join_paths(&dirs).ok();
             let args: Vec<&str> = tool.login().split_whitespace().collect();
-            let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-            let mut cmd = if is_script {
-                let mut c = std::process::Command::new("cmd.exe");
-                c.arg("/C").arg(&exe).args(&args);
-                c
-            } else {
-                let mut c = std::process::Command::new(&exe);
-                c.args(&args);
-                c
-            };
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(&args);
             if let Some(p) = joined {
                 cmd.env("PATH", p);
             }
@@ -1588,16 +1631,16 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     let Some(cfg_dir) = cfg_dir else {
         return (None, AuthState::Missing);
     };
-    let installed = ai_program(Tool::Claude).is_some();
+    let no_auth = || if ai_program(Tool::Claude).is_some() { AuthState::NeedLogin } else { AuthState::Missing };
     let raw = std::fs::read_to_string(cfg_dir.join(".credentials.json")).or_else(|_| std::fs::read_to_string(cfg_dir.join("credentials.json")));
     let Ok(raw) = raw else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
     let Some(token) = v.pointer("/claudeAiOauth/accessToken").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
     let has_refresh = v.pointer("/claudeAiOauth/refreshToken").and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
     let raw_exp = v.pointer("/claudeAiOauth/expiresAt").and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0);
@@ -1643,6 +1686,19 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     (plan, st)
 }
 
+/// True when a JWT's `exp` claim is present and in the past.
+fn jwt_expired(token: &str, now_s: i64) -> bool {
+    let Some(payload) = token.split('.').nth(1) else { return false };
+    let mut b64 = payload.replace('-', "+").replace('_', "/");
+    while b64.len() % 4 != 0 {
+        b64.push('=');
+    }
+    let Some(bytes) = smooth_core::preview::b64_decode(&b64) else { return false };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let exp = v.get("exp").and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0);
+    exp > 0 && exp <= now_s
+}
+
 /// Live Codex / ChatGPT limits via `https://chatgpt.com/backend-api/wham/usage` using the user's
 /// local `auth.json` token (single-flight, cached 5 minutes; distinguishes WAF 403 from 401 auth failure).
 fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
@@ -1654,16 +1710,17 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let Some(base) = base else {
         return (None, AuthState::Missing);
     };
-    let installed = ai_program(Tool::Codex).is_some();
+    let no_auth = || if ai_program(Tool::Codex).is_some() { AuthState::NeedLogin } else { AuthState::Missing };
     let Ok(raw) = std::fs::read_to_string(base.join("auth.json")) else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
     let Some(token) = v.pointer("/tokens/access_token").or_else(|| v.pointer("/access_token")).and_then(|x| x.as_str()).filter(|s| !s.is_empty()) else {
-        return (None, if installed { AuthState::NeedLogin } else { AuthState::Missing });
+        return (None, no_auth());
     };
+    let has_refresh = v.pointer("/tokens/refresh_token").or_else(|| v.pointer("/refresh_token")).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
     let account_id = v.pointer("/tokens/account_id").or_else(|| v.pointer("/account_id")).and_then(|x| x.as_str()).unwrap_or("");
     let prev_good = {
         let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1674,6 +1731,9 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
         }
         guard.as_ref().and_then(|(_, plan, _, _, _)| plan.clone())
     };
+    if has_refresh && jwt_expired(token, now_s) {
+        return (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown });
+    }
     let mut headers = format!("Authorization: Bearer {token}\r\nAccept: application/json\r\n");
     if !account_id.is_empty() {
         headers.push_str(&format!("ChatGPT-Account-Id: {account_id}\r\n"));
@@ -1686,7 +1746,8 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
         Ok((401, _)) => (None, AuthState::NeedLogin, 60, false),
         Ok((403, body)) => {
             // Cloudflare/WAF challenges return HTML on 403 — preserve last valid plan instead of wiping it to NeedLogin!
-            let is_waf = body.starts_with(b"<") || body.windows(5).any(|w| w.eq_ignore_ascii_case(b"<html"));
+            let txt = String::from_utf8_lossy(&body);
+            let is_waf = txt.trim_start().starts_with('<') || txt.to_ascii_lowercase().contains("cloudflare") || txt.contains("Just a moment");
             if is_waf {
                 (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 120, true)
             } else {
@@ -1979,6 +2040,7 @@ mod tests {
             r"USERPROFILE\.antigravity\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
             r"USERPROFILE\.cursor\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
             r"USERPROFILE\.vscode\extensions\anthropic.claude-code-2.1.0-win32-x64\resources\native-binary\claude.exe",
+            r"APPDATA\Claude\claude-code\2.1.0\claude.exe",
             r"LOCALAPPDATA\fnm\node-versions\v24.1.0\installation\claude.exe",
             r"FNM_DIR\node-versions\v24.1.0\installation\claude.exe",
             r"NVM_HOME\v24.1.0\claude.exe",
@@ -1996,7 +2058,6 @@ mod tests {
             r"USERPROFILE\.npm-global\claude.exe",
             r"own-npm\claude.exe",
             r"APPDATA\npm\claude.exe",
-            r"APPDATA\Claude\claude-code\2.1.0\claude.exe",
             r"USERPROFILE\.claude\local\claude.exe",
             r"USERPROFILE\.local\bin\claude.exe",
         ] {

@@ -7,31 +7,41 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+fn create_job() -> Option<HANDLE> {
+    unsafe {
+        let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+        let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &i as *const _ as _, size_of_val(&i) as u32).is_err() {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(job)
+    }
+}
+
 /// Holds one program and its helpers. They end when it is cut, and with Smoove at the latest.
+/// Supports multiple sequential `talk()` calls safely by giving each `talk()` its own per-call Job Object
+/// (so terminating one finished child never poisons subsequent retries with `E_ACCESSDENIED`).
 pub struct Leash {
     job: isize,
+    call_jobs: Mutex<Vec<isize>>,
     cut: AtomicBool,
 }
 impl Leash {
     pub fn new() -> Option<Arc<Leash>> {
-        unsafe {
-            let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
-            let leash = Arc::new(Leash { job: job.0 as isize, cut: AtomicBool::new(false) });
-            let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &i as *const _ as _, size_of_val(&i) as u32).ok()?;
-            Some(leash)
-        }
+        let job = create_job()?;
+        Some(Arc::new(Leash { job: job.0 as isize, call_jobs: Mutex::new(Vec::new()), cut: AtomicBool::new(false) }))
     }
     fn job(&self) -> HANDLE {
         HANDLE(self.job as _)
@@ -40,14 +50,28 @@ impl Leash {
         self.cut.store(true, SeqCst);
         unsafe {
             let _ = TerminateJobObject(self.job(), 1);
+            if let Ok(jobs) = self.call_jobs.lock() {
+                for &j in jobs.iter() {
+                    let _ = TerminateJobObject(HANDLE(j as _), 1);
+                }
+            }
         }
     }
     /// Start a program that is needed for a while and says nothing. It ends with the leash.
     pub fn start(&self, exe: &Path, args: &[&str]) -> std::io::Result<()> {
-        let mut p = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn()?;
+        if self.is_cut() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
+        let mut cmd = Command::new(exe);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0);
+        inject_fresh_env(&mut cmd, exe);
+        let mut p = cmd.spawn()?;
         if let Err(e) = unsafe { AssignProcessToJobObject(self.job(), HANDLE(p.as_raw_handle())) } {
-            let _ = p.kill();
-            return Err(e.into());
+            if e.code() != E_ACCESSDENIED && !matches!(p.try_wait(), Ok(Some(_))) {
+                let _ = p.kill();
+                let _ = p.wait();
+                return Err(e.into());
+            }
         }
         if self.is_cut() {
             self.cut();
@@ -66,6 +90,87 @@ impl Drop for Leash {
     }
 }
 
+/// Forward fresh Registry `PATH` (plus `exe`'s folder and fallback `node.exe` dir for `.cmd`/`.bat`) and
+/// newly-added Registry env vars so AI CLIs / `ollama serve` work without restarting Smoove.
+fn inject_fresh_env(cmd: &mut Command, exe: &Path) {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+        let s = p.to_string_lossy();
+        if !s.contains(['"', ';']) && !list.iter().any(|x| x.as_os_str().eq_ignore_ascii_case(p.as_os_str())) {
+            list.push(p);
+        }
+    };
+    if let Some(parent) = exe.parent().filter(|p| p.is_absolute()) {
+        push_unique(&mut dirs, parent.to_path_buf());
+    }
+    for d in path() {
+        push_unique(&mut dirs, d);
+    }
+    // For `.cmd`/`.bat` wrappers (e.g. `%APPDATA%\npm\gemini.cmd`), ensure `node.exe` is reachable even under `fnm`/`nvm`.
+    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if is_script && !dirs.iter().any(|d| d.join("node.exe").is_file()) {
+        for cand in fallback_node_dirs() {
+            if cand.join("node.exe").is_file() {
+                push_unique(&mut dirs, cand);
+                break;
+            }
+        }
+    }
+    if let Ok(joined_path) = std::env::join_paths(&dirs) {
+        cmd.env("PATH", joined_path);
+    }
+    for key in [
+        "OLLAMA_HOST",
+        "OLLAMA_MODELS",
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+    ] {
+        if std::env::var_os(key).is_none() {
+            if let Some(val) = crate::util::env_var(key) {
+                cmd.env(key, val);
+            }
+        }
+    }
+}
+
+fn fallback_node_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let at = |var: &str, rest: &str| crate::util::env_var(var).map(|base| if rest.is_empty() { PathBuf::from(base) } else { PathBuf::from(base).join(rest) });
+    for cand in
+        [at("ProgramFiles", "nodejs"), at("NVM_SYMLINK", ""), at("LOCALAPPDATA", r"Volta\bin"), at("USERPROFILE", r".volta\bin"), at("VOLTA_HOME", "bin"), Some(PathBuf::from(r"C:\nvm4w\nodejs"))]
+            .into_iter()
+            .flatten()
+    {
+        out.push(cand);
+    }
+    for (base, sub) in [
+        (at("FNM_DIR", "node-versions"), "installation"),
+        (at("APPDATA", r"fnm\node-versions"), "installation"),
+        (at("LOCALAPPDATA", r"fnm\node-versions"), "installation"),
+        (at("NVM_HOME", ""), ""),
+        (at("APPDATA", "nvm"), ""),
+        (at("LOCALAPPDATA", "nvm"), ""),
+    ] {
+        if let Some(dir) = base.filter(|d| d.is_dir()) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
+            entries.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+            for e in entries.into_iter().take(4) {
+                let p = if sub.is_empty() { e.path() } else { e.path().join(sub) };
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, PartialEq)]
 pub enum End {
     /// It has said all it had to say, or `line` had heard enough. With the last of what it complained about.
@@ -76,32 +181,47 @@ pub enum End {
 
 /// Start `exe`, hand it `input` and pass on what it writes line by line, until `line` returns `false`.
 pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: &str, time: Duration, mut line: impl FnMut(&str) -> bool) -> std::io::Result<End> {
+    if leash.is_cut() {
+        return Ok(End::Cut);
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
-    // Merge the fresh user/system PATH (plus `exe`'s own folder) so `.cmd`/`.bat` wrappers like `claude.cmd`
-    // or `codex.cmd` always find `node.exe` even if Node/nvm/fnm/volta was installed after Smoove started.
-    let mut dirs = Vec::new();
-    if let Some(parent) = exe.parent().filter(|p| p.is_absolute()) {
-        dirs.push(parent.to_path_buf());
-    }
-    for d in path() {
-        if !dirs.contains(&d) {
-            dirs.push(d);
-        }
-    }
-    if let Ok(joined_path) = std::env::join_paths(&dirs) {
-        cmd.env("PATH", joined_path);
-    }
+    inject_fresh_env(&mut cmd, exe);
     let mut p = cmd.spawn()?;
-    // Before it has read the question it has no reason to start anything.
-    if let Err(e) = unsafe { AssignProcessToJobObject(leash.job(), HANDLE(p.as_raw_handle())) } {
-        let _ = p.kill();
-        let _ = p.wait();
-        return Err(e.into());
+
+    // Use a dedicated per-call Job Object so terminating this child never poisons subsequent retries on `leash`.
+    let call_job = create_job();
+    let mut job_assigned = false;
+    if let Some(cj) = call_job {
+        if let Err(e) = unsafe { AssignProcessToJobObject(cj, HANDLE(p.as_raw_handle())) } {
+            // Fast-exiting wrappers or MSIX/AppContainer processes can return E_ACCESSDENIED:
+            // never discard stdout/stderr or kill a healthy MSIX child!
+            if e.code() != E_ACCESSDENIED && !matches!(p.try_wait(), Ok(Some(_))) {
+                let _ = p.kill();
+                let _ = p.wait();
+                unsafe {
+                    let _ = CloseHandle(cj);
+                }
+                return Err(e.into());
+            }
+        } else {
+            job_assigned = true;
+            if let Ok(mut jobs) = leash.call_jobs.lock() {
+                jobs.push(cj.0 as isize);
+            }
+        }
     }
     // Cut while it was being started.
     if leash.is_cut() {
-        leash.cut();
+        if job_assigned {
+            if let Some(cj) = call_job {
+                unsafe {
+                    let _ = TerminateJobObject(cj, 1);
+                }
+            }
+        } else {
+            let _ = p.kill();
+        }
     }
     let (mut to, out, err) = (p.stdin.take(), p.stdout.take(), p.stderr.take());
     let input = input.to_string();
@@ -116,11 +236,17 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     });
     let (over, wait) = channel::<()>();
     let l = leash.clone();
+    let job_raw = if job_assigned { call_job.map(|h| h.0 as isize) } else { None };
+    let child_pid = p.id();
     let clock = std::thread::spawn(move || {
         let late = wait.recv_timeout(time) == Err(RecvTimeoutError::Timeout);
         if late && !l.is_cut() {
-            unsafe {
-                let _ = TerminateJobObject(l.job(), 1);
+            if let Some(j) = job_raw {
+                unsafe {
+                    let _ = TerminateJobObject(HANDLE(j as _), 1);
+                }
+            } else {
+                let _ = crate::wins::end(child_pid);
             }
             return true;
         }
@@ -137,9 +263,22 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     }
     let _ = over.send(());
     let late = clock.join().unwrap_or(false);
-    // What it leaves behind goes too, and with it the last hand on the pipes.
-    unsafe {
-        let _ = TerminateJobObject(leash.job(), 1);
+    // Clean up only this call's Job Object (never poisoning `leash` for a follow-up retry!).
+    if let Some(cj) = call_job {
+        if job_assigned {
+            unsafe {
+                let _ = TerminateJobObject(cj, 1);
+            }
+            if let Ok(mut jobs) = leash.call_jobs.lock() {
+                jobs.retain(|&x| x != cj.0 as isize);
+            }
+        }
+        unsafe {
+            let _ = CloseHandle(cj);
+        }
+    }
+    if !job_assigned {
+        let _ = p.kill();
     }
     let _ = p.wait();
     let said = complaint.join().unwrap_or_default();
@@ -178,25 +317,62 @@ fn joined(lists: &[&str]) -> Vec<PathBuf> {
     }
     out
 }
-/// True when `p` is a regular file OR a Windows MSIX App Execution Alias reparse point
-/// (where `std::fs::metadata` / `Path::is_file` fails with `ERROR_CANT_ACCESS_FILE`).
+/// True when `p` is a regular file OR a genuine Windows MSIX App Execution Alias reparse point
+/// (`IO_REPARSE_TAG_APPEXECLINK = 0x8000001B`), rejecting broken/dangling symlinks.
 pub fn is_executable_file(p: &Path) -> bool {
     if p.is_file() {
         return true;
     }
     use windows::core::HSTRING;
-    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES};
-    let attrs = unsafe { GetFileAttributesW(&HSTRING::from(p.as_os_str())) };
-    attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY.0) == 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, WIN32_FIND_DATAW};
+    const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+    let mut data = WIN32_FIND_DATAW::default();
+    let Ok(h) = (unsafe { FindFirstFileW(&HSTRING::from(p.as_os_str()), &mut data) }) else { return false };
+    unsafe {
+        let _ = FindClose(h);
+    }
+    (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) == 0 && (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 && data.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK
 }
+
+/// Inspect a PE `.exe` header (read-only, first 512 bytes) to detect `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2).
+/// Used to prevent spawning Electron/Desktop GUI apps (`Gemini.exe`, `Codex.exe`, `Claude.exe`, `ollama app.exe`) as CLIs.
+pub fn is_windows_gui_exe(p: &Path) -> bool {
+    if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let mut dos = [0u8; 64];
+    if f.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+        return false;
+    }
+    let pe_off = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]) as u64;
+    if !(64..=1 << 20).contains(&pe_off) {
+        return false;
+    }
+    use std::io::{Seek, SeekFrom};
+    if f.seek(SeekFrom::Start(pe_off)).is_err() {
+        return false;
+    }
+    let mut pe = [0u8; 96];
+    if f.read_exact(&mut pe).is_err() || &pe[0..4] != b"PE\0\0" {
+        return false;
+    }
+    // Optional header starts at pe_off + 24; Subsystem (u16) is at offset 68 inside Optional Header (pe[92..94]).
+    let magic = u16::from_le_bytes([pe[24], pe[25]]);
+    if magic != 0x10B && magic != 0x20B {
+        return false;
+    }
+    let subsystem = u16::from_le_bytes([pe[92], pe[93]]);
+    subsystem == 2 // IMAGE_SUBSYSTEM_WINDOWS_GUI
+}
+
 /// Where a command line tool is, in the first of these folders that has it.
 pub fn find(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     find_where(name, dirs, |_| true)
 }
-/// Like `find`, skipping candidate paths rejected by `accept` (e.g. skipping Claude Desktop's GUI `claude.exe`).
+/// Like `find`, respecting directory precedence first and `.exe` > `.cmd` > `.bat` within each directory.
 pub fn find_where(name: &str, dirs: &[PathBuf], accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    // The native executable before `.cmd` / `.bat` wrapper scripts.
-    ["exe", "cmd", "bat"].iter().find_map(|e| dirs.iter().map(|d| d.join(format!("{name}.{e}"))).find(|f| is_executable_file(f) && accept(f)))
+    dirs.iter().find_map(|d| ["exe", "cmd", "bat"].iter().map(|e| d.join(format!("{name}.{e}"))).find(|f| is_executable_file(f) && accept(f)))
 }
 
 /// Where a program that runs right now is, by the name of its file.
@@ -282,7 +458,9 @@ mod tests {
         std::fs::write(a.join("tool.cmd"), "").unwrap();
         assert_eq!(find("tool", &dirs), Some(a.join("tool.cmd")));
         std::fs::write(b.join("tool.exe"), "").unwrap();
-        assert_eq!(find("tool", &dirs), Some(b.join("tool.exe")), "the program before a script");
+        assert_eq!(find("tool", &dirs), Some(a.join("tool.cmd")), "earlier directory beats later directory");
+        std::fs::write(a.join("tool.exe"), "").unwrap();
+        assert_eq!(find("tool", &dirs), Some(a.join("tool.exe")), "exe beats cmd in the same directory");
         assert_eq!(find_where("tool", &dirs, |p| p.extension().and_then(|e| e.to_str()) != Some("exe")), Some(a.join("tool.cmd")));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(joined(&[r"C:\a;b;C:\b", r"C:\b;;C:\c"]), [r"C:\a", r"C:\b", r"C:\c"].map(PathBuf::from));

@@ -159,9 +159,9 @@ pub fn folders_of(name: &str) -> Vec<PathBuf> {
             let icon = text("DisplayIcon");
             let icon = icon.rsplit_once(',').filter(|x| x.1.trim().trim_start_matches('-').parse::<u32>().is_ok()).map_or(&*icon, |x| x.0).trim_matches('"');
             let (gone, _) = removal::split(&text("UninstallString"), |p| Path::new(p).is_file());
-            let all = [Some(PathBuf::from(text("InstallLocation").trim_matches('"'))), Path::new(icon).parent().map(Into::into), Path::new(&gone).parent().map(Into::into)];
+            let all = [Some(PathBuf::from(text("InstallLocation").trim().trim_matches('"'))), Path::new(icon).parent().map(Into::into), Path::new(&gone).parent().map(Into::into)];
             for d in all.into_iter().flatten().filter(|d| d.is_absolute()) {
-                if !out.contains(&d) {
+                if !out.iter().any(|x| x.as_os_str().eq_ignore_ascii_case(d.as_os_str())) {
                     out.push(d);
                 }
             }

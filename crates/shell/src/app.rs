@@ -5236,6 +5236,9 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai, true);
             }
         }
+        if was.search.places != now.search.places {
+            jobs::ai_tools_fresh(&self.link, &now.search.places);
+        }
         if was.search.local_idle != now.search.local_idle {
             self.ai_manually_unloaded = false;
             let warm = (now.search.local_idle == smooth_core::config::LocalIdle::Always).then(|| self.preferred_ollama_model()).flatten();

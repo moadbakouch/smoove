@@ -679,11 +679,12 @@ pub fn format_idle_usage(est: &IdleEstimate, french: bool) -> String {
 
 /// Where Ollama listens, from the variable that can change it. Never another computer.
 pub fn ollama_port(host: &str) -> u16 {
-    let h = host.trim().trim_end_matches('/');
+    let h = host.trim();
     let h = h.split_once("://").map_or(h, |x| x.1);
+    let h = h.split_once('/').map_or(h, |x| x.0);
     let (name, port) = h.rsplit_once(':').unwrap_or((h, ""));
     match port.parse() {
-        Ok(p) if p > 0 && ["", "localhost", "127.0.0.1", "0.0.0.0"].contains(&name) => p,
+        Ok(p) if p > 0 && matches!(name.to_ascii_lowercase().as_str(), "" | "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "[::]") => p,
         _ => 11434,
     }
 }
@@ -702,7 +703,11 @@ pub fn models(tool: Tool, said: &str) -> Vec<String> {
             all.sort_by_key(|m| m.get("loaded_instances").and_then(Value::as_array).is_none_or(|l| l.is_empty()));
             let all: Vec<String> = all.iter().filter_map(|m| name(m, "key")).collect();
             if all.is_empty() {
-                return list("data").iter().filter_map(|m| name(m, "id")).collect();
+                // `/api/v0/models` & `/v1/models` use `data`; skip embeddings and sort loaded first.
+                let mut data = list("data");
+                data.retain(|m| !matches!(m.get("type").and_then(Value::as_str), Some("embeddings" | "embedding")));
+                data.sort_by_key(|m| m.get("state").and_then(Value::as_str) != Some("loaded"));
+                return data.iter().filter_map(|m| name(m, "id")).collect();
             }
             all
         }
@@ -729,19 +734,63 @@ pub enum Why {
     /// In the words of the tool, or empty.
     Other(String),
 }
+fn has_code_token(s: &str, code: &str) -> bool {
+    let bytes = s.as_bytes();
+    let cb = code.as_bytes();
+    if cb.is_empty() || bytes.len() < cb.len() {
+        return false;
+    }
+    for i in 0..=bytes.len() - cb.len() {
+        if &bytes[i..i + cb.len()] == cb {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+            let after_ok = i + cb.len() == bytes.len() || !bytes[i + cb.len()].is_ascii_digit();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl Why {
     pub fn of(said: &str) -> Why {
         let s = said.to_lowercase();
         let any = |v: &[&str]| v.iter().any(|x| s.contains(x));
         // First, because an expired login can speak of a limit too.
-        if any(&["authenticat", "auth login", "/login", "codex login", "not logged in", "unauthorized", "401", "sign in again", "log in again", "sign in to", "auth method", "agy login"]) {
+        if any(&[
+            "authenticat",
+            "auth login",
+            "/login",
+            "codex login",
+            "claude login",
+            "gemini login",
+            "not logged in",
+            "unauthorized",
+            "invalid api key",
+            "invalid_api_key",
+            "sign in again",
+            "log in again",
+            "sign in to",
+            "auth method",
+            "agy login",
+        ]) || has_code_token(&s, "401")
+        {
             Why::SignedOut
-        } else if any(&["usage limit", "rate limit", "hit your limit", "limit reached", "quota", "429", "too many requests", "resource_exhausted"]) {
+        } else if any(&["usage limit", "rate limit", "hit your limit", "limit reached", "quota", "too many requests", "resource_exhausted"]) || has_code_token(&s, "429") {
             Why::Limit
-        } else if any(&["error sending request", "dns", "network", "connection", "offline", "enotfound", "econn", "stream disconnected", "timed out"]) {
+        } else if any(&["error sending request", "fetch failed", "eai_again", "etimedout", "dns", "network", "connection", "offline", "enotfound", "econn", "stream disconnected", "timed out"]) {
             Why::Offline
         } else {
-            let line = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            let line = said
+                .lines()
+                .map(str::trim)
+                .rev()
+                .find(|l| {
+                    let low = l.to_lowercase();
+                    low.starts_with("error") || low.contains("error:") || low.contains("exception:") || low.contains("is not recognized")
+                })
+                .or_else(|| said.lines().map(str::trim).find(|l| !l.is_empty()))
+                .unwrap_or("");
             Why::Other(line.chars().take(300).collect())
         }
     }
@@ -945,8 +994,7 @@ impl Heard {
     /// It has stopped talking. `complaint` is what it wrote besides.
     pub fn over(&mut self, complaint: &str) {
         if self.end.is_none() {
-            let last = complaint.lines().rev().find(|l| l.trim_start().to_lowercase().starts_with("error")).or(complaint.lines().last()).unwrap_or("");
-            self.end = Some(Err(Why::of(if self.trouble.is_empty() { last } else { &self.trouble })));
+            self.end = Some(Err(Why::of(if self.trouble.is_empty() { complaint } else { &self.trouble })));
         }
     }
     fn good(&self) -> Result<(), Why> {

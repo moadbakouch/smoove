@@ -255,11 +255,8 @@ impl App {
             self.memory.told_ai.push(name);
             let _ = smooth_core::store::save(&crate::update::memory_file(), &self.memory);
         }
-        // The tools would try for half a minute. One on this computer needs no connection.
-        if !self.st.net.online && !anyway && !c.tool.local() {
-            c.stage = Asked::Failed(Why::Offline);
-            return;
-        }
+        // Never block AI questions upfront on Windows NCSI (`st.net.online`), which falsely reports
+        // offline on VPNs, Cloudflare WARP, Pi-hole, or privacy/debloat scripts with active probing off.
         let Some(leash) = Leash::new() else {
             c.stage = Asked::Failed(Why::Other(String::new()));
             return;

@@ -116,22 +116,7 @@ pub fn draw(ui: &mut Ui) {
             inner.cut_right(-6.0);
             filters(ui, &mut inner, 34.0);
         }
-        if st.cfg.voice.enabled {
-            let mic_r = inner.cut_right(34.0).center(32.0, 32.0);
-            let listening = st.voice_phase.listening();
-            ui.spot(mic_r, if listening { tr("Stop listening") } else { tr("Speak to Smoove") }, 16.0, Act::VoiceToggle);
-            if listening {
-                ui.p.fill(mic_r, 16.0, c.accent.alpha(0.24));
-            }
-            ui.p.icon(g::MIC, mic_r, 15.0, if listening { c.accent } else { c.dim });
-            inner.cut_right(4.0);
-        }
         ui.edit(inner, Field::Search, tr("Search apps, files and the web"), 16.0);
-        if st.voice_phase.active() {
-            let energy = if st.voice_phase.listening() { (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0) } else { 0.55 };
-            let r = crate::views::radius(st, &What::Start, ui.p.area().h);
-            crate::views::voice::draw_accent_glow(ui.p, ui.p.area(), r, c.accent, st.pal.dark, st.voice_glow, energy);
-        }
         if !searching(st) && !st.cfg.search.big && !st.last_answer {
             return;
         }
@@ -441,14 +426,45 @@ fn draw_chat(ui: &mut Ui) {
         let mut inner = bar.inset(20.0, 0.0);
         ui.p.icon(glyph, inner.cut_left(20.0), 18.0, c.accent);
         inner.cut_left(12.0);
+        if st.cfg.voice.enabled && st.ask_view != AskView::Past {
+            let mic_r = inner.cut_right(34.0).center(32.0, 32.0);
+            let listening = st.voice_phase.listening();
+            ui.spot(mic_r, if listening { tr("Stop listening") } else { tr("Speak to Smoove") }, 16.0, Act::VoiceToggle);
+            if listening {
+                ui.p.fill(mic_r, 16.0, c.accent.alpha(0.24));
+            }
+            ui.p.icon(g::MIC, mic_r, 15.0, if listening { c.accent } else { c.dim });
+            inner.cut_right(4.0);
+        }
         ui.edit(inner, Field::Search, &hint, 16.0);
+        if st.voice_phase.active() {
+            let energy = if st.voice_phase.listening() { (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0) } else { 0.55 };
+            let r = crate::views::radius(st, &What::Start, ui.p.area().h);
+            crate::views::voice::draw_accent_glow(ui.p, ui.p.area(), r, c.accent, st.pal.dark, st.voice_glow, energy);
+        }
         ui.p.fill(rect(a.x + PILL_PAD, a.y, a.w - PILL_PAD * 2.0, 1.0), 0.0, c.line);
         a.cut_top(13.0);
         a = a.inset(PAD, 0.0);
     } else {
         a = a.inset(PAD, 0.0);
         a.cut_top(PAD);
-        ui.field(a.cut_top(48.0), Field::Search, &hint, Some(glyph), 15.0);
+        let mut top = a.cut_top(48.0);
+        if st.cfg.voice.enabled && st.ask_view != AskView::Past {
+            let mic_r = top.cut_right(42.0).center(36.0, 36.0);
+            let listening = st.voice_phase.listening();
+            ui.spot(mic_r, if listening { tr("Stop listening") } else { tr("Speak to Smoove") }, 18.0, Act::VoiceToggle);
+            if listening {
+                ui.p.fill(mic_r, 18.0, c.accent.alpha(0.24));
+            }
+            ui.p.icon(g::MIC, mic_r, 15.0, if listening { c.accent } else { c.dim });
+            top.cut_right(6.0);
+        }
+        ui.field(top, Field::Search, &hint, Some(glyph), 15.0);
+        if st.voice_phase.active() {
+            let energy = if st.voice_phase.listening() { (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0) } else { 0.55 };
+            let r = crate::views::radius(st, &What::Start, ui.p.area().h);
+            crate::views::voice::draw_accent_glow(ui.p, ui.p.area(), r, c.accent, st.pal.dark, st.voice_glow, energy);
+        }
         a.cut_top(12.0);
     }
     a.cut_bottom(PAD);

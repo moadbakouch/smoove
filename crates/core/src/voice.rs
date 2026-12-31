@@ -82,7 +82,10 @@ pub enum LocalIntent {
     /// Add a to-do directly inside Smoove's Lists.
     AddTodo(String),
     /// Schedule a calendar event directly inside Smoove's Calendar (`title`, optional `start_local_secs`).
-    AddEvent { title: String, start_ts: Option<i64> },
+    AddEvent {
+        title: String,
+        start_ts: Option<i64>,
+    },
     /// Open Smoove's Calendar panel.
     OpenCalendar,
     /// Open a saved Smoove Workspace by id.
@@ -124,7 +127,129 @@ pub enum LocalIntent {
     /// Paste clean dictated text directly into the currently focused app.
     Dictate(String),
     /// Safe draft helper: copy `text`, focus `app`, and let the user pick `recipient` & press Ctrl+V.
-    DraftMessage { app: DraftApp, recipient: String, text: String },
+    DraftMessage {
+        app: DraftApp,
+        recipient: String,
+        text: String,
+    },
+    /// Media playback controls (0 ms offline, safe in fullscreen/games).
+    MediaPlayPause,
+    MediaPause,
+    MediaPlay,
+    MediaNext,
+    MediaPrev,
+    WhatsPlaying,
+    /// Relative hardware adjustments (e.g. +0.12 / -0.12).
+    AdjustVolume(f32),
+    AdjustBrightness(f32),
+    /// Active window & desktop controls.
+    WindowClose,
+    WindowMinimize,
+    WindowMaximize,
+    WindowSnapLeft,
+    WindowSnapRight,
+    ShowDesktop,
+    /// Switch to or close a running non-system app by id.
+    SwitchApp(String),
+    CloseApp(String),
+    /// Timer controls.
+    StopTimer,
+    PauseTimer,
+    /// Quick status & Smoove utilities.
+    TellTime,
+    TellBattery,
+    OpenWeather,
+    ClearNotifications,
+    ClearClipboard,
+    OpenSettings,
+    OpenKnownFolder(&'static str),
+    /// Switch dark (`true`) or light (`false`) theme.
+    SetTheme(bool),
+    /// Move the Smoove bar to another screen edge.
+    SetBarEdge(crate::config::Edge),
+}
+
+impl LocalIntent {
+    /// True if this intent can execute silently in the background during fullscreen games/videos
+    /// without opening any window or stealing keyboard/mouse focus.
+    pub fn safe_in_game(&self) -> bool {
+        matches!(
+            self,
+            Self::MediaPlayPause
+                | Self::MediaPause
+                | Self::MediaPlay
+                | Self::MediaNext
+                | Self::MediaPrev
+                | Self::WhatsPlaying
+                | Self::SetVolume(_)
+                | Self::AdjustVolume(_)
+                | Self::SetMute(_)
+                | Self::SetBrightness(_)
+                | Self::AdjustBrightness(_)
+                | Self::Timer(_)
+                | Self::Focus(_)
+                | Self::StopTimer
+                | Self::PauseTimer
+                | Self::NightLight(_)
+                | Self::Dnd(_)
+                | Self::TellTime
+                | Self::TellBattery
+                | Self::AddTodo(_)
+                | Self::AddEvent { .. }
+        )
+    }
+}
+
+/// Normalize a token for fuzzy wake-word matching (strips punctuation and maps common Whisper phonetic
+/// transcriptions of "Smoove" like "smooth" / "smoo" / "smove").
+fn normalize_wake_word(tok: &str) -> String {
+    let clean: String = tok.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect();
+    match clean.as_str() {
+        "smooth" | "smoo" | "smove" | "smuv" | "smoov" | "smuth" | "smouve" => "smoove".into(),
+        "salut" | "okay" | "ok" | "eh" | "hé" => "hey".into(),
+        _ => clean,
+    }
+}
+
+/// Check if `transcript` contains the configured wake `phrase` (e.g. `"Hey Smoove"`).
+/// Returns `Some("")` if only the wake word was spoken, or `Some(trailing_command)` if the user
+/// spoke a full command in one breath (e.g. `"Hey Smoove, stop music"` -> `Some("stop music")`).
+pub fn match_wake_phrase(transcript: &str, phrase: &str) -> Option<String> {
+    let want: Vec<String> = phrase.split_whitespace().map(normalize_wake_word).filter(|w| !w.is_empty()).collect();
+    if want.is_empty() {
+        return None;
+    }
+    let mut toks: Vec<(usize, usize, String)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in transcript.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = start.take() {
+                let norm = normalize_wake_word(&transcript[s..idx]);
+                if !norm.is_empty() {
+                    toks.push((s, idx, norm));
+                }
+            }
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(s) = start {
+        let norm = normalize_wake_word(&transcript[s..]);
+        if !norm.is_empty() {
+            toks.push((s, transcript.len(), norm));
+        }
+    }
+    if toks.len() < want.len() {
+        return None;
+    }
+    for i in 0..=toks.len() - want.len() {
+        if (0..want.len()).all(|j| toks[i + j].2 == want[j]) {
+            let end_byte = toks[i + want.len() - 1].1;
+            let rest = transcript[end_byte..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | '!' | '?' | '-')).trim();
+            return Some(rest.to_string());
+        }
+    }
+    None
 }
 
 /// Unicode-safe case-insensitive prefix strip that never subtracts byte lengths across `.to_lowercase()`.
@@ -283,6 +408,12 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
     }
 
     // 7. Timer & Focus
+    if matches!(low.as_str(), "stop timer" | "cancel timer" | "cancel the timer" | "stop the timer" | "arrête le minuteur" | "arrete le minuteur" | "stop focus") {
+        return Some(LocalIntent::StopTimer);
+    }
+    if matches!(low.as_str(), "pause timer" | "pause the timer" | "resume timer" | "resume the timer" | "pause le minuteur") {
+        return Some(LocalIntent::PauseTimer);
+    }
     for p in ["set a timer for ", "set timer for ", "start a timer for ", "start timer for ", "timer for ", "timer ", "minuteur ", "minuteur de "] {
         if let Some(rest) = low.strip_prefix(p) {
             if let Some(secs) = crate::quickadd::duration(rest.trim()) {
@@ -293,6 +424,110 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
     if low.starts_with("start focus") || low == "focus" || low == "focus mode" || low.starts_with("lance le focus") {
         let mins = extract_number(&low).map(|n| n.clamp(1, 240) as i64);
         return Some(LocalIntent::Focus(mins));
+    }
+
+    // 7b. Media playback controls (0 ms offline, safe in fullscreen & games)
+    if matches!(
+        low.as_str(),
+        "stop music"
+            | "stop the music"
+            | "pause music"
+            | "pause the music"
+            | "pause"
+            | "pause song"
+            | "pause video"
+            | "stop playing"
+            | "arrête la musique"
+            | "arrete la musique"
+            | "mets pause"
+            | "mets en pause"
+    ) {
+        return Some(LocalIntent::MediaPause);
+    }
+    if matches!(low.as_str(), "play music" | "play the music" | "resume music" | "resume the music" | "resume" | "play" | "unpause" | "reprends la musique" | "mets la musique") {
+        return Some(LocalIntent::MediaPlay);
+    }
+    if matches!(low.as_str(), "play pause" | "toggle music" | "toggle media") {
+        return Some(LocalIntent::MediaPlayPause);
+    }
+    if matches!(low.as_str(), "next" | "next song" | "next track" | "skip" | "skip song" | "skip track" | "skip this song" | "musique suivante" | "chanson suivante" | "suivant") {
+        return Some(LocalIntent::MediaNext);
+    }
+    if matches!(low.as_str(), "previous" | "previous song" | "previous track" | "last song" | "go back" | "musique précédente" | "musique precedente" | "précédent" | "precedent") {
+        return Some(LocalIntent::MediaPrev);
+    }
+    if matches!(low.as_str(), "what's playing" | "whats playing" | "what song is this" | "current song" | "quelle musique" | "c'est quoi cette musique") {
+        return Some(LocalIntent::WhatsPlaying);
+    }
+
+    // 7c. Window & Desktop controls
+    if matches!(low.as_str(), "close window" | "close this window" | "close this" | "ferme cette fenêtre" | "ferme cette fenetre") {
+        return Some(LocalIntent::WindowClose);
+    }
+    if matches!(low.as_str(), "minimize" | "minimize window" | "minimize this" | "réduis" | "reduis" | "minimise") {
+        return Some(LocalIntent::WindowMinimize);
+    }
+    if matches!(low.as_str(), "maximize" | "maximize window" | "maximize this" | "agrandis" | "maximise") {
+        return Some(LocalIntent::WindowMaximize);
+    }
+    if matches!(low.as_str(), "snap left" | "move window left" | "window left" | "ancre à gauche" | "ancre a gauche") {
+        return Some(LocalIntent::WindowSnapLeft);
+    }
+    if matches!(low.as_str(), "snap right" | "move window right" | "window right" | "ancre à droite" | "ancre a droite") {
+        return Some(LocalIntent::WindowSnapRight);
+    }
+    if matches!(low.as_str(), "show desktop" | "go to desktop" | "hide everything" | "montre le bureau" | "affiche le bureau") {
+        return Some(LocalIntent::ShowDesktop);
+    }
+
+    // 7d. Quick status, folders, theme & bar edge
+    if matches!(low.as_str(), "what time is it" | "what's the time" | "whats the time" | "time" | "quelle heure est-il" | "il est quelle heure") {
+        return Some(LocalIntent::TellTime);
+    }
+    if matches!(low.as_str(), "battery" | "check battery" | "battery level" | "how much battery" | "batterie" | "niveau de batterie") {
+        return Some(LocalIntent::TellBattery);
+    }
+    if matches!(low.as_str(), "weather" | "what's the weather" | "whats the weather" | "show weather" | "météo" | "meteo") {
+        return Some(LocalIntent::OpenWeather);
+    }
+    if matches!(low.as_str(), "clear notifications" | "clear all notifications" | "dismiss notifications" | "efface les notifications") {
+        return Some(LocalIntent::ClearNotifications);
+    }
+    if matches!(low.as_str(), "clear clipboard" | "empty clipboard" | "vide le presse-papiers") {
+        return Some(LocalIntent::ClearClipboard);
+    }
+    if matches!(low.as_str(), "open settings" | "smoove settings" | "settings" | "ouvre les paramètres" | "ouvre les parametres") {
+        return Some(LocalIntent::OpenSettings);
+    }
+    if matches!(low.as_str(), "open downloads" | "downloads" | "ouvre les téléchargements" | "ouvre les telechargements") {
+        return Some(LocalIntent::OpenKnownFolder("downloads"));
+    }
+    if matches!(low.as_str(), "open desktop" | "ouvre le bureau") {
+        return Some(LocalIntent::OpenKnownFolder("desktop"));
+    }
+    if matches!(low.as_str(), "open documents" | "documents" | "ouvre mes documents") {
+        return Some(LocalIntent::OpenKnownFolder("documents"));
+    }
+    if matches!(low.as_str(), "open pictures" | "pictures" | "ouvre mes images") {
+        return Some(LocalIntent::OpenKnownFolder("pictures"));
+    }
+    if matches!(low.as_str(), "dark mode" | "switch to dark mode" | "mode sombre") {
+        return Some(LocalIntent::SetTheme(true));
+    }
+    if matches!(low.as_str(), "light mode" | "switch to light mode" | "mode clair") {
+        return Some(LocalIntent::SetTheme(false));
+    }
+    if matches!(low.as_str(), "bar on left" | "move bar left" | "move bar to left" | "barre à gauche" | "barre a gauche") {
+        return Some(LocalIntent::SetBarEdge(crate::config::Edge::Left));
+    }
+    if matches!(low.as_str(), "bar on right" | "move bar right" | "move bar to right" | "barre à droite" | "barre a droite") {
+        return Some(LocalIntent::SetBarEdge(crate::config::Edge::Right));
+    }
+    if matches!(low.as_str(), "bar on top" | "move bar top" | "move bar to top" | "barre en haut") {
+        return Some(LocalIntent::SetBarEdge(crate::config::Edge::Top));
+    }
+    if matches!(low.as_str(), "bar on bottom" | "move bar bottom" | "move bar to bottom" | "barre en bas") {
+        return Some(LocalIntent::SetBarEdge(crate::config::Edge::Bottom));
     }
 
     // 8. Smoove Controls (StageFlow, Night Light, DND, Clipboard, Colour Picker, Screenshot)
@@ -315,17 +550,29 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         return Some(LocalIntent::Screenshot);
     }
 
-    // 9. Hardware: Volume, Mute, Brightness
+    // 9. Hardware: Volume, Mute, Brightness (absolute and relative)
     if low == "mute" || low == "mute volume" || low == "mute sound" || low == "coupe le son" {
         return Some(LocalIntent::SetMute(true));
     }
     if low == "unmute" || low == "unmute volume" || low == "unmute sound" || low == "remets le son" {
         return Some(LocalIntent::SetMute(false));
     }
+    if matches!(low.as_str(), "volume up" | "turn volume up" | "turn it up" | "louder" | "increase volume" | "monte le son" | "plus fort") {
+        return Some(LocalIntent::AdjustVolume(0.12));
+    }
+    if matches!(low.as_str(), "volume down" | "turn volume down" | "turn it down" | "quieter" | "lower volume" | "decrease volume" | "baisse le son" | "moins fort") {
+        return Some(LocalIntent::AdjustVolume(-0.12));
+    }
     if low.contains("volume") {
         if let Some(n) = extract_number(&low) {
             return Some(LocalIntent::SetVolume((n as f32 / 100.0).clamp(0.0, 1.0)));
         }
+    }
+    if matches!(low.as_str(), "brightness up" | "brighter" | "increase brightness" | "brighten the screen" | "plus lumineux" | "monte la luminosité" | "monte la luminosite") {
+        return Some(LocalIntent::AdjustBrightness(0.15));
+    }
+    if matches!(low.as_str(), "brightness down" | "dimmer" | "dim the screen" | "decrease brightness" | "lower brightness" | "moins lumineux" | "baisse la luminosité" | "baisse la luminosite") {
+        return Some(LocalIntent::AdjustBrightness(-0.15));
     }
     if low.contains("brightness") || low.contains("luminosité") || low.contains("luminosite") {
         if let Some(n) = extract_number(&low) {
@@ -346,11 +593,21 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         return Some(LocalIntent::Calc(crate::calc::show(val), cleaned));
     }
 
-    // 12. Web shortcuts ("search youtube for ...", "google ...")
+    // 12. Web & media shortcuts ("search youtube for ...", "search reddit for ...", "play ... on spotify", "google ...")
     if let Some((_, url)) = crate::search::shortcut(&cleaned) {
         return Some(LocalIntent::OpenUrl(url));
     }
-    for (prefix, base) in [("search youtube for ", "https://www.youtube.com/results?search_query="), ("google ", "https://www.google.com/search?q=")] {
+    if let Some(rest) = strip_prefix_ci(&cleaned, "play ") {
+        if let Some(q) = strip_suffix_ci(rest, " on spotify").or_else(|| strip_suffix_ci(rest, " sur spotify")) {
+            let q = q.trim();
+            if !q.is_empty() {
+                return Some(LocalIntent::OpenUrl(format!("https://open.spotify.com/search/{}", crate::search::encode(q))));
+            }
+        }
+    }
+    for (prefix, base) in
+        [("search youtube for ", "https://www.youtube.com/results?search_query="), ("search reddit for ", "https://www.reddit.com/search/?q="), ("google ", "https://www.google.com/search?q=")]
+    {
         if let Some(rest) = strip_prefix_ci(&cleaned, prefix) {
             let q = rest.trim();
             if !q.is_empty() {
@@ -359,7 +616,27 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         }
     }
 
-    // 13. Launch installed app ("open Spotify", "launch Discord", "ouvre Chrome")
+    // 13. Switch to / Close / Launch installed app
+    for p in ["switch to ", "focus ", "go to ", "passe à ", "passe a "] {
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let want = rest.trim();
+            if !want.is_empty() {
+                if let Some((id, _)) = apps.iter().filter_map(|&(id, name)| crate::search::score(want, name).filter(|&s| s >= 120).map(|s| (id, s))).max_by_key(|&(_, s)| s) {
+                    return Some(LocalIntent::SwitchApp(id.to_string()));
+                }
+            }
+        }
+    }
+    for p in ["close ", "quit ", "ferme ", "quitte "] {
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let want = rest.trim();
+            if !want.is_empty() {
+                if let Some((id, _)) = apps.iter().filter_map(|&(id, name)| crate::search::score(want, name).filter(|&s| s >= 120).map(|s| (id, s))).max_by_key(|&(_, s)| s) {
+                    return Some(LocalIntent::CloseApp(id.to_string()));
+                }
+            }
+        }
+    }
     for p in ["open ", "launch ", "start ", "ouvre ", "lance "] {
         if let Some(rest) = low.strip_prefix(p) {
             let want = rest.trim();
@@ -445,18 +722,52 @@ pub enum SafeAiAction {
     OpenFolder { name: String },
     OpenCalendar,
     SetBrightness { percent: u8 },
+    AdjustBrightness { delta: i8 },
     SetVolume { percent: u8 },
+    AdjustVolume { delta: i8 },
+    SetMute { muted: bool },
+    MediaPlayPause,
+    MediaPause,
+    MediaPlay,
+    MediaNext,
+    MediaPrev,
     ToggleNightLight { on: Option<bool> },
     ToggleDnd { on: Option<bool> },
     ToggleStageflow { on: Option<bool> },
     StartFocus { minutes: Option<u16> },
     StartTimer { seconds: u32 },
+    StopTimer,
+    SetTheme { dark: bool },
+    ShowDesktop,
     OpenApp { name: String },
+    OpenUrl { url: String },
 }
 
-/// Parse an AI response for a safe Level 2 action JSON object (handles raw JSON and ```json ... ``` fences).
+/// Compact instruction wrapper appended to voice-initiated AI prompts so the assistant can return
+/// strictly allowlisted single or multi-step `smoove_actions` JSON when the user asks to DO something,
+/// or answer in normal plain prose when the user asks a general question.
+pub fn level2_prompt(user_text: &str, spaces: &[&str], folders: &[&str]) -> String {
+    let sp = if spaces.is_empty() { "none".into() } else { spaces.join(", ") };
+    let fl = if folders.is_empty() { "none".into() } else { folders.join(", ") };
+    format!(
+        "The user spoke to Smoove: \"{user_text}\"\n\
+         If they are asking you to control Smoove or Windows (media, volume, brightness, timers, focus, to-dos, calendar, workspaces [{sp}], folders [{fl}], night light, DND, StageFlow, theme, open app/URL), \
+         reply ONLY with a single JSON object: {{\"smoove_actions\":[...],\"say\":\"short confirmation\"}} using ONLY these action objects:\n\
+         {{\"action\":\"add_todo\",\"text\":\"...\"}}, {{\"action\":\"add_event\",\"title\":\"...\",\"when\":\"optional\"}},\
+         {{\"action\":\"open_workspace\",\"name\":\"...\"}}, {{\"action\":\"open_folder\",\"name\":\"...\"}}, {{\"action\":\"open_calendar\"}},\
+         {{\"action\":\"set_volume\",\"percent\":0-100}}, {{\"action\":\"adjust_volume\",\"delta\":-20..20}}, {{\"action\":\"set_mute\",\"muted\":true/false}},\
+         {{\"action\":\"set_brightness\",\"percent\":5-100}}, {{\"action\":\"adjust_brightness\",\"delta\":-20..20}},\
+         {{\"action\":\"media_pause\"}}, {{\"action\":\"media_play\"}}, {{\"action\":\"media_play_pause\"}}, {{\"action\":\"media_next\"}}, {{\"action\":\"media_prev\"}},\
+         {{\"action\":\"toggle_night_light\",\"on\":true/false/null}}, {{\"action\":\"toggle_dnd\",\"on\":true/false/null}}, {{\"action\":\"toggle_stageflow\",\"on\":true/false/null}},\
+         {{\"action\":\"start_focus\",\"minutes\":25}}, {{\"action\":\"start_timer\",\"seconds\":300}}, {{\"action\":\"stop_timer\"}},\
+         {{\"action\":\"set_theme\",\"dark\":true/false}}, {{\"action\":\"show_desktop\"}}, {{\"action\":\"open_app\",\"name\":\"...\"}}, {{\"action\":\"open_url\",\"url\":\"https://example.com\"}}.\n\
+         Otherwise, if it is a general question, answer normally in plain text with NO JSON."
+    )
+}
+
+/// Parse an AI response for one or more safe Level 2 actions (`smoove_action` or `smoove_actions`).
 /// Returns `None` for normal prose answers or any unknown/unsafe action (never allows shell/delete/kill/shutdown).
-pub fn parse_level2_action(reply: &str) -> Option<(SafeAiAction, Option<String>)> {
+pub fn parse_level2_actions(reply: &str) -> Option<(Vec<SafeAiAction>, Option<String>)> {
     let trimmed = reply.trim();
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
@@ -465,10 +776,27 @@ pub fn parse_level2_action(reply: &str) -> Option<(SafeAiAction, Option<String>)
     }
     let json_slice = &trimmed[start..=end];
     let v: Value = serde_json::from_str(json_slice).ok()?;
-    let act_val = v.get("smoove_action")?;
-    let action: SafeAiAction = serde_json::from_value(act_val.clone()).ok()?;
+    let mut actions = Vec::new();
+    if let Some(arr) = v.get("smoove_actions").and_then(Value::as_array) {
+        for item in arr.iter().take(6) {
+            let act: SafeAiAction = serde_json::from_value(item.clone()).ok()?;
+            actions.push(act);
+        }
+    } else if let Some(act_val) = v.get("smoove_action") {
+        let act: SafeAiAction = serde_json::from_value(act_val.clone()).ok()?;
+        actions.push(act);
+    }
+    if actions.is_empty() {
+        return None;
+    }
     let say = v.get("say").and_then(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    Some((action, say))
+    Some((actions, say))
+}
+
+/// Compatibility helper returning the first safe action.
+pub fn parse_level2_action(reply: &str) -> Option<(SafeAiAction, Option<String>)> {
+    let (mut actions, say) = parse_level2_actions(reply)?;
+    Some((actions.remove(0), say))
 }
 
 #[cfg(test)]
@@ -516,6 +844,34 @@ mod tests {
         assert!(matches!(route_local("schedule dentist tomorrow 3pm", now, &spaces, &folders, &apps), Some(LocalIntent::AddEvent { .. })));
         // Normal questions must return None so they go to the AI!
         assert_eq!(route_local("why is the sky blue?", now, &spaces, &folders, &apps), None);
+        // Media, window, and relative hardware commands.
+        assert_eq!(route_local("stop music", now, &spaces, &folders, &apps), Some(LocalIntent::MediaPause));
+        assert_eq!(route_local("arrête la musique", now, &spaces, &folders, &apps), Some(LocalIntent::MediaPause));
+        assert_eq!(route_local("next song", now, &spaces, &folders, &apps), Some(LocalIntent::MediaNext));
+        assert_eq!(route_local("volume down", now, &spaces, &folders, &apps), Some(LocalIntent::AdjustVolume(-0.12)));
+        assert_eq!(route_local("snap left", now, &spaces, &folders, &apps), Some(LocalIntent::WindowSnapLeft));
+        assert_eq!(route_local("dark mode", now, &spaces, &folders, &apps), Some(LocalIntent::SetTheme(true)));
+        assert_eq!(route_local("open downloads", now, &spaces, &folders, &apps), Some(LocalIntent::OpenKnownFolder("downloads")));
+        assert!(LocalIntent::MediaPause.safe_in_game());
+        assert!(!LocalIntent::OpenSettings.safe_in_game());
+    }
+
+    #[test]
+    fn wake_phrase_matches_exact_phonetic_and_one_breath_commands() {
+        assert_eq!(match_wake_phrase("Hey Smoove", "Hey Smoove"), Some(String::new()));
+        assert_eq!(match_wake_phrase("Hey smooth, stop music", "Hey Smoove"), Some("stop music".into()));
+        assert_eq!(match_wake_phrase("Salut Smoove, baisse le son", "Hey Smoove"), Some("baisse le son".into()));
+        assert_eq!(match_wake_phrase("hello world", "Hey Smoove"), None);
+    }
+
+    #[test]
+    fn level2_multi_step_actions_parse_and_reject_unsafe() {
+        let multi = r#"{"smoove_actions":[{"action":"start_focus","minutes":25},{"action":"media_pause"}],"say":"Focus started and music paused"}"#;
+        let (acts, say) = parse_level2_actions(multi).unwrap();
+        assert_eq!(acts, vec![SafeAiAction::StartFocus { minutes: Some(25) }, SafeAiAction::MediaPause]);
+        assert_eq!(say.as_deref(), Some("Focus started and music paused"));
+        let unsafe_mix = r#"{"smoove_actions":[{"action":"media_pause"},{"action":"run_shell","cmd":"calc"}]}"#;
+        assert_eq!(parse_level2_actions(unsafe_mix), None);
     }
 
     #[test]

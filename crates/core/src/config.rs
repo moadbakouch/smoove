@@ -766,6 +766,12 @@ pub struct VoiceCfg {
     pub trigger: VoiceTrigger,
     /// Optional Alt+Space fallback shortcut.
     pub alt_space: bool,
+    /// Optional offline trigger word (e.g. "Hey Smoove") via ultra-low-CPU WASAPI VAD + local Whisper.
+    pub wake_word: bool,
+    /// Trigger phrase to listen for when `wake_word` is enabled.
+    pub wake_phrase: String,
+    /// Allow headless wake-word commands (stop music, volume, timers) during fullscreen apps & games without any overlay.
+    pub wake_in_fullscreen: bool,
     /// Local Whisper model quality.
     pub model: VoiceModel,
     /// Recognition language hint.
@@ -790,6 +796,9 @@ impl Default for VoiceCfg {
             enabled: false,
             trigger: VoiceTrigger::Both,
             alt_space: false,
+            wake_word: false,
+            wake_phrase: "Hey Smoove".into(),
+            wake_in_fullscreen: true,
             model: VoiceModel::Fast,
             language: VoiceLang::Auto,
             auto_send: true,

@@ -420,6 +420,8 @@ pub struct StageConfig {
     pub desktop_click: bool,
     /// App IDs that float across all stages without being tucked.
     pub excluded: Vec<String>,
+    /// Monitor device names (e.g. `\\.\DISPLAY2`) where StageFlow is explicitly disabled.
+    pub disabled_monitors: Vec<String>,
 }
 impl Default for StageConfig {
     fn default() -> Self {
@@ -434,6 +436,7 @@ impl Default for StageConfig {
             nudge_clear: true,
             desktop_click: true,
             excluded: Vec::new(),
+            disabled_monitors: Vec::new(),
         }
     }
 }
@@ -975,6 +978,8 @@ pub struct Alerts {
     pub do_not_disturb: bool,
     pub place: AlertPlace,
     pub monitor: AlertMonitor,
+    /// Never move banners onto a secondary screen when the primary monitor is busy/fullscreen.
+    pub stay_on_primary: bool,
     pub center: NotesPlace,
     pub sort: NotesSort,
     pub swipe: bool,
@@ -1305,6 +1310,7 @@ impl Default for Alerts {
             do_not_disturb: false,
             place: AlertPlace::Pill,
             monitor: AlertMonitor::Primary,
+            stay_on_primary: false,
             center: NotesPlace::Home,
             sort: NotesSort::ByApp,
             swipe: true,

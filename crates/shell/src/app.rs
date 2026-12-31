@@ -2510,17 +2510,25 @@ impl App {
         jobs::wallpaper(&self.link, main, v);
     }
 
+    fn has_bar(&self, n: usize) -> bool {
+        self.st.cfg.bar.all_screens || self.screens.get(n).is_some_and(|s| s.m.primary) || n == 0
+    }
+
+    fn stage_enabled_on(&self, m: &util::Monitor) -> bool {
+        self.st.cfg.bar.stage.enabled && !self.st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name))
+    }
+
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();
         match self.run.screens {
-            0 if self.st.cfg.bar.all_screens => all,
-            0 => all.into_iter().take(1).collect(),
+            0 => all,
             bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
         }
     }
     fn build(&mut self) -> Result<()> {
         let mut old = self.screens.take_all();
         let mons = self.monitors();
+        self.st.monitors = mons.clone();
         self.st.monitor_count = mons.len().max(1);
         self.st.primary_monitor = mons.iter().find(|m| m.primary).or_else(|| mons.first()).map_or(0, |m| m.id);
         for m in mons {
@@ -2803,9 +2811,11 @@ impl App {
         let need_follow = c.bar.hide == Hide::Covered || (c.bar.stage.enabled && c.bar.stage.hide == smooth_core::config::StageHide::Auto);
         wins::set_follow(!self.game && need_follow);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
-        for s in &mut self.screens {
+        for n in 0..self.screens.len() {
+            let has_bar = self.has_bar(n);
+            let s = &mut self.screens[n];
             let blocked_here = self.game || self.played.contains(&s.m.id) || self.covered.contains(&s.m.id);
-            s.reserve(&self.st, on && !blocked_here);
+            s.reserve(&self.st, on && has_bar && !blocked_here);
         }
     }
 
@@ -3278,54 +3288,65 @@ impl App {
                 .or_else(|| self.screens.first().map(|s| s.m.id));
             self.shown.banner_monitor = target;
         } else {
-            let free = if has_banners { self.free_screens() } else { vec![] };
+            let primary_id = self.screens.iter().find(|s| s.m.primary).map(|s| s.m.id).unwrap_or_else(|| self.here());
             let preferred = match self.st.cfg.alerts.monitor {
-                smooth_core::config::AlertMonitor::Primary => self.screens.iter().find(|s| s.m.primary).map(|s| s.m.id).unwrap_or_else(|| self.here()),
+                smooth_core::config::AlertMonitor::Primary => primary_id,
                 smooth_core::config::AlertMonitor::Cursor => self.here(),
             };
-            // Deterministic monitor selection: always prefer the configured monitor when free,
-            // fall back cleanly to the first non-fullscreen monitor if preferred is fullscreen/playing.
-            self.shown.banner_monitor = free.iter().copied().find(|m| *m == preferred).or_else(|| free.first().copied());
+            // Never jump banners off the primary screen just because a non-game borderless/maximized window is open:
+            // only fall back when a real fullscreen game is active on preferred (and never if `stay_on_primary` is on).
+            let preferred_gaming = self.played.contains(&preferred) || (self.game && wins::monitor_of(wins::foreground()) == preferred);
+            if !has_banners {
+                self.shown.banner_monitor = None;
+            } else if !preferred_gaming {
+                self.shown.banner_monitor = Some(preferred);
+            } else if self.st.cfg.alerts.stay_on_primary {
+                self.shown.banner_monitor = None;
+            } else {
+                let free = self.free_screens();
+                self.shown.banner_monitor = free.into_iter().next();
+            }
         }
         self.ring();
         for n in 0..self.screens.len() {
+            let has_bar = self.has_bar(n);
             let id = self.screens[n].m.id;
             let full = self.covered.contains(&id);
             let played = self.played.contains(&id);
-            // Match native Windows taskbar: any fullscreen monitor keeps the screen edge completely to itself
-            // (zero edge strip, zero mouse hover reveal, zero notifications over fullscreen).
-            self.screens[n].keep_off(&self.st, full || self.game || played);
+            // Match native Windows taskbar: any fullscreen monitor (or non-bar monitor) keeps the screen edge completely to itself.
+            self.screens[n].keep_off(&self.st, !has_bar || full || self.game || played);
             let s = &self.screens[n];
             // While somebody chooses how it should look, it can be seen.
-            let shown = matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_)));
+            let shown = has_bar && matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_)));
             // Folded by hand; the edge does not bring it back, and it leaves from under the pointer.
-            let floating = self.st.floating();
+            let floating = has_bar && self.st.floating();
             let folded = floating && self.st.cfg.bar.folded && !shown;
-            let away = full || folded || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
+            let away = !has_bar || full || folded || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && !floating && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
+            if has_bar && away && !full && !floating && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| alone(&self.st, &p.what, full || self.called.is_some()));
+            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| alone(&self.st, &p.what, !has_bar || full || self.called.is_some()));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
-            let banner = has_banners && self.shown.banner_monitor == Some(id) && (!full || has_clip);
+            let banner = has_banners && self.shown.banner_monitor == Some(id) && (!played || has_clip);
             // The card of a screenshot is the pill still, and the rest of the bar stays away.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill while it is pointed at.
             let home = crate::overlay::home_island(&self.st);
-            let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
+            let pointed = has_bar && s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
             let side = Side::of(Scene {
                 away,
-                revealed: !played && !self.game && !floating && self.revealed == Some(id),
-                used: self.shown.ring.is_some_and(|r| r.0 == id)
-                    || self.tray_menu.as_ref().is_some_and(|tm| tm.input == s.input)
-                    || panel == Some(false) && !shot
-                    || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),
-                middle: panel == Some(true) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: !full && (pointed || shot || self.news(false)),
+                revealed: has_bar && !played && !self.game && !floating && self.revealed == Some(id),
+                used: has_bar
+                    && (self.shown.ring.is_some_and(|r| r.0 == id)
+                        || self.tray_menu.as_ref().is_some_and(|tm| tm.input == s.input)
+                        || panel == Some(false) && !shot
+                        || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded)))),
+                middle: panel == Some(true) || (!has_bar && menu) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                news: has_bar && !full && (pointed || shot || self.news(false)),
                 folded: folded && !full && !played && !self.game,
             });
             if s.side != side {
@@ -3333,11 +3354,9 @@ impl App {
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
-            // Per-monitor native fullscreen isolation: when a monitor is covered by a fullscreen app/game
-            // and nothing of Smoove is explicitly open on it (e.g. Start via Win key), hide BOTH `show`
-            // and `input` via `SW_HIDE` so DWM DirectFlip/MPO, VRR, and mouse input are 100% untouched.
-            // Meanwhile, other monitors without a fullscreen app keep their bar normally.
-            let hide_window = (full || played) && side == Side::Gone;
+            // Per-monitor native fullscreen isolation (and silent non-bar monitors): when nothing of Smoove
+            // is open on a fullscreen or bar-less monitor, hide BOTH `show` and `input` via `SW_HIDE`.
+            let hide_window = (!has_bar || full || played) && side == Side::Gone;
             self.screens[n].vanish(hide_window);
             if pointed && !full {
                 self.after(Tick::Look, 400);
@@ -4319,7 +4338,8 @@ impl App {
                 .screens
                 .iter()
                 .find(|s| {
-                    cx >= s.m.x
+                    self.stage_enabled_on(&s.m)
+                        && cx >= s.m.x
                         && cx < s.m.x + s.m.w
                         && cy >= s.m.y
                         && cy < s.m.y + s.m.h
@@ -4421,7 +4441,8 @@ impl App {
                 self.screens
                     .iter()
                     .find(|s| {
-                        cx >= s.m.x
+                        self.stage_enabled_on(&s.m)
+                            && cx >= s.m.x
                             && cx < s.m.x + s.m.w
                             && cy >= s.m.y
                             && cy < s.m.y + s.m.h
@@ -5793,7 +5814,22 @@ impl App {
                         let _ = wins::place_visible_rect(h, pl.rect, pl.maximized);
                     }
                 }
-                if was.bar.stage.grouping != now.bar.stage.grouping {
+                if was.bar.stage.grouping != now.bar.stage.grouping || was.bar.stage.disabled_monitors != now.bar.stage.disabled_monitors {
+                    // Release any tucked windows on newly disabled monitors cleanly before regrouping!
+                    if was.bar.stage.disabled_monitors != now.bar.stage.disabled_monitors {
+                        for s in &self.screens {
+                            if now.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name))
+                                && !was.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name))
+                            {
+                                let tucked: Vec<isize> = self.stage_mgr.strip_groups(s.m.id).into_iter().flat_map(|g| g.windows.iter().copied()).collect();
+                                for h in tucked {
+                                    let geom = self.stage_mgr.remembered_geometry(h);
+                                    self.stage_mgr.release_window(h);
+                                    let _ = wins::restore_silent(h, false, geom.map(|g| g.rect), geom.map(|g| g.insets), geom.is_some_and(|g| g.maximized));
+                                }
+                            }
+                        }
+                    }
                     let scfg = self.stage_config();
                     let fx = self.stage_mgr.regroup_current_desktop(&snap, &scfg, &work);
                     self.stage_animate_and_execute(fx, None, None);
@@ -6294,9 +6330,14 @@ impl App {
         self.st
             .wins
             .iter()
-            // Always exclude our own windows AND explicitly pinned Always-on-Top (`WS_EX_TOPMOST`) floating windows
-            // (PiP video, Task Manager, PowerToys Always On Top, etc.) so they float cleanly across all stages!
-            .filter(|w| w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd) && !wins::is_topmost(w.hwnd))
+            // Always exclude our own windows, Always-on-Top (`WS_EX_TOPMOST`) floating windows, and windows on monitors
+            // where the user disabled StageFlow!
+            .filter(|w| {
+                w.hwnd != self.st.desk
+                    && !self.stage_host.is_own_window(w.hwnd)
+                    && !wins::is_topmost(w.hwnd)
+                    && self.screens.iter().find(|s| s.m.id == w.monitor).is_none_or(|s| self.stage_enabled_on(&s.m))
+            })
             .map(|w| {
                 let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
                 let (rect, maximized) = if w.minimized {
@@ -6786,11 +6827,11 @@ impl App {
                         base_dst
                     };
                     let crop = wins::visible_source_insets(h);
-                    // Smooth motion-blur pulse on outgoing StageFlow transition snapshots (strictly skipped under Reduce Motion).
+                    // Lightweight blur only on compact thumbnails so 1440p/4K cross-screen transitions never stall the UI thread.
                     let outgoing_snap = self.stage_snapshots.get(&h).map(|b| {
-                        if !self.motion.reduced && !dur.is_zero() {
+                        if !self.motion.reduced && !dur.is_zero() && (b.w as u64) * (b.h as u64) <= 640 * 480 {
                             let mut pix = os::image::Pixels { w: b.w, h: b.h, bgra: b.bgra.clone() };
-                            pix.blur(2);
+                            pix.blur(1);
                             Bitmap::new(pix.w, pix.h, pix.bgra)
                         } else {
                             b.clone()
@@ -7457,6 +7498,23 @@ impl App {
                 let dest = self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h);
                 if let Some(ds) = dest.filter(|s| s.m.id != monitor) {
                     let dest_mon = ds.m.id;
+                    let dest_enabled = self.stage_enabled_on(&ds.m);
+                    if !dest_enabled {
+                        // Dropped onto a monitor where StageFlow is disabled: release & restore the group cleanly onto that screen!
+                        if let Some(g) = self.stage_mgr.group(group_id).cloned() {
+                            let work = wins::work_area(dest_mon).unwrap_or_else(|| rect(ds.m.x as f32, ds.m.y as f32, ds.m.w as f32, ds.m.h as f32));
+                            for &h in &g.windows {
+                                self.stage_mgr.release_window(h);
+                                let geom = self.stage_mgr.remembered_geometry(h);
+                                let (w, ht) = geom.map(|gm| (gm.rect.w.min(work.w - 40.0).max(420.0), gm.rect.h.min(work.h - 40.0).max(320.0))).unwrap_or((work.w * 0.72, work.h * 0.78));
+                                let target = rect(work.x + (work.w - w) * 0.5, work.y + (work.h - ht) * 0.5, w, ht);
+                                let _ = wins::restore_silent(h, true, Some(target), geom.map(|gm| gm.insets), false);
+                            }
+                            self.stage_sync_strips();
+                            self.after(Tick::Windows, 60);
+                        }
+                        return;
+                    }
                     if smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&dest_mon), self.covered.contains(&dest_mon), false) {
                         self.stage_sync_strips();
                         return;
@@ -7539,7 +7597,8 @@ impl App {
         }
         // Respect BOTH game monitors (`played`) AND fullscreen monitors (`covered`) AND revealed desktop!
         self.screens.iter().any(|s| {
-            !self.stage_mgr.is_desktop_revealed(s.m.id)
+            self.stage_enabled_on(&s.m)
+                && !self.stage_mgr.is_desktop_revealed(s.m.id)
                 && !smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
                 && !self.stage_mgr.strip_groups(s.m.id).is_empty()
                 && self.stage_monitor_occluded(s)
@@ -7613,7 +7672,8 @@ impl App {
             let mut instant_mon: Option<isize> = None;
 
             for s in &self.screens {
-                if self.stage_mgr.is_desktop_revealed(s.m.id)
+                if !self.stage_enabled_on(&s.m)
+                    || self.stage_mgr.is_desktop_revealed(s.m.id)
                     || smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id))
                     || self.stage_mgr.strip_groups(s.m.id).is_empty()
                     || !self.stage_monitor_occluded(s)
@@ -7678,6 +7738,9 @@ impl App {
         let pose_dur = self.stage_flight_duration();
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
+            if !self.stage_enabled_on(&s.m) {
+                continue;
+            }
             let blocked = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
             let revealed = self.stage_mgr.is_desktop_revealed(s.m.id);
             let groups = self.stage_mgr.strip_groups(s.m.id);

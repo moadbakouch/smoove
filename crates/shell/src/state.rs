@@ -1344,9 +1344,10 @@ pub struct State {
     pub jump_list: Option<(String, os::jump::JumpList)>,
     pub kbd_layouts: Vec<smooth_core::kbd::Layout>,
     pub kbd_current: Option<isize>,
-    /// Primary monitor handle and total active monitor count, for per-screen app filtering.
+    /// Primary monitor handle, total active monitor count, and attached monitor geometry (for StageFlow monitor map).
     pub primary_monitor: isize,
     pub monitor_count: usize,
+    pub monitors: Vec<os::util::Monitor>,
     /// Remembered pairs of tiled windows (kept in memory only, up to 5).
     pub pairs: Vec<smooth_core::pairs::Pair>,
     /// Active 15-second *Match Windows* trial: `(previous_settings, seconds_left)`.
@@ -1667,6 +1668,7 @@ impl State {
             kbd_current: None,
             primary_monitor: 0,
             monitor_count: 1,
+            monitors: Vec::new(),
             pairs: Vec::new(),
             match_try: None,
             match_folders: 0,
@@ -2640,12 +2642,14 @@ warn = false
         c.home.modes.enabled = true;
         c.home.modes.override_mode = smooth_core::productivity::DayMode::Work;
         c.alerts.monitor = smooth_core::config::AlertMonitor::Cursor;
+        c.alerts.stay_on_primary = true;
         c.alerts.muted_categories = vec![smooth_core::notes::NoteCategory::Social];
         c.alerts.silent_rules = vec![smooth_core::notes::AppSilenceRule { app: "slack".into(), start_min: 18 * 60, end_min: 9 * 60, during_focus: true }];
         c.alerts.meeting_auto_dnd = false;
         c.general.start_key = StartKey::AltSpace;
         c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;
+        c.bar.stage.disabled_monitors = vec![r"\\.\DISPLAY2".into()];
         c.bar.edge_gap = 24.0;
         c.bar.apps_auto_fit = false;
         c.bar.locked = true;

@@ -426,7 +426,7 @@ fn draw_chat(ui: &mut Ui) {
         let mut inner = bar.inset(20.0, 0.0);
         ui.p.icon(glyph, inner.cut_left(20.0), 18.0, c.accent);
         inner.cut_left(12.0);
-        if !crate::voice_ctrl::VOICE_COMING_SOON && st.cfg.voice.enabled && st.ask_view != AskView::Past {
+        if crate::voice_ctrl::voice_unlocked(st) && st.cfg.voice.enabled && st.ask_view != AskView::Past {
             let mic_r = inner.cut_right(34.0).center(32.0, 32.0);
             let listening = st.voice_phase.listening();
             ui.spot(mic_r, if listening { tr("Stop listening") } else { tr("Speak to Smoove") }, 16.0, Act::VoiceToggle);
@@ -437,7 +437,7 @@ fn draw_chat(ui: &mut Ui) {
             inner.cut_right(4.0);
         }
         ui.edit(inner, Field::Search, &hint, 16.0);
-        if !crate::voice_ctrl::VOICE_COMING_SOON && st.voice_phase.active() {
+        if crate::voice_ctrl::voice_unlocked(st) && st.voice_phase.active() {
             let energy = if st.voice_phase.listening() { (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0) } else { 0.55 };
             let r = crate::views::radius(st, &What::Start, ui.p.area().h);
             crate::views::voice::draw_accent_glow(ui.p, ui.p.area(), r, c.accent, st.pal.dark, st.voice_glow, energy);
@@ -449,7 +449,7 @@ fn draw_chat(ui: &mut Ui) {
         a = a.inset(PAD, 0.0);
         a.cut_top(PAD);
         let mut top = a.cut_top(48.0);
-        if !crate::voice_ctrl::VOICE_COMING_SOON && st.cfg.voice.enabled && st.ask_view != AskView::Past {
+        if crate::voice_ctrl::voice_unlocked(st) && st.cfg.voice.enabled && st.ask_view != AskView::Past {
             let mic_r = top.cut_right(42.0).center(36.0, 36.0);
             let listening = st.voice_phase.listening();
             ui.spot(mic_r, if listening { tr("Stop listening") } else { tr("Speak to Smoove") }, 18.0, Act::VoiceToggle);
@@ -460,7 +460,7 @@ fn draw_chat(ui: &mut Ui) {
             top.cut_right(6.0);
         }
         ui.field(top, Field::Search, &hint, Some(glyph), 15.0);
-        if !crate::voice_ctrl::VOICE_COMING_SOON && st.voice_phase.active() {
+        if crate::voice_ctrl::voice_unlocked(st) && st.voice_phase.active() {
             let energy = if st.voice_phase.listening() { (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0) } else { 0.55 };
             let r = crate::views::radius(st, &What::Start, ui.p.area().h);
             crate::views::voice::draw_accent_glow(ui.p, ui.p.area(), r, c.accent, st.pal.dark, st.voice_glow, energy);

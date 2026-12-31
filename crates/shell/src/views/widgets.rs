@@ -369,8 +369,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
             foot.cut_top(12.0);
             if stage_on {
                 // Saving a workspace is disabled while StageFlow is active so tucked windows are never saved broken.
-                ui.p.fill(foot, 11.0, c.card.alpha(0.55));
-                ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(0.5));
+                ui.p.fill(foot, 11.0, c.well);
+                ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(c.line.a * 0.5));
                 ui.center(tr("Turn off StageFlow to save a workspace"), foot, 12.0, 500, c.faint);
                 let ds = ui.spot(foot, tr("Turn off StageFlow to save a workspace"), 11.0, Act::None);
                 ds.glow = None;

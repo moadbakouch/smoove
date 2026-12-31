@@ -50,7 +50,7 @@ pub fn size(_st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let a = ui.p.area();
-    let phase = st.voice_glow;
+    let phase = if st.animations() { st.voice_glow } else { 0.0 };
     let energy = match st.voice_phase {
         VoicePhase::Listening { .. } => (0.25 + st.voice_level * 0.75).clamp(0.0, 1.0),
         VoicePhase::Thinking => 0.55 + 0.25 * (phase * 2.0).sin().abs(),
@@ -85,8 +85,8 @@ pub fn draw(ui: &mut Ui) {
     let pill_w = (a.w - 24.0).clamp(240.0, 380.0);
     let pill_h = 54.0;
     let pill = rect(a.x + (a.w - pill_w) * 0.5, a.bottom() - pill_h - 10.0, pill_w, pill_h);
-    let r = pill_h * 0.5;
-    ui.p.fill(pill, r, c.card.alpha(0.92));
+    let r = (pill_h * 0.5 * st.cfg.look.corners).max(4.0);
+    ui.p.fill(pill, r, c.solid.alpha(0.94));
 
     let glow_col = match st.voice_phase {
         VoicePhase::Error(_) => c.bad,

@@ -1093,6 +1093,7 @@ impl App {
             }
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
+            Slide::Tint => self.set(|c| c.look.tint = (0.30 + 0.65 * v).clamp(0.30, 0.95)),
             Slide::Shutdown => {
                 // What was typed no longer counts.
                 self.st.drafts.remove(&Field::Shutdown);

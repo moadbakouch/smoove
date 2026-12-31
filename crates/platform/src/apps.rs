@@ -86,10 +86,18 @@ pub fn installed() -> Vec<App> {
         }
     };
     let mut v = own_targets(read().unwrap_or_default());
-    // Manuals and web links next to programs only get in the way.
+    // Manuals, web links, and dead shortcuts pointing to removed executables only clutter Search.
     v.retain(|a| {
         let t = a.target.to_lowercase();
-        !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
+        let bad_ext = t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e));
+        if bad_ext {
+            return false;
+        }
+        // Drop broken `.lnk` shortcuts whose target executable no longer exists on disk (ghost icons of uninstalled apps).
+        if !a.id.contains('!') && a.target.get(1..3) == Some(":\\") && !Path::new(&a.target).exists() {
+            return false;
+        }
+        true
     });
     let entries = Entries::new(entries());
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
@@ -253,6 +261,85 @@ pub fn steam() -> Vec<App> {
                 }
             }
         }
+    }
+    out
+}
+
+/// Parse an Epic Games Launcher `.item` manifest JSON into an `App` entry (discovers Rocket League & all Epic titles).
+pub fn parse_epic_manifest(json: &str) -> Option<App> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if v.get("bIsIncompleteInstall").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let name = v.get("DisplayName")?.as_str()?.trim();
+    let loc = v.get("InstallLocation")?.as_str()?.trim();
+    let launch_exe = v.get("LaunchExecutable").and_then(|x| x.as_str()).unwrap_or("").trim();
+    if name.is_empty() || loc.is_empty() {
+        return None;
+    }
+    let exe_path = if !launch_exe.is_empty() {
+        PathBuf::from(loc).join(launch_exe.replace('/', "\\"))
+    } else {
+        PathBuf::new()
+    };
+    let target = if exe_path.is_file() { exe_path.to_string_lossy().into_owned() } else { String::new() };
+    let id = if !target.is_empty() {
+        target.clone()
+    } else if let (Some(ns), Some(item), Some(app)) = (
+        v.get("CatalogNamespace").and_then(|x| x.as_str()),
+        v.get("CatalogItemId").and_then(|x| x.as_str()),
+        v.get("AppName").and_then(|x| x.as_str()),
+    ) {
+        format!("com.epicgames.launcher://apps/{ns}%3A{item}%3A{app}?action=launch&silent=true")
+    } else {
+        return None;
+    };
+    Some(App { id, name: name.into(), target, place: loc.replace('/', "\\"), remove: Remove::List })
+}
+
+/// Installed Epic Games titles (Rocket League, Fortnite, etc.) from `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests`.
+pub fn epic_games() -> Vec<App> {
+    let mut out = Vec::new();
+    let prog_data = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let dir = prog_data.join(r"Epic\EpicGamesLauncher\Data\Manifests");
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("item")) {
+            if let Ok(raw) = std::fs::read_to_string(&path) {
+                if let Some(app) = parse_epic_manifest(&raw) {
+                    if !out.iter().any(|x: &App| x.name.eq_ignore_ascii_case(&app.name)) {
+                        out.push(app);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Additional installed apps/games registered in Windows Uninstall keys (GOG, Riot, EA, Ubisoft, portable installs)
+/// that lack a Start Menu shortcut, with verified existing executables so dead uninstall entries never leak in.
+pub fn extra_installed_apps() -> Vec<App> {
+    let mut out = Vec::new();
+    let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
+    for e in entries() {
+        let low_name = e.name.to_ascii_lowercase();
+        if low_name.contains("redistributable") || low_name.contains("runtime") || low_name.contains("sdk") || low_name.contains("driver") || low_name.contains("update for") {
+            continue;
+        }
+        // Derive an executable from DisplayIcon when it points to a real non-uninstaller `.exe`.
+        let raw_icon = e.icon.rsplit_once(',').filter(|x| x.1.trim().trim_start_matches('-').parse::<i32>().is_ok()).map_or(e.icon.as_str(), |x| x.0).trim().trim_matches('"');
+        let low_icon = raw_icon.to_ascii_lowercase();
+        if !low_icon.ends_with(".exe") || low_icon.starts_with(&windows) || low_icon.contains("unins") || low_icon.contains("uninstall") || low_icon.contains("setup") {
+            continue;
+        }
+        let p = Path::new(raw_icon);
+        if !p.is_file() {
+            continue;
+        }
+        let place = if !e.place.is_empty() { e.place.clone() } else { p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() };
+        out.push(App { id: raw_icon.to_string(), name: e.name.clone(), target: raw_icon.to_string(), place, remove: Remove::Entry(e) });
     }
     out
 }
@@ -836,5 +923,22 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+    #[test]
+    fn parses_epic_games_manifest_for_rocket_league() {
+        let json = r#"{
+            "DisplayName": "Rocket League®",
+            "InstallLocation": "C:\\Program Files\\Epic Games\\rocketleague",
+            "LaunchExecutable": "Binaries/Win64/RocketLeague.exe",
+            "CatalogNamespace": "9773aa1aa54f4f7b80e44bef04986cea",
+            "CatalogItemId": "530145df28a24424923f5828cc9031a1",
+            "AppName": "Sugar",
+            "bIsIncompleteInstall": false
+        }"#;
+        let app = parse_epic_manifest(json).unwrap();
+        assert_eq!(app.name, "Rocket League®");
+        assert!(app.id.contains("com.epicgames.launcher://apps/"));
+        assert_eq!(app.place, r"C:\Program Files\Epic Games\rocketleague");
+        assert!(parse_epic_manifest(r#"{"DisplayName":"X","InstallLocation":"C:\\X","bIsIncompleteInstall":true}"#).is_none());
     }
 }

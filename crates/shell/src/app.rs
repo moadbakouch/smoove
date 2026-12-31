@@ -2498,9 +2498,9 @@ impl App {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
+        let primary_wall = self.screens.first().and_then(|s| self.walls.get(&s.m.id)).filter(|_| use_wall);
         if let Some(d) = &mut self.screens.desk {
-            // The picture of the wallpaper is made for a whole screen.
-            let _ = d.restyle(&self.st, self.motion, solid || !util::win11(), None);
+            let _ = d.restyle(&self.st, self.motion, solid || (!util::win11() && primary_wall.is_none()), primary_wall);
         }
         self.dirty = topic::ALL;
     }
@@ -2723,8 +2723,9 @@ impl App {
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
             let stage_key = self.st.cfg.bar.stage.shortcut;
             keys::STAGE_KEY.store(on && stage_key, Relaxed);
-            let voice_win = !crate::voice_ctrl::VOICE_COMING_SOON && self.st.cfg.voice.enabled;
-            let voice_alt = !crate::voice_ctrl::VOICE_COMING_SOON && self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
+            let voice_on = crate::voice_ctrl::voice_unlocked(&self.st) && self.st.cfg.voice.enabled;
+            let voice_win = voice_on;
+            let voice_alt = voice_on && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
             keys::VOICE_WIN.store(on && voice_win, Relaxed);
             keys::VOICE_ALT_SPACE.store(on && voice_alt, Relaxed);
             if on
@@ -4323,7 +4324,9 @@ impl App {
                     self.zone_target = hovered.and_then(|i| zones.get(i).copied());
                     let acc = self.st.pal.accent;
                     let rgb = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-                    self.zone_overlay.show(work, &zones, hovered, rgb, self.st.pal.dark);
+                    let sol = self.st.pal.solid;
+                    let glass_rgb = ((sol.r * 255.0).round() as u8, (sol.g * 255.0).round() as u8, (sol.b * 255.0).round() as u8);
+                    self.zone_overlay.show(work, &zones, hovered, rgb, self.st.pal.dark, self.st.cfg.look.corners, glass_rgb, self.st.cfg.look.tint);
                 }
             }
         } else {
@@ -4667,6 +4670,10 @@ impl App {
         }
         let acc = self.st.pal.accent;
         let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
+        let sol = self.st.pal.solid;
+        let glass_rgb = ((sol.r * 255.0).round() as u8, (sol.g * 255.0).round() as u8, (sol.b * 255.0).round() as u8);
+        let tint = self.st.cfg.look.tint;
+        let font = self.st.cfg.look.font.clone();
         let dark = self.st.pal.dark;
         let corners = self.st.cfg.look.corners;
         let mut specs = Vec::with_capacity(3);
@@ -4682,7 +4689,10 @@ impl App {
                 h: cfg.clock.h.round() as i32,
                 dark,
                 accent,
+                glass_rgb,
+                tint,
                 corners,
+                font: font.clone(),
                 title: time,
                 subtitle: date,
                 detail: String::new(),
@@ -4706,7 +4716,10 @@ impl App {
                 h: cfg.weather.h.round() as i32,
                 dark,
                 accent,
+                glass_rgb,
+                tint,
                 corners,
+                font: font.clone(),
                 title,
                 subtitle,
                 detail,
@@ -4723,7 +4736,10 @@ impl App {
                 h: cfg.music.h.round() as i32,
                 dark,
                 accent,
+                glass_rgb,
+                tint,
                 corners,
+                font,
                 title,
                 subtitle,
                 detail: String::new(),

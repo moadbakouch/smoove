@@ -17,7 +17,7 @@ pub struct ZoneOverlay {
 }
 
 impl ZoneOverlay {
-    pub fn show(&mut self, work: Rect, zones: &[Rect], hovered: Option<usize>, accent_rgb: (u8, u8, u8), dark: bool) {
+    pub fn show(&mut self, work: Rect, zones: &[Rect], hovered: Option<usize>, accent_rgb: (u8, u8, u8), dark: bool, corners: f32, glass_rgb: (u8, u8, u8), tint: f32) {
         let wx = work.x.round() as i32;
         let wy = work.y.round() as i32;
         let ww = work.w.round().max(1.0) as i32;
@@ -31,7 +31,7 @@ impl ZoneOverlay {
             let Some(h) = create_overlay_window() else { return };
             self.hwnd = h;
         }
-        let buf = render_zones_bgra((wx, wy), (ww as u32, wh as u32), zones, hovered, accent_rgb, dark);
+        let buf = render_zones_bgra((wx, wy), (ww as u32, wh as u32), zones, hovered, accent_rgb, dark, corners, glass_rgb, tint);
         present_layered(hwnd(self.hwnd), wx, wy, ww, wh, &buf);
     }
 
@@ -152,7 +152,18 @@ fn present_layered(h: HWND, x: i32, y: i32, w: i32, h_px: i32, bgra: &[u8]) {
 }
 
 /// Premultiplied BGRA renderer for translucent rounded glass zone cards.
-pub(crate) fn render_zones_bgra(origin: (i32, i32), size: (u32, u32), zones: &[Rect], hovered: Option<usize>, accent: (u8, u8, u8), dark: bool) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_zones_bgra(
+    origin: (i32, i32),
+    size: (u32, u32),
+    zones: &[Rect],
+    hovered: Option<usize>,
+    accent: (u8, u8, u8),
+    dark: bool,
+    corners: f32,
+    glass_rgb: (u8, u8, u8),
+    tint: f32,
+) -> Vec<u8> {
     let (ox, oy) = origin;
     let (w, h) = size;
     let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
@@ -160,7 +171,8 @@ pub(crate) fn render_zones_bgra(origin: (i32, i32), size: (u32, u32), zones: &[R
         let a32 = a as u32;
         [((b as u32 * a32) / 255) as u8, ((g as u32 * a32) / 255) as u8, ((r as u32 * a32) / 255) as u8, a]
     };
-    let idle_fill = if dark { premul(24, 24, 28, 128) } else { premul(245, 245, 250, 148) };
+    let idle_a = (tint.clamp(0.35, 0.90) * 165.0).round() as u8;
+    let idle_fill = premul(glass_rgb.0, glass_rgb.1, glass_rgb.2, idle_a);
     let idle_border = if dark { premul(255, 255, 255, 110) } else { premul(30, 30, 36, 95) };
     let hot_fill = premul(accent.0, accent.1, accent.2, 92);
     let hot_border = premul(accent.0, accent.1, accent.2, 235);
@@ -176,7 +188,7 @@ pub(crate) fn render_zones_bgra(origin: (i32, i32), size: (u32, u32), zones: &[R
         if x1 <= x0 + 8 || y1 <= y0 + 8 {
             continue;
         }
-        let rad = 16i32;
+        let rad = (18.0 * corners).round().clamp(0.0, 22.0) as i32;
         let bw = if hot { 3 } else { 2 };
         for py in y0..y1 {
             let dy_top = (py - y0) as i32;
@@ -302,7 +314,7 @@ mod tests {
     fn renders_distinct_hovered_and_idle_zones() {
         let work = rect(0.0, 0.0, 400.0, 200.0);
         let zs = smooth_core::snap_zones::zones_for(work, ZoneLayout::Halves, 8.0);
-        let buf = render_zones_bgra((0, 0), (400, 200), &zs, Some(1), (0x7A, 0xA2, 0xF7), true);
+        let buf = render_zones_bgra((0, 0), (400, 200), &zs, Some(1), (0x7A, 0xA2, 0xF7), true, 1.0, (24, 24, 28), 0.78);
         let p0 = &buf[(100 * 400 + 80) * 4..(100 * 400 + 80) * 4 + 4];
         let p1 = &buf[(100 * 400 + 300) * 4..(100 * 400 + 300) * 4 + 4];
         assert!(p0[3] > 0 && p1[3] > 0);

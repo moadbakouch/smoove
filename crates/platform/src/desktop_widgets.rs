@@ -37,7 +37,10 @@ pub struct WidgetSpec {
     pub h: i32,
     pub dark: bool,
     pub accent: (u8, u8, u8),
+    pub glass_rgb: (u8, u8, u8),
+    pub tint: f32,
     pub corners: f32,
+    pub font: String,
     pub title: String,
     pub subtitle: String,
     pub detail: String,
@@ -324,21 +327,21 @@ fn paint_widget(h: HWND, spec: &WidgetSpec) {
                     WidgetKind::Weather => ((h_px as f32 * 0.36).clamp(22.0, 42.0)) as i32,
                     WidgetKind::Music => 20,
                 };
-                draw_text_line(mem_dc, &spec.title, RECT { left: 18, top: 14, right: w - 18, bottom: 14 + title_h + 6 }, title_h, 700, fg_main);
+                draw_text_line(mem_dc, &spec.title, RECT { left: 18, top: 14, right: w - 18, bottom: 14 + title_h + 6 }, title_h, 700, fg_main, &spec.font);
                 if !spec.subtitle.is_empty() {
                     let top = 16 + title_h + 4;
-                    draw_text_line(mem_dc, &spec.subtitle, RECT { left: 18, top, right: w - 18, bottom: top + 22 }, 15, 400, fg_dim);
+                    draw_text_line(mem_dc, &spec.subtitle, RECT { left: 18, top, right: w - 18, bottom: top + 22 }, 15, 400, fg_dim, &spec.font);
                 }
                 if !spec.detail.is_empty() {
                     let top = 16 + title_h + 26;
-                    draw_text_line(mem_dc, &spec.detail, RECT { left: 18, top, right: w - 18, bottom: top + 20 }, 13, 600, fg_acc);
+                    draw_text_line(mem_dc, &spec.detail, RECT { left: 18, top, right: w - 18, bottom: top + 20 }, 13, 600, fg_acc, &spec.font);
                 }
                 if spec.kind == WidgetKind::Music {
                     let btn_y = h_px - 34;
                     let play_txt = if spec.playing { "Pause" } else { "Play" };
-                    draw_text_line(mem_dc, "Prev", RECT { left: 12, top: btn_y, right: w / 3, bottom: h_px - 8 }, 13, 600, fg_dim);
-                    draw_text_line(mem_dc, play_txt, RECT { left: w / 3, top: btn_y, right: (w * 2) / 3, bottom: h_px - 8 }, 13, 700, fg_acc);
-                    draw_text_line(mem_dc, "Next", RECT { left: (w * 2) / 3, top: btn_y, right: w - 20, bottom: h_px - 8 }, 13, 600, fg_dim);
+                    draw_text_line(mem_dc, "Prev", RECT { left: 12, top: btn_y, right: w / 3, bottom: h_px - 8 }, 13, 600, fg_dim, &spec.font);
+                    draw_text_line(mem_dc, play_txt, RECT { left: w / 3, top: btn_y, right: (w * 2) / 3, bottom: h_px - 8 }, 13, 700, fg_acc, &spec.font);
+                    draw_text_line(mem_dc, "Next", RECT { left: (w * 2) / 3, top: btn_y, right: w - 20, bottom: h_px - 8 }, 13, 600, fg_dim, &spec.font);
                 }
 
                 // GDI text clears alpha byte to 0 on painted pixels; restore full alpha inside the rounded card.
@@ -358,9 +361,10 @@ fn paint_widget(h: HWND, spec: &WidgetSpec) {
     }
 }
 
-unsafe fn draw_text_line(dc: HDC, text: &str, mut rc: RECT, height: i32, weight: i32, color: COLORREF) {
+unsafe fn draw_text_line(dc: HDC, text: &str, mut rc: RECT, height: i32, weight: i32, color: COLORREF, face: &str) {
     unsafe {
-        let font = CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI"));
+        let face_h = HSTRING::from(if face.trim().is_empty() { "Segoe UI" } else { face.trim() });
+        let font = CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, &face_h);
         let old = SelectObject(dc, font.into());
         SetTextColor(dc, color);
         let mut wide: Vec<u16> = text.encode_utf16().collect();
@@ -407,7 +411,8 @@ pub(crate) fn draw_glass_card(buf: &mut [u8], w: u32, h: u32, spec: &WidgetSpec)
         let a32 = a as u32;
         [((b as u32 * a32) / 255) as u8, ((g as u32 * a32) / 255) as u8, ((r as u32 * a32) / 255) as u8, a]
     };
-    let fill = if spec.dark { premul(18, 18, 22, 208) } else { premul(246, 246, 250, 218) };
+    let alpha = (spec.tint.clamp(0.35, 0.96) * 255.0).round() as u8;
+    let fill = premul(spec.glass_rgb.0, spec.glass_rgb.1, spec.glass_rgb.2, alpha);
     let border = if spec.dark { premul(255, 255, 255, 42) } else { premul(20, 20, 24, 36) };
     let grip = premul(spec.accent.0, spec.accent.1, spec.accent.2, 120);
 
@@ -449,7 +454,7 @@ fn clamp_to_virtual_desktop(spec: &mut WidgetSpec) {
 
 fn fix_card_alpha(buf: &mut [u8], w: u32, h: u32, spec: &WidgetSpec) {
     let rad = card_radius(spec, w, h);
-    let base_a = if spec.dark { 208u8 } else { 218u8 };
+    let base_a = (spec.tint.clamp(0.35, 0.96) * 255.0).round() as u8;
     for py in 0..h as i32 {
         let row = (py as usize) * (w as usize);
         for px in 0..w as i32 {
@@ -487,7 +492,10 @@ mod tests {
             h: 110,
             dark: true,
             accent: (0x7A, 0xA2, 0xF7),
+            glass_rgb: (18, 18, 22),
+            tint: 0.82,
             corners: 1.0,
+            font: String::new(),
             title: "12:34".into(),
             subtitle: "Tuesday, 29 December".into(),
             detail: String::new(),

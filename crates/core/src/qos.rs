@@ -240,7 +240,7 @@ pub fn build_upsert_script(policy_name: &str, app_path: &str, bps: u64) -> Resul
     } else {
         let clamped = bps.max(MIN_BPS);
         Ok(format!(
-            "$e = Get-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -ErrorAction SilentlyContinue; if ($e) {{ Set-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -ThrottleRateActionBitsPerSecond {clamped} }} else {{ New-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -AppPathNameMatchCondition '{exe_name}' -ThrottleRateActionBitsPerSecond {clamped} }}"
+            "$e = Get-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -ErrorAction SilentlyContinue; if ($e) {{ Set-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -ThrottleRateActionBitsPerSecond {clamped} -ErrorAction Stop }} else {{ New-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -NetworkProfile All -AppPathNameMatchCondition '{exe_name}' -ThrottleRateActionBitsPerSecond {clamped} -ErrorAction Stop }}; $v = Get-NetQosPolicy -Name '{safe_name}' -PolicyStore ActiveStore -ErrorAction SilentlyContinue; if (-not $v) {{ throw 'Windows QoS policy could not be activated on this Windows edition' }}"
         ))
     }
 }

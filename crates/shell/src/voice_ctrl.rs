@@ -21,9 +21,11 @@ pub struct HiddenTip {
     pub page: Page,
 }
 
-/// Temporarily hides Voice / Agentic Voice AI UI and runtime triggers behind a
-/// "Coming soon" card while voice recognition & TTS continue to be developed.
-pub const VOICE_COMING_SOON: bool = true;
+/// True when Voice Assistant & Agentic AI are unlocked (owner dev build via `owner.key` or `SMOOVE_VOICE_DEV=1`).
+/// Public release builds show a clean "Coming soon" card while keeping AI text search and AI limits active.
+pub fn voice_unlocked(st: &State) -> bool {
+    st.inbox.mine || std::env::var_os("SMOOVE_VOICE_DEV").is_some()
+}
 
 pub const HIDDEN_TIPS: &[HiddenTip] = &[
     HiddenTip { title: "Tip: Instant File Preview", body: "Tap Space on any file in File Explorer or Desktop to preview images, PDFs, videos, and code.", page: Page::Keys },
@@ -156,7 +158,7 @@ impl App {
 
     /// Sync voice hotkey atomics with current config and game state.
     pub fn sync_voice_keys(&self) {
-        if VOICE_COMING_SOON {
+        if !voice_unlocked(&self.st) {
             keys::VOICE_WIN.store(false, Relaxed);
             keys::VOICE_ALT_SPACE.store(false, Relaxed);
             return;
@@ -170,6 +172,9 @@ impl App {
 
     /// Refresh cached audio input/output devices and local Whisper disk status on a background thread.
     pub fn voice_refresh_status(&mut self) {
+        if !voice_unlocked(&self.st) {
+            return;
+        }
         self.st.voice_ready = voice_engine::is_ready(self.st.cfg.voice.model);
         self.st.tts_ready = voice_engine::tts_ready();
         self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
@@ -183,7 +188,7 @@ impl App {
 
     /// Handle keyboard hook voice events.
     pub fn on_voice_key(&mut self, k: keys::Key) {
-        if VOICE_COMING_SOON {
+        if !voice_unlocked(&self.st) {
             return;
         }
         match k {
@@ -246,7 +251,7 @@ impl App {
     /// Start or stop the low-CPU offline wake-word listener based on config and game state.
     /// Uses WASAPI Shared Mode so it keeps working even while Discord, games, or browsers use the mic.
     pub fn sync_wake_listener(&mut self) {
-        if VOICE_COMING_SOON {
+        if !voice_unlocked(&self.st) {
             self.voice_wake = None;
             return;
         }
@@ -301,7 +306,7 @@ impl App {
     }
 
     pub fn voice_start(&mut self, latched: bool) {
-        if VOICE_COMING_SOON {
+        if !voice_unlocked(&self.st) {
             return;
         }
         if self.st.playing && !self.st.cfg.voice.wake_in_fullscreen {
@@ -1376,7 +1381,7 @@ impl App {
     }
 
     fn tts_speak_text_inner(&mut self, text: &str, force: bool) {
-        if VOICE_COMING_SOON {
+        if !voice_unlocked(&self.st) {
             return;
         }
         let text = text.trim();

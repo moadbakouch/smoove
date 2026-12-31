@@ -169,8 +169,122 @@ impl App {
         self.st.drafts.insert(Field::Clips, TextBox::default());
         self.st.now = util::local_now();
         self.st.clips_extra_sel = 0;
+        self.st.clip_selected.clear();
+        self.st.clip_anchor = None;
         self.sort_clips(Sort::All);
         self.set_field(Some(Field::Clips));
+    }
+    /// Explorer-style multi-select inside Clipboard (`Ctrl+Click` toggles individual items, `Shift+Click` selects contiguous range).
+    pub fn select_clip(&mut self, id: u64, ctrl: bool, shift: bool) {
+        let Some(idx) = self.st.clips.iter().position(|c| *c == id) else { return };
+        if shift {
+            let anchor = self.st.clip_anchor.unwrap_or(self.st.selected).min(self.st.clips.len().saturating_sub(1));
+            let (lo, hi) = if anchor <= idx { (anchor, idx) } else { (idx, anchor) };
+            if !ctrl {
+                self.st.clip_selected.clear();
+            }
+            for &cid in &self.st.clips[lo..=hi] {
+                if !self.st.clip_selected.contains(&cid) {
+                    self.st.clip_selected.push(cid);
+                }
+            }
+        } else if ctrl {
+            if let Some(pos) = self.st.clip_selected.iter().position(|c| *c == id) {
+                self.st.clip_selected.remove(pos);
+            } else {
+                // Include currently focused item if starting a new Ctrl-multi-select from an unselected state.
+                if self.st.clip_selected.is_empty() {
+                    if let Some(&cur) = self.st.clips.get(self.st.selected) {
+                        if cur != id {
+                            self.st.clip_selected.push(cur);
+                        }
+                    }
+                }
+                self.st.clip_selected.push(id);
+            }
+            self.st.clip_anchor = Some(idx);
+        }
+        self.st.selected = idx;
+        self.dirty |= topic::VIEW;
+    }
+    fn combined_selected_kind(&self) -> Option<StashKind> {
+        // Respect visual order in `st.clips`.
+        let items: Vec<&StashItem> = self.st.clips.iter().filter(|id| self.st.clip_selected.contains(id)).filter_map(|id| self.st.stash.get(*id)).collect();
+        if items.is_empty() {
+            return None;
+        }
+        if items.iter().all(|i| matches!(i.kind, StashKind::Files(_))) {
+            let mut all_files = Vec::new();
+            for i in items {
+                if let StashKind::Files(fs) = &i.kind {
+                    for f in fs {
+                        if !all_files.contains(f) {
+                            all_files.push(f.clone());
+                        }
+                    }
+                }
+            }
+            return (!all_files.is_empty()).then_some(StashKind::Files(all_files));
+        }
+        let mut lines = Vec::new();
+        for i in items {
+            match &i.kind {
+                StashKind::Text(t) => lines.push(t.clone()),
+                StashKind::Code { code, .. } => lines.push(code.clone()),
+                StashKind::Files(fs) => lines.extend(fs.iter().cloned()),
+                StashKind::Image(p) => lines.push(p.clone()),
+            }
+        }
+        (!lines.is_empty()).then(|| StashKind::Text(lines.join("\n")))
+    }
+    pub fn copy_many_clips(&mut self) {
+        let Some(k) = self.combined_selected_kind() else { return };
+        let count = self.st.clip_selected.len();
+        self.st.clip_selected.clear();
+        self.st.clip_anchor = None;
+        if self.put(&k) {
+            self.close(true);
+            self.say(tr("Copied"), &format!("{count} {}", tr("items")));
+        }
+    }
+    pub fn paste_many_clips(&mut self) {
+        let Some(k) = self.combined_selected_kind() else { return };
+        self.st.clip_selected.clear();
+        self.st.clip_anchor = None;
+        let to = self.before();
+        let target_exe = self.st.wins.iter().find(|w| w.hwnd == to).map(|w| w.exe.as_str()).unwrap_or("");
+        let protected = !target_exe.is_empty()
+            && (smooth_core::anticheat::is_anticheat(target_exe) || smooth_core::anticheat::is_game_exe(target_exe, &self.st.cfg.games.exes) || wins::listed_game(&target_exe.to_lowercase()));
+        let blocked = to == 0 || !wins::exists(to) || protected || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
+        if blocked || self.run.hands_off {
+            if self.put(&k) {
+                self.close(true);
+                self.say(tr("Copied"), tr("Ctrl+V puts it where you want it"));
+            }
+            return;
+        }
+        self.close(false);
+        self.pasting = Some(Pasting { what: Some(k), to, since: Instant::now(), there: None });
+        self.later(Tick::Paste, 0);
+    }
+    pub fn pin_many_clips(&mut self) {
+        let ids = std::mem::take(&mut self.st.clip_selected);
+        self.st.clip_anchor = None;
+        for id in ids {
+            if let Some(i) = self.st.stash.items.iter_mut().find(|i| i.id == id) {
+                i.pinned = true;
+            }
+        }
+        self.forget_pictures(vec![]);
+    }
+    pub fn delete_many_clips(&mut self) {
+        let ids = std::mem::take(&mut self.st.clip_selected);
+        self.st.clip_anchor = None;
+        let mut gone = Vec::new();
+        for id in ids {
+            gone.extend(self.st.stash.remove(id));
+        }
+        self.forget_pictures(gone);
     }
     pub fn sort_clips(&mut self, s: Sort) {
         self.st.sort = s;
@@ -267,13 +381,29 @@ impl App {
             _ => {
                 let Some(id) = on else { return false };
                 let text = self.st.drafts.get(&Field::Clips);
+                let multi = self.st.clip_selected.len() > 1;
                 let act = match k {
+                    VK_RETURN if ctrl && multi => Act::ClipsMultiCopy,
+                    VK_RETURN if multi => Act::ClipsMultiPaste,
                     VK_RETURN if ctrl => Act::StashCopy(id),
                     VK_RETURN => Act::Paste(id),
+                    VK_P if ctrl && multi => Act::ClipsMultiPin,
                     VK_P if ctrl => Act::StashPin(id),
                     // These belong to the text of the search as long as they can do something there.
-                    VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
-                    VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => Act::StashDelete(id),
+                    VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => {
+                        if multi {
+                            Act::ClipsMultiCopy
+                        } else {
+                            Act::StashCopy(id)
+                        }
+                    }
+                    VK_DELETE if text.is_none_or(|t| t.selected().is_empty() && t.caret == t.len()) => {
+                        if multi {
+                            Act::ClipsMultiDelete
+                        } else {
+                            Act::StashDelete(id)
+                        }
+                    }
                     _ => return false,
                 };
                 self.act(act, self.keyboard());

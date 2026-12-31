@@ -2210,6 +2210,12 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+            Msg::AdbMdns(mdns) => {
+                if self.st.adb_mdns != mdns {
+                    self.st.adb_mdns = mdns;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::PhoneResult(res) => match res {
                 Ok(msg) => {
                     self.st.phone_status = msg.clone();
@@ -2222,6 +2228,24 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             },
+            Msg::BcuProgress(name, frac) => {
+                self.st.bcu_progress = Some((name.clone(), frac));
+                let pct = (frac * 100.0).round() as u32;
+                self.notify_self("bcu-progress", tr("Preparing Deep Uninstaller…"), format!("{name} · {pct}%"), 6, To::SelfToggle, Some(frac));
+                self.dirty |= topic::VIEW;
+            }
+            Msg::BcuDone(id, name, res) => {
+                self.st.bcu_progress = None;
+                match res {
+                    Ok(msg) => {
+                        self.say(&name, &msg);
+                        self.refresh_apps();
+                    }
+                    Err(e) => self.say(&tr("Could not uninstall {}").replace("{}", &name), &e),
+                }
+                let _ = id;
+                self.dirty |= topic::VIEW | topic::APPS;
+            }
             Msg::Controllers(ctrls) => {
                 if self.st.controllers != ctrls {
                     self.st.controllers = ctrls;

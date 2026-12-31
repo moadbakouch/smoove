@@ -143,7 +143,10 @@ pub enum Msg {
     ShelfPicked(Vec<std::path::PathBuf>),
     Camera(os::camera::CameraEvent),
     AdbDevices(Vec<os::scrcpy::AdbDevice>),
+    AdbMdns(Vec<os::scrcpy::MdnsDevice>),
     PhoneResult(Result<String, String>),
+    BcuProgress(String, f32),
+    BcuDone(String, String, Result<String, String>),
     Controllers(Vec<os::controllers::ControllerInfo>),
 }
 
@@ -379,6 +382,105 @@ pub fn adb_devices(link: &Link) {
     let link = link.clone();
     thread("adb-list", move || {
         link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+        link.send(Msg::AdbMdns(os::scrcpy::discover_mdns_wireless()));
+    });
+}
+
+pub fn phone_usb_to_wifi(link: &Link, serial: String) {
+    let link = link.clone();
+    thread("adb-usb-wifi", move || {
+        let res = os::scrcpy::usb_to_wifi_handoff(&serial);
+        link.send(Msg::PhoneResult(res));
+        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+        link.send(Msg::AdbMdns(os::scrcpy::discover_mdns_wireless()));
+    });
+}
+
+pub fn phone_unlock(link: &Link, serial: String, pin: String) {
+    let link = link.clone();
+    thread("adb-unlock", move || {
+        let res = os::scrcpy::unlock_with_pin(&serial, &pin);
+        link.send(Msg::PhoneResult(res));
+        std::thread::sleep(Duration::from_millis(450));
+        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+    });
+}
+
+pub fn phone_key(link: &Link, serial: String, keycode: u32) {
+    let link = link.clone();
+    thread("adb-key", move || {
+        if let Err(e) = os::scrcpy::send_keyevent(&serial, keycode) {
+            link.send(Msg::PhoneResult(Err(e)));
+        }
+    });
+}
+
+pub fn phone_notifications(link: &Link, serial: String) {
+    let link = link.clone();
+    thread("adb-notifs", move || {
+        if let Err(e) = os::scrcpy::expand_notifications(&serial) {
+            link.send(Msg::PhoneResult(Err(e)));
+        }
+    });
+}
+
+pub fn phone_push_pick(link: &Link, serial: String) {
+    let link = link.clone();
+    apartment("adb-push-pick", move || {
+        let files = os::files::pick_any_files();
+        if !files.is_empty() {
+            let res = os::scrcpy::push_files(&serial, &files);
+            link.send(Msg::PhoneResult(res));
+        }
+    });
+}
+
+pub fn phone_resize(link: &Link, preset: os::scrcpy::MirrorSize) {
+    let link = link.clone();
+    thread("phone-resize", move || {
+        if let Err(e) = os::scrcpy::resize_mirror_window(preset) {
+            link.send(Msg::PhoneResult(Err(e)));
+        }
+    });
+}
+
+pub fn fix_smoovedrop_firewall(link: &Link, port: u16) {
+    let link = link.clone();
+    thread("smoovedrop-fw", move || {
+        let exe = if crate::install::target_exe().is_file() {
+            crate::install::target_exe()
+        } else {
+            std::env::current_exe().unwrap_or_default()
+        };
+        let req = os::admin_helper::AdminRequest::EnsureLanShareFirewallAll { exe_path: exe.to_string_lossy().into_owned(), port };
+        let res = os::admin_helper::run_request(&req);
+        link.send(Msg::PhoneResult(res));
+    });
+}
+
+pub fn deep_uninstall_bcu(link: &Link, app: os::apps::App) {
+    let link = link.clone();
+    thread("bcu-uninstall", move || {
+        let name = app.name.clone();
+        let id = app.id.clone();
+        let lnk_p = link.clone();
+        let name_p = name.clone();
+        let res = os::bcu::deep_uninstall(&name, move |frac| {
+            lnk_p.send(Msg::BcuProgress(name_p.clone(), frac));
+        });
+        match res {
+            Ok(msg) => {
+                link.send(Msg::BcuDone(id, name, Ok(msg)));
+            }
+            Err(e) => {
+                // Graceful fallback to native Windows uninstaller when offline or BCU unavailable.
+                if os::apps::uninstall(&app.remove).is_ok_and(|started| started) {
+                    link.send(Msg::BcuDone(id, name, Ok(format!("Opened standard uninstaller ({e})"))));
+                } else {
+                    link.send(Msg::BcuDone(id, name, Err(e)));
+                }
+            }
+        }
     });
 }
 

@@ -15,3 +15,7 @@ In addition to the Rust crates listed in *Settings → About*, Smoove includes o
 - **FFmpeg** — LGPL v2.1+ / GPL v2+ (bundled with official `scrcpy-win64` release)
 
 All bundled binaries remain private inside `%LOCALAPPDATA%\Smoove\tools\phone-mirror\` and are only extracted on demand when Phone Mirroring is used.
+
+## Optional Deep Uninstaller (On-Demand)
+- **Bulk Crap Uninstaller (BCU)** (`https://github.com/Klocman/Bulk-Crap-Uninstaller`) — Apache License 2.0
+- Downloaded privately on demand into `%LOCALAPPDATA%\Smoove\tools\bcu\` when you choose Deep Uninstall, keeping your system PATH and Windows Search clean.

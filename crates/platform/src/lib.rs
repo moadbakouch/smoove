@@ -5,6 +5,7 @@
 pub mod admin_helper;
 pub mod apps;
 pub mod audio;
+pub mod bcu;
 pub mod buttons;
 pub mod camera;
 pub mod captures;

@@ -1266,6 +1266,9 @@ impl App {
                 }
                 self.dirty |= topic::VIEW;
             }
+            Act::SmooveDropFixFirewall => {
+                jobs::fix_smoovedrop_firewall(&self.link, self.st.cfg.lan_share.port);
+            }
             Act::SmooveDropRenameToggle => {
                 self.st.lan_renaming ^= true;
                 if self.st.lan_renaming {
@@ -1340,6 +1343,103 @@ impl App {
             Act::PhoneConnect => {
                 let ip = self.st.draft(Field::PhoneIpPort).trim().to_string();
                 jobs::phone_connect(&self.link, ip);
+            }
+            Act::PhoneUsbToWifi(serial) => {
+                self.st.phone_status = tr("Switching USB device to Wi-Fi…").into();
+                self.dirty |= topic::VIEW;
+                jobs::phone_usb_to_wifi(&self.link, serial);
+            }
+            Act::PhoneMdnsConnect(ip_port, is_pairing) => {
+                self.st.drafts.insert(Field::PhoneIpPort, TextBox::new(&ip_port));
+                if is_pairing {
+                    self.st.phone_wireless_open = true;
+                    self.set_field(Some(Field::PhoneCode));
+                    self.st.phone_status = tr("Enter the 6-digit pairing code shown on your phone").into();
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                } else {
+                    jobs::phone_connect(&self.link, ip_port);
+                }
+            }
+            Act::PhoneUnlockToggle => {
+                self.st.phone_unlock_open ^= true;
+                self.st.drafts.remove(&Field::PhoneUnlockPin);
+                if self.st.phone_unlock_open {
+                    self.set_field(Some(Field::PhoneUnlockPin));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::PhoneUnlockSend(serial) => {
+                let pin = self.st.draft(Field::PhoneUnlockPin).trim().to_string();
+                // Immediately clear sensitive PIN from memory!
+                self.st.drafts.remove(&Field::PhoneUnlockPin);
+                self.st.phone_unlock_open = false;
+                if self.st.field == Some(Field::PhoneUnlockPin) {
+                    self.set_field(None);
+                }
+                jobs::phone_unlock(&self.link, serial, pin);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::PhoneKey(serial, code) => {
+                jobs::phone_key(&self.link, serial, code);
+            }
+            Act::PhoneNotifications(serial) => {
+                jobs::phone_notifications(&self.link, serial);
+            }
+            Act::PhonePushFiles(serial) => {
+                jobs::phone_push_pick(&self.link, serial);
+            }
+            Act::PhoneResize(sz) => {
+                jobs::phone_resize(&self.link, sz);
+            }
+            Act::PhoneShortcutsToggle => {
+                self.st.phone_shortcuts_open ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneGuideToggle => {
+                self.st.phone_guide_open ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneCycleFps => {
+                self.st.phone_preset.max_fps = match self.st.phone_preset.max_fps {
+                    60 => 90,
+                    90 => 120,
+                    _ => 60,
+                };
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneCycleBitrate => {
+                self.st.phone_preset.bitrate_mbps = match self.st.phone_preset.bitrate_mbps {
+                    8 => 12,
+                    12 => 20,
+                    _ => 8,
+                };
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneCycleRes => {
+                self.st.phone_preset.max_size = match self.st.phone_preset.max_size {
+                    1200 => 1600,
+                    1600 => 1920,
+                    _ => 1200,
+                };
+                self.dirty |= topic::VIEW;
+            }
+            Act::ClipSelect(id, ctrl, shift) => self.select_clip(id, ctrl, shift),
+            Act::ClipsMultiPaste => self.paste_many_clips(),
+            Act::ClipsMultiCopy => self.copy_many_clips(),
+            Act::ClipsMultiPin => self.pin_many_clips(),
+            Act::ClipsMultiDelete => self.delete_many_clips(),
+            Act::ClipsClearSelection => {
+                self.st.clip_selected.clear();
+                self.st.clip_anchor = None;
+                self.dirty |= topic::VIEW;
+            }
+            Act::DeepUninstall(id) => {
+                self.expect();
+                self.close(false);
+                if let Some(a) = self.st.app(&id).cloned() {
+                    self.say(&tr("Deep uninstalling {}…").replace("{}", &a.name), tr("Using Bulk Crap Uninstaller (downloads privately on first use)"));
+                    jobs::deep_uninstall_bcu(&self.link, a);
+                }
             }
             Act::PhoneToggleAudio => {
                 self.st.phone_preset.audio ^= true;
@@ -2266,6 +2366,11 @@ impl App {
             Field::PhoneCode => {
                 let ip = self.st.draft(Field::PhoneIpPort).trim().to_string();
                 jobs::phone_pair(&self.link, ip, text);
+            }
+            Field::PhoneUnlockPin => {
+                if let Some(serial) = self.st.adb_devices.first().map(|d| d.serial.clone()) {
+                    self.act(Act::PhoneUnlockSend(serial), self.keyboard());
+                }
             }
             Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {

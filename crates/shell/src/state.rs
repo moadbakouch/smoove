@@ -364,6 +364,7 @@ pub enum Field {
     SmooveDropAlias,
     PhoneIpPort,
     PhoneCode,
+    PhoneUnlockPin,
     ReportName,
     ReportText,
 }
@@ -381,6 +382,10 @@ impl Field {
     /// Room for more than one line, and Enter begins the next.
     pub fn lines(self) -> Option<usize> {
         (self == Field::ReportText).then_some(smooth_core::reports::TEXT)
+    }
+    /// Masked password/PIN field (hidden bullets, never copied out or exposed to UIA).
+    pub fn is_secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::PhoneUnlockPin)
     }
 }
 
@@ -658,6 +663,7 @@ pub enum Act {
     HomeTab(HomeTab),
     /// SmooveDrop (LocalSend v2) actions.
     SmooveDropRefresh,
+    SmooveDropFixFirewall,
     SmooveDropRenameToggle,
     SmooveDropQr(Option<smooth_core::lanshare::StoreLink>),
     SmooveDropSendPick(String),
@@ -674,10 +680,32 @@ pub enum Act {
     PhoneWirelessToggle,
     PhonePair,
     PhoneConnect,
+    PhoneUsbToWifi(String),
+    PhoneMdnsConnect(String, bool),
+    PhoneUnlockToggle,
+    PhoneUnlockSend(String),
+    PhoneKey(String, u32),
+    PhoneNotifications(String),
+    PhonePushFiles(String),
+    PhoneResize(os::scrcpy::MirrorSize),
+    PhoneShortcutsToggle,
+    PhoneGuideToggle,
+    PhoneCycleFps,
+    PhoneCycleBitrate,
+    PhoneCycleRes,
     PhoneToggleAudio,
     PhoneToggleScreenOff,
     PhoneToggleStayAwake,
     PhoneToggleTop,
+    /// Explorer-style multi-select clipboard actions (`Ctrl+Click` / `Shift+Click`).
+    ClipSelect(u64, bool, bool),
+    ClipsMultiPaste,
+    ClipsMultiCopy,
+    ClipsMultiPin,
+    ClipsMultiDelete,
+    ClipsClearSelection,
+    /// Deep uninstall with leftover cleanup via privately downloaded Bulk Crap Uninstaller (BCU).
+    DeepUninstall(String),
     /// Start a 25-minute Pomodoro focus session directly.
     PomodoroStart,
     /// Toggle Focus Mode (hides non-task pills on the bar).
@@ -1568,6 +1596,16 @@ pub struct State {
     pub keep_awake_total: u64,
     /// BoringNotch-style persistent File Shelf (`shelf.json`).
     pub shelf: smooth_core::shelf::Shelf,
+    /// Auto-discovered Android 11+ Wireless Debugging devices (mDNS) & Phone Mirror UI toggles.
+    pub adb_mdns: Vec<os::scrcpy::MdnsDevice>,
+    pub phone_shortcuts_open: bool,
+    pub phone_unlock_open: bool,
+    pub phone_guide_open: bool,
+    /// Explorer-style multi-select clipboard state (`Ctrl+Click` / `Shift+Click`).
+    pub clip_selected: Vec<u64>,
+    pub clip_anchor: Option<usize>,
+    /// Optional Bulk Crap Uninstaller on-demand download/run progress `(app_name, fraction)`.
+    pub bcu_progress: Option<(String, f32)>,
     /// Speaking (TTS) offline Piper voice download state & live speaking flag.
     pub tts_download: VoiceDownload,
     pub tts_ready: bool,
@@ -1832,6 +1870,13 @@ impl State {
             keep_awake_until: None,
             keep_awake_total: 0,
             shelf: smooth_core::shelf::Shelf::default(),
+            adb_mdns: vec![],
+            phone_shortcuts_open: false,
+            phone_unlock_open: false,
+            phone_guide_open: false,
+            clip_selected: vec![],
+            clip_anchor: None,
+            bcu_progress: None,
             tts_download: VoiceDownload::default(),
             tts_ready: false,
             tts_speaking: false,

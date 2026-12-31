@@ -78,18 +78,36 @@ pub fn draw(ui: &mut Ui) {
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
-    let mut foot = a.cut_bottom(20.0);
+    let mut foot = a.cut_bottom(if st.clip_selected.len() > 1 { 34.0 } else { 20.0 });
     a.cut_bottom(12.0);
-    let n = plural(st.clips.len() as u64, "item", "items", ["élément", "éléments"]);
-    let w = ui.p.measure(&n, 11.5, 400) + 4.0;
-    ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
-    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
-        ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
-        foot.cut_left(7.0);
-        let w = ui.p.measure(what, 11.5, 400) + 18.0;
-        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+    if st.clip_selected.len() > 1 {
+        ui.p.fill(foot, 10.0, c.accent.alpha(0.14));
+        ui.p.stroke(foot, 10.0, 1.0, c.accent.alpha(0.45));
+        let mut f = foot.inset(8.0, 4.0);
+        let cnt = format!("{} {}", st.clip_selected.len(), tr("selected"));
+        let cw = ui.p.measure(&cnt, 12.0, 600) + 12.0;
+        ui.text(&cnt, f.cut_left(cw), 12.0, 600, c.accent);
+        ui.button(f.cut_right(66.0), None, tr("Clear"), Kind::Quiet, Act::ClipsClearSelection);
+        f.cut_right(6.0);
+        ui.button(f.cut_right(76.0), Some(g::DELETE), tr("Delete"), Kind::Normal, Act::ClipsMultiDelete);
+        f.cut_right(6.0);
+        ui.button(f.cut_right(76.0), Some(g::PIN), tr("Keep"), Kind::Normal, Act::ClipsMultiPin);
+        f.cut_right(6.0);
+        ui.button(f.cut_right(86.0), Some(g::COPY), tr("Copy all"), Kind::Normal, Act::ClipsMultiCopy);
+        f.cut_right(6.0);
+        ui.button(f.cut_right(92.0), None, tr("Paste all"), Kind::Primary, Act::ClipsMultiPaste);
+    } else {
+        let n = plural(st.clips.len() as u64, "item", "items", ["élément", "éléments"]);
+        let w = ui.p.measure(&n, 11.5, 400) + 4.0;
+        ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
+        for (key, what) in [("Enter", tr("Paste")), ("Ctrl/Shift + Click", tr("Multi-select")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
+            let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+            ui.p.fill(k, 6.0, c.track);
+            ui.center(key, k, 11.0, 600, c.dim);
+            foot.cut_left(7.0);
+            let w = ui.p.measure(what, 11.5, 400) + 18.0;
+            ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+        }
     }
 
     if st.clips.is_empty() {
@@ -159,15 +177,20 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-/// Makes a place in the list behave: choose, paste, menu, drag.
+/// Makes a place in the list behave: choose, paste, multi-select, menu, drag.
 fn choice(ui: &mut Ui, i: &StashItem, q: Rect, radius: f32, n: usize) {
     let on = n == ui.st.selected;
+    let multi = ui.st.clip_selected.contains(&i.id);
+    if multi {
+        ui.p.fill(q, radius, ui.c.accent.alpha(0.18));
+        ui.p.stroke(q.inset(0.5, 0.5), radius, 1.2, ui.c.accent.alpha(0.65));
+    }
     if on {
         ui.out.ring = Some((q, radius));
     }
     let label = format!("{}, {}", title(i), ago(ui.st, i.at));
     let s = ui.spot(q, &label, radius, Act::Paste(i.id));
-    s.role = Role::Radio(on);
+    s.role = Role::Radio(on || multi);
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
     s.take = Some(Take::Kept(i.id));
 }

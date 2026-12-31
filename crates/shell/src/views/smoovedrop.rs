@@ -236,7 +236,10 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         if !st.admin_helper {
             ui.button(row.center(230.0, 32.0), Some(g::SHIELD), tr("Open Windows Firewall (once)"), Kind::Normal, Act::AdminHelperInstall);
         } else {
-            ui.button(row.center(160.0, 32.0), Some(g::REFRESH), tr("Scan again"), Kind::Normal, Act::SmooveDropRefresh);
+            let mut btns = row.center(310.0, 32.0);
+            ui.button(btns.cut_left(130.0), Some(g::REFRESH), tr("Scan again"), Kind::Normal, Act::SmooveDropRefresh);
+            btns.cut_left(8.0);
+            ui.button(btns, Some(g::SHIELD), tr("Fix Public Wi-Fi"), Kind::Normal, Act::SmooveDropFixFirewall);
         }
     } else {
         ui.text(tr("Nearby devices — drop files or click Send"), a.cut_top(18.0), 11.0, 600, c.dim);

@@ -255,6 +255,7 @@ fn percent_decode(s: &str) -> String {
 pub struct ScrcpyPreset {
     pub max_size: u16,
     pub bitrate_mbps: u8,
+    pub max_fps: u8,
     pub audio: bool,
     pub turn_screen_off: bool,
     pub stay_awake: bool,
@@ -263,9 +264,40 @@ pub struct ScrcpyPreset {
 
 impl Default for ScrcpyPreset {
     fn default() -> Self {
-        Self { max_size: 1600, bitrate_mbps: 12, audio: true, turn_screen_off: false, stay_awake: true, always_on_top: false }
+        Self { max_size: 1600, bitrate_mbps: 12, max_fps: 60, audio: true, turn_screen_off: false, stay_awake: true, always_on_top: false }
     }
 }
+
+/// Official Genymobile/scrcpy keyboard shortcut entry (`MOD` = Left Alt or Left Super).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrcpyShortcut {
+    pub keys: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+}
+
+pub const SCRCPY_SHORTCUTS: &[ScrcpyShortcut] = &[
+    ScrcpyShortcut { keys: "Alt + H", label: "Home", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + B", label: "Back (or Right-click)", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + S", label: "App Switcher (Recents)", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + M", label: "Menu", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + N", label: "Expand notifications", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + N ×2", label: "Quick Settings panel", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + Shift + N", label: "Collapse panels", category: "Navigation" },
+    ScrcpyShortcut { keys: "Alt + P", label: "Power (wake / lock)", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + O", label: "Turn phone screen off", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + Shift + O", label: "Turn phone screen on", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + R", label: "Rotate device screen", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + F", label: "Toggle fullscreen", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + G", label: "Resize window to 1:1", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + W", label: "Remove black borders", category: "Display & Power" },
+    ScrcpyShortcut { keys: "Alt + ↑ / ↓", label: "Volume up / down", category: "Audio & Clipboard" },
+    ScrcpyShortcut { keys: "Alt + C / X", label: "Copy / Cut to PC", category: "Audio & Clipboard" },
+    ScrcpyShortcut { keys: "Alt + V", label: "Paste PC clipboard", category: "Audio & Clipboard" },
+    ScrcpyShortcut { keys: "Alt + Shift + V", label: "Type clipboard text", category: "Audio & Clipboard" },
+    ScrcpyShortcut { keys: "Drag file", label: "Push to /sdcard/Download", category: "Files & APKs" },
+    ScrcpyShortcut { keys: "Drag .apk", label: "Install APK on phone", category: "Files & APKs" },
+];
 
 /// Build CLI arguments for `scrcpy`.
 pub fn scrcpy_args(serial: Option<&str>, p: &ScrcpyPreset) -> Vec<String> {
@@ -281,6 +313,10 @@ pub fn scrcpy_args(serial: Option<&str>, p: &ScrcpyPreset) -> Vec<String> {
     if p.bitrate_mbps > 0 {
         args.push("--video-bit-rate".into());
         args.push(format!("{}M", p.bitrate_mbps));
+    }
+    if p.max_fps > 0 {
+        args.push("--max-fps".into());
+        args.push(p.max_fps.to_string());
     }
     if !p.audio {
         args.push("--no-audio".into());
@@ -534,9 +570,11 @@ mod tests {
 
     #[test]
     fn builds_scrcpy_args_cleanly() {
-        let args = scrcpy_args(Some("R58M1234"), &ScrcpyPreset { max_size: 1440, bitrate_mbps: 16, audio: false, turn_screen_off: true, stay_awake: true, always_on_top: true });
+        let args = scrcpy_args(Some("R58M1234"), &ScrcpyPreset { max_size: 1440, bitrate_mbps: 16, max_fps: 90, audio: false, turn_screen_off: true, stay_awake: true, always_on_top: true });
         assert!(args.contains(&"-s".to_string()));
         assert!(args.contains(&"R58M1234".to_string()));
+        assert!(args.contains(&"--max-fps".to_string()));
+        assert!(args.contains(&"90".to_string()));
         assert!(args.contains(&"--no-audio".to_string()));
         assert!(args.contains(&"-S".to_string()));
         assert!(args.contains(&"-w".to_string()));

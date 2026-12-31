@@ -19,6 +19,21 @@ pub struct AdbDevice {
     pub serial: String,
     pub model: String,
     pub wireless: bool,
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MdnsDevice {
+    pub name: String,
+    pub ip_port: String,
+    pub pairing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorSize {
+    Compact,
+    Medium,
+    Large,
 }
 
 #[derive(Clone, Debug)]
@@ -122,7 +137,11 @@ fn hidden_cmd(exe: &Path) -> Command {
 pub fn list_adb_devices() -> Vec<AdbDevice> {
     let Ok(bundle) = ensure_bundle() else { return Vec::new() };
     let Ok(out) = hidden_cmd(&bundle.adb_exe).args(["devices", "-l"]).output() else { return Vec::new() };
-    parse_adb_devices(&String::from_utf8_lossy(&out.stdout))
+    let mut devs = parse_adb_devices(&String::from_utf8_lossy(&out.stdout));
+    for d in &mut devs {
+        d.locked = is_phone_locked_with(&bundle.adb_exe, &d.serial);
+    }
+    devs
 }
 
 pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
@@ -136,9 +155,215 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
         }
         let model = parts.find_map(|p| p.strip_prefix("model:")).map(|m| m.replace('_', " ")).unwrap_or_else(|| serial.to_string());
         let wireless = serial.contains(':') || serial.contains("_adb-tls-connect");
-        out.push(AdbDevice { serial: serial.into(), model, wireless });
+        out.push(AdbDevice { serial: serial.into(), model, wireless, locked: false });
     }
     out
+}
+
+/// Auto-discover Android 11+ Wireless Debugging devices advertising over mDNS (`adb mdns services`).
+pub fn discover_mdns_wireless() -> Vec<MdnsDevice> {
+    let Ok(bundle) = ensure_bundle() else { return Vec::new() };
+    let Ok(out) = hidden_cmd(&bundle.adb_exe).args(["mdns", "services"]).output() else { return Vec::new() };
+    parse_mdns_services(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_mdns_services(output: &str) -> Vec<MdnsDevice> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("List of") {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[0];
+        let kind = parts[1];
+        let addr = parts[2];
+        if !addr.contains(':') {
+            continue;
+        }
+        let pairing = kind.contains("_adb-tls-pairing");
+        let connect = kind.contains("_adb-tls-connect");
+        if pairing || connect {
+            if !out.iter().any(|d: &MdnsDevice| d.ip_port == addr) {
+                out.push(MdnsDevice { name: name.into(), ip_port: addr.into(), pairing });
+            }
+        }
+    }
+    out
+}
+
+/// Check if the phone's lock screen is currently showing (explains why scrcpy shows a black screen on secure lockscreens).
+fn is_phone_locked_with(adb: &Path, serial: &str) -> bool {
+    let Ok(out) = hidden_cmd(adb).args(["-s", serial, "shell", "dumpsys", "window"]).output() else { return false };
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.contains("mShowingLockscreen=true") || s.contains("isStatusBarKeyguard=true") || s.contains("mDreamingLockscreen=true")
+}
+
+/// 1-click USB -> Wi-Fi handoff: switches a USB-connected phone to `adb tcpip 5555`, reads its LAN IP, and connects wirelessly.
+pub fn usb_to_wifi_handoff(serial: &str) -> Result<String, String> {
+    let bundle = ensure_bundle()?;
+    let tcp = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "tcpip", "5555"]).output().map_err(|e| e.to_string())?;
+    if !tcp.status.success() {
+        return Err("Could not enable wireless mode on USB device".into());
+    }
+    let route = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "ip", "route"]).output().map_err(|e| e.to_string())?;
+    let ip = parse_ip_route(&String::from_utf8_lossy(&route.stdout)).ok_or_else(|| "Phone Wi-Fi IP not found — make sure phone is on the same Wi-Fi".to_string())?;
+    std::thread::sleep(std::time::Duration::from_millis(750));
+    let target = format!("{ip}:5555");
+    connect_wireless_adb(&target).map(|_| format!("Switched to Wi-Fi ({target}) — you can unplug USB"))
+}
+
+pub fn parse_ip_route(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let mut iter = line.split_whitespace();
+        while let Some(tok) = iter.next() {
+            if tok == "src" {
+                if let Some(ip) = iter.next() {
+                    if ip.split('.').count() == 4 && !ip.starts_with("127.") {
+                        return Some(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Wake and unlock a locked Android phone with the user's PIN/password (PIN is never logged or persisted).
+pub fn unlock_with_pin(serial: &str, pin: &str) -> Result<String, String> {
+    let safe: String = pin.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | '#' | '!' | '+' | '*')).collect();
+    if safe.is_empty() {
+        return Err("Enter your phone PIN or password first".into());
+    }
+    let bundle = ensure_bundle()?;
+    let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "keyevent", "224"]).output();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "swipe", "500", "1600", "500", "400", "240"]).output();
+    std::thread::sleep(std::time::Duration::from_millis(280));
+    let out = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "text", &safe]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Could not send PIN to phone".into());
+    }
+    let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "keyevent", "66"]).output();
+    Ok("Unlock sent to phone".into())
+}
+
+/// Send an Android hardware/navigation keyevent (`3`=Home, `4`=Back, `187`=Recents, `26`=Power, `24`=Vol+, `25`=Vol-).
+pub fn send_keyevent(serial: &str, keycode: u32) -> Result<(), String> {
+    let bundle = ensure_bundle()?;
+    let code = keycode.to_string();
+    let out = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "keyevent", &code]).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err("Device did not accept keyevent".into())
+    }
+}
+
+/// Expand the Android notification shade on `serial`.
+pub fn expand_notifications(serial: &str) -> Result<(), String> {
+    let bundle = ensure_bundle()?;
+    let out = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "cmd", "statusbar", "expand-notifications"]).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err("Could not expand notifications".into())
+    }
+}
+
+/// Push files to `/sdcard/Download/` or install `.apk` files directly onto the phone.
+pub fn push_files(serial: &str, paths: &[PathBuf]) -> Result<String, String> {
+    if paths.is_empty() {
+        return Ok(String::new());
+    }
+    let bundle = ensure_bundle()?;
+    let mut pushed = 0usize;
+    let mut apks = 0usize;
+    for p in paths {
+        let is_apk = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("apk"));
+        let out = if is_apk {
+            hidden_cmd(&bundle.adb_exe).args(["-s", serial, "install", "-r"]).arg(p).output().map_err(|e| e.to_string())?
+        } else {
+            hidden_cmd(&bundle.adb_exe).args(["-s", serial, "push"]).arg(p).arg("/sdcard/Download/").output().map_err(|e| e.to_string())?
+        };
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() { "Transfer to phone failed".into() } else { err });
+        }
+        if is_apk {
+            apks += 1;
+        } else {
+            pushed += 1;
+        }
+    }
+    Ok(match (pushed, apks) {
+        (0, a) => format!("Installed {a} APK(s) on phone"),
+        (p, 0) => format!("Sent {p} file(s) to Phone / Download"),
+        (p, a) => format!("Sent {p} file(s) and installed {a} APK(s)"),
+    })
+}
+
+/// Snap the live `"Phone Mirroring"` window to a clean aspect-preserving preset width so resizing never distorts.
+pub fn resize_mirror_window(preset: MirrorSize) -> Result<(), String> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
+    let title = windows::core::HSTRING::from("Phone Mirroring");
+    let hwnd = unsafe { FindWindowW(None, &title).unwrap_or(HWND::default()) };
+    if hwnd.0.is_null() {
+        return Err("Phone Mirroring window is not open".into());
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return Err("Could not read mirror window size".into());
+    }
+    let cur_w = (rc.right - rc.left).max(160) as f32;
+    let cur_h = (rc.bottom - rc.top).max(200) as f32;
+    let aspect = cur_h / cur_w;
+    let target_w = match preset {
+        MirrorSize::Compact => 360.0f32,
+        MirrorSize::Medium => 480.0f32,
+        MirrorSize::Large => 640.0f32,
+    };
+    let target_h = (target_w * aspect).round().clamp(360.0, 1200.0) as i32;
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 0, 0, target_w as i32, target_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    Ok(())
+}
+
+/// Apply Smoove's modern `phone-mirror.ico` to the newly spawned `"Phone Mirroring"` window so the taskbar
+/// shows our sleek smartphone + waves icon instead of the old green Android-on-monitor icon.
+fn apply_smoove_icon_to_mirror_window() {
+    let ico_path = data_dir().join("phone-mirror.ico");
+    if !ico_path.is_file() {
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(&ico_path, smooth_core::assets::phone_mirror_ico());
+    }
+    std::thread::spawn(move || {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, WM_SETICON};
+        let title = HSTRING::from("Phone Mirroring");
+        for _ in 0..14 {
+            let hwnd = unsafe { FindWindowW(None, &title).unwrap_or(HWND::default()) };
+            if !hwnd.0.is_null() {
+                let path_h = HSTRING::from(ico_path.as_os_str());
+                unsafe {
+                    if let Ok(h_big) = LoadImageW(None, &path_h, IMAGE_ICON, 48, 48, LR_LOADFROMFILE) {
+                        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h_big.0 as isize)));
+                    }
+                    if let Ok(h_small) = LoadImageW(None, &path_h, IMAGE_ICON, 24, 24, LR_LOADFROMFILE | LR_DEFAULTSIZE) {
+                        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h_small.0 as isize)));
+                    }
+                }
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
 }
 
 /// Pair an Android 11+ device over Wi-Fi using Wireless Debugging (`ip:port` + 6-digit pairing code).
@@ -186,13 +411,15 @@ pub fn launch_scrcpy(serial: Option<&str>, preset: &ScrcpyPreset) -> Result<(), 
         .env("ADB", &bundle.adb_exe)
         .env("SCRCPY_SERVER_PATH", &bundle.server_jar)
         .arg("--window-title")
-        .arg("Phone Mirroring — Smoove")
+        .arg("Phone Mirroring")
         .args(scrcpy_args(serial, preset))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    cmd.spawn().map_err(|e| e.to_string())?;
+    apply_smoove_icon_to_mirror_window();
+    Ok(())
 }
 
 /// Fallback: open the built-in Windows Camera app if needed.
@@ -216,6 +443,14 @@ mod tests {
         assert!(!devs[0].wireless);
         assert_eq!(devs[1].model, "Pixel 8 Pro");
         assert!(devs[1].wireless);
+
+        let mdns = parse_mdns_services("List of discovered mdns services\nadb-R58M1234-abc _adb-tls-connect._tcp 192.168.1.55:41234\nstudio-xyz _adb-tls-pairing._tcp 192.168.1.55:39881\n");
+        assert_eq!(mdns.len(), 2);
+        assert!(!mdns[0].pairing && mdns[0].ip_port == "192.168.1.55:41234");
+        assert!(mdns[1].pairing && mdns[1].ip_port == "192.168.1.55:39881");
+
+        let ip = parse_ip_route("192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.55\n");
+        assert_eq!(ip.as_deref(), Some("192.168.1.55"));
     }
 
     #[test]

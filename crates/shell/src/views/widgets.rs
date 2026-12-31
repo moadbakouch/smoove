@@ -1197,7 +1197,7 @@ mod app_media_tests {
             saved_dir: "C:\\Downloads".into(),
         });
         st.camera_frame = Some(smooth_compose::painter::Bitmap::new(64, 36, vec![200u8; 64 * 36 * 4]));
-        st.adb_devices.push(smooth_platform::scrcpy::AdbDevice { serial: "R58M1234".into(), model: "Galaxy S24".into(), wireless: false });
+        st.adb_devices.push(smooth_platform::scrcpy::AdbDevice { serial: "R58M1234".into(), model: "Galaxy S24".into(), wireless: false, locked: false });
         st.phone_wireless_open = true;
         st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
         st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });

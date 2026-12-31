@@ -232,7 +232,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, off: false, extra: vec![] };
-            vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
+            vec![
+                Some(first),
+                None,
+                bad(g::DELETE, tr("Deep uninstall (BCU)"), Act::DeepUninstall(id.clone())),
+                i(g::DELETE, tr("Standard uninstall"), Act::Uninstall(id.clone())),
+                i(g::CLOSE, tr("Cancel"), Act::None),
+            ]
         }
         Menu::File(path) => {
             vec![

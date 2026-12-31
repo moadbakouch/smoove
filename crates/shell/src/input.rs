@@ -123,7 +123,7 @@ fn next_of(now: Option<usize>, len: usize, back: bool) -> usize {
         Some(i) => (i + 1) % len,
     }
 }
-/// What a click means while Shift is down: a new window of the app, with Ctrl as administrator.
+/// What a click means while Shift/Ctrl is down: a new window of the app (with Ctrl as admin), or multi-select in Clipboard.
 fn with_keys(act: Act, shift: bool, ctrl: bool) -> Option<Act> {
     Some(match act {
         // Games come from their shop, which knows only one way to start them.
@@ -134,6 +134,7 @@ fn with_keys(act: Act, shift: bool, ctrl: bool) -> Option<Act> {
                 Act::NewWindow(id)
             }
         }
+        Act::Paste(id) if ctrl || shift => Act::ClipSelect(id, ctrl, shift),
         a => a,
     })
 }
@@ -1801,7 +1802,7 @@ impl App {
         let left = r.x;
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
+        let shown = if f.is_secret() { "•".repeat(t.len()) } else { t.text.clone() };
         t.place(if f.lines().is_some() { sh.char_in(&shown, size, 400, r.w, (x - left, y - r.y)) } else { sh.char_at(&shown, size, 400, x - left) }, select);
         self.dirty |= topic::EDIT;
     }
@@ -1873,7 +1874,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                if !s.is_empty() && !f.is_secret() {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");

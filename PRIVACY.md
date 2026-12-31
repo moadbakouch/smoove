@@ -24,7 +24,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Suggestions** (`habits.json`): how often, and on which days, you did something for which there is a quicker way. Only numbers and days, and no names of apps, files or searches. You can switch it off.
 - **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.
 - **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
-- **Optional tools** (`tools`, `tools/phone-mirror`): optional local binaries (`ffmpeg`, `scrcpy`, `adb`) extracted privately into `%LOCALAPPDATA%\Smoove\tools` only when you use local media conversion or Android Phone Mirroring.
+- **Optional tools** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`): optional local binaries (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extracted or downloaded privately into `%LOCALAPPDATA%\Smoove\tools` only when you use local media conversion, Android Phone Mirroring, or Deep Uninstall.
 - **SmooveDrop & Admin Helper** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`): your local self-signed TLS certificate for LAN transfers, and temporary local handoff files used only while the optional one-time Admin Helper runs an allowlisted action.
 
 What you type into the search is never written to disk, unless you ask an AI with it.

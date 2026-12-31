@@ -567,6 +567,7 @@ pub enum Act {
     NoteAction(u64, usize),
     NotePick(u64, String, String),
     NotesClearApp(String),
+    NotesClearCategory(smooth_core::notes::NoteCategory),
     NotesGroupToggle(String),
     ToastOpen(u64),
     ToastDismiss(u64),
@@ -2524,6 +2525,10 @@ warn = false
         c.home.show_deadlines = false;
         c.home.modes.enabled = true;
         c.home.modes.override_mode = smooth_core::productivity::DayMode::Work;
+        c.alerts.monitor = smooth_core::config::AlertMonitor::Cursor;
+        c.alerts.muted_categories = vec![smooth_core::notes::NoteCategory::Social];
+        c.alerts.silent_rules = vec![smooth_core::notes::AppSilenceRule { app: "slack".into(), start_min: 18 * 60, end_min: 9 * 60, during_focus: true }];
+        c.alerts.meeting_auto_dnd = false;
         c.general.start_key = StartKey::AltSpace;
         c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;

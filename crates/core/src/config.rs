@@ -906,11 +906,23 @@ pub struct SearchCfg {
     pub places: BTreeMap<crate::ask::Tool, String>,
 }
 
+/// Which monitor shows notification banners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlertMonitor {
+    /// Always prefer the primary monitor (predictable, never jumps screens with the cursor).
+    #[default]
+    Primary,
+    /// Follow whichever monitor the mouse cursor is currently on.
+    Cursor,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub place: AlertPlace,
+    pub monitor: AlertMonitor,
     pub center: NotesPlace,
     pub sort: NotesSort,
     pub swipe: bool,
@@ -921,6 +933,12 @@ pub struct Alerts {
     /// Tell about a clip that the Game Bar has saved.
     pub clips: bool,
     pub muted: Vec<String>,
+    /// Quick-muted notification categories (Work, Social, System).
+    pub muted_categories: Vec<crate::notes::NoteCategory>,
+    /// Scheduled silent hours per app (e.g. Slack during focus blocks).
+    pub silent_rules: Vec<crate::notes::AppSilenceRule>,
+    /// Automatically enable Do Not Disturb while a call/meeting app uses your mic or camera.
+    pub meeting_auto_dnd: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1231,7 +1249,22 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, place: AlertPlace::Pill, center: NotesPlace::Home, sort: NotesSort::ByApp, swipe: true, codes: true, seconds: 6, shots: true, clips: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            place: AlertPlace::Pill,
+            monitor: AlertMonitor::Primary,
+            center: NotesPlace::Home,
+            sort: NotesSort::ByApp,
+            swipe: true,
+            codes: true,
+            seconds: 6,
+            shots: true,
+            clips: true,
+            muted: vec![],
+            muted_categories: vec![],
+            silent_rules: vec![],
+            meeting_auto_dnd: true,
+        }
     }
 }
 impl Default for Games {

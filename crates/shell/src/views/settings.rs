@@ -1986,6 +1986,55 @@ fn rows(l: &mut List, p: Page) {
                     cfg.alerts.do_not_disturb,
                     |c| c.alerts.do_not_disturb ^= true,
                 );
+                l.tags("meeting call discord zoom teams auto dnd quiet mic camera").toggle(
+                    tr("Meeting & call auto-quiet"),
+                    tr("Pause banners automatically while Discord, Zoom, Teams, or Meet use your mic or camera"),
+                    cfg.alerts.meeting_auto_dnd,
+                    |c| c.alerts.meeting_auto_dnd ^= true,
+                );
+                {
+                    use smooth_core::config::AlertMonitor;
+                    l.tags("banner monitor screen primary cursor display").pick(
+                        tr("Banner screen"),
+                        tr("Choose which monitor displays notification banners"),
+                        &[
+                            (tr("Primary"), cfg.alerts.monitor == AlertMonitor::Primary, Rc::new(|c: &mut Config| c.alerts.monitor = AlertMonitor::Primary)),
+                            (tr("Where cursor is"), cfg.alerts.monitor == AlertMonitor::Cursor, Rc::new(|c: &mut Config| c.alerts.monitor = AlertMonitor::Cursor)),
+                        ],
+                    );
+                }
+                {
+                    use smooth_core::notes::NoteCategory;
+                    let toggle_cat = |c: &mut Config, cat: NoteCategory| {
+                        if c.alerts.muted_categories.contains(&cat) {
+                            c.alerts.muted_categories.retain(|x| *x != cat);
+                        } else {
+                            c.alerts.muted_categories.push(cat);
+                        }
+                    };
+                    let _ = toggle_cat;
+                    l.tags("mute category work notifications").toggle(tr("Mute Work notifications"), "", cfg.alerts.muted_categories.contains(&NoteCategory::Work), |c| {
+                        if c.alerts.muted_categories.contains(&NoteCategory::Work) {
+                            c.alerts.muted_categories.retain(|x| *x != NoteCategory::Work);
+                        } else {
+                            c.alerts.muted_categories.push(NoteCategory::Work);
+                        }
+                    });
+                    l.tags("mute category social notifications").toggle(tr("Mute Social notifications"), "", cfg.alerts.muted_categories.contains(&NoteCategory::Social), |c| {
+                        if c.alerts.muted_categories.contains(&NoteCategory::Social) {
+                            c.alerts.muted_categories.retain(|x| *x != NoteCategory::Social);
+                        } else {
+                            c.alerts.muted_categories.push(NoteCategory::Social);
+                        }
+                    });
+                    l.tags("mute category system notifications").toggle(tr("Mute System notifications"), "", cfg.alerts.muted_categories.contains(&NoteCategory::System), |c| {
+                        if c.alerts.muted_categories.contains(&NoteCategory::System) {
+                            c.alerts.muted_categories.retain(|x| *x != NoteCategory::System);
+                        } else {
+                            c.alerts.muted_categories.push(NoteCategory::System);
+                        }
+                    });
+                }
                 l.tags("banner toast popup position top right bottom middle center above macos pill corner off").pick(
                     tr("Show banners"),
                     "",

@@ -8,6 +8,7 @@ pub mod buttons;
 pub mod captures;
 pub mod child;
 pub mod clipboard;
+pub mod controllers;
 pub mod desktop_widgets;
 pub mod downloads;
 pub mod files;

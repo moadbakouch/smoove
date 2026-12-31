@@ -7,8 +7,8 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
-- **Left & Right vertical bar + Edge distance**: place Smoove on the Left, Right, Top, or Bottom edge of your screen and adjust its distance from the edge (`0–48 px`). StageFlow automatically moves to the opposite side when the bar is vertical.
-- **Local Voice Assistant**: opt-in 100% on-device speech-to-text powered by local Whisper (Fast ~60 MB or Accurate ~190 MB). Hold `Win` to speak (or hold briefly & release for hands-free with auto-send), with a fluid accent border glow, smooth 20% music ducking, selectable input/output audio devices, instant offline Smoove actions (Calendar, To-dos, Timers, Workspaces, Folders, StageFlow, system toggles, dictation, and safe WhatsApp/Discord draft helper) with 1-click Undo, and seamless AI fallback.
+- **Left & Right vertical bar + Edge distance + Auto-fit apps**: place Smoove on the Left, Right, Top, or Bottom edge of your screen, adjust its distance from the edge (`0–48 px`), resize and rearrange vertical pills smoothly, see album art + live sound wave vertically, and let the Apps pill auto-fit cleanly up to nearby pills. StageFlow automatically moves to the opposite side when the bar is vertical.
+- **Local Voice Assistant & Offline Wake Word ("Hey Smoove")**: opt-in 100% on-device speech-to-text powered by local Whisper (Fast ~60 MB or Accurate ~190 MB). Hold `Win` to speak (or hold briefly & release for hands-free), use optional `Alt + Space`, or enable the offline `"Hey Smoove"` trigger word. Features a fluid accent border glow, smooth 20% music ducking, selectable input/output devices, mic button inside AI Chat, headless fullscreen & game commands (`"stop music"`, `"next song"`, `"volume down"`, timers — zero overlay, zero focus steal), instant offline actions (media, window snap/close/minimize, volume/brightness, Calendar, To-dos, Timers, Workspaces, Folders, StageFlow, dictation, safe WhatsApp/Discord draft helper) with 1-click Undo, and Agentic Level 2 multi-step AI actions.
 - **Warm AI Assistant Mode**: keep Claude or Antigravity warm in memory for instant follow-ups (10-minute auto-sleep, automatic pause in games, and one-click **Sleep all**).
 - **Shortcuts & menus enabled by default**: `Win + X` power menu, `Win + R` Run, `Win + .` Emoji, `Space` File Preview, Caps/Num Lock indicator, empty desktop right-click menu, and Explorer `Ctrl + right-click` menu now turn on automatically once for all users — and you can turn any of them off anytime under *Settings → Keys*.
 
@@ -16,10 +16,12 @@ those who use Smoove: what they will notice, in plain words.
 
 - **Smarter notifications**: repeated Smoove toggles (Caps/Num Lock, StageFlow, Night Light, Do Not Disturb, downloads) update cleanly in place instead of stacking, while real incoming app notifications continue stacking normally.
 - **Contextual tips & bar picker**: hidden-feature tutorials stay out of your way until first use, with optional periodic hidden-shortcut tips every 2–3 hours (never in games or Do Not Disturb) and a one-time *"What do you want on your bar?"* prompt with a 5-second safety timer on *Choose now*.
+- **Clearer hover feedback & device pickers**: stronger hover glow, readable full-width microphone/speaker selectors, and live App Folder renaming that never resets during setup.
 
 ### Fixed
 
-- **Parallels / VM OAuth sign-in & setup buttons**: fixed browser sign-in callbacks on Windows VMs and aligned AI setup action buttons cleanly.
+- **No more flashing PowerShell / console windows when asking AI**: all AI CLI calls, limit checks, installers, and sign-in flows now run inside an invisible Windows PseudoConsole (ConPTY) with Job Object cleanup so background helper processes never pop up visible `conhost.exe` or PowerShell windows.
+- **AI installer 15% stall & Parallels OAuth**: fixed installers stalling at 15% or failing on permissions/warnings, fixed `Alt + Shift` keyboard language switching, fixed Whisper download 404s, and fixed Parallels/VM OAuth browser callbacks.
 
 ## 1.1.2
 

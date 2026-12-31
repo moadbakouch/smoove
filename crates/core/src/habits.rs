@@ -68,6 +68,89 @@ struct One {
     shown: u8,
     shown_on: i64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchSuggestion {
+    PinApp { app_id: String },
+    SavePair { a: String, b: String },
+    ModePin { app_id: String, work: bool },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchPatterns {
+    /// Rolling recent launches: `(app_id, unix_secs, day_num, is_work_hour)`.
+    recent: Vec<(String, i64, i64, bool)>,
+    /// Dismissed suggestion keys (never nag again).
+    dismissed: Vec<String>,
+}
+
+impl LaunchPatterns {
+    pub fn record_launch(&mut self, app_id: &str, now_unix: i64, today: i64, is_work_hour: bool) {
+        let id = app_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.recent.push((id.to_string(), now_unix, today, is_work_hour));
+        if self.recent.len() > 120 {
+            let drain = self.recent.len() - 120;
+            self.recent.drain(..drain);
+        }
+    }
+
+    pub fn dismiss(&mut self, key: &str) {
+        if !self.dismissed.iter().any(|k| k == key) {
+            self.dismissed.push(key.to_string());
+        }
+    }
+
+    pub fn top_suggestion(&self, today: i64, pinned: &[String]) -> Option<LaunchSuggestion> {
+        // 1. Co-launch pairs within 3 minutes across >= 3 distinct days.
+        let mut pair_days: BTreeMap<(String, String), std::collections::BTreeSet<i64>> = BTreeMap::new();
+        for w in self.recent.windows(2) {
+            let (a, ta, da, _) = &w[0];
+            let (b, tb, db, _) = &w[1];
+            if a != b && da == db && (tb - ta).abs() <= 180 {
+                let key = if a < b { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+                pair_days.entry(key).or_default().insert(*da);
+            }
+        }
+        for ((a, b), days) in pair_days {
+            let dk = format!("pair:{a}|{b}");
+            if days.len() >= 3 && !self.dismissed.contains(&dk) {
+                return Some(LaunchSuggestion::SavePair { a, b });
+            }
+        }
+        // 2. Unpinned app launched >= 5 times in the last 7 days -> suggest pinning (with Win+N shortcut).
+        let mut counts: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+        for (app, _, d, work) in &self.recent {
+            if *d >= today - 7 && !pinned.iter().any(|p| p == app) {
+                let e = counts.entry(app.clone()).or_default();
+                e.0 += 1;
+                if *work {
+                    e.1 += 1;
+                } else {
+                    e.2 += 1;
+                }
+            }
+        }
+        if let Some((app, (total, work_n, pers_n))) = counts.into_iter().max_by_key(|(_, c)| c.0) {
+            if total >= 5 {
+                let pk = format!("pin:{app}");
+                if !self.dismissed.contains(&pk) {
+                    if work_n >= 4 && pers_n == 0 {
+                        return Some(LaunchSuggestion::ModePin { app_id: app, work: true });
+                    }
+                    if pers_n >= 4 && work_n == 0 {
+                        return Some(LaunchSuggestion::ModePin { app_id: app, work: false });
+                    }
+                    return Some(LaunchSuggestion::PinApp { app_id: app });
+                }
+            }
+        }
+        None
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Habits {
@@ -76,6 +159,8 @@ pub struct Habits {
     /// The last day on which something was said, or on which nothing more is to be said.
     quiet: Option<i64>,
     each: BTreeMap<String, One>,
+    #[serde(skip)]
+    pub patterns: LaunchPatterns,
 }
 impl Habits {
     fn one(&mut self, h: Habit) -> &mut One {
@@ -156,6 +241,20 @@ mod tests {
     fn whole_days_for_workspaces() {
         let mut h = old();
         assert!(!(0..9).any(|_| h.long(Spaces, 100)) && !h.long(Spaces, 105) && h.long(Spaces, 109));
+    }
+    #[test]
+    fn learns_co_launch_pairs_and_frequent_unpinned_apps() {
+        let mut p = LaunchPatterns::default();
+        for d in [10, 11, 12] {
+            p.record_launch("zed.exe", d * 86_400 + 100, d, true);
+            p.record_launch("brave.exe", d * 86_400 + 140, d, true);
+        }
+        assert_eq!(p.top_suggestion(12, &[]), Some(LaunchSuggestion::SavePair { a: "brave.exe".into(), b: "zed.exe".into() }));
+        p.dismiss("pair:brave.exe|zed.exe");
+        for i in 0..5 {
+            p.record_launch("obsidian.exe", 12 * 86_400 + 500 + i * 300, 12, true);
+        }
+        assert_eq!(p.top_suggestion(12, &[]), Some(LaunchSuggestion::ModePin { app_id: "obsidian.exe".into(), work: true }));
     }
     #[test]
     fn who_knows_the_short_way_hears_nothing() {

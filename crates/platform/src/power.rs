@@ -33,6 +33,22 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
+/// Amphetamine-style Keep Awake using native `SetThreadExecutionState` (zero polling, auto-clears on exit).
+pub fn set_keep_awake(active: bool, keep_display: bool) {
+    unsafe {
+        let flags = if active {
+            if keep_display {
+                ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+            } else {
+                ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+            }
+        } else {
+            ES_CONTINUOUS
+        };
+        let _ = SetThreadExecutionState(flags);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Efficiency,

@@ -34,6 +34,7 @@ pub mod shell_menu;
 pub mod snap_zones;
 pub mod sqlite;
 pub mod stats;
+pub mod system_tools;
 pub mod taskbar;
 pub mod tray;
 pub mod util;

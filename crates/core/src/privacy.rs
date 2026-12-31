@@ -28,12 +28,17 @@ pub fn text(french: bool) -> Vec<(Kind, String)> {
 }
 
 /// The libraries in the program, by licence. All of them go together with the GPL.
-pub const LIBRARIES: [(&str, &str); 4] = [
+pub const LIBRARIES: [(&str, &str); 9] = [
     (
         "MIT / Apache-2.0",
-        "equivalent, hashbrown, indexmap, itoa, proc-macro2, quote, serde, serde_core, serde_derive, serde_json, serde_spanned, syn, toml, toml_datetime, toml_parser, toml_writer, unicode-ident, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-result, windows-strings, windows-threading",
+        "adler2, arbitrary, base64, bumpalo, cc, cfg-if, crc32fast, crossbeam-utils, deranged, derive_arbitrary, equivalent, find-msvc-tools, flate2, getrandom, hashbrown, indexmap, itoa, libc, log, miniz_oxide, num-conv, once_cell, powerfmt, proc-macro2, quote, rcgen, rustls-pki-types, serde, serde_core, serde_derive, serde_json, serde_spanned, shlex, syn, time, time-core, toml, toml_datetime, toml_parser, toml_writer, unicode-ident, wasi, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, yasna, zeroize",
     ),
-    ("MIT", "winnow, zmij"),
+    ("Apache-2.0", "zopfli"),
+    ("Apache-2.0 / ISC", "ring"),
+    ("Apache-2.0 / ISC / MIT", "rustls, rustls-pemfile"),
+    ("BSD-3-Clause", "subtle"),
+    ("ISC", "rustls-webpki, untrusted"),
+    ("MIT", "pem, simd-adler32, winnow, zip, zmij"),
     ("Unlicense / MIT", "memchr"),
     ("Zlib", "foldhash"),
 ];

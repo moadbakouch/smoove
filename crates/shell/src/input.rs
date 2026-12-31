@@ -266,7 +266,7 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
-                    (_, Some(key)) if key.starts_with("tray:") && far > APP_DRAG && (!matches!(slot, Slot::Bar(_)) || !self.st.cfg.bar.locked) => {
+                    (_, Some(key)) if key.starts_with("tray:") && far > APP_DRAG && (matches!(self.panel(), Some(What::Quick(_))) || !self.st.cfg.bar.locked) => {
                         let tray_key = key[5..].to_string();
                         let (slot, place) = (*slot, *place);
                         let scale = self.screens[n].scale;
@@ -889,13 +889,16 @@ impl App {
             }
             Grab::Tray { before, over, .. } => {
                 for s in &mut self.screens {
-                    let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| surf.page.held = None);
+                    let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| {
+                        surf.page.held = None;
+                        surf.page.held_at.set(None);
+                    });
                     s.let_go(self.motion, !over);
                 }
                 if self.st.cfg.bar.pinned_tray != before {
                     self.keep_config();
-                    self.dirty |= topic::TRAY | topic::VIEW;
                 }
+                self.dirty |= topic::TRAY | topic::VIEW;
             }
             Grab::Window => self.drop_window(),
             Grab::Desktop(win) if win == h && button == Button::Left && self.screens[n].desktop_rect(&self.st).is_some_and(|r| r.contains(x, y)) => {
@@ -1504,18 +1507,42 @@ impl App {
             crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx).into_iter().find(|(i, _)| *i == Island::Status).map(|(_, r)| r)
         };
         let Some(r) = r else { return };
-        // Hysteresis: 14 px enter, 24 px exit eliminates boundary flicker completely.
-        let pad = if was_over { 24.0 } else { 14.0 };
-        let over_status = x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad;
+        let vertical = self.st.cfg.bar.edge.vertical();
+        // Narrow the pinned-tray drop region to the actual tray sub-zone of the Status pill so dragging
+        // sideways onto the Quick Settings icons (Control Center) or outside the tray strip smoothly unpins it!
+        let pinned_n = crate::views::bar::pinned_tray_indices(&self.st).len().max(1);
+        let pad = if was_over { 18.0 } else { 14.0 };
+        let (tray_x0, tray_y0, over_status) = if vertical {
+            let y0 = r.y + 8.0;
+            let y1 = y0 + (pinned_n as f32 * 28.0).max(34.0);
+            let over = x >= r.x - pad && x <= r.right() + pad && y >= y0 - pad && y <= y1 + pad;
+            (r.x, y0, over)
+        } else {
+            // Estimate exact left offset of pinned tray icons (after Weather + Keyboard indicator if shown).
+            let mut left = r.x + 6.0;
+            if self.st.cfg.weather.show_on_bar && self.st.weather.is_some() {
+                left += 62.0;
+            }
+            if smooth_core::kbd::active(&self.st.kbd_layouts, self.st.kbd_current).is_some() {
+                left += 38.0;
+            }
+            let tray_w = (pinned_n as f32 * 28.0).max(36.0);
+            let right = (left + tray_w).min(r.right() - 72.0).max(left + 32.0);
+            let over = x >= left - pad && x <= right + (if was_over { 8.0 } else { pad }) && y >= r.y - pad && y <= r.bottom() + pad;
+            (left, r.y, over)
+        };
+        let _ = tray_y0;
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| {
+            surf.page.held_at.set(Some((x - r.x, y - r.y)));
+        });
         if let Grab::Tray { over, .. } = &mut self.grab {
             *over = over_status;
         }
-        let vertical = self.st.cfg.bar.edge.vertical();
         let before = self.st.cfg.bar.pinned_tray.clone();
         if over_status {
             let mut list: Vec<String> = self.st.cfg.bar.pinned_tray.iter().filter(|k| k.as_str() != key).cloned().collect();
             let slot_sz = 28.0;
-            let rel = if vertical { (y - (r.y + 8.0)).max(0.0) } else { (x - (r.x + 12.0)).max(0.0) };
+            let rel = if vertical { (y - (r.y + 8.0)).max(0.0) } else { (x - tray_x0).max(0.0) };
             let idx = ((rel / slot_sz).round() as usize).min(list.len());
             list.insert(idx, key.to_string());
             self.st.cfg.bar.pinned_tray = list;
@@ -1833,6 +1860,15 @@ impl App {
             VK_BACK => t.delete(if ctrl { Move::WordLeft } else { Move::Left }),
             VK_DELETE => t.delete(if ctrl { Move::WordRight } else { Move::Right }),
             VK_A if ctrl => t.select_all(),
+            VK_Z if ctrl && shift => {
+                t.redo();
+            }
+            VK_Z if ctrl => {
+                t.undo();
+            }
+            VK_Y if ctrl => {
+                t.redo();
+            }
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
@@ -2031,7 +2067,7 @@ impl App {
                         if !self.st.draft(f).is_empty()
                             && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch | Field::PillApps) =>
                     {
-                        self.st.drafts.insert(f, TextBox::default());
+                        self.st.drafts.entry(f).or_default().clear();
                         self.dirty |= topic::EDIT | topic::VIEW;
                         self.edited(f);
                     }

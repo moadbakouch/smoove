@@ -11,6 +11,8 @@
 /GEMINI.md
 /HANDOFF.md
 /PLAN*.md
+/*_plan.md
+/*-plan.md
 
 # The key that reads the reports, and what belongs to the account they are kept on.
 owner.key

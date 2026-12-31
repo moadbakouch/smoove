@@ -28,11 +28,33 @@ pub enum Back {
 /// For so long one is still in the middle of it.
 pub const SOON: Duration = Duration::from_secs(120);
 
+/// Search mode selected inside Start: resets to `Normal` when reopened with an empty field,
+/// but stays preserved when text is still in the search box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchMode {
+    #[default]
+    Normal,
+    Web,
+    Ai,
+}
+
+/// Resolve the active `SearchMode` when Start reopens:
+/// - If there is still text in the search field (or an AI response is still streaming/unseen), keep `was`.
+/// - If the search field is empty, always default back to `SearchMode::Normal`.
+pub fn back_mode(was: SearchMode, has_text: bool, busy_or_unseen: bool) -> SearchMode {
+    if has_text || busy_or_unseen {
+        was
+    } else {
+        SearchMode::Normal
+    }
+}
+
 pub fn back(l: Left) -> Back {
     let soon = l.since < SOON;
     match l {
         _ if l.busy || l.unseen => Back::Talk,
-        _ if l.talk && soon => Back::Talk,
+        // If AI/chat was left with an empty field, reopen back to Normal search!
+        _ if l.talk && l.text && soon => Back::Talk,
         _ if !l.text => Back::Empty,
         _ if soon => Back::Same,
         _ => Back::Selected,
@@ -51,7 +73,8 @@ mod tests {
             (l(9000), Back::Empty),
             (Left { text: true, ..l(119) }, Back::Same),
             (Left { text: true, ..l(120) }, Back::Selected),
-            (Left { talk: true, ..l(119) }, Back::Talk),
+            // Empty AI/chat field resets back to Normal search on reopen!
+            (Left { talk: true, ..l(119) }, Back::Empty),
             (Left { talk: true, text: true, ..l(5) }, Back::Talk),
             // It has been read, and the Windows key starts apps again.
             (Left { talk: true, ..l(120) }, Back::Empty),
@@ -62,5 +85,10 @@ mod tests {
         ] {
             assert_eq!(back(left), what, "{left:?}");
         }
+        assert_eq!(back_mode(SearchMode::Ai, false, false), SearchMode::Normal);
+        assert_eq!(back_mode(SearchMode::Web, false, false), SearchMode::Normal);
+        assert_eq!(back_mode(SearchMode::Ai, true, false), SearchMode::Ai);
+        assert_eq!(back_mode(SearchMode::Web, true, false), SearchMode::Web);
+        assert_eq!(back_mode(SearchMode::Ai, false, true), SearchMode::Ai);
     }
 }

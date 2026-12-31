@@ -371,7 +371,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                     }
                     s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
                     let draw = match st.icon(&format!("tray:{idx}")) {
-                        Some(b) => Drawn::Icon(b, 0.0),
+                        Some(b) => Drawn::Icon(b, 1.0),
                         None => Drawn::Glyph(g::APPS, 14.0, c.dim),
                     };
                     ui.out.sprites.push(Sprite { key: pin_key, r: row.center(16.0, 16.0), draw, magnify: false });
@@ -795,7 +795,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     }
                     s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
                     let draw = match st.icon(&format!("tray:{idx}")) {
-                        Some(b) => Drawn::Icon(b, 0.0),
+                        Some(b) => Drawn::Icon(b, 1.0),
                         None => Drawn::Glyph(g::APPS, 14.0, c.dim),
                     };
                     ui.out.sprites.push(Sprite { key: pin_key, r: q.center(16.0, 16.0), draw, magnify: false });
@@ -960,6 +960,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             return;
         }
         Island::SmooveDrop => {
+            f.x = 0.0;
+            f.gap(11.0);
             let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
             f.add(20.0, |ui, r| {
                 super::smoovedrop::draw_smoovedrop_icon(ui.p, r.center(18.0, 18.0), if st.cfg.lan_share.enabled { c.accent } else { c.dim }, active_tr.map(|t| t.fraction()));
@@ -971,23 +973,37 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(6.0);
                 f.text(&st.lan_peers.len().to_string(), 12.5, 600, c.good);
             }
+            f.gap(11.0);
+            return;
         }
         Island::Camera => {
+            f.x = 0.0;
+            f.gap(11.0);
             f.icon(g::CAMERA, 15.0, if st.camera_frame.is_some() { c.good } else { c.text });
+            f.gap(11.0);
+            return;
         }
         Island::PhoneMirror => {
-            f.icon(g::PHONE, 15.0, if st.adb_devices.is_empty() { c.text } else { c.good });
-            if !st.adb_devices.is_empty() {
+            f.x = 0.0;
+            f.gap(11.0);
+            f.icon(g::PHONE, 15.0, if st.adb_devices.is_empty() { c.dim } else { c.accent });
+            if st.adb_devices.len() > 1 {
                 f.gap(6.0);
-                f.text(&st.adb_devices.len().to_string(), 12.5, 600, c.good);
+                f.text(&st.adb_devices.len().to_string(), 12.5, 600, c.accent);
             }
+            f.gap(11.0);
+            return;
         }
         Island::KeepAwake => {
+            f.x = 0.0;
+            f.gap(11.0);
             f.icon(g::SUN, 15.0, if st.keep_awake { c.accent } else { c.dim });
             if st.keep_awake {
                 f.gap(6.0);
                 f.text(tr("Awake"), 12.5, 600, c.accent);
             }
+            f.gap(11.0);
+            return;
         }
         _ => {}
     }
@@ -1636,7 +1652,7 @@ fn face(f: &mut Flow, st: &State) {
 }
 
 /// Indices of live visible tray icons pinned by the user, ordered by `cfg.bar.pinned_tray`.
-fn pinned_tray_indices(st: &State) -> Vec<usize> {
+pub fn pinned_tray_indices(st: &State) -> Vec<usize> {
     let mut out = Vec::new();
     for key in &st.cfg.bar.pinned_tray {
         if let Some(idx) = st.tray.iter().position(|t| !t.hidden && !t.of_windows() && t.image.is_some() && t.pin_key() == *key) {

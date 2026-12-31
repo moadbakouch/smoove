@@ -1118,7 +1118,7 @@ impl Default for General {
             tips_enabled: true,
             clock: Clock::Auto,
             seconds: false,
-            clock_calendar: true,
+            clock_calendar: false,
             clocks: vec![],
             week_starts_monday: true,
             welcomed: false,
@@ -1193,7 +1193,7 @@ impl Default for Bar {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
             all_screens: true,
-            hide: Hide::Always,
+            hide: Hide::Covered,
             folded: false,
             folds: BTreeMap::new(),
             reserve_space: true,
@@ -1646,8 +1646,8 @@ mod tests {
     #[test]
     fn only_for_new_users_the_bar_hides() {
         let hide = |t: &str| Config::parse(t).bar.hide;
-        assert_eq!((Config::default().bar.hide, hide("")), (Hide::Always, Hide::Always));
-        assert_eq!(Config::load(Path::new("no such file.toml")).bar.hide, Hide::Always);
+        assert_eq!((Config::default().bar.hide, hide("")), (Hide::Covered, Hide::Covered));
+        assert_eq!(Config::load(Path::new("no such file.toml")).bar.hide, Hide::Covered);
         for old in ["[look]\ntint = 0.5\n", "[bar]\nedge = \"top\"\n", "[bar]\nhide = \"sideways\"\n", "not toml ["] {
             assert_eq!(hide(old), Hide::Never, "{old}");
             assert!(!Config::parse(old).general.quiet_windows, "{old}");

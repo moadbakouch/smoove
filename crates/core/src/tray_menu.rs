@@ -25,6 +25,9 @@ pub enum Action {
 }
 
 impl MenuFocus {
+    /// Evaluate focus transitions while a tray app shows its native menu.
+    /// When `icon_gone` is true (or `!owner_alive`), the app exited from its menu — restore panel focus
+    /// so the user can keep closing other tray apps without re-opening Control Center.
     pub fn change(self, foreground: Foreground, settled: bool, owner_alive: bool) -> Action {
         match (self, foreground, settled) {
             (_, Foreground::Owner, _) => Action::TrackOwner,
@@ -32,6 +35,7 @@ impl MenuFocus {
             (Self::Waiting, _, false) => Action::KeepWaiting,
             (Self::App, Foreground::Elsewhere, false) => Action::WaitForExit,
             (Self::App, Foreground::Elsewhere, true) if !owner_alive => Action::Restore,
+            (Self::Waiting, Foreground::Elsewhere, true) if !owner_alive => Action::Restore,
             (_, Foreground::Elsewhere, true) => Action::Close,
         }
     }
@@ -53,6 +57,7 @@ mod tests {
         assert_eq!(MenuFocus::App.change(Foreground::Elsewhere, false, true), Action::WaitForExit);
         assert_eq!(MenuFocus::App.change(Foreground::Elsewhere, true, false), Action::Restore);
         assert_eq!(MenuFocus::App.change(Foreground::Elsewhere, true, true), Action::Close);
-        assert_eq!(MenuFocus::Waiting.change(Foreground::Elsewhere, true, false), Action::Close);
+        assert_eq!(MenuFocus::Waiting.change(Foreground::Elsewhere, true, false), Action::Restore);
+        assert_eq!(MenuFocus::Waiting.change(Foreground::Elsewhere, true, true), Action::Close);
     }
 }

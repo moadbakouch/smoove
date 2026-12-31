@@ -231,6 +231,8 @@ pub struct Memory {
     pub bar_prompted: bool,
     /// First-use contextual guides already shown (e.g. "stageflow", "voice", "vertical-bar", "preview").
     pub seen_guides: Vec<String>,
+    /// True once the v1.6.1 default `Hide::Covered` migration has run for existing users.
+    pub migrated_hide_covered: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {

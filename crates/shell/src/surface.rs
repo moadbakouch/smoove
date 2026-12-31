@@ -453,7 +453,7 @@ pub struct Page {
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     /// Where its middle is, on this page.
-    held_at: Cell<Option<(f32, f32)>>,
+    pub held_at: Cell<Option<(f32, f32)>>,
     pub out: Out,
 }
 

@@ -1903,3 +1903,5 @@ Clipboard is empty = Le presse-papiers est vide
 Hiding non-task pills = Masquage des pilules secondaires
 Restored all bar pills = Toutes les pilules restaurées
 Open LocalSend on your phone first so it appears under Nearby devices = Ouvrez LocalSend sur votre téléphone pour qu’il apparaisse dans les appareils proches
+Bar hiding updated to Covered = Masquage de la barre passé à Recouverte
+Your bar now stays visible on empty desktop and hides only when a window covers it. Change anytime in Settings → Bar. = Votre barre reste désormais visible sur le bureau vide et ne se masque que lorsqu’une fenêtre la recouvre. Modifiable dans Réglages → Barre.

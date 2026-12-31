@@ -2284,7 +2284,10 @@ impl State {
             .filter(move |(h, _)| !t.windows.contains(h) && !self.owner.contains_key(h) && !exe_ref.is_empty() && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe_ref)))
             .map(|(_, m)| m);
         let mut p = Progress::of(direct.clone().chain(by_exe.clone()).map(|m| m.0.progress));
-        let has_real_prog = p != Progress::None;
+        if !p.is_active() {
+            p = Progress::None;
+        }
+        let has_real_prog = p.is_active();
         if p == Progress::None && !t.windows.is_empty() && self.matching_partial_download(t, &task_exe, has_real_prog).is_some_and(|d| d.growing) {
             p = Progress::Unknown;
         }
@@ -2312,9 +2315,8 @@ impl State {
     }
 
     fn task_has_real_progress(&self, t: &Task, exe: &str) -> bool {
-        use os::buttons::Progress;
-        t.windows.iter().any(|h| self.marks.get(h).is_some_and(|m| m.0.progress != Progress::None))
-            || (!exe.is_empty() && self.marks.iter().any(|(h, m)| m.0.progress != Progress::None && !self.owner.contains_key(h) && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe))))
+        t.windows.iter().any(|h| self.marks.get(h).is_some_and(|m| m.0.progress.is_active()))
+            || (!exe.is_empty() && self.marks.iter().any(|(h, m)| m.0.progress.is_active() && !self.owner.contains_key(h) && self.mark_exes.get(h).is_some_and(|e| e.eq_ignore_ascii_case(exe))))
     }
 
     fn matching_partial_download(&self, t: &Task, exe: &str, has_real_prog: bool) -> Option<&os::downloads::ActiveFileDownload> {
@@ -2370,7 +2372,7 @@ impl State {
         let partial = self.matching_partial_download(task, &exe, has_real_prog);
         let net_speed = self.net_top.as_ref().filter(|n| !exe.is_empty() && n.exe.eq_ignore_ascii_case(&exe)).map(|n| n.rate_bps);
 
-        if prog == Progress::None && !partial.is_some_and(|d| d.growing) {
+        if !prog.is_active() && !partial.is_some_and(|d| d.growing) {
             return None;
         }
         let (status, fraction) = match prog {
@@ -2464,7 +2466,7 @@ file_menu = true
 preview_key = true
 clock = "h12"
 seconds = true
-clock_calendar = false
+clock_calendar = true
 clocks = [{ zone = "Tokyo Standard Time", name = "Tokyo" }]
 week_starts_monday = false
 welcomed = true
@@ -2488,7 +2490,7 @@ corners = 0.25
 edge = "top"
 order = ["pill", "status", "network", "notifications"]
 all_screens = false
-hide = "covered"
+hide = "never"
 folded = true
 reserve_space = false
 magnify = false

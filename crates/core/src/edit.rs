@@ -1,11 +1,30 @@
 //! A text field without the drawing. Positions count characters, not bytes.
 
-#[derive(Clone, Debug, Default, PartialEq)]
+const MAX_UNDO: usize = 64;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    text: String,
+    caret: usize,
+    anchor: usize,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct TextBox {
     pub text: String,
     pub caret: usize,
     /// The other end of the selection.
     pub anchor: usize,
+    undo_stack: Vec<Snap>,
+    redo_stack: Vec<Snap>,
+    /// Coalesces consecutive single-character inserts into one undo step until a word break or delete.
+    last_coalesce: bool,
+}
+
+impl PartialEq for TextBox {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.caret == other.caret && self.anchor == other.anchor
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,7 +40,7 @@ pub enum Move {
 impl TextBox {
     pub fn new(text: &str) -> Self {
         let n = text.chars().count();
-        Self { text: text.into(), caret: n, anchor: n }
+        Self { text: text.into(), caret: n, anchor: n, undo_stack: Vec::new(), redo_stack: Vec::new(), last_coalesce: false }
     }
     pub fn len(&self) -> usize {
         self.text.chars().count()
@@ -31,6 +50,54 @@ impl TextBox {
     }
     pub fn set(&mut self, text: &str) {
         *self = Self::new(text);
+    }
+    fn snapshot(&self) -> Snap {
+        Snap { text: self.text.clone(), caret: self.caret, anchor: self.anchor }
+    }
+    fn push_undo(&mut self, coalesce: bool) {
+        self.redo_stack.clear();
+        if coalesce && self.last_coalesce && !self.undo_stack.is_empty() {
+            return;
+        }
+        if self.undo_stack.len() >= MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.snapshot());
+        self.last_coalesce = coalesce;
+    }
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else { return false };
+        if self.redo_stack.len() >= MAX_UNDO {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(self.snapshot());
+        self.text = prev.text;
+        self.caret = prev.caret;
+        self.anchor = prev.anchor;
+        self.last_coalesce = false;
+        true
+    }
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else { return false };
+        if self.undo_stack.len() >= MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.snapshot());
+        self.text = next.text;
+        self.caret = next.caret;
+        self.anchor = next.anchor;
+        self.last_coalesce = false;
+        true
+    }
+    /// Clear text while keeping an undo step so `Ctrl+Z` can restore accidental Escape clears.
+    pub fn clear(&mut self) {
+        if self.text.is_empty() {
+            return;
+        }
+        self.push_undo(false);
+        self.text.clear();
+        self.caret = 0;
+        self.anchor = 0;
     }
     pub fn selection(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
@@ -44,8 +111,14 @@ impl TextBox {
         self.text.chars().take(at).collect()
     }
     fn replace(&mut self, a: usize, b: usize, with: &str) {
+        let is_single_word_char = a == b && with.chars().count() == 1 && !with.chars().next().is_some_and(char::is_whitespace);
         let tail: String = self.text.chars().skip(b).collect();
-        self.text = self.before(a) + with + &tail;
+        let next = self.before(a) + with + &tail;
+        if next == self.text && a == b {
+            return;
+        }
+        self.push_undo(is_single_word_char);
+        self.text = next;
         self.caret = a + with.chars().count();
         self.anchor = self.caret;
     }
@@ -158,6 +231,23 @@ mod tests {
         t.go(Move::Start, false);
         t.delete(Move::Right);
         assert_eq!((t.text.as_str(), t.caret), ("ół", 0));
+    }
+
+    #[test]
+    fn undo_redo_and_clear_work() {
+        let mut t = TextBox::default();
+        for ch in ["h", "i", " ", "t", "h", "e", "r", "e"] {
+            t.insert(ch);
+        }
+        assert_eq!(t.text, "hi there");
+        assert!(t.undo());
+        assert_eq!(t.text, "hi ");
+        assert!(t.redo());
+        assert_eq!(t.text, "hi there");
+        t.clear();
+        assert_eq!(t.text, "");
+        assert!(t.undo());
+        assert_eq!(t.text, "hi there");
     }
     #[test]
     fn selections() {

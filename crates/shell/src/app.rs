@@ -199,6 +199,7 @@ struct TrayMenu {
     pid: u32,
     input: isize,
     focus: MenuFocus,
+    retries: u8,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -787,6 +788,23 @@ impl App {
         a.sync_smoovedrop();
         jobs::detect_vpn(&a.link);
         jobs::check_admin_helper(&a.link);
+        if a.st.cfg.general.welcomed && !a.memory.migrated_hide_covered {
+            a.memory.migrated_hide_covered = true;
+            let _ = smooth_core::store::save(&crate::update::memory_file(), &a.memory);
+            if a.st.cfg.bar.hide == Hide::Always {
+                a.st.cfg.bar.hide = Hide::Covered;
+                a.unsaved.config = true;
+                a.after(Tick::Save, 400);
+                a.notify_self(
+                    "hide-covered-migration",
+                    tr("Bar hiding updated to Covered"),
+                    tr("Your bar now stays visible on empty desktop and hides only when a window covers it. Change anytime in Settings → Bar."),
+                    8,
+                    To::SelfToggle,
+                    None,
+                );
+            }
+        }
         if a.waits.is_some() {
             a.open(What::Privacy(false), None, None);
         } else if !a.st.cfg.general.welcomed && asks {
@@ -3303,6 +3321,7 @@ impl App {
                 away,
                 revealed: !played && !self.game && !floating && self.revealed == Some(id),
                 used: self.shown.ring.is_some_and(|r| r.0 == id)
+                    || self.tray_menu.as_ref().is_some_and(|tm| tm.input == s.input)
                     || panel == Some(false) && !shot
                     || panel.is_none() && menu && !matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(Menu::Folded))),
                 middle: panel == Some(true) || cargo || banner || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
@@ -3795,7 +3814,7 @@ impl App {
             Back::Selected => st.drafts.entry(Field::Search).or_default().select_all(),
             Back::Same | Back::Talk => {}
         }
-        if back != Back::Same {
+        if back == Back::Empty {
             st.only = Only::All;
         }
         const LATELY: Duration = Duration::from_secs(3600);
@@ -4945,7 +4964,7 @@ impl App {
         if panel && wins::foreground() != input {
             win::focus(input);
         }
-        self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
+        self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting, retries: 0 });
         // On the bar nothing waits to be closed, so a slow program may take its time.
         self.later(Tick::TrayMenu, if panel { 500 } else { 3000 });
     }
@@ -4965,6 +4984,7 @@ impl App {
     }
 
     fn tray_foreground(&mut self, settled: bool) {
+        const MAX_EXIT_RETRIES: u8 = 4;
         let Some(menu) = &mut self.tray_menu else { return };
         let front = wins::foreground();
         let foreground = if front == menu.input {
@@ -4974,13 +4994,25 @@ impl App {
         } else {
             Foreground::Elsewhere
         };
-        match menu.focus.change(foreground, settled, wins::exists(menu.window)) {
+        let icon_present = self.st.tray.iter().any(|t| t.hwnd == menu.window || tray::owner_pid(t) == menu.pid);
+        let owner_alive = wins::exists(menu.window) && icon_present;
+        if settled && owner_alive && foreground == Foreground::Elsewhere && menu.focus == MenuFocus::App && menu.retries < MAX_EXIT_RETRIES {
+            // Slow Electron/CEF apps (Discord, Spotify, Steam) can take up to ~1s to destroy their tray icon on Exit.
+            menu.retries += 1;
+            self.later(Tick::TrayMenu, 250);
+            return;
+        }
+        match menu.focus.change(foreground, settled, owner_alive) {
             tray_menu::Action::KeepWaiting => {}
             tray_menu::Action::TrackOwner => {
                 menu.focus = MenuFocus::App;
+                menu.retries = 0;
                 self.cancel(Tick::TrayMenu);
             }
-            tray_menu::Action::WaitForExit => self.later(Tick::TrayMenu, 120),
+            tray_menu::Action::WaitForExit => {
+                menu.retries = 0;
+                self.later(Tick::TrayMenu, 200);
+            }
             tray_menu::Action::Clear => self.clear_tray_menu(),
             tray_menu::Action::Close => self.close(false),
             tray_menu::Action::Restore => {
@@ -5003,8 +5035,18 @@ impl App {
                     icons.insert(format!("tray:{i}"), b);
                 }
                 drop(icons);
+                let restore_input = self.tray_menu.as_ref().and_then(|menu| {
+                    let still_there = v.iter().any(|t| t.hwnd == menu.window || tray::owner_pid(t) == menu.pid);
+                    (!still_there).then_some(menu.input)
+                });
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
+                if let Some(input) = restore_input {
+                    self.clear_tray_menu();
+                    if self.tray_in_panel() {
+                        win::focus(input);
+                    }
+                }
             }
             tray::Event::Buttons(window, list) => {
                 let own = format!("button:{window}:");
@@ -6516,9 +6558,9 @@ impl App {
         self.stage_animate_and_execute(fx, mon, None);
     }
 
-    /// True when at least one window reports an active `ITaskbarList3` progress bar (not just a static unread badge!).
+    /// True when at least one window reports an active `ITaskbarList3` progress bar (ignores Spotify/Electron stuck 0%!).
     fn has_active_progress(&self) -> bool {
-        self.st.marks.values().any(|(m, _)| m.progress != os::buttons::Progress::None)
+        self.st.marks.values().any(|(m, _)| m.progress.is_active())
     }
 
     /// Active `(pending_restore, pending_tuck)` window lists for `StageManager::sync_windows_with_pending`.

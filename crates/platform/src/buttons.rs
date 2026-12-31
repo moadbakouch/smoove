@@ -71,11 +71,20 @@ impl Progress {
             _ => None,
         }
     }
+    /// True when the window reports real active progress (ignores Electron/Spotify stuck `Normal(0.0)`).
+    pub fn is_active(self) -> bool {
+        match self {
+            Progress::None => false,
+            Progress::Normal(v) => v > 0.0001,
+            Progress::Paused(_) | Progress::Error(_) | Progress::Unknown => true,
+        }
+    }
     /// The value and the state come in messages of their own, in any order.
     fn value(self, v: f32) -> Progress {
         match self {
             Progress::Paused(_) => Progress::Paused(v),
             Progress::Error(_) => Progress::Error(v),
+            Progress::None if v <= 0.0001 => Progress::None,
             _ => Progress::Normal(v),
         }
     }
@@ -84,7 +93,13 @@ impl Progress {
         match flags {
             f if f & 4 != 0 => Progress::Error(v),
             f if f & 8 != 0 => Progress::Paused(v),
-            f if f & 2 != 0 => Progress::Normal(v),
+            f if f & 2 != 0 => {
+                if v > 0.0001 {
+                    Progress::Normal(v)
+                } else {
+                    Progress::None
+                }
+            }
             f if f & 1 != 0 => Progress::Unknown,
             _ => Progress::None,
         }
@@ -354,6 +369,10 @@ mod tests {
         assert_eq!(of(&[Normal(0.1), Paused(0.8)]), Paused(0.8));
         assert_eq!(of(&[Error(0.5), Paused(0.1), Normal(0.0)]), Error(0.5));
         assert_eq!((None.part(), Unknown.part(), Paused(0.3).part()), (Option::None, Option::None, Some(0.3)));
+        assert!(!Normal(0.0).is_active());
+        assert!(Normal(0.05).is_active());
+        assert_eq!(None.value(0.0), None);
+        assert_eq!(None.state(2), None);
     }
     #[test]
     fn nonsense_is_no_button() {

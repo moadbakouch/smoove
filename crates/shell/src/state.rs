@@ -612,6 +612,8 @@ pub enum Act {
     ImportLayout,
     /// Convert a file in the background to `TargetFormat`.
     ConvertFile(String, smooth_core::convert::TargetFormat),
+    /// Toggle Amphetamine-style Keep Awake (prevents sleep & display dim).
+    KeepAwakeToggle,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -1460,6 +1462,8 @@ pub struct State {
     pub goals: smooth_core::productivity::GoalsStore,
     /// Current Pomodoro cycle phase (Focus / ShortBreak / LongBreak).
     pub pomodoro_phase: smooth_core::productivity::PomodoroPhase,
+    /// Amphetamine-style Keep Awake active flag.
+    pub keep_awake: bool,
     /// Speaking (TTS) offline Piper voice download state & live speaking flag.
     pub tts_download: VoiceDownload,
     pub tts_ready: bool,
@@ -1698,6 +1702,7 @@ impl State {
             focus_time: smooth_core::productivity::FocusTime::default(),
             goals: smooth_core::productivity::GoalsStore::default(),
             pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
+            keep_awake: false,
             tts_download: VoiceDownload::default(),
             tts_ready: false,
             tts_speaking: false,

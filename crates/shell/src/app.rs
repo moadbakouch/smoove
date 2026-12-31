@@ -5867,6 +5867,9 @@ impl App {
         self.screen_time();
         self.save_stage_sizes();
         self.save();
+        if self.st.keep_awake {
+            os::power::set_keep_awake(false, false);
+        }
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();

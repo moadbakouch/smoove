@@ -1109,6 +1109,12 @@ impl App {
                 });
                 self.say(tr("Converting file…"), &format!(".{}", target.ext()));
             }
+            Act::KeepAwakeToggle => {
+                self.st.keep_awake ^= true;
+                smooth_platform::power::set_keep_awake(self.st.keep_awake, true);
+                self.say(if self.st.keep_awake { tr("Keep Awake is on") } else { tr("Keep Awake is off") }, "");
+                self.dirty |= topic::VIEW;
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),

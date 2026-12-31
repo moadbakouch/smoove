@@ -1097,6 +1097,18 @@ impl App {
                     }
                 }
             }
+            Act::ConvertFile(path, target) => {
+                let p = std::path::PathBuf::from(&path);
+                let link = self.link.clone();
+                util::thread("convert-file", move || {
+                    let msg = match smooth_platform::convert::convert_file(&p, target) {
+                        Ok(out) => format!("{} -> {}", p.file_name().and_then(|s| s.to_str()).unwrap_or(""), out.file_name().and_then(|s| s.to_str()).unwrap_or("")),
+                        Err(e) => e,
+                    };
+                    let _ = (link, msg);
+                });
+                self.say(tr("Converting file…"), &format!(".{}", target.ext()));
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),

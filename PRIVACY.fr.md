@@ -23,6 +23,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Suggestions** (`habits.json`) : combien de fois, et quels jours, vous avez fait quelque chose pour lequel il existe un geste plus rapide. Seulement des nombres et des jours, sans noms d'applications, de fichiers ou de recherches. Vous pouvez le désactiver.
 - **Mises à jour** (`update.json`) : quelle version a tourné en dernier, quelles pages de l'introduction vous avez vues, et quelle version de ce texte vous avez acceptée et quand.
 - **Voix locale** (`voice`) : moteur Whisper et modèles vocaux locaux optionnels, téléchargés uniquement si vous choisissez d'activer la voix locale. L'audio du micro reste en RAM uniquement pendant que vous parlez et n'est jamais envoyé.
+- **Outils optionnels** (`tools`) : binaires locaux optionnels (`ffmpeg`, `scrcpy`) placés dans `%LOCALAPPDATA%\Smoove\tools` uniquement si vous utilisez la conversion média locale ou la recopie d'écran Android.
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.
 

@@ -144,6 +144,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
+    if let Some(ans) = smooth_core::search_tools::eval_query(q, smooth_platform::util::now()) {
+        v.push(hit(&ans.title, &ans.subtitle, IconRef::Glyph(g::BOLT), tr("Result"), Act::Copy(ans.copy_text), 995));
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.len() > 1 && ["timer", "minuteur"].contains(&words[0].to_lowercase().as_str()) {
         if let Some(s) = quickadd::duration(&words[1..].join(" ")) {

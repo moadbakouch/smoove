@@ -1045,6 +1045,38 @@ impl App {
                 self.sync_keys();
                 self.dirty |= topic::VIEW;
             }
+            Act::ExportLayout => {
+                let bundle = smooth_core::config::LayoutBundle::from_app(&self.st.cfg, &self.st.folders, &self.st.spaces);
+                if let Some(path) = smooth_platform::files::pick_save_json("smoove-layout.json") {
+                    match bundle.export_json().and_then(|json| std::fs::write(&path, json).map_err(|e| e.to_string())) {
+                        Ok(()) => self.say(tr("Layout exported"), &path.display().to_string()),
+                        Err(e) => self.say(tr("That did not work"), &e),
+                    }
+                }
+            }
+            Act::ImportLayout => {
+                if let Some(path) = smooth_platform::files::pick_open_json() {
+                    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|raw| smooth_core::config::LayoutBundle::import_json(&raw)) {
+                        Ok(bundle) => {
+                            self.set(|c| {
+                                c.bar = bundle.bar;
+                                c.look = bundle.look;
+                                c.quick = bundle.quick;
+                            });
+                            if !bundle.folders.is_empty() {
+                                self.st.folders = bundle.folders;
+                                self.folders_changed();
+                            }
+                            if !bundle.spaces.is_empty() {
+                                self.st.spaces = bundle.spaces;
+                                self.spaces_changed();
+                            }
+                            self.say(tr("Layout imported"), &path.display().to_string());
+                        }
+                        Err(e) => self.say(tr("Could not import layout"), &e),
+                    }
+                }
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),

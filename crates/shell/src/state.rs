@@ -606,6 +606,9 @@ pub enum Act {
     SymbolCat(smooth_core::emoji::SymbolCat),
     /// Start/cancel live shortcut capture for Smoove Start hotkey in Settings -> Keys.
     StartKeyCapture,
+    /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
+    ExportLayout,
+    ImportLayout,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),

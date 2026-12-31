@@ -45,6 +45,22 @@ pub struct Kept {
     /// adapt between portrait and landscape displays.
     #[serde(default)]
     pub upright: bool,
+    /// Explicit front-to-back focus/Z-order index captured when saved (`0` = frontmost focused window).
+    #[serde(default)]
+    pub z_order: u32,
+}
+
+/// Per-app window placement rule applied once when a new window of `app` launches.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppRule {
+    pub app: String,
+    pub screen: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub maximized: bool,
 }
 
 /// A screen that is there now.
@@ -94,7 +110,12 @@ impl Kept {
             maximized,
             frame: None,
             upright: on.work_area().h > on.work_area().w,
+            z_order: 0,
         }
+    }
+    pub fn with_z_order(mut self, z: u32) -> Kept {
+        self.z_order = z;
+        self
     }
     pub fn with_exe(mut self, exe: &str) -> Kept {
         self.exe = exe.trim().into();

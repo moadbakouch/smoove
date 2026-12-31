@@ -30,6 +30,8 @@ pub enum Key {
     Clips,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
+    /// Alt+Caps Lock pressed; same-app window switcher (true goes backwards).
+    SwitchApp(bool),
     /// Ctrl+Alt+Tab: the switcher stays after letting go.
     SwitchStay,
     /// Alt released: go to the chosen window.
@@ -214,8 +216,12 @@ impl Machine {
             }
         }
         if !h.alt {
+            // Preserve `alt_kept` when an eaten switcher key-up (Tab / Caps Lock) arrives just after Alt released.
+            let keep_alt = self.eaten[vk as usize & 255] && matches!(VIRTUAL_KEY(vk), VK_TAB | VK_CAPITAL);
             self.alt = false;
-            self.alt_kept = false;
+            if !keep_alt {
+                self.alt_kept = false;
+            }
             self.down[VK_LMENU.0 as usize] = false;
             self.down[VK_RMENU.0 as usize] = false;
             self.down[VK_MENU.0 as usize] = false;
@@ -352,6 +358,11 @@ impl Machine {
         if v == VK_TAB && (self.alt && on.alt_tab || on.staying) && !self.win {
             self.alt_kept |= self.alt;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
+        }
+        // Alt + Caps Lock: same-app window switcher (never toggles Caps Lock).
+        if v == VK_CAPITAL && (self.alt && on.alt_tab || on.staying) && !self.win && !ctrl && !right {
+            self.alt_kept |= self.alt;
+            return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchApp(self.shift)) };
         }
         // AltGr is Ctrl and the right Alt to Windows, and writes a letter on many keyboards.
         let left = self.alt && self.down[VK_LMENU.0 as usize] && !self.down[VK_RMENU.0 as usize];
@@ -660,7 +671,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         m.adopt(adopted, k.time);
                     }
                     m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
-                    if on.switching && !on.staying && !m.alt && !held(VK_MENU) {
+                    let is_alt_event = matches!(v, VK_LMENU | VK_RMENU | VK_MENU);
+                    if on.switching && !on.staying && !is_alt_event && !m.alt && !held(VK_MENU) {
                         // Alt was released where we could not see it.
                         SWITCHING.store(false, Relaxed);
                         if let Some(p) = post.as_ref() {
@@ -675,9 +687,14 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if let Some(Key::SwitchStay) = v.key {
                         STAYING.store(true, Relaxed);
                     }
-                    if let Some(Key::Switch(_) | Key::SwitchStay) = v.key {
+                    if let Some(Key::Switch(_) | Key::SwitchApp(_) | Key::SwitchStay) = v.key {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         SWITCHING.store(true, Relaxed);
+                    }
+                    if let Some(Key::SwitchDone) = v.key {
+                        // Clear immediately on the hook thread so a rapid next Alt+Tab or typed key never sees stale SWITCHING.
+                        SWITCHING.store(false, Relaxed);
+                        STAYING.store(false, Relaxed);
                     }
                     (v, post.clone())
                 });
@@ -1215,5 +1232,31 @@ mod tests {
             let v = run(&mut Machine::default(), &on_voice, &seq);
             assert!(v.iter().all(|x| !x.swallow && !x.mask && x.key.is_none()), "Alt+Shift must pass through: {v:?}");
         }
+    }
+
+    #[test]
+    fn fast_alt_tab_and_alt_caps_same_app_switcher() {
+        let mut m = Machine::default();
+        // Rapid Alt+Tab where Alt releases BEFORE Tab up: Tab up is still swallowed and SwitchDone fires on Alt up.
+        assert_eq!(m.step(ALT, true, &ALL, 0, false), Verdict::default());
+        assert_eq!(m.step(TAB, true, &ALL, 5, false), Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });
+        let switching = On { switching: true, ..ALL };
+        assert_eq!(m.step(ALT, false, &switching, 25, false), Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+        assert_eq!(m.step(TAB, false, &ALL, 30, false), Verdict { swallow: true, mask: false, key: None });
+
+        // Alt + Caps Lock triggers SwitchApp and swallows Caps Lock so LED state never toggles.
+        let mut mc = Machine::default();
+        assert_eq!(mc.step(ALT, true, &ALL, 0, false), Verdict::default());
+        assert_eq!(mc.step(VK_CAPITAL.0, true, &ALL, 10, false), Verdict { swallow: true, mask: false, key: Some(Key::SwitchApp(false)) });
+        assert_eq!(mc.step(VK_CAPITAL.0, false, &switching, 20, false), Verdict { swallow: true, mask: false, key: None });
+        assert_eq!(mc.step(ALT, false, &switching, 30, false), Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
+
+        // Custom start_hotkey (Alt + Space) keeps plain Win 100% native while Win+1 still follows on.win.
+        let alt_space = (1u32 << 24) | (2u32 << 16) | (VK_SPACE.0 as u32);
+        let custom_on = On { start_hotkey: alt_space, ..ALL };
+        let v_win = run(&mut Machine::default(), &custom_on, &[(LWIN, true), (LWIN, false)]);
+        assert!(v_win.iter().all(|x| !x.swallow && !x.mask && x.key.is_none()), "plain Win must stay native when start_hotkey is custom");
+        let v_win1 = run(&mut Machine::default(), &custom_on, &[(LWIN, true), (0x31, true), (0x31, false), (LWIN, false)]);
+        assert_eq!(v_win1[1].key, Some(Key::App(0, false)));
     }
 }

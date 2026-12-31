@@ -65,6 +65,9 @@ pub fn resize(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island, right: boo
         } else {
             (54.0, nat, 260.0)
         }
+    } else if who == Island::Apps {
+        let (least, own, _) = bar::widths(st, sh, ctx, who);
+        (least, own, (span - 2.0 * MARGIN).max(own))
     } else {
         bar::widths(st, sh, ctx, who)
     };
@@ -94,11 +97,14 @@ pub fn resize(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island, right: boo
 /// The edge was let go.
 pub fn resized(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island) {
     let vertical = st.cfg.bar.edge.vertical();
-    // No more than it really got here. Otherwise it would have to be pushed back a long way before anything happens.
-    let got = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who).map_or(0.0, |p| if vertical { p.1.h } else { p.1.w });
-    let w = width(st, who);
-    if *w > 0.0 {
-        *w = got;
+    // For `Island::Apps`, `apps_width` is a dynamic maximum cap (shrinks when fewer apps are open,
+    // grows up to this cap as apps open, then shows `•••`), so preserve the dragged cap as-is.
+    if who != Island::Apps {
+        let got = islands(st, sh, &mut ctx).into_iter().find(|p| p.0 == who).map_or(0.0, |p| if vertical { p.1.h } else { p.1.w });
+        let w = width(st, who);
+        if *w > 0.0 {
+            *w = got;
+        }
     }
     if st.lead.take().is_some() {
         st.cfg.bar.placed.retain(|p| *p != who);
@@ -199,14 +205,12 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
         ctx.apps = fit_apps(n, bar::SLOT, least, neighbor_cap);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
+        // Dynamic max-width cap: always use compact natural size for `ctx.apps` so the pill shrinks
+        // when apps close, grows slot-by-slot as apps open, and stops at the last dragged edge with `•••`.
         if vertical {
-            let nat = bar::natural_vertical_apps_len(st, ctx.monitor, ctx.apps);
-            i.w = if !st.cfg.bar.apps_auto_fit && want < f32::MAX { want.min(left).max(nat) } else { nat };
+            i.w = bar::natural_vertical_apps_len(st, ctx.monitor, ctx.apps);
         } else {
             i.w = main_len(Island::Apps, *ctx);
-            if !st.cfg.bar.apps_auto_fit && want < f32::MAX {
-                i.w = bar::apps_width(st, sh, ctx.monitor, ctx.apps, want.min(left)).floor();
-            }
         }
     }
     // Nobody is left to give up a place, so a pill of a chosen width has to be content with less.
@@ -640,23 +644,48 @@ pub mod tests {
     fn a_resized_pill_snaps_back_to_its_own_width() {
         let sh = shared();
         for free in [false, true] {
-            for who in [Island::Apps, Island::Pill] {
-                let (mut ctx, mut st) = screen(1920.0, 1080.0);
-                st.tasks = (0..4).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), pinned: true, windows: vec![] }).collect();
-                st.cfg.bar.free = free;
-                let at = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx).into_iter().find(|p| p.0 == who).unwrap().1;
-                let own = at(&st, &mut ctx);
-                resize(&mut st, &sh, ctx, who, true, own, 60.0);
-                resized(&mut st, &sh, ctx, who);
-                let wide = at(&st, &mut ctx);
-                assert!(wide.w > own.w + 50.0, "{who:?} free {free}: {own:?} {wide:?}");
-                assert!(!free || (wide.x - own.x).abs() <= 1.0, "the other edge stays: {own:?} {wide:?}");
-                let back = (own.w - wide.w + 5.0) / if free { 1.0 } else { 2.0 };
-                resize(&mut st, &sh, ctx, who, true, wide, back);
-                resized(&mut st, &sh, ctx, who);
-                assert_eq!((*width(&mut st, who), at(&st, &mut ctx).w), (0.0, own.w), "{who:?} free {free}");
-            }
+            let who = Island::Pill;
+            let (mut ctx, mut st) = screen(1920.0, 1080.0);
+            st.cfg.bar.free = free;
+            let at = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx).into_iter().find(|p| p.0 == who).unwrap().1;
+            let own = at(&st, &mut ctx);
+            resize(&mut st, &sh, ctx, who, true, own, 60.0);
+            resized(&mut st, &sh, ctx, who);
+            let wide = at(&st, &mut ctx);
+            assert!(wide.w > own.w + 50.0, "{who:?} free {free}: {own:?} {wide:?}");
+            assert!(!free || (wide.x - own.x).abs() <= 1.0, "the other edge stays: {own:?} {wide:?}");
+            let back = (own.w - wide.w + 5.0) / if free { 1.0 } else { 2.0 };
+            resize(&mut st, &sh, ctx, who, true, wide, back);
+            resized(&mut st, &sh, ctx, who);
+            assert_eq!((*width(&mut st, who), at(&st, &mut ctx).w), (0.0, own.w), "{who:?} free {free}");
         }
+    }
+    #[test]
+    fn dynamic_apps_pill_shrinks_and_caps_at_last_dragged_edge() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        // Start with 6 open apps and drag narrower to cap at ~3 apps + overflow dots.
+        st.tasks = (0..6).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), pinned: false, windows: vec![i + 1] }).collect();
+        let full = islands(&st, &sh, &mut ctx).into_iter().find(|p| p.0 == Island::Apps).unwrap().1;
+        resize(&mut st, &sh, ctx, Island::Apps, true, full, -45.0);
+        resized(&mut st, &sh, ctx, Island::Apps);
+        let capped = islands(&st, &sh, &mut ctx).into_iter().find(|p| p.0 == Island::Apps).unwrap().1;
+        assert!(capped.w < full.w, "dragging narrower caps the pill: full={} capped={}", full.w, capped.w);
+        assert!(ctx.apps < 6, "overflow dots appear when apps exceed cap: shown={}", ctx.apps);
+        let cap_w = st.cfg.bar.apps_width;
+        assert!(cap_w > 0.0);
+
+        // Close apps down to 1: pill shrinks dynamically with zero empty space.
+        st.tasks.truncate(1);
+        let shrunk = islands(&st, &sh, &mut ctx).into_iter().find(|p| p.0 == Island::Apps).unwrap().1;
+        assert!(shrunk.w < capped.w, "pill must shrink when fewer apps are open: shrunk={} capped={}", shrunk.w, capped.w);
+        assert_eq!(ctx.apps, 1);
+
+        // Open 8 apps: pill grows back and stops at the last dragged cap with overflow dots!
+        st.tasks = (0..8).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), pinned: false, windows: vec![i + 1] }).collect();
+        let regrown = islands(&st, &sh, &mut ctx).into_iter().find(|p| p.0 == Island::Apps).unwrap().1;
+        assert!((regrown.w - capped.w).abs() <= 1.0, "must stop at last dragged cap: regrown={} capped={}", regrown.w, capped.w);
+        assert!(ctx.apps < 8, "overflow dots must reappear at cap: shown={}", ctx.apps);
     }
     #[test]
     fn free_islands_leave_the_space_between_them_empty() {

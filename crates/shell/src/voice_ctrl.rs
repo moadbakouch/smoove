@@ -21,12 +21,15 @@ pub struct HiddenTip {
     pub page: Page,
 }
 
+/// Temporarily hides Voice / Agentic Voice AI UI and runtime triggers behind a
+/// "Coming soon" card while voice recognition & TTS continue to be developed.
+pub const VOICE_COMING_SOON: bool = true;
+
 pub const HIDDEN_TIPS: &[HiddenTip] = &[
     HiddenTip { title: "Tip: Instant File Preview", body: "Tap Space on any file in File Explorer or Desktop to preview images, PDFs, videos, and code.", page: Page::Keys },
     HiddenTip { title: "Tip: StageFlow Focus Mode", body: "Press Ctrl+Alt+S anytime to organize open apps into clean side stages without touching Win+Tab.", page: Page::Windows },
     HiddenTip { title: "Tip: Power Shortcuts Are Ready", body: "Try Win+X for the power menu, Win+R for Run, Win+. for Emoji, and right-click the empty desktop.", page: Page::Keys },
     HiddenTip { title: "Tip: Left & Right Vertical Bar", body: "Move Smoove to the Left, Right, Top, or Bottom edge and tune its distance from the screen edge.", page: Page::Bar },
-    HiddenTip { title: "Tip: Local Voice Assistant", body: "Enable local Voice in Settings → AI to hold Win and speak commands, timers, calendar events, or AI questions.", page: Page::Ai },
     HiddenTip { title: "Tip: End Heavy Apps in One Click", body: "Click the CPU, Memory, or Network pill on your bar to see top apps and end stuck tasks cleanly.", page: Page::Bar },
 ];
 
@@ -153,6 +156,11 @@ impl App {
 
     /// Sync voice hotkey atomics with current config and game state.
     pub fn sync_voice_keys(&self) {
+        if VOICE_COMING_SOON {
+            keys::VOICE_WIN.store(false, Relaxed);
+            keys::VOICE_ALT_SPACE.store(false, Relaxed);
+            return;
+        }
         let active = self.st.cfg.voice.enabled && !self.st.playing && !self.run.trial;
         let win_on = active && matches!(self.st.cfg.voice.trigger, VoiceTrigger::WinHold | VoiceTrigger::WinLatch | VoiceTrigger::Both);
         let alt_on = active && self.st.cfg.voice.alt_space;
@@ -175,6 +183,9 @@ impl App {
 
     /// Handle keyboard hook voice events.
     pub fn on_voice_key(&mut self, k: keys::Key) {
+        if VOICE_COMING_SOON {
+            return;
+        }
         match k {
             keys::Key::VoiceDown => {
                 if !self.st.cfg.voice.enabled || self.st.playing {
@@ -235,6 +246,10 @@ impl App {
     /// Start or stop the low-CPU offline wake-word listener based on config and game state.
     /// Uses WASAPI Shared Mode so it keeps working even while Discord, games, or browsers use the mic.
     pub fn sync_wake_listener(&mut self) {
+        if VOICE_COMING_SOON {
+            self.voice_wake = None;
+            return;
+        }
         let allow_now = !self.st.playing || self.st.cfg.voice.wake_in_fullscreen;
         let want = self.st.cfg.voice.enabled && self.st.cfg.voice.wake_word && self.st.voice_ready && !self.st.voice_phase.active() && allow_now && !self.run.trial && !self.run.hands_off;
         if want {
@@ -286,6 +301,9 @@ impl App {
     }
 
     pub fn voice_start(&mut self, latched: bool) {
+        if VOICE_COMING_SOON {
+            return;
+        }
         if self.st.playing && !self.st.cfg.voice.wake_in_fullscreen {
             return;
         }
@@ -1358,6 +1376,9 @@ impl App {
     }
 
     fn tts_speak_text_inner(&mut self, text: &str, force: bool) {
+        if VOICE_COMING_SOON {
+            return;
+        }
         let text = text.trim();
         if text.is_empty() || (!force && (self.st.sound.muted || self.st.cfg.alerts.do_not_disturb)) {
             return;

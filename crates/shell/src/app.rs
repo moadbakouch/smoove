@@ -362,6 +362,8 @@ pub struct App {
     /// True after the user clicks "Unload now" so `LocalIdle::Always` respects manual unload until next question or setting toggle.
     pub ai_manually_unloaded: bool,
     pub switch_all: Vec<isize>,
+    /// True MRU window history (front = most recently focused) for deterministic fast Alt+Tab & Alt+Caps Lock.
+    pub mru_wins: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -626,6 +628,7 @@ impl App {
             asking: None,
             ai_manually_unloaded: false,
             switch_all: vec![],
+            mru_wins: vec![],
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -730,10 +733,10 @@ impl App {
         a.build()?;
         // Draw and present the first frame immediately before starting slower background scans.
         let _ = a.settle();
-        a.take_over();
         a.windows();
         a.look_around();
-        if a.st.cfg.bar.stage.enabled && !a.run.trial && !a.run.hands_off {
+        a.take_over();
+        if a.st.cfg.bar.stage.enabled && !a.run.trial && !a.run.hands_off && !a.game && a.played.is_empty() {
             a.stage_engage();
         }
         a.init_kbd();
@@ -1684,6 +1687,11 @@ impl App {
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
+            self.mru_wins.retain(|&x| x != h);
+            self.mru_wins.insert(0, h);
+            if self.mru_wins.len() > 64 {
+                self.mru_wins.truncate(64);
+            }
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
             self.sync_match_dwm();
@@ -2508,6 +2516,15 @@ impl App {
         self.st.win_locked = locked;
         keys::WIN_LOCKED.store(locked, Relaxed);
         keys::WIN_LOCK_KEY.store(on && games.win_lock_key, Relaxed);
+        if self.st.capturing_start_key {
+            // Release all hotkey interception while Settings is actively recording a custom Start shortcut.
+            winkey::want(false, self.link.post(Msg::Key));
+            keys::START.store(false, Relaxed);
+            keys::START_HOTKEY.store(0, Relaxed);
+            keys::WIN.store(false, Relaxed);
+            keys::stop();
+            return;
+        }
         // The key on its own is asked for at Windows as well, for when the hook does not get to see it.
         let plain_win_start = g.start_key.is_plain_win();
         let custom_start_pack = g.start_key.pack();
@@ -2553,8 +2570,8 @@ impl App {
             keys::PREVIEW.store(on && g.preview_key, Relaxed);
             let stage_key = self.st.cfg.bar.stage.shortcut;
             keys::STAGE_KEY.store(on && stage_key, Relaxed);
-            let voice_win = self.st.cfg.voice.enabled;
-            let voice_alt = self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
+            let voice_win = !crate::voice_ctrl::VOICE_COMING_SOON && self.st.cfg.voice.enabled;
+            let voice_alt = !crate::voice_ctrl::VOICE_COMING_SOON && self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
             keys::VOICE_WIN.store(on && voice_win, Relaxed);
             keys::VOICE_ALT_SPACE.store(on && voice_alt, Relaxed);
             if on
@@ -2642,7 +2659,8 @@ impl App {
         wins::set_follow(!self.game && need_follow);
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
-            s.reserve(&self.st, on);
+            let blocked_here = self.game || self.played.contains(&s.m.id) || self.covered.contains(&s.m.id);
+            s.reserve(&self.st, on && !blocked_here);
         }
     }
 
@@ -3307,6 +3325,9 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
+        if std::mem::take(&mut self.st.capturing_start_key) {
+            self.sync_keys();
+        }
         self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
@@ -3392,6 +3413,9 @@ impl App {
         self.launch = None;
         self.set_field(None);
         self.show_focus(None);
+        if std::mem::take(&mut self.st.capturing_start_key) {
+            self.sync_keys();
+        }
         let win = std::mem::take(&mut self.st.desk);
         self.desk_at = win::bounds(win).map(|b| (b.0, b.1)).or(self.desk_at);
         self.shown.desk = None;
@@ -5471,7 +5495,10 @@ impl App {
         if was.home.media_disabled != now.home.media_disabled {
             let _ = self.to.media.send(media::Cmd::Ignore(now.home.media_disabled.clone()));
         }
-        if was.games != now.games || keys_sync_signature(&was) != keys_sync_signature(&now) {
+        if was.general.start_key != now.general.start_key {
+            self.st.capturing_start_key = false;
+        }
+        if was.games != now.games || was.general.start_key != now.general.start_key || keys_sync_signature(&was) != keys_sync_signature(&now) {
             self.sync_keys();
             self.look_around();
         }
@@ -6001,7 +6028,7 @@ impl App {
         }
         self.pair_restore = None;
         self.cancel(Tick::PairSettle);
-        if self.run.trial || self.run.hands_off || self.game {
+        if self.run.trial || self.run.hands_off || self.game || !self.played.is_empty() {
             self.stage_host.hide_all();
             return;
         }
@@ -6100,6 +6127,16 @@ impl App {
 
     fn stage_on_focus(&mut self, h: isize) {
         if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        // Synchronously check if the newly focused window is a game or fullscreen app BEFORE
+        // `look_around()` runs on its next tick, so StageFlow never tucks/resizes a launching game!
+        let full = wins::fullscreen(h).is_some();
+        if self.plays(h, full).2 {
+            self.play(true);
+            return;
+        }
+        if full || !self.played.is_empty() {
             return;
         }
         if wins::current_desktop_id() != self.stage_mgr.current_desktop() {

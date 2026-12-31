@@ -333,9 +333,14 @@ fn a_pill_can_be_resized_by_either_edge() {
         let others: f32 = new.iter().filter(|p| p.0 != who).map(|p| p.1.w + b.gap).sum();
         let room = ctx.w - 2.0 * layout::MARGIN - others;
         if easy && want < room - 1.0 {
-            bad.check((now.w - want).abs() <= 1.5, "it does not follow the pointer", say);
+            if who == Island::Apps {
+                // Apps pill is a dynamic max-width cap with compact discrete icon slots (never stretches empty space).
+                bad.check(now.w <= want.min(own) + 1.5, "apps exceeded cap", say);
+            } else {
+                bad.check((now.w - want).abs() <= 1.5, "it does not follow the pointer", say);
+            }
         }
-        if easy && new.len() == 1 && want < room - 1.0 {
+        if easy && who == Island::Pill && new.len() == 1 && want < room - 1.0 {
             let edge = |r: Rect| if right { r.right() } else { r.x };
             let to = edge(from) + if right { by } else { -by };
             if to > layout::MARGIN && to < ctx.w - layout::MARGIN {

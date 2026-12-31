@@ -1,8 +1,149 @@
 //! Per-app Windows QoS network throttling policy builder with a hardcoded strict deny-list.
 //! Blocks anti-cheat executables, games, Windows system processes, security sensors, and Smoove itself.
+use serde::{Deserialize, Serialize};
 
 /// Minimum non-zero throttle rate (64 KB/s = 524,288 bps) so TLS handshakes never deadlock.
 pub const MIN_BPS: u64 = 64 * 1024 * 8;
+/// Maximum configurable throttle preset (1 GB/s = 8,589,934,592 bps).
+pub const MAX_BPS: u64 = 1024 * 1024 * 1024 * 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetSpeedUnit {
+    #[default]
+    #[serde(rename = "mbps_bytes", alias = "mb/s", alias = "mbs")]
+    MBps,
+    #[serde(rename = "mbps")]
+    Mbps,
+}
+
+/// Configurable per-app QoS speed unit and 3 quick throttle presets (stored in bits/sec).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QosCfg {
+    pub unit: NetSpeedUnit,
+    /// Three editable preset limits in bits/sec (defaults: 500 KB/s, 2 MB/s, 10 MB/s).
+    pub presets_bps: [u64; 3],
+}
+
+impl Default for QosCfg {
+    fn default() -> Self {
+        Self { unit: NetSpeedUnit::MBps, presets_bps: [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8] }
+    }
+}
+
+impl QosCfg {
+    pub fn clamp(&mut self) {
+        for p in &mut self.presets_bps {
+            *p = (*p).clamp(MIN_BPS, MAX_BPS);
+        }
+    }
+}
+
+/// Deterministic Windows QoS policy name (`SmooveQoS_<stem>`) safe for PowerShell and ActiveStore.
+pub fn policy_name_for_exe(exe_path: &str) -> String {
+    let stem = exe_stem(exe_path);
+    let safe: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(48).collect();
+    if safe.is_empty() {
+        "SmooveQoS_app".into()
+    } else {
+        format!("SmooveQoS_{safe}")
+    }
+}
+
+/// Format a QoS throttle limit (in bits/sec) for buttons and labels (`0` = Unlimited).
+pub fn format_limit(bps: u64, unit: NetSpeedUnit) -> String {
+    if bps == 0 {
+        return "Unlimited".into();
+    }
+    match unit {
+        NetSpeedUnit::MBps => {
+            let bytes_s = bps as f64 / 8.0;
+            if bytes_s >= 1024.0 * 1024.0 {
+                let mb = bytes_s / (1024.0 * 1024.0);
+                if (mb - mb.round()).abs() < 0.05 {
+                    format!("{:.0} MB/s", mb)
+                } else {
+                    format!("{mb:.1} MB/s")
+                }
+            } else {
+                format!("{:.0} KB/s", (bytes_s / 1024.0).round())
+            }
+        }
+        NetSpeedUnit::Mbps => {
+            let mbps = bps as f64 / 1_000_000.0;
+            if mbps >= 1.0 {
+                if (mbps - mbps.round()).abs() < 0.05 {
+                    format!("{:.0} Mbps", mbps)
+                } else {
+                    format!("{mbps:.1} Mbps")
+                }
+            } else {
+                format!("{:.0} Kbps", (bps as f64 / 1_000.0).round())
+            }
+        }
+    }
+}
+
+/// Format a live network speed (given in **bytes/sec**) in the user's preferred unit (`MB/s` or `Mbps`).
+pub fn format_live_rate(bytes_per_sec: f64, unit: NetSpeedUnit) -> String {
+    let v = bytes_per_sec.max(0.0);
+    match unit {
+        NetSpeedUnit::MBps => {
+            const K: f64 = 1024.0;
+            if v >= K * K * K {
+                format!("{:.1} GB/s", v / (K * K * K))
+            } else if v >= K * K {
+                format!("{:.1} MB/s", v / (K * K))
+            } else if v >= K {
+                format!("{:.0} KB/s", v / K)
+            } else {
+                format!("{v:.0} B/s")
+            }
+        }
+        NetSpeedUnit::Mbps => {
+            let bits = v * 8.0;
+            if bits >= 1_000_000_000.0 {
+                format!("{:.1} Gbps", bits / 1_000_000_000.0)
+            } else if bits >= 1_000_000.0 {
+                format!("{:.1} Mbps", bits / 1_000_000.0)
+            } else if bits >= 1_000.0 {
+                format!("{:.0} Kbps", bits / 1_000.0)
+            } else {
+                format!("{bits:.0} bps")
+            }
+        }
+    }
+}
+
+/// Parse user text (e.g. `"2"`, `"500 KB/s"`, `"16 Mbps"`) into bits/sec, clamped to `[MIN_BPS, MAX_BPS]`.
+pub fn parse_preset_input(raw: &str, default_unit: NetSpeedUnit) -> Option<u64> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    let num_str: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',').collect();
+    let val: f64 = num_str.replace(',', ".").parse().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let rest = s[num_str.len()..].trim();
+    let bps = if rest.starts_with("kb/s") || rest.starts_with("kib") {
+        val * 1024.0 * 8.0
+    } else if rest.starts_with("mb/s") || rest.starts_with("mib") {
+        val * 1024.0 * 1024.0 * 8.0
+    } else if rest.starts_with("kbps") {
+        val * 1_000.0
+    } else if rest.starts_with("mbps") {
+        val * 1_000_000.0
+    } else {
+        match default_unit {
+            NetSpeedUnit::MBps => val * 1024.0 * 1024.0 * 8.0,
+            NetSpeedUnit::Mbps => val * 1_000_000.0,
+        }
+    };
+    Some((bps.round() as u64).clamp(MIN_BPS, MAX_BPS))
+}
 
 /// Hardcoded system, security sensor, and self-protection deny-list (lowercase without `.exe`).
 const PROTECTED_SYSTEM_EXES: &[&str] = &[
@@ -135,5 +276,13 @@ mod tests {
         assert!(up.contains("Set-NetQosPolicy") && up.contains("New-NetQosPolicy") && up.contains("ActiveStore"));
         let rm = build_upsert_script("Smoove_Brave", r"C:\Apps\brave.exe", 0).unwrap();
         assert!(rm.contains("Remove-NetQosPolicy"));
+        assert_eq!(policy_name_for_exe(r"C:\Apps\brave.exe"), "SmooveQoS_brave");
+        assert_eq!(format_limit(0, NetSpeedUnit::MBps), "Unlimited");
+        assert_eq!(format_limit(500 * 1024 * 8, NetSpeedUnit::MBps), "500 KB/s");
+        assert_eq!(format_limit(2 * 1024 * 1024 * 8, NetSpeedUnit::MBps), "2 MB/s");
+        assert_eq!(format_limit(16_000_000, NetSpeedUnit::Mbps), "16 Mbps");
+        assert_eq!(parse_preset_input("2", NetSpeedUnit::MBps), Some(2 * 1024 * 1024 * 8));
+        assert_eq!(parse_preset_input("16", NetSpeedUnit::Mbps), Some(16_000_000));
+        assert_eq!(parse_preset_input("500 KB/s", NetSpeedUnit::Mbps), Some(500 * 1024 * 8));
     }
 }

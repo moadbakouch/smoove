@@ -77,6 +77,36 @@ pub fn classify_vpn_adapter(name: &str, desc: &str) -> Option<String> {
     None
 }
 
+/// Detect whether an active Windows VPN network tunnel adapter is currently connected (event-driven; never poll at rest).
+pub fn detect_active_vpn() -> Option<VpnStatus> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+    let mut size = 16384u32;
+    let mut buf = vec![0u8; size as usize];
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let res = unsafe { GetAdaptersAddresses(0, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
+    if res != 0 {
+        buf.resize(size as usize, 0);
+        if unsafe { GetAdaptersAddresses(0, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) } != 0 {
+            return None;
+        }
+    }
+    let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !cur.is_null() {
+        let adapter = unsafe { &*cur };
+        if adapter.OperStatus == IfOperStatusUp {
+            let name = unsafe { adapter.FriendlyName.to_string().unwrap_or_default() };
+            let desc = unsafe { adapter.Description.to_string().unwrap_or_default() };
+            if let Some(provider) = classify_vpn_adapter(&name, &desc) {
+                return Some(VpnStatus { name, provider });
+            }
+        }
+        cur = adapter.Next;
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FanSensor {
     pub name: String,

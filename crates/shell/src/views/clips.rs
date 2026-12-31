@@ -305,7 +305,61 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     }
     row.cut_right(6.0);
     ui.button(row, None, tr("Paste"), Kind::Primary, Act::Paste(i.id));
-    a.cut_bottom(10.0);
+    a.cut_bottom(8.0);
+
+    // Context-aware smart actions (email quick replies, URL cleaner, JSON pretty/minify, auto-format, file convert).
+    match &i.kind {
+        StashKind::Text(t) => {
+            let smart = smooth_core::clip_smart::smart_actions(t);
+            if !smart.is_empty() {
+                let mut bar = a.cut_bottom(30.0);
+                for act_item in smart.into_iter().take(3) {
+                    let w = (ui.p.measure(&act_item.label, 11.5, 600) + 18.0).min(bar.w);
+                    if bar.w < w {
+                        break;
+                    }
+                    let act = if act_item.ask_ai { Act::AskUsual(act_item.output) } else { Act::Copy(act_item.output) };
+                    ui.button(bar.cut_left(w), None, &act_item.label, Kind::Normal, act);
+                    bar.cut_left(6.0);
+                }
+                a.cut_bottom(6.0);
+            }
+        }
+        StashKind::Image(p) => {
+            let targets = smooth_core::convert::targets_for(std::path::Path::new(p));
+            if !targets.is_empty() {
+                let mut bar = a.cut_bottom(30.0);
+                for tgt in targets.into_iter().take(3) {
+                    let lbl = format!("→ {}", tgt.ext().to_ascii_uppercase());
+                    let w = (ui.p.measure(&lbl, 11.5, 600) + 18.0).min(bar.w);
+                    if bar.w < w {
+                        break;
+                    }
+                    ui.button(bar.cut_left(w), None, &lbl, Kind::Normal, Act::ConvertFile(p.clone(), tgt));
+                    bar.cut_left(6.0);
+                }
+                a.cut_bottom(6.0);
+            }
+        }
+        StashKind::Files(f) if f.len() == 1 => {
+            let p = &f[0];
+            let targets = smooth_core::convert::targets_for(std::path::Path::new(p));
+            if !targets.is_empty() {
+                let mut bar = a.cut_bottom(30.0);
+                for tgt in targets.into_iter().take(3) {
+                    let lbl = format!("→ {}", tgt.ext().to_ascii_uppercase());
+                    let w = (ui.p.measure(&lbl, 11.5, 600) + 18.0).min(bar.w);
+                    if bar.w < w {
+                        break;
+                    }
+                    ui.button(bar.cut_left(w), None, &lbl, Kind::Normal, Act::ConvertFile(p.clone(), tgt));
+                    bar.cut_left(6.0);
+                }
+                a.cut_bottom(6.0);
+            }
+        }
+        _ => {}
+    }
 
     let mut facts = vec![ago(st, i.at), about(i)];
     if let Some(p) = i.picture.filter(|p| p.bytes > 0) {

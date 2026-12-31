@@ -23,6 +23,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Suggestions** (`habits.json`): how often, and on which days, you did something for which there is a quicker way. Only numbers and days, and no names of apps, files or searches. You can switch it off.
 - **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.
 - **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
+- **Optional tools** (`tools`): optional local binaries (`ffmpeg`, `scrcpy`) placed in `%LOCALAPPDATA%\Smoove\tools` only if you choose to use local media conversion or Android screen mirroring.
 
 What you type into the search is never written to disk, unless you ask an AI with it.
 

@@ -610,6 +610,8 @@ pub enum Act {
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
+    /// Convert a file in the background to `TargetFormat`.
+    ConvertFile(String, smooth_core::convert::TargetFormat),
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),

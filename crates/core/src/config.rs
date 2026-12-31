@@ -798,6 +798,15 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// Hide non-task pills (Notifications, Weather, Stats, AI, etc.) while Focus Mode is active.
+    pub focus_hide_pills: bool,
+    /// Run built-in 25/5/15 Pomodoro cycles from the Clock/Focus button.
+    pub pomodoro: bool,
+    pub pomodoro_break_minutes: i64,
+    /// Show countdown timers to upcoming deadlines in Home/Calendar.
+    pub show_deadlines: bool,
+    /// Automatic Work vs Personal time-of-day app grouping.
+    pub modes: crate::productivity::ModeSchedule,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1175,6 +1184,11 @@ impl Default for Home {
             notifications: true,
             calendar: true,
             focus_minutes: 25,
+            focus_hide_pills: true,
+            pomodoro: true,
+            pomodoro_break_minutes: 5,
+            show_deadlines: true,
+            modes: crate::productivity::ModeSchedule::default(),
         }
     }
 }
@@ -1401,6 +1415,7 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.home.pomodoro_break_minutes = self.home.pomodoro_break_minutes.clamp(1, 60);
         let mut seen = vec![];
         self.home.blocks.retain(|b| {
             !seen.contains(b) && {

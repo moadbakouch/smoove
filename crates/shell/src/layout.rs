@@ -142,7 +142,17 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     let vertical = st.cfg.bar.edge.vertical();
     let span = if vertical { ctx.h } else { ctx.w };
     let gap = st.cfg.bar.gap;
-    let order: Vec<Island> = st.cfg.bar.order.iter().copied().filter(|i| *i != Island::Notifications || st.cfg.alerts.center == NotesPlace::Pill).collect();
+    let focus_filter = st.focus_active() && st.cfg.home.focus_hide_pills;
+    let home_i = crate::overlay::home_island(st);
+    let order: Vec<Island> = st
+        .cfg
+        .bar
+        .order
+        .iter()
+        .copied()
+        .filter(|i| *i != Island::Notifications || st.cfg.alerts.center == NotesPlace::Pill)
+        .filter(|i| !focus_filter || matches!(i, Island::Pill | Island::Apps | Island::Status) || *i == home_i)
+        .collect();
     let mid = order.iter().position(|i| *i == Island::Pill).or_else(|| order.iter().position(|i| *i == Island::Apps)).unwrap_or(0);
     let main_len = |i: Island, ctx: Ctx| {
         let s = bar::size(st, sh, ctx, i);
@@ -686,6 +696,19 @@ pub mod tests {
         let regrown = islands(&st, &sh, &mut ctx).into_iter().find(|p| p.0 == Island::Apps).unwrap().1;
         assert!((regrown.w - capped.w).abs() <= 1.0, "must stop at last dragged cap: regrown={} capped={}", regrown.w, capped.w);
         assert!(ctx.apps < 8, "overflow dots must reappear at cap: shown={}", ctx.apps);
+    }
+    #[test]
+    fn focus_mode_hides_non_task_pills_and_restores_them() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Memory, Island::Cpu, Island::Pill, Island::Apps, Island::Ai, Island::Status];
+        st.cfg.home.focus_hide_pills = true;
+        st.timer = Some(crate::state::Timer { total: 1500, ends: std::time::Instant::now() + std::time::Duration::from_secs(1500), paused: None, focus: true });
+        let during: Vec<Island> = islands(&st, &sh, &mut ctx).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(during, vec![Island::Pill, Island::Apps, Island::Status]);
+        st.timer = None;
+        let after: Vec<Island> = islands(&st, &sh, &mut ctx).into_iter().map(|(i, _)| i).collect();
+        assert!(after.contains(&Island::Memory) && after.contains(&Island::Cpu) && after.contains(&Island::Ai));
     }
     #[test]
     fn free_islands_leave_the_space_between_them_empty() {

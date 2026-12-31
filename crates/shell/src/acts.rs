@@ -1115,6 +1115,18 @@ impl App {
                 self.say(if self.st.keep_awake { tr("Keep Awake is on") } else { tr("Keep Awake is off") }, "");
                 self.dirty |= topic::VIEW;
             }
+            Act::LaunchScrcpy => {
+                let serial = smooth_platform::scrcpy::list_adb_devices().into_iter().next().map(|d| d.serial);
+                match smooth_platform::scrcpy::launch_scrcpy(serial.as_deref(), &smooth_core::lanshare::ScrcpyPreset::default()) {
+                    Ok(()) => self.say("scrcpy", tr("Android screen mirror started")),
+                    Err(e) => self.say("scrcpy", &e),
+                }
+            }
+            Act::OpenCameraPreview => {
+                if let Err(e) = smooth_platform::scrcpy::open_camera_preview() {
+                    self.say(tr("Camera preview"), &e);
+                }
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),

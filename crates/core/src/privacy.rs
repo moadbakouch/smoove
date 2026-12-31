@@ -128,6 +128,10 @@ mod tests {
             ("claude.ai", "Claude Code"),
             // Optional on-device Whisper speech model, downloaded only when the user enables Local voice.
             ("huggingface.co", "Local voice"),
+            // Offline mobile store QR links for LAN Share (LocalSend v2 compatible; never contacted by Smoove).
+            ("apps.apple.com", "LAN Share"),
+            ("play.google.com", "LAN Share"),
+            ("localsend.org", "LAN Share"),
             // The name of a format, not a place.
             ("www.microsoft.com", ""),
         ];

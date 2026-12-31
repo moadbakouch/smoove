@@ -1254,6 +1254,38 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
             });
+            l.group(tr("Power tools & LAN Share"), |l| {
+                l.tags("keep awake amphetamine caffeine sleep display screen").switch(
+                    tr("Keep awake"),
+                    tr("Prevents Windows from sleeping or dimming the screen until turned off"),
+                    st.keep_awake,
+                    Act::KeepAwakeToggle,
+                );
+                l.tags("lan share beam localsend transfer files local network wifi")
+                    .toggle(tr("LAN Share (Beam)"), tr("Compatible with LocalSend (Apache 2.0)"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
+                if cfg.lan_share.enabled {
+                    l.tags("lan share localsend games pause").toggle(
+                        tr("Pause LAN Share in games"),
+                        tr("Stops multicast discovery while a fullscreen game is active"),
+                        cfg.lan_share.pause_in_games,
+                        |c| c.lan_share.pause_in_games ^= true,
+                    );
+                    l.tags("lan share localsend auto accept")
+                        .toggle(tr("Auto-accept transfers"), tr("Saves incoming files directly without asking"), cfg.lan_share.auto_accept, |c| c.lan_share.auto_accept ^= true);
+                }
+                l.tags("scrcpy android phone mirror usb screen").button(
+                    tr("Android screen mirror (scrcpy)"),
+                    tr("Launches scrcpy directly for your connected Android device"),
+                    tr("Launch"),
+                    Act::LaunchScrcpy,
+                );
+                l.tags("camera preview webcam video").button(
+                    tr("Camera preview"),
+                    tr("Opens a quick camera check without keeping your webcam active in the background"),
+                    tr("Open"),
+                    Act::OpenCameraPreview,
+                );
+            });
             l.group(tr("Start afresh"), reset_all);
         }
         Page::Look => {

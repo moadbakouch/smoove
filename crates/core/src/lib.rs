@@ -20,6 +20,7 @@ pub mod ics;
 pub mod jump;
 pub mod kbd;
 pub mod kept;
+pub mod lanshare;
 pub mod layout;
 pub mod match_win;
 pub mod notes;

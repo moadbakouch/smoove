@@ -521,6 +521,7 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub voice: VoiceCfg,
+    pub lan_share: crate::lanshare::LanShareCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1357,6 +1358,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             voice: section(&t, "voice"),
+            lan_share: section(&t, "lan_share"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);

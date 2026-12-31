@@ -243,7 +243,13 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
             } else {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Err(if !err.is_empty() { err } else if !stdout.is_empty() { stdout } else { "BCU uninstall did not finish cleanly".into() })
+                Err(if !err.is_empty() {
+                    err
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    "BCU uninstall did not finish cleanly".into()
+                })
             }
         }
     }

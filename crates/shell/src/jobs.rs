@@ -447,11 +447,7 @@ pub fn phone_resize(link: &Link, preset: os::scrcpy::MirrorSize) {
 pub fn fix_smoovedrop_firewall(link: &Link, port: u16) {
     let link = link.clone();
     thread("smoovedrop-fw", move || {
-        let exe = if crate::install::target_exe().is_file() {
-            crate::install::target_exe()
-        } else {
-            std::env::current_exe().unwrap_or_default()
-        };
+        let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
         let req = os::admin_helper::AdminRequest::EnsureLanShareFirewallAll { exe_path: exe.to_string_lossy().into_owned(), port };
         let res = os::admin_helper::run_request(&req);
         link.send(Msg::PhoneResult(res));
@@ -582,11 +578,7 @@ pub fn apps(link: &Link) {
         }
         // Discover Epic Games titles (e.g. Rocket League) and verified Uninstall-registered apps lacking Start shortcuts.
         for g in os::apps::epic_games().into_iter().chain(os::apps::extra_installed_apps()) {
-            let dup = v.iter().any(|a| {
-                a.id.eq_ignore_ascii_case(&g.id)
-                    || (!g.target.is_empty() && a.target.eq_ignore_ascii_case(&g.target))
-                    || a.name.eq_ignore_ascii_case(&g.name)
-            });
+            let dup = v.iter().any(|a| a.id.eq_ignore_ascii_case(&g.id) || (!g.target.is_empty() && a.target.eq_ignore_ascii_case(&g.target)) || a.name.eq_ignore_ascii_case(&g.name));
             if !dup {
                 v.push(g);
             }

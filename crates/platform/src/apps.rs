@@ -277,19 +277,11 @@ pub fn parse_epic_manifest(json: &str) -> Option<App> {
     if name.is_empty() || loc.is_empty() {
         return None;
     }
-    let exe_path = if !launch_exe.is_empty() {
-        PathBuf::from(loc).join(launch_exe.replace('/', "\\"))
-    } else {
-        PathBuf::new()
-    };
+    let exe_path = if !launch_exe.is_empty() { PathBuf::from(loc).join(launch_exe.replace('/', "\\")) } else { PathBuf::new() };
     let target = if exe_path.is_file() { exe_path.to_string_lossy().into_owned() } else { String::new() };
     let id = if !target.is_empty() {
         target.clone()
-    } else if let (Some(ns), Some(item), Some(app)) = (
-        v.get("CatalogNamespace").and_then(|x| x.as_str()),
-        v.get("CatalogItemId").and_then(|x| x.as_str()),
-        v.get("AppName").and_then(|x| x.as_str()),
-    ) {
+    } else if let (Some(ns), Some(item), Some(app)) = (v.get("CatalogNamespace").and_then(|x| x.as_str()), v.get("CatalogItemId").and_then(|x| x.as_str()), v.get("AppName").and_then(|x| x.as_str())) {
         format!("com.epicgames.launcher://apps/{ns}%3A{item}%3A{app}?action=launch&silent=true")
     } else {
         return None;

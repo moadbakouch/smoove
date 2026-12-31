@@ -186,10 +186,8 @@ pub fn parse_mdns_services(output: &str) -> Vec<MdnsDevice> {
         }
         let pairing = kind.contains("_adb-tls-pairing");
         let connect = kind.contains("_adb-tls-connect");
-        if pairing || connect {
-            if !out.iter().any(|d: &MdnsDevice| d.ip_port == addr) {
-                out.push(MdnsDevice { name: name.into(), ip_port: addr.into(), pairing });
-            }
+        if (pairing || connect) && !out.iter().any(|d: &MdnsDevice| d.ip_port == addr) {
+            out.push(MdnsDevice { name: name.into(), ip_port: addr.into(), pairing });
         }
     }
     out

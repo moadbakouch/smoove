@@ -32,6 +32,7 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Alerts => (g::BELL, tr("Notifications"), tr("Banners, notification centre, codes and muted apps")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts and menus"), tr("System shortcuts, Smoove Preview, desktop and Explorer menus")),
         Page::Ai => (g::AI, tr("AI"), tr("Assistants, local models, usage limits and alerts")),
+        Page::Tools => (g::PHONE, tr("Devices and tools"), tr("Phone Mirroring, SmooveDrop, Camera, Keep awake, Network limits and Admin")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
         Page::Hints => (g::LAMP, tr("Hints"), tr("What is easy to miss, all in one place")),
@@ -45,7 +46,7 @@ fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
     [
         (tr("Look and bar"), &[Page::General, Page::Look, Page::Bar, Page::Apps]),
         (tr("Workflow"), &[Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games]),
-        (tr("Integrations"), &[Page::Ai, Page::Feeds]),
+        (tr("Devices and AI"), &[Page::Tools, Page::Ai, Page::Feeds]),
         (tr("System"), if mine { &[Page::Privacy, Page::Hints, Page::About, Page::Users] } else { &[Page::Privacy, Page::Hints, Page::About] }),
     ]
 }
@@ -1265,55 +1266,53 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
             });
-            l.group(tr("Power tools & LAN Share"), |l| {
-                l.tags("admin helper uac elevation privilege qos firewall").button(
+            l.group(tr("Start afresh"), reset_all);
+        }
+        Page::Tools => {
+            l.group(tr("Unified Admin Helper"), |l| {
+                l.tags("admin helper uac elevation privilege qos firewall scrcpy bcu").button(
                     tr("Admin Helper"),
                     if st.admin_helper {
-                        tr("Enabled once — runs QoS limits and SmooveDrop firewall silently with no UAC prompts")
+                        tr("Enabled once — runs QoS limits, SmooveDrop firewall, USB drivers, and Deep Uninstall silently with no UAC prompts")
                     } else {
-                        tr("Enable once so QoS throttling and SmooveDrop firewall work silently with no UAC prompts")
+                        tr("Approve once so QoS throttling, SmooveDrop firewall, and Deep Uninstall work silently with no future UAC prompts")
                     },
                     if st.admin_helper { tr("Remove") } else { tr("Enable once") },
                     if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
                 );
-                l.tags("network speed unit mb/s mbps throttle qos").pick(
-                    tr("Network speed unit"),
-                    tr("Applies to the Network pill and per-app throttle presets"),
-                    &[
-                        (tr("MB/s"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::MBps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::MBps)),
-                        (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
-                    ],
+            });
+            l.group(tr("Phone Mirroring (Android only)"), |l| {
+                l.tags("scrcpy android phone mirror usb wireless screen").button(
+                    tr("Phone Mirroring"),
+                    tr("Bundled inside Smoove — mirrors over USB or Wi-Fi with lockscreen PIN unlock, live controls, and zero extra installs"),
+                    tr("Open"),
+                    Act::OpenInMainPill(HomeTab::Phone),
                 );
-                l.tags("qos throttle preset speed limit").pick(
-                    tr("Throttle presets"),
-                    tr("Quick speed-limit buttons in the Network pill"),
-                    &[
-                        (
-                            tr("Light (500 KB/s · 2 · 10 MB/s)"),
-                            cfg.qos.presets_bps == [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8]),
-                        ),
-                        (
-                            tr("Medium (1 · 5 · 25 MB/s)"),
-                            cfg.qos.presets_bps == [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8]),
-                        ),
-                        (
-                            tr("Fast (2 · 15 · 50 MB/s)"),
-                            cfg.qos.presets_bps == [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8]),
-                        ),
-                    ],
+                let p = &st.phone_preset;
+                l.tags("scrcpy phone mirror resolution fps bitrate quality").button(
+                    tr("Stream quality"),
+                    &format!("{}p · {} Mbps · {} FPS", p.max_size, p.bitrate_mbps, p.max_fps),
+                    tr("Cycle FPS"),
+                    Act::PhoneCycleFps,
                 );
-                l.tags("keep awake amphetamine caffeine sleep display screen").switch(
-                    tr("Keep awake"),
-                    tr("Prevents Windows from sleeping or dimming the screen until turned off"),
-                    st.keep_awake,
-                    Act::KeepAwakeToggle,
+                l.tags("scrcpy phone mirror audio screen stay awake").switch(tr("Forward phone audio"), "", p.audio, Act::PhoneToggleAudio);
+                l.tags("scrcpy phone mirror stay awake alt tab").switch(
+                    tr("Keep phone screen awake while mirroring"),
+                    tr("Recommended if you frequently Alt + Tab"),
+                    p.stay_awake,
+                    Act::PhoneToggleStayAwake,
                 );
+            });
+            l.group("SmooveDrop", |l| {
                 l.tags("lan share beam smoovedrop localsend transfer files local network wifi")
                     .toggle("SmooveDrop", tr("Compatible with LocalSend (Apache 2.0)"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
                 if cfg.lan_share.enabled {
+                    l.tags("smoovedrop open panel nearby devices").button(
+                        tr("Open SmooveDrop"),
+                        tr("Send files, clipboard text, or scan Mobile QR"),
+                        tr("Open"),
+                        Act::OpenInMainPill(HomeTab::SmooveDrop),
+                    );
                     l.tags("smoovedrop progress pill notifications transfer").pick(
                         tr("SmooveDrop transfer progress"),
                         tr("Where active file transfers are displayed"),
@@ -1348,21 +1347,75 @@ fn rows(l: &mut List, p: Page) {
                     );
                     l.tags("lan share smoovedrop localsend auto accept")
                         .toggle(tr("Auto-accept transfers"), tr("Saves incoming files directly without asking"), cfg.lan_share.auto_accept, |c| c.lan_share.auto_accept ^= true);
+                    l.tags("smoovedrop firewall public private wifi").button(
+                        tr("Windows Firewall (Private & Public Wi-Fi)"),
+                        tr("Allows LocalSend discovery on phones even if Windows marks your Wi-Fi as Public"),
+                        tr("Fix Public Wi-Fi"),
+                        Act::SmooveDropFixFirewall,
+                    );
                 }
-                l.tags("scrcpy android phone mirror usb wireless screen").button(
-                    tr("Phone Mirroring (Android only)"),
-                    tr("Bundled inside Smoove — mirrors over USB or Wi-Fi with zero extra installs"),
+            });
+            l.group(tr("Keep awake, Shelf & Camera"), |l| {
+                l.tags("keep awake amphetamine caffeine sleep display screen timer").switch(
+                    tr("Keep awake"),
+                    tr("Prevents Windows from sleeping or dimming the screen; auto-pauses below 15% laptop battery"),
+                    st.keep_awake,
+                    Act::KeepAwakeToggle,
+                );
+                l.tags("file shelf boringnotch drag drop").button(
+                    tr("File Shelf"),
+                    tr("Drop files here to hold them across apps and drag them straight out anytime"),
                     tr("Open"),
-                    Act::Open(What::Widget(Island::PhoneMirror)),
+                    Act::OpenInMainPill(HomeTab::Shelf),
                 );
                 l.tags("camera mirror preview webcam video").button(
                     tr("Camera Mirror"),
                     tr("Opens a live embedded camera check; webcam turns off immediately when closed"),
                     tr("Open"),
-                    Act::Open(What::Widget(Island::Camera)),
+                    Act::OpenInMainPill(HomeTab::Camera),
                 );
+                l.tags("camera flip mirror horizontal").toggle(tr("Mirror camera horizontally"), "", cfg.camera.mirrored, |c| c.camera.mirrored ^= true);
             });
-            l.group(tr("Start afresh"), reset_all);
+            l.group(tr("Network throttling (QoS)"), |l| {
+                l.tags("network speed unit mb/s mbps throttle qos").pick(
+                    tr("Network speed unit"),
+                    tr("Applies to the Network pill and per-app throttle presets"),
+                    &[
+                        (tr("MB/s"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::MBps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::MBps)),
+                        (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
+                    ],
+                );
+                l.tags("qos throttle preset speed limit").pick(
+                    tr("Throttle presets"),
+                    tr("Quick speed-limit buttons in the Network pill"),
+                    &[
+                        (
+                            tr("Light (500 KB/s · 2 · 10 MB/s)"),
+                            cfg.qos.presets_bps == [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8]),
+                        ),
+                        (
+                            tr("Medium (1 · 5 · 25 MB/s)"),
+                            cfg.qos.presets_bps == [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8]),
+                        ),
+                        (
+                            tr("Fast (2 · 15 · 50 MB/s)"),
+                            cfg.qos.presets_bps == [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8]),
+                        ),
+                    ],
+                );
+                l.note(tr("Anti-cheats, Windows system processes, and security sensors are strictly protected and can never be throttled."));
+            });
+            l.group(tr("Deep Uninstaller (BCU)"), |l| {
+                let installed = smooth_platform::bcu::bcu_console_path().is_some();
+                l.note(if installed {
+                    tr("Bulk Crap Uninstaller (Apache 2.0) is privately installed inside Smoove and ready for Deep uninstall from any app menu.")
+                } else {
+                    tr("Bulk Crap Uninstaller (Apache 2.0) downloads privately inside Smoove on first Deep uninstall — hidden from Windows Search.")
+                });
+            });
         }
         Page::Look => {
             l.group(tr("Theme"), |l| {

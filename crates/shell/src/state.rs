@@ -186,6 +186,8 @@ pub enum Page {
     Games,
     /// Unified AI assistants, local models & usage limits.
     Ai,
+    /// Devices & Tools: Phone Mirroring, SmooveDrop, Camera, Keep Awake, Shelf, QoS & Admin Helper.
+    Tools,
     Feeds,
     Privacy,
     /// What no button tells anybody about.
@@ -197,8 +199,23 @@ pub enum Page {
     Users,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Apps, Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games, Page::Ai, Page::Feeds, Page::Privacy, Page::Hints, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Apps,
+        Page::Windows,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Games,
+        Page::Tools,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::Hints,
+        Page::About,
+    ];
 
     /// Take over from `from` whatever can be changed on this page.
     pub fn copy(self, from: &Config, to: &mut Config) {
@@ -209,6 +226,8 @@ impl Page {
                 (to.general.seconds, to.general.clock_calendar, to.general.clocks) = (c.general.seconds, c.general.clock_calendar, c.general.clocks);
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
+            }
+            Page::Tools => {
                 to.lan_share = c.lan_share;
                 to.qos = c.qos;
                 to.camera = c.camera;

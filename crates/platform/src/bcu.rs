@@ -121,9 +121,6 @@ mod tests {
                 {"name": "BCUninstaller_5.8_portable.zip", "browser_download_url": "https://github.com/Klocman/Bulk-Crap-Uninstaller/releases/download/v5.8/portable.zip"}
             ]
         }"#;
-        assert_eq!(
-            find_portable_zip_url(sample).as_deref(),
-            Some("https://github.com/Klocman/Bulk-Crap-Uninstaller/releases/download/v5.8/portable.zip")
-        );
+        assert_eq!(find_portable_zip_url(sample).as_deref(), Some("https://github.com/Klocman/Bulk-Crap-Uninstaller/releases/download/v5.8/portable.zip"));
     }
 }

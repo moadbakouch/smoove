@@ -5891,9 +5891,7 @@ impl App {
                     // Release any tucked windows on newly disabled monitors cleanly before regrouping!
                     if was.bar.stage.disabled_monitors != now.bar.stage.disabled_monitors {
                         for s in &self.screens {
-                            if now.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name))
-                                && !was.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name))
-                            {
+                            if now.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name)) && !was.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&s.m.name)) {
                                 let tucked: Vec<isize> = self.stage_mgr.strip_groups(s.m.id).into_iter().flat_map(|g| g.windows.iter().copied()).collect();
                                 for h in tucked {
                                     let geom = self.stage_mgr.remembered_geometry(h);

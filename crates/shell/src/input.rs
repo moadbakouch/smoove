@@ -62,6 +62,11 @@ pub enum Grab {
         grab: (f32, f32),
         size: (f32, f32),
     },
+    /// A system tray icon dragged between Control Center and the Status pill on the bar.
+    Tray {
+        key: String,
+        before: Vec<String>,
+    },
     /// A window hanging on the pointer by its picture.
     Window,
     Desktop(isize),
@@ -255,6 +260,16 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
+                    (_, Some(key)) if key.starts_with("tray:") && far > APP_DRAG => {
+                        let tray_key = key[5..].to_string();
+                        let (slot, place) = (*slot, *place);
+                        self.hide_tip();
+                        self.feel(n, slot, place, None);
+                        let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                        let before = self.st.cfg.bar.pinned_tray.clone();
+                        self.grab = Grab::Tray { key: tray_key.clone(), before };
+                        self.drag_tray(n, &tray_key, x, y);
+                    }
                     (_, Some(key)) if key.starts_with("qc:") && far > APP_DRAG && self.st.quick_edit => {
                         if let Some(ctrl) = smooth_core::config::Control::from_key(&key[3..]) {
                             let (slot, place, px, py) = (*slot, *place, *px, *py);
@@ -409,6 +424,10 @@ impl App {
             Grab::QuickControl { ctrl, slot, grab, size } => {
                 let (ctrl, slot, grab, size) = (*ctrl, *slot, *grab, *size);
                 self.drag_quick(n, slot, ctrl, grab, size, (x, y));
+            }
+            Grab::Tray { key, .. } => {
+                let key = key.clone();
+                self.drag_tray(n, &key, x, y);
             }
             Grab::Window | Grab::Desktop(_) => {}
         }
@@ -834,6 +853,13 @@ impl App {
                 self.st.quick_drag = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Tray { before, .. } => {
+                if self.st.cfg.bar.pinned_tray != before {
+                    self.unsaved.config = true;
+                    self.later(Tick::Save, 500);
+                    self.dirty |= topic::TRAY | topic::VIEW;
+                }
+            }
             Grab::Window => self.drop_window(),
             Grab::Desktop(win) if win == h && button == Button::Left && self.screens[n].desktop_rect(&self.st).is_some_and(|r| r.contains(x, y)) => {
                 let at = At { monitor, slot: Slot::Desktop, from: Rect::default(), x, y };
@@ -925,6 +951,10 @@ impl App {
             Grab::QuickControl { .. } => {
                 self.st.quick_drag = None;
                 self.dirty |= topic::VIEW;
+            }
+            Grab::Tray { before, .. } => {
+                self.st.cfg.bar.pinned_tray = before;
+                self.dirty |= topic::TRAY | topic::VIEW;
             }
             Grab::Window => {
                 self.shown.cargo = None;
@@ -1385,6 +1415,29 @@ impl App {
             _ => Menu::Home,
         }
     }
+    /// Drag a tray icon between Control Center and the Status pill on the bar (Bottom, Top, Left, or Right).
+    /// When over the Status pill drop zone, pins/reorders it live so the pill expands smoothly following the drag.
+    fn drag_tray(&mut self, n: usize, key: &str, x: f32, y: f32) {
+        let Some(r) = self.screens[n].island(Island::Status) else { return };
+        let pad = 44.0;
+        let over_status = x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad;
+        let vertical = self.st.cfg.bar.edge.vertical();
+        let before = self.st.cfg.bar.pinned_tray.clone();
+        if over_status {
+            let mut list: Vec<String> = self.st.cfg.bar.pinned_tray.iter().filter(|k| k.as_str() != key).cloned().collect();
+            let slot_sz = 28.0;
+            let rel = if vertical { (y - (r.y + 8.0)).max(0.0) } else { (x - (r.x + 12.0)).max(0.0) };
+            let idx = ((rel / slot_sz).floor() as usize).min(list.len());
+            list.insert(idx, key.to_string());
+            self.st.cfg.bar.pinned_tray = list;
+        } else {
+            self.st.cfg.bar.pinned_tray.retain(|k| k != key);
+        }
+        if self.st.cfg.bar.pinned_tray != before {
+            self.dirty |= topic::TRAY | topic::VIEW;
+        }
+    }
+
     fn edge_at(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<bool> {
         if self.st.cfg.bar.locked {
             return None;

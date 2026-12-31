@@ -232,12 +232,11 @@ impl App {
         }
     }
 
-    /// Start or stop the low-CPU offline wake-word listener based on config, mic availability, and game state.
+    /// Start or stop the low-CPU offline wake-word listener based on config and game state.
+    /// Uses WASAPI Shared Mode so it keeps working even while Discord, games, or browsers use the mic.
     pub fn sync_wake_listener(&mut self) {
-        let other_mic = self.st.in_use.microphone.iter().any(|p| !p.to_ascii_lowercase().ends_with("smoove.exe"));
         let allow_now = !self.st.playing || self.st.cfg.voice.wake_in_fullscreen;
-        let want =
-            self.st.cfg.voice.enabled && self.st.cfg.voice.wake_word && self.st.voice_ready && !self.st.voice_phase.active() && !other_mic && allow_now && !self.run.trial && !self.run.hands_off;
+        let want = self.st.cfg.voice.enabled && self.st.cfg.voice.wake_word && self.st.voice_ready && !self.st.voice_phase.active() && allow_now && !self.run.trial && !self.run.hands_off;
         if want {
             if self.voice_wake.is_none() {
                 let link = self.link.clone();
@@ -768,55 +767,48 @@ impl App {
                 self.notify_self("voice-act", format!("{expr} = {ans}"), tr("Copied to clipboard"), 7, To::SelfToggle, None);
             }
             LocalIntent::LaunchApp(query) => {
-                if self.st.apps.iter().any(|a| a.id == query) {
-                    let name = self.st.app_name(&query);
-                    if !self.windows_of(&query).is_empty() {
-                        self.show(&query);
-                    } else {
-                        self.act(Act::Launch(query), at);
-                    }
-                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
-                } else if let Some(id) = self.voice_resolve_running_app_id(&query) {
-                    let name = self.st.app_name(&id);
-                    self.show(&id);
-                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
-                } else if let Some(hwnd) = self.voice_match_windows(&query).first().copied() {
-                    wins::activate(hwnd);
-                    self.notify_self("voice-act", tr("Opening"), query, 4, To::SelfToggle, None);
-                } else if let Some(id) = self.voice_resolve_installed_app_id(&query) {
-                    let name = self.st.app_name(&id);
-                    self.act(Act::Launch(id), at);
-                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
-                } else if let Some((name, path)) =
-                    self.st.recent.iter().filter_map(|(n, p)| smooth_core::voice::fuzzy_app_score(&query, n, p).map(|s| ((n.clone(), p.clone()), s))).max_by_key(|&(_, s)| s).map(|(x, _)| x)
-                {
-                    self.act(Act::Url(path), at);
-                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
-                } else {
-                    self.notify_self("voice-act", tr("App not found"), query, 4, To::SelfToggle, None);
+                if self.voice_open_anything(&query, at) {
+                    return;
                 }
+                self.notify_self("voice-act", tr("App not found"), query, 4, To::SelfToggle, None);
             }
             LocalIntent::OpenUrl(url) => {
                 self.act(Act::Url(url), at);
             }
             LocalIntent::MediaPlayPause => {
-                let _ = self.to.media.send(media::Cmd::Toggle);
+                if self.st.track.is_some() {
+                    let _ = self.to.media.send(media::Cmd::Toggle);
+                } else {
+                    os::keys::send_media_key(0xB3); // VK_MEDIA_PLAY_PAUSE (works on VLC, mpv, browsers, all 3rd-party players)
+                }
             }
             LocalIntent::MediaPause => {
                 if self.st.track.as_ref().is_some_and(|m| m.playing) {
                     let _ = self.to.media.send(media::Cmd::Toggle);
+                } else {
+                    os::keys::send_media_key(0xB3); // VK_MEDIA_PLAY_PAUSE for 3rd-party players without SMTC
                 }
             }
             LocalIntent::MediaPlay => {
                 if self.st.track.as_ref().is_some_and(|m| !m.playing) {
                     let _ = self.to.media.send(media::Cmd::Toggle);
+                } else if self.st.track.is_none() {
+                    os::keys::send_media_key(0xB3);
                 }
             }
             LocalIntent::MediaNext => {
-                let _ = self.to.media.send(media::Cmd::Next);
+                if self.st.track.is_some() {
+                    let _ = self.to.media.send(media::Cmd::Next);
+                } else {
+                    os::keys::send_media_key(0xB0); // VK_MEDIA_NEXT_TRACK
+                }
             }
             LocalIntent::MediaPrev => {
-                let _ = self.to.media.send(media::Cmd::Prev);
+                if self.st.track.is_some() {
+                    let _ = self.to.media.send(media::Cmd::Prev);
+                } else {
+                    os::keys::send_media_key(0xB1); // VK_MEDIA_PREV_TRACK
+                }
             }
             LocalIntent::WhatsPlaying => {
                 let info = self.st.track.as_ref().map(|m| if m.artist.is_empty() { m.title.clone() } else { format!("{} — {}", m.title, m.artist) }).unwrap_or_else(|| tr("Nothing playing").into());
@@ -1095,9 +1087,9 @@ impl App {
         self.dirty |= topic::VIEW;
     }
 
-    /// Build a compact vocabulary prompt for Whisper seeded with Smoove terms + open/pinned apps.
+    /// Build a compact vocabulary prompt for Whisper seeded with wake phrase, Smoove terms, and open apps.
     fn voice_whisper_prompt(&self) -> String {
-        let mut terms: Vec<String> = vec!["Smoove".into(), "StageFlow".into()];
+        let mut terms: Vec<String> = vec![self.st.cfg.voice.wake_phrase.clone(), "Smoove".into(), "StageFlow".into()];
         for w in &self.st.wins {
             let name = self.st.owner.get(&w.hwnd).and_then(|id| self.st.apps.iter().find(|a| &a.id == id).map(|a| a.name.clone())).unwrap_or_else(|| w.exe.trim_end_matches(".exe").to_string());
             if !name.is_empty() && !terms.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
@@ -1245,9 +1237,129 @@ impl App {
         }
     }
 
+    /// Search EVERY app/game/shortcut/window/recent/built-in source Smoove knows and open/focus the best match.
+    fn voice_open_anything(&mut self, query: &str, at: crate::acts::At) -> bool {
+        // 1. Direct app id (from Start Menu)
+        if self.st.apps.iter().any(|a| a.id == query) {
+            let name = self.st.app_name(query);
+            if !self.windows_of(query).is_empty() {
+                self.show(query);
+            } else {
+                self.act(Act::Launch(query.to_string()), at);
+            }
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 2. Currently running app / window (focus immediately)
+        if let Some(id) = self.voice_resolve_running_app_id(query) {
+            let name = self.st.app_name(&id);
+            self.show(&id);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        if let Some(hwnd) = self.voice_match_windows(query).first().copied() {
+            wins::activate(hwnd);
+            self.notify_self("voice-act", tr("Opening"), query, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 3. Installed Start Menu apps (`st.apps`)
+        if let Some(id) = self.voice_resolve_installed_app_id(query) {
+            let name = self.st.app_name(&id);
+            self.act(Act::Launch(id), at);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 4. Desktop & Start Menu shortcuts (`st.shortcuts`)
+        if let Some((name, file)) = self
+            .st
+            .shortcuts
+            .iter()
+            .filter_map(|s| {
+                let stem = std::path::Path::new(&s.file).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| s.id.clone());
+                smooth_core::voice::fuzzy_app_score(query, &stem, &s.program).map(|sc| ((stem, s.file.clone()), sc))
+            })
+            .max_by_key(|&(_, sc)| sc)
+            .map(|(x, _)| x)
+        {
+            self.act(Act::Url(file), at);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 5. Indexed games & programs (`st.folder_index`: Steam, Epic, Riot, folders)
+        if let Some((name, path)) = self
+            .st
+            .folder_index
+            .iter()
+            .filter_map(|e| smooth_core::voice::fuzzy_app_score(query, &e.name, &e.path).map(|sc| ((e.name.clone(), e.path.clone()), sc)))
+            .max_by_key(|&(_, sc)| sc)
+            .map(|(x, _)| x)
+        {
+            self.act(Act::Url(path), at);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 6. User App Folder items (`st.folders`)
+        let mut folder_hit: Option<(String, String, u32)> = None;
+        for f in &self.st.folders {
+            for item in &f.items {
+                if let Some(sc) = smooth_core::voice::fuzzy_app_score(query, &item.name, &item.target) {
+                    if folder_hit.as_ref().is_none_or(|h| sc > h.2) {
+                        folder_hit = Some((item.name.clone(), item.target.clone(), sc));
+                    }
+                }
+            }
+        }
+        if let Some((name, target, _)) = folder_hit {
+            if self.st.apps.iter().any(|a| a.id == target) {
+                self.act(Act::Launch(target), at);
+            } else {
+                self.act(Act::Url(target), at);
+            }
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 7. Built-in Windows tools & common shell commands
+        let low = smooth_core::voice::clean_app_query(query).to_ascii_lowercase();
+        let builtin = match low.as_str() {
+            "notepad" | "bloc-notes" => Some(("Notepad", "notepad.exe")),
+            "calculator" | "calc" | "calculatrice" => Some(("Calculator", "calc.exe")),
+            "paint" | "mspaint" => Some(("Paint", "mspaint.exe")),
+            "task manager" | "taskmgr" | "gestionnaire des tâches" => Some(("Task Manager", "taskmgr.exe")),
+            "explorer" | "file explorer" | "files" | "explorateur" => Some(("File Explorer", "explorer.exe")),
+            "terminal" | "windows terminal" | "wt" => Some(("Terminal", "wt.exe")),
+            "powershell" => Some(("PowerShell", "powershell.exe")),
+            "cmd" | "command prompt" => Some(("Command Prompt", "cmd.exe")),
+            "control panel" => Some(("Control Panel", "control.exe")),
+            "windows settings" => Some(("Settings", "ms-settings:")),
+            _ => None,
+        };
+        if let Some((name, cmd)) = builtin {
+            self.act(Act::Url(cmd.into()), at);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        // 8. Recent files & apps (`st.recent`)
+        if let Some((name, path)) =
+            self.st.recent.iter().filter_map(|(n, p)| smooth_core::voice::fuzzy_app_score(query, n, p).map(|s| ((n.clone(), p.clone()), s))).max_by_key(|&(_, s)| s).map(|(x, _)| x)
+        {
+            self.act(Act::Url(path), at);
+            self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            return true;
+        }
+        false
+    }
+
     pub fn tts_speak_text(&mut self, text: &str) {
+        self.tts_speak_text_inner(text, false);
+    }
+
+    pub fn tts_speak_text_force(&mut self, text: &str) {
+        self.tts_speak_text_inner(text, true);
+    }
+
+    fn tts_speak_text_inner(&mut self, text: &str, force: bool) {
         let text = text.trim();
-        if text.is_empty() || self.st.sound.muted || self.st.cfg.alerts.do_not_disturb {
+        if text.is_empty() || (!force && (self.st.sound.muted || self.st.cfg.alerts.do_not_disturb)) {
             return;
         }
         self.tts_stop();

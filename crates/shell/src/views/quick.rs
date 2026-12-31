@@ -602,6 +602,7 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                         let tip = if pinned { format!("{name} · {}", tr("Pinned to bar (Shift+right-click to unpin)")) } else { format!("{name} · {}", tr("Shift+right-click to pin to bar")) };
                         let s = ui.spot(q, &name, 11.0, Act::Tray(*i));
                         s.alt = Act::TrayMenu(*i);
+                        s.drag = Some(format!("tray:{}", t.pin_key()));
                         s.tip = Some(tip);
                         ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
                         if pinned {

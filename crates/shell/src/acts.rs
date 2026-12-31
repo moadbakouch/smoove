@@ -1049,7 +1049,7 @@ impl App {
             Act::TtsDownload => self.tts_start_download(),
             Act::TtsDownloadCancel => self.tts_cancel_download(),
             Act::TtsDeleteData => self.tts_delete_data(),
-            Act::TtsTest => self.tts_speak_text(tr("Hello! Smoove voice is ready.")),
+            Act::TtsTest => self.tts_speak_text_force(tr("Hello! Smoove voice is ready.")),
             Act::TtsStop => self.tts_stop(),
             Act::VoiceDeleteData => self.voice_delete_data(),
             Act::VoiceRefreshDevices => self.voice_refresh_status(),

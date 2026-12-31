@@ -303,6 +303,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::Wallpaper => vec![page(tr("Colours and theme"), Page::Look)],
                 _ => vec![],
             });
+            v.push(i(g::LOCK, if st.cfg.bar.locked { tr("Unlock pills") } else { tr("Lock pills") }, Act::Set(Rc::new(|c| c.bar.locked ^= true))));
             if id.info() {
                 let id = *id;
                 v.push(i(g::SWITCH, tr("Switch pill…"), Act::Open(What::Menu(Menu::SwitchPill(id)))));
@@ -619,7 +620,20 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Tray(pid, pin_key) => {
+            let pinned = st.cfg.bar.pinned_tray.contains(pin_key);
+            let mut v = vec![];
+            if !pin_key.is_empty() {
+                v.push(i(g::PIN, if pinned { tr("Unpin from bar") } else { tr("Pin to bar") }, Act::TrayPinToggle(pin_key.clone())));
+            }
+            if *pid != 0 && !smooth_platform::wins::is_shell(*pid) {
+                if !v.is_empty() {
+                    v.push(None);
+                }
+                v.push(bad(g::STOP, tr("End task"), Act::EndProcess(*pid)));
+            }
+            v
+        }
         Menu::Note(uid) => {
             let Some(n) = st.note_by_uid(*uid) else { return vec![] };
             let mut v = vec![];

@@ -146,12 +146,18 @@ pub enum LocalIntent {
     WindowClose,
     WindowMinimize,
     WindowMaximize,
+    WindowRestore,
     WindowSnapLeft,
     WindowSnapRight,
     ShowDesktop,
-    /// Switch to or close a running non-system app by id.
+    /// Switch to, close, or force-kill a running non-system app by query/id.
     SwitchApp(String),
     CloseApp(String),
+    KillApp(String),
+    /// Open a recent app or recent file (None = most recent).
+    OpenRecent(Option<String>),
+    /// Immediately stop AI voice readback (TTS).
+    StopSpeaking,
     /// Timer controls.
     StopTimer,
     PauseTimer,
@@ -181,6 +187,7 @@ impl LocalIntent {
                 | Self::MediaNext
                 | Self::MediaPrev
                 | Self::WhatsPlaying
+                | Self::StopSpeaking
                 | Self::SetVolume(_)
                 | Self::AdjustVolume(_)
                 | Self::SetMute(_)
@@ -460,20 +467,69 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         return Some(LocalIntent::WhatsPlaying);
     }
 
-    // 7c. Window & Desktop controls
-    if matches!(low.as_str(), "close window" | "close this window" | "close this" | "ferme cette fenêtre" | "ferme cette fenetre") {
+    // 7b2. Stop TTS speaking immediately
+    if matches!(low.as_str(), "stop talking" | "stop speaking" | "shut up" | "be quiet" | "quiet" | "tais-toi" | "arrête de parler" | "arrete de parler") {
+        return Some(LocalIntent::StopSpeaking);
+    }
+
+    // 7c. Window & Desktop controls (support natural phrasing & pronouns like "maximize it", "close it", "snap it left")
+    if matches!(
+        low.as_str(),
+        "close window" | "close this window" | "close this" | "close it" | "kill this" | "ferme cette fenêtre" | "ferme cette fenetre" | "ferme ça" | "ferme ca" | "ferme-le" | "ferme le"
+    ) {
         return Some(LocalIntent::WindowClose);
     }
-    if matches!(low.as_str(), "minimize" | "minimize window" | "minimize this" | "réduis" | "reduis" | "minimise") {
+    if matches!(
+        low.as_str(),
+        "minimize"
+            | "minimize it"
+            | "minimise"
+            | "minimise it"
+            | "minimize window"
+            | "minimize this"
+            | "minimize this window"
+            | "hide this"
+            | "hide it"
+            | "réduis"
+            | "reduis"
+            | "réduis-le"
+            | "reduis-le"
+    ) {
         return Some(LocalIntent::WindowMinimize);
     }
-    if matches!(low.as_str(), "maximize" | "maximize window" | "maximize this" | "agrandis" | "maximise") {
+    if matches!(
+        low.as_str(),
+        "maximize"
+            | "maximize it"
+            | "maximise"
+            | "maximise it"
+            | "maximize window"
+            | "maximize this"
+            | "maximize this window"
+            | "make it bigger"
+            | "make it full screen"
+            | "full screen"
+            | "fullscreen"
+            | "agrandis"
+            | "agrandis-le"
+            | "plein écran"
+            | "plein ecran"
+    ) {
         return Some(LocalIntent::WindowMaximize);
     }
-    if matches!(low.as_str(), "snap left" | "move window left" | "window left" | "ancre à gauche" | "ancre a gauche") {
+    if matches!(low.as_str(), "restore" | "restore it" | "restore window" | "unmaximize" | "unmaximise" | "make it smaller" | "restaure" | "restaure-le") {
+        return Some(LocalIntent::WindowRestore);
+    }
+    if matches!(
+        low.as_str(),
+        "snap left" | "snap it left" | "put it on the left" | "move it left" | "move window left" | "window left" | "ancre à gauche" | "ancre a gauche" | "mets à gauche" | "mets a gauche"
+    ) {
         return Some(LocalIntent::WindowSnapLeft);
     }
-    if matches!(low.as_str(), "snap right" | "move window right" | "window right" | "ancre à droite" | "ancre a droite") {
+    if matches!(
+        low.as_str(),
+        "snap right" | "snap it right" | "put it on the right" | "move it right" | "move window right" | "window right" | "ancre à droite" | "ancre a droite" | "mets à droite" | "mets a droite"
+    ) {
         return Some(LocalIntent::WindowSnapRight);
     }
     if matches!(low.as_str(), "show desktop" | "go to desktop" | "hide everything" | "montre le bureau" | "affiche le bureau") {
@@ -616,39 +672,190 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         }
     }
 
-    // 13. Switch to / Close / Launch installed app
-    for p in ["switch to ", "focus ", "go to ", "passe à ", "passe a "] {
+    // 13. Recent apps/files, Switch to, Kill, Close, or Launch app (with fuzzy + typo + alias matching!)
+    if matches!(low.as_str(), "open recent" | "open last app" | "open last file" | "reopen last app" | "reopen last" | "ouvre le dernier fichier" | "ouvre l'application récente") {
+        return Some(LocalIntent::OpenRecent(None));
+    }
+    for p in ["open recent ", "reopen ", "open my recent ", "open last ", "ouvre récent ", "ouvre recent ", "rouvre "] {
         if let Some(rest) = strip_prefix_ci(&cleaned, p) {
             let want = rest.trim();
             if !want.is_empty() {
-                if let Some((id, _)) = apps.iter().filter_map(|&(id, name)| crate::search::score(want, name).filter(|&s| s >= 120).map(|s| (id, s))).max_by_key(|&(_, s)| s) {
+                return Some(LocalIntent::OpenRecent(Some(want.to_string())));
+            }
+        }
+    }
+    for p in ["switch to ", "focus ", "go to ", "show ", "passe à ", "passe a ", "affiche "] {
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let want = clean_app_query(rest);
+            if !want.is_empty() {
+                if let Some((id, _)) = best_app_match(&want, apps) {
                     return Some(LocalIntent::SwitchApp(id.to_string()));
                 }
+                return Some(LocalIntent::SwitchApp(want));
             }
         }
     }
-    for p in ["close ", "quit ", "ferme ", "quitte "] {
+    for p in ["kill ", "force close ", "end task ", "terminate ", "tue ", "force ferme "] {
         if let Some(rest) = strip_prefix_ci(&cleaned, p) {
-            let want = rest.trim();
+            let want = clean_app_query(rest);
             if !want.is_empty() {
-                if let Some((id, _)) = apps.iter().filter_map(|&(id, name)| crate::search::score(want, name).filter(|&s| s >= 120).map(|s| (id, s))).max_by_key(|&(_, s)| s) {
-                    return Some(LocalIntent::CloseApp(id.to_string()));
-                }
+                return Some(LocalIntent::KillApp(want));
             }
         }
     }
-    for p in ["open ", "launch ", "start ", "ouvre ", "lance "] {
-        if let Some(rest) = low.strip_prefix(p) {
-            let want = rest.trim();
+    for p in ["close ", "quit ", "exit ", "shut down ", "ferme ", "quitte "] {
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let want = clean_app_query(rest);
             if !want.is_empty() {
-                if let Some((id, _)) = apps.iter().filter_map(|&(id, name)| crate::search::score(want, name).filter(|&s| s >= 120).map(|s| (id, s))).max_by_key(|&(_, s)| s) {
+                return Some(LocalIntent::CloseApp(want));
+            }
+        }
+    }
+    for p in ["open ", "launch ", "start ", "run ", "ouvre ", "lance "] {
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let want = clean_app_query(rest);
+            if !want.is_empty() {
+                if let Some((id, _)) = best_app_match(&want, apps) {
                     return Some(LocalIntent::LaunchApp(id.to_string()));
                 }
+                // Let voice_ctrl also check running windows & recent apps/files!
+                return Some(LocalIntent::LaunchApp(want));
             }
         }
     }
 
     None
+}
+
+/// Strip filler words around an app name ("the chrome window" -> "chrome", "my discord app" -> "discord").
+pub fn clean_app_query(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for p in ["the ", "my ", "app ", "application ", "le ", "la ", "l'", "mon ", "ma "] {
+        if let Some(r) = strip_prefix_ci(&s, p) {
+            s = r.trim().to_string();
+        }
+    }
+    for suf in [" window", " app", " application", " program", " tab", " fenêtre", " fenetre"] {
+        if let Some(r) = strip_suffix_ci(&s, suf) {
+            s = r.trim().to_string();
+        }
+    }
+    s
+}
+
+/// Fuzzy score for matching a spoken app name (including Whisper typos & aliases) against an app/window label or exe.
+pub fn fuzzy_app_score(query: &str, name: &str, exe: &str) -> Option<u32> {
+    let q = clean_app_query(query).to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let n = name.trim().to_ascii_lowercase();
+    let e = exe.trim().to_ascii_lowercase();
+    let e_stem = e.strip_suffix(".exe").unwrap_or(&e);
+
+    // 1. Exact or strong substring match
+    if n == q || e_stem == q {
+        return Some(1000);
+    }
+    if (!n.is_empty() && n.contains(&q)) || (!e_stem.is_empty() && e_stem.contains(&q)) {
+        return Some(820);
+    }
+    if let Some(s) = crate::search::score(&q, name).filter(|&s| s >= 100) {
+        return Some(500 + s.min(300) as u32);
+    }
+    // 2. Common spoken aliases ("browser", "code", "files", "terminal", "music", "chat")
+    let aliases: &[(&str, &[&str])] = &[
+        ("browser", &["brave", "chrome", "msedge", "edge", "firefox", "opera", "arc", "vivaldi"]),
+        ("navigateur", &["brave", "chrome", "msedge", "edge", "firefox"]),
+        ("code", &["code", "vscode", "visual studio code", "cursor", "windsurf"]),
+        ("vs code", &["code", "visual studio code"]),
+        ("files", &["explorer", "file explorer"]),
+        ("file explorer", &["explorer", "file explorer"]),
+        ("explorer", &["explorer", "file explorer"]),
+        ("terminal", &["windowsterminal", "wt", "powershell", "cmd"]),
+        ("music", &["spotify", "apple music", "itunes", "youtube music"]),
+        ("notepad", &["notepad", "bloc-notes"]),
+    ];
+    for (alias, targets) in aliases {
+        if q == *alias && targets.iter().any(|t| n.contains(t) || e_stem.contains(t)) {
+            return Some(750);
+        }
+    }
+    // 3. Levenshtein edit distance on words (tolerates Whisper typos like "discort" -> "discord", "spotyfy" -> "spotify")
+    let max_dist = if q.len() >= 6 {
+        2
+    } else if q.len() >= 4 {
+        1
+    } else {
+        0
+    };
+    if max_dist > 0 {
+        for cand in n.split_whitespace().chain(std::iter::once(e_stem)) {
+            if cand.len() >= 3 && edit_distance(&q, cand) <= max_dist {
+                return Some(620 - (edit_distance(&q, cand) as u32 * 60));
+            }
+        }
+    }
+    None
+}
+
+fn best_app_match<'a>(want: &str, apps: &'a [(&'a str, &'a str)]) -> Option<(&'a str, u32)> {
+    apps.iter().filter_map(|&(id, name)| fuzzy_app_score(want, name, "").map(|s| (id, s))).max_by_key(|&(_, s)| s)
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut dp: Vec<usize> = (0..=b.len()).collect();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut prev = dp[0];
+        dp[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let tmp = dp[j + 1];
+            dp[j + 1] = if ca == cb { prev } else { 1 + prev.min(dp[j]).min(dp[j + 1]) };
+            prev = tmp;
+        }
+    }
+    dp[b.len()]
+}
+
+/// Clean an AI markdown answer into natural, concise spoken text for TTS readback.
+pub fn clean_for_speech(raw: &str) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || t.is_empty() {
+            continue;
+        }
+        let cleaned = t.trim_start_matches(['#', '-', '*', '>', ' ']).replace("**", "").replace("__", "").replace('`', "");
+        if !cleaned.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&cleaned);
+        }
+        if out.len() >= 650 {
+            break;
+        }
+    }
+    // Truncate cleanly at a sentence boundary if very long.
+    if out.len() > 650 {
+        if let Some(pos) = out[..650].rfind(['.', '!', '?']) {
+            out.truncate(pos + 1);
+        } else {
+            let mut end = 650;
+            while end > 0 && !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+        }
+    }
+    out.trim().to_string()
 }
 
 fn parse_on_off(low: &str) -> Option<bool> {
@@ -740,19 +947,39 @@ pub enum SafeAiAction {
     SetTheme { dark: bool },
     ShowDesktop,
     OpenApp { name: String },
+    SwitchApp { name: String },
+    CloseApp { name: String },
+    KillApp { name: String },
+    OpenRecent { name: Option<String> },
+    WindowClose,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    WindowSnapLeft,
+    WindowSnapRight,
+    OpenSettings,
+    OpenWeather,
+    TellTime,
+    TellBattery,
+    Dictate { text: String },
     OpenUrl { url: String },
 }
 
 /// Compact instruction wrapper appended to voice-initiated AI prompts so the assistant can return
 /// strictly allowlisted single or multi-step `smoove_actions` JSON when the user asks to DO something,
 /// or answer in normal plain prose when the user asks a general question.
-pub fn level2_prompt(user_text: &str, spaces: &[&str], folders: &[&str]) -> String {
+pub fn level2_prompt(user_text: &str, spaces: &[&str], folders: &[&str], open_apps: &[&str], active_win: &str) -> String {
     let sp = if spaces.is_empty() { "none".into() } else { spaces.join(", ") };
     let fl = if folders.is_empty() { "none".into() } else { folders.join(", ") };
+    let op = if open_apps.is_empty() { "none".into() } else { open_apps.join(", ") };
+    let fg = if active_win.is_empty() { "none" } else { active_win };
     format!(
         "The user spoke to Smoove: \"{user_text}\"\n\
-         If they are asking you to control Smoove or Windows (media, volume, brightness, timers, focus, to-dos, calendar, workspaces [{sp}], folders [{fl}], night light, DND, StageFlow, theme, open app/URL), \
+         Live PC context: active window=\"{fg}\", open apps=[{op}], workspaces=[{sp}], folders=[{fl}].\n\
+         If they are asking you to control Smoove or Windows (media, volume, brightness, timers, focus, to-dos, calendar, workspaces, folders, night light, DND, StageFlow, theme, open/switch/close/kill app, open recent, maximize/minimize/restore/snap/close window, URL), \
          reply ONLY with a single JSON object: {{\"smoove_actions\":[...],\"say\":\"short confirmation\"}} using ONLY these action objects:\n\
+         {{\"action\":\"open_app\",\"name\":\"...\"}}, {{\"action\":\"switch_app\",\"name\":\"...\"}}, {{\"action\":\"close_app\",\"name\":\"...\"}}, {{\"action\":\"kill_app\",\"name\":\"...\"}}, {{\"action\":\"open_recent\",\"name\":null}}, \
+         {{\"action\":\"window_maximize\"}}, {{\"action\":\"window_minimize\"}}, {{\"action\":\"window_restore\"}}, {{\"action\":\"window_close\"}}, {{\"action\":\"window_snap_left\"}}, {{\"action\":\"window_snap_right\"}}, \
          {{\"action\":\"add_todo\",\"text\":\"...\"}}, {{\"action\":\"add_event\",\"title\":\"...\",\"when\":\"optional\"}},\
          {{\"action\":\"open_workspace\",\"name\":\"...\"}}, {{\"action\":\"open_folder\",\"name\":\"...\"}}, {{\"action\":\"open_calendar\"}},\
          {{\"action\":\"set_volume\",\"percent\":0-100}}, {{\"action\":\"adjust_volume\",\"delta\":-20..20}}, {{\"action\":\"set_mute\",\"muted\":true/false}},\
@@ -883,5 +1110,27 @@ mod tests {
         assert_eq!(parse_level2_action(r#"{"smoove_action":{"action":"shutdown"}}"#), None);
         // Normal prose answer returns None.
         assert_eq!(parse_level2_action("The sky is blue because of Rayleigh scattering."), None);
+    }
+
+    #[test]
+    fn natural_window_pronouns_fuzzy_apps_recents_and_speech_clean() {
+        let now = 1_760_000_000;
+        let spaces: Vec<(u64, &str)> = vec![];
+        let folders: Vec<(u64, &str)> = vec![];
+        let apps = vec![("discord.exe", "Discord"), ("brave.exe", "Brave Browser"), ("spotify.exe", "Spotify")];
+        assert_eq!(route_local("maximize it", now, &spaces, &folders, &apps), Some(LocalIntent::WindowMaximize));
+        assert_eq!(route_local("maximise it", now, &spaces, &folders, &apps), Some(LocalIntent::WindowMaximize));
+        assert_eq!(route_local("minimize it", now, &spaces, &folders, &apps), Some(LocalIntent::WindowMinimize));
+        assert_eq!(route_local("close it", now, &spaces, &folders, &apps), Some(LocalIntent::WindowClose));
+        assert_eq!(route_local("snap it left", now, &spaces, &folders, &apps), Some(LocalIntent::WindowSnapLeft));
+        assert_eq!(route_local("close discort", now, &spaces, &folders, &apps), Some(LocalIntent::CloseApp("discort".into())));
+        assert_eq!(route_local("kill chrome", now, &spaces, &folders, &apps), Some(LocalIntent::KillApp("chrome".into())));
+        assert_eq!(route_local("open recent", now, &spaces, &folders, &apps), Some(LocalIntent::OpenRecent(None)));
+        assert_eq!(route_local("open recent report", now, &spaces, &folders, &apps), Some(LocalIntent::OpenRecent(Some("report".into()))));
+        assert_eq!(route_local("stop talking", now, &spaces, &folders, &apps), Some(LocalIntent::StopSpeaking));
+        assert!(fuzzy_app_score("discort", "Discord", "discord.exe").is_some());
+        assert!(fuzzy_app_score("browser", "Brave Browser", "brave.exe").is_some());
+        let speech = clean_for_speech("## Pasta\n**Boil** water.\n```rs\nfn x(){}\n```\nAdd salt.");
+        assert_eq!(speech, "Pasta Boil water. Add salt.");
     }
 }

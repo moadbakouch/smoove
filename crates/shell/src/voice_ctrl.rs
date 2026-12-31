@@ -163,6 +163,7 @@ impl App {
     /// Refresh cached audio input/output devices and local Whisper disk status on a background thread.
     pub fn voice_refresh_status(&mut self) {
         self.st.voice_ready = voice_engine::is_ready(self.st.cfg.voice.model);
+        self.st.tts_ready = voice_engine::tts_ready();
         self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
         self.st.voice_warm = voice_engine::is_warm_whisper_running();
         let link = self.link.clone();
@@ -258,9 +259,11 @@ impl App {
         let warm = self.st.cfg.search.warm || self.st.cfg.voice.wake_word;
         let phrase = self.st.cfg.voice.wake_phrase.clone();
         let link = self.link.clone();
+        let prompt = self.voice_whisper_prompt();
         os::util::thread("voice-wake-stt", move || {
             let wav = os::voice::encode_wav_16k_mono(&samples);
-            let matched = voice_engine::transcribe(&wav, model, lang, warm).ok().and_then(|raw| smooth_core::voice::clean_transcript(&raw)).and_then(|clean| match_wake_phrase(&clean, &phrase));
+            let matched =
+                voice_engine::transcribe(&wav, model, lang, warm, &prompt).ok().and_then(|raw| smooth_core::voice::clean_transcript(&raw)).and_then(|clean| match_wake_phrase(&clean, &phrase));
             link.send(Msg::VoiceWakeResult(matched));
         });
     }
@@ -296,6 +299,12 @@ impl App {
             self.notify_self("voice-setup", tr("Voice model needed"), tr("Download the local voice model in Settings → AI."), 7, To::VoiceSetup, None);
             return;
         }
+
+        // Stop any active TTS playback before listening, and remember the active non-Smoove window
+        // so commands like "maximize it", "close it", "snap it left" always target the right window!
+        self.tts_stop();
+        let fg = wins::foreground();
+        self.voice_target_hwnd = if fg != 0 && !self.screens.iter().any(|s| s.input == fg || s.show == fg) { fg } else { self.st.active };
 
         // Pause wake listener while actively recording so only one WASAPI capture runs.
         self.voice_wake = None;
@@ -376,9 +385,10 @@ impl App {
         let lang = self.st.cfg.voice.language;
         let warm = self.st.cfg.search.warm;
         let link = self.link.clone();
+        let prompt = self.voice_whisper_prompt();
         os::util::thread("voice-stt", move || {
             let wav = os::voice::encode_wav_16k_mono(&captured.samples);
-            let res = voice_engine::transcribe(&wav, model, lang, warm);
+            let res = voice_engine::transcribe(&wav, model, lang, warm, &prompt);
             link.send(Msg::VoiceTranscribed(seq, res));
         });
     }
@@ -533,11 +543,27 @@ impl App {
             if self.st.cfg.voice.smart_actions && !in_ai_chat {
                 let sp: Vec<&str> = self.st.spaces.iter().map(|s| s.name.as_str()).collect();
                 let fl: Vec<&str> = self.st.folders.iter().map(|f| f.name.as_str()).collect();
-                let prompt = level2_prompt(&text, &sp, &fl);
+                let mut open_apps: Vec<String> = Vec::new();
+                for w in &self.st.wins {
+                    let name =
+                        self.st.owner.get(&w.hwnd).and_then(|id| self.st.apps.iter().find(|a| &a.id == id).map(|a| a.name.clone())).unwrap_or_else(|| w.exe.trim_end_matches(".exe").to_string());
+                    if !name.is_empty() && !open_apps.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                        open_apps.push(name);
+                    }
+                    if open_apps.len() >= 12 {
+                        break;
+                    }
+                }
+                let open_refs: Vec<&str> = open_apps.iter().map(String::as_str).collect();
+                let active_win = self.st.wins.iter().find(|w| w.hwnd == self.voice_target_hwnd || w.hwnd == self.st.active).map(|w| w.title.as_str()).unwrap_or("");
+                let prompt = level2_prompt(&text, &sp, &fl, &open_refs, active_win);
+                self.voice_display_prompt = Some(text);
                 self.act(Act::AskUsual(prompt), at);
                 self.voice_ai_ask_id = Some(self.asked);
             } else {
+                self.voice_display_prompt = Some(text.clone());
                 self.act(Act::AskUsual(text), at);
+                self.voice_ai_ask_id = Some(self.asked);
             }
         } else {
             self.st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(&text));
@@ -596,19 +622,33 @@ impl App {
                 SafeAiAction::StopTimer => self.run_local_intent(LocalIntent::StopTimer, at),
                 SafeAiAction::SetTheme { dark } => self.run_local_intent(LocalIntent::SetTheme(dark), at),
                 SafeAiAction::ShowDesktop => self.run_local_intent(LocalIntent::ShowDesktop, at),
-                SafeAiAction::OpenApp { name } => {
-                    if let Some(id) =
-                        self.st.apps.iter().filter_map(|a| smooth_core::search::score(&name, &a.name).filter(|&s| s >= 120).map(|s| (a.id.clone(), s))).max_by_key(|&(_, s)| s).map(|(id, _)| id)
-                    {
-                        self.run_local_intent(LocalIntent::LaunchApp(id), at);
-                    }
-                }
+                SafeAiAction::OpenApp { name } => self.run_local_intent(LocalIntent::LaunchApp(name), at),
+                SafeAiAction::SwitchApp { name } => self.run_local_intent(LocalIntent::SwitchApp(name), at),
+                SafeAiAction::CloseApp { name } => self.run_local_intent(LocalIntent::CloseApp(name), at),
+                SafeAiAction::KillApp { name } => self.run_local_intent(LocalIntent::KillApp(name), at),
+                SafeAiAction::OpenRecent { name } => self.run_local_intent(LocalIntent::OpenRecent(name), at),
+                SafeAiAction::WindowClose => self.run_local_intent(LocalIntent::WindowClose, at),
+                SafeAiAction::WindowMinimize => self.run_local_intent(LocalIntent::WindowMinimize, at),
+                SafeAiAction::WindowMaximize => self.run_local_intent(LocalIntent::WindowMaximize, at),
+                SafeAiAction::WindowRestore => self.run_local_intent(LocalIntent::WindowRestore, at),
+                SafeAiAction::WindowSnapLeft => self.run_local_intent(LocalIntent::WindowSnapLeft, at),
+                SafeAiAction::WindowSnapRight => self.run_local_intent(LocalIntent::WindowSnapRight, at),
+                SafeAiAction::OpenSettings => self.run_local_intent(LocalIntent::OpenSettings, at),
+                SafeAiAction::OpenWeather => self.run_local_intent(LocalIntent::OpenWeather, at),
+                SafeAiAction::TellTime => self.run_local_intent(LocalIntent::TellTime, at),
+                SafeAiAction::TellBattery => self.run_local_intent(LocalIntent::TellBattery, at),
+                SafeAiAction::Dictate { text } => self.run_local_intent(LocalIntent::Dictate(text), at),
                 SafeAiAction::OpenUrl { url } if url.starts_with("https://") => self.run_local_intent(LocalIntent::OpenUrl(url), at),
                 SafeAiAction::OpenUrl { .. } => {}
             }
         }
         if let Some(msg) = say {
-            self.notify_self("voice-act", tr("Local Voice"), msg, 5, To::SelfToggle, None);
+            if !msg.trim().is_empty() {
+                self.notify_self("voice-act", tr("Local Voice"), msg.clone(), 5, To::SelfToggle, None);
+                if self.st.cfg.voice.read_answers {
+                    self.tts_speak_text(&msg);
+                }
+            }
         }
     }
 
@@ -727,10 +767,34 @@ impl App {
                 self.copy(&ans);
                 self.notify_self("voice-act", format!("{expr} = {ans}"), tr("Copied to clipboard"), 7, To::SelfToggle, None);
             }
-            LocalIntent::LaunchApp(id) => {
-                let name = self.st.app_name(&id);
-                self.act(Act::Launch(id), at);
-                self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+            LocalIntent::LaunchApp(query) => {
+                if self.st.apps.iter().any(|a| a.id == query) {
+                    let name = self.st.app_name(&query);
+                    if !self.windows_of(&query).is_empty() {
+                        self.show(&query);
+                    } else {
+                        self.act(Act::Launch(query), at);
+                    }
+                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+                } else if let Some(id) = self.voice_resolve_running_app_id(&query) {
+                    let name = self.st.app_name(&id);
+                    self.show(&id);
+                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+                } else if let Some(hwnd) = self.voice_match_windows(&query).first().copied() {
+                    wins::activate(hwnd);
+                    self.notify_self("voice-act", tr("Opening"), query, 4, To::SelfToggle, None);
+                } else if let Some(id) = self.voice_resolve_installed_app_id(&query) {
+                    let name = self.st.app_name(&id);
+                    self.act(Act::Launch(id), at);
+                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+                } else if let Some((name, path)) =
+                    self.st.recent.iter().filter_map(|(n, p)| smooth_core::voice::fuzzy_app_score(&query, n, p).map(|s| ((n.clone(), p.clone()), s))).max_by_key(|&(_, s)| s).map(|(x, _)| x)
+                {
+                    self.act(Act::Url(path), at);
+                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+                } else {
+                    self.notify_self("voice-act", tr("App not found"), query, 4, To::SelfToggle, None);
+                }
             }
             LocalIntent::OpenUrl(url) => {
                 self.act(Act::Url(url), at);
@@ -773,26 +837,28 @@ impl App {
                 }
             }
             LocalIntent::WindowClose => {
-                let fg = wins::foreground();
-                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                if let Some(fg) = self.voice_active_target() {
                     wins::close(fg);
+                    self.notify_self("voice-act", tr("Closed window"), "", 3, To::SelfToggle, None);
                 }
             }
             LocalIntent::WindowMinimize => {
-                let fg = wins::foreground();
-                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                if let Some(fg) = self.voice_active_target() {
                     wins::minimize(fg);
                 }
             }
             LocalIntent::WindowMaximize => {
-                let fg = wins::foreground();
-                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                if let Some(fg) = self.voice_active_target() {
                     wins::command(fg, wins::Command::Maximize);
                 }
             }
+            LocalIntent::WindowRestore => {
+                if let Some(fg) = self.voice_active_target() {
+                    wins::command(fg, wins::Command::Restore);
+                }
+            }
             LocalIntent::WindowSnapLeft => {
-                let fg = wins::foreground();
-                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                if let Some(fg) = self.voice_active_target() {
                     let mon = wins::monitor_of(fg);
                     if let Some(w) = wins::work_area(mon) {
                         let _ = wins::place_visible_rect(fg, smooth_core::rect(w.x, w.y, (w.w * 0.5).floor(), w.h), false);
@@ -800,8 +866,7 @@ impl App {
                 }
             }
             LocalIntent::WindowSnapRight => {
-                let fg = wins::foreground();
-                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                if let Some(fg) = self.voice_active_target() {
                     let mon = wins::monitor_of(fg);
                     if let Some(w) = wins::work_area(mon) {
                         let half = (w.w * 0.5).floor();
@@ -810,11 +875,65 @@ impl App {
                 }
             }
             LocalIntent::ShowDesktop => self.act(Act::ShowDesktop, at),
-            LocalIntent::SwitchApp(id) => self.act(Act::App(id), at),
-            LocalIntent::CloseApp(id) => {
-                let wins_list: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == &id)).map(|w| w.hwnd).collect();
-                for h in wins_list {
-                    wins::close(h);
+            LocalIntent::StopSpeaking => self.tts_stop(),
+            LocalIntent::SwitchApp(query) => {
+                if let Some(id) = self.voice_resolve_running_app_id(&query) {
+                    self.show(&id);
+                } else if let Some(hwnd) = self.voice_match_windows(&query).first().copied() {
+                    wins::activate(hwnd);
+                } else if let Some(id) = self.voice_resolve_installed_app_id(&query) {
+                    self.act(Act::Launch(id), at);
+                } else {
+                    self.notify_self("voice-act", tr("App not found"), query, 4, To::SelfToggle, None);
+                }
+            }
+            LocalIntent::CloseApp(query) => {
+                let hwnds = self.voice_match_windows(&query);
+                if hwnds.is_empty() {
+                    self.notify_self("voice-act", tr("Not open"), query, 4, To::SelfToggle, None);
+                } else {
+                    for h in &hwnds {
+                        wins::close(*h);
+                    }
+                    self.notify_self("voice-act", tr("Closed"), query, 4, To::SelfToggle, None);
+                }
+            }
+            LocalIntent::KillApp(query) => {
+                let hwnds = self.voice_match_windows(&query);
+                let mut pids: Vec<u32> = hwnds.iter().map(|&h| wins::pid_of(h)).filter(|&p| p != 0 && !wins::is_shell(p)).collect();
+                pids.sort_unstable();
+                pids.dedup();
+                if pids.is_empty() {
+                    self.notify_self("voice-act", tr("Not open"), query, 4, To::SelfToggle, None);
+                } else {
+                    for p in pids {
+                        self.act(Act::EndProcess(p), at);
+                    }
+                    self.notify_self("voice-act", tr("Ended task"), query, 4, To::SelfToggle, None);
+                }
+            }
+            LocalIntent::OpenRecent(query) => {
+                let hit = match query.as_deref() {
+                    None => self.st.recent.first().cloned(),
+                    Some(q) => self
+                        .st
+                        .recent
+                        .iter()
+                        .filter_map(|(name, path)| smooth_core::voice::fuzzy_app_score(q, name, path).map(|s| ((name.clone(), path.clone()), s)))
+                        .max_by_key(|&(_, s)| s)
+                        .map(|(x, _)| x),
+                };
+                if let Some((name, path)) = hit {
+                    self.act(Act::Url(path), at);
+                    self.notify_self("voice-act", tr("Opening"), name, 4, To::SelfToggle, None);
+                } else if let Some(q) = query {
+                    if let Some(id) = self.voice_resolve_installed_app_id(&q) {
+                        self.act(Act::Launch(id), at);
+                    } else {
+                        self.notify_self("voice-act", tr("Nothing recent found"), q, 4, To::SelfToggle, None);
+                    }
+                } else {
+                    self.notify_self("voice-act", tr("Nothing recent found"), "", 4, To::SelfToggle, None);
                 }
             }
             LocalIntent::StopTimer => self.act(Act::TimerStop, at),
@@ -974,5 +1093,189 @@ impl App {
         self.sync_wake_listener();
         self.notify_self("voice-dl", tr("Local Voice data deleted"), "", 4, To::SelfToggle, None);
         self.dirty |= topic::VIEW;
+    }
+
+    /// Build a compact vocabulary prompt for Whisper seeded with Smoove terms + open/pinned apps.
+    fn voice_whisper_prompt(&self) -> String {
+        let mut terms: Vec<String> = vec!["Smoove".into(), "StageFlow".into()];
+        for w in &self.st.wins {
+            let name = self.st.owner.get(&w.hwnd).and_then(|id| self.st.apps.iter().find(|a| &a.id == id).map(|a| a.name.clone())).unwrap_or_else(|| w.exe.trim_end_matches(".exe").to_string());
+            if !name.is_empty() && !terms.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+                terms.push(name);
+            }
+            if terms.len() >= 18 {
+                break;
+            }
+        }
+        terms.join(", ")
+    }
+
+    /// Resolve the active non-Smoove target window (captured before voice opened, falling back to foreground / `st.active`).
+    fn voice_active_target(&self) -> Option<isize> {
+        let is_own = |h: isize| h == 0 || self.screens.iter().any(|s| s.input == h || s.show == h);
+        if !is_own(self.voice_target_hwnd) && wins::exists(self.voice_target_hwnd) {
+            return Some(self.voice_target_hwnd);
+        }
+        let fg = wins::foreground();
+        if !is_own(fg) && wins::exists(fg) {
+            return Some(fg);
+        }
+        if !is_own(self.st.active) && wins::exists(self.st.active) {
+            return Some(self.st.active);
+        }
+        None
+    }
+
+    /// Match all currently running windows against a spoken app query (handles owner app name, exe, title, typos & aliases).
+    fn voice_match_windows(&self, query: &str) -> Vec<isize> {
+        let mut scored: Vec<(isize, u32)> = Vec::new();
+        for w in &self.st.wins {
+            let owner_name = self.st.owner.get(&w.hwnd).map(|id| self.st.app_name(id)).unwrap_or_default();
+            let s1 = smooth_core::voice::fuzzy_app_score(query, &owner_name, &w.exe);
+            let s2 = smooth_core::voice::fuzzy_app_score(query, &w.title, &w.exe);
+            let best = s1.into_iter().chain(s2).max();
+            if let Some(sc) = best {
+                scored.push((w.hwnd, sc));
+            }
+        }
+        let Some(top) = scored.iter().map(|&(_, s)| s).max() else { return vec![] };
+        scored.into_iter().filter(|&(_, s)| s + 120 >= top).map(|(h, _)| h).collect()
+    }
+
+    fn voice_resolve_running_app_id(&self, query: &str) -> Option<String> {
+        let mut best: Option<(String, u32)> = None;
+        for w in &self.st.wins {
+            if let Some(id) = self.st.owner.get(&w.hwnd) {
+                let name = self.st.app_name(id);
+                if let Some(sc) = smooth_core::voice::fuzzy_app_score(query, &name, &w.exe) {
+                    if best.as_ref().is_none_or(|(_, b)| sc > *b) {
+                        best = Some((id.clone(), sc));
+                    }
+                }
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    fn voice_resolve_installed_app_id(&self, query: &str) -> Option<String> {
+        self.st.apps.iter().filter_map(|a| smooth_core::voice::fuzzy_app_score(query, &a.name, &a.id).map(|s| (a.id.clone(), s))).max_by_key(|&(_, s)| s).map(|(id, _)| id)
+    }
+
+    // --- Speaking (TTS) download & playback ---
+
+    pub fn tts_start_download(&mut self) {
+        if self.st.tts_download.active {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.tts_dl_cancel = Some(cancel.clone());
+        self.st.tts_download = VoiceDownload { active: true, pct: 0.02, detail: tr("Starting download…").into(), error: None };
+        self.dirty |= topic::VIEW;
+        let link = self.link.clone();
+        os::util::thread("tts-dl", move || {
+            let link_p = link.clone();
+            let res = voice_engine::download_tts_assets(cancel, move |pct, detail| {
+                link_p.send(Msg::TtsDownloadProgress(pct, detail));
+            });
+            link.send(Msg::TtsDownloadDone(res));
+        });
+    }
+
+    pub fn tts_cancel_download(&mut self) {
+        if let Some(c) = self.tts_dl_cancel.take() {
+            c.store(true, Relaxed);
+        }
+        self.st.tts_download.active = false;
+        self.st.tts_download.detail.clear();
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn on_tts_download_progress(&mut self, pct: f32, detail: String) {
+        if !self.st.tts_download.active {
+            return;
+        }
+        self.st.tts_download.pct = pct.clamp(0.0, 1.0);
+        self.st.tts_download.detail = detail;
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn on_tts_download_done(&mut self, res: Result<(), String>) {
+        let was_cancelled = self.tts_dl_cancel.take().is_some_and(|c| c.load(Relaxed));
+        self.st.tts_download.active = false;
+        self.st.tts_ready = voice_engine::tts_ready();
+        self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
+        match res {
+            Ok(()) => {
+                self.st.tts_download.pct = 1.0;
+                self.st.tts_download.detail = tr("Offline speaking voice is ready").into();
+                self.st.tts_download.error = None;
+                self.notify_self("tts-dl", tr("Offline speaking voice is ready"), "", 5, To::SelfToggle, None);
+            }
+            Err(e) if was_cancelled || e == "Cancelled" => {
+                self.st.tts_download.error = None;
+                self.st.tts_download.detail.clear();
+            }
+            Err(e) => {
+                self.st.tts_download.error = Some(e.clone());
+                self.notify_self("tts-dl", tr("Speaking voice download failed"), e, 6, To::SelfToggle, None);
+            }
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn tts_delete_data(&mut self) {
+        self.tts_stop();
+        if let Some(c) = self.tts_dl_cancel.take() {
+            c.store(true, Relaxed);
+        }
+        self.st.tts_download.active = false;
+        let _ = voice_engine::delete_tts_assets();
+        self.st.tts_ready = voice_engine::tts_ready();
+        self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn tts_stop(&mut self) {
+        if let Some(h) = self.tts_handle.take() {
+            h.stop();
+        }
+        if self.st.tts_speaking {
+            self.st.tts_speaking = false;
+            self.dirty |= topic::VIEW;
+        }
+    }
+
+    pub fn tts_speak_text(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || self.st.sound.muted || self.st.cfg.alerts.do_not_disturb {
+            return;
+        }
+        self.tts_stop();
+        self.st.tts_speaking = true;
+        self.dirty |= topic::VIEW;
+
+        let out_dev = self.st.cfg.voice.output_device.clone();
+        let duck = self.st.cfg.voice.duck_media;
+        let link = self.link.clone();
+        let use_piper = self.st.cfg.voice.tts_backend == smooth_core::config::TtsBackend::Piper && voice_engine::tts_ready();
+        if use_piper {
+            let owned = text.to_string();
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            self.tts_handle = Some(os::voice::TtsHandle::from_stop(stop_flag.clone()));
+            os::util::thread("voice-tts-piper", move || {
+                let wav = voice_engine::synthesize_piper(&owned).ok();
+                if stop_flag.load(Relaxed) {
+                    link.send(Msg::TtsDone);
+                    return;
+                }
+                if let Some(bytes) = wav {
+                    os::voice::play_wav_bytes_with_stop(bytes, out_dev, duck, stop_flag, move || link.send(Msg::TtsDone));
+                } else {
+                    os::voice::speak_windows_with_stop(owned, out_dev, duck, stop_flag, move || link.send(Msg::TtsDone));
+                }
+            });
+        } else {
+            self.tts_handle = Some(os::voice::speak_windows(text.to_string(), out_dev, duck, move || link.send(Msg::TtsDone)));
+        }
     }
 }

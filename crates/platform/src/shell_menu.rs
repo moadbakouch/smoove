@@ -453,28 +453,109 @@ fn desktop_dir() -> Option<PathBuf> {
     }
 }
 
-/// Create a new non-colliding folder or text file on the user's Desktop.
-pub fn desktop_create_new(kind: NewItemKind) -> Option<PathBuf> {
+/// Create a new non-colliding folder or text file on the user's Desktop,
+/// place it at `click_px` when Auto Arrange is off, select it, and enter inline rename mode
+/// just like Windows Explorer.
+pub fn desktop_create_new(kind: NewItemKind, base_name: &str, click_px: Option<(i32, i32)>) -> Option<PathBuf> {
     let dir = desktop_dir()?;
-    let (base, ext) = match kind {
+    let (default_base, ext) = match kind {
         NewItemKind::Folder => ("New folder", ""),
         NewItemKind::TextFile => ("New Text Document", ".txt"),
     };
+    let base = if base_name.trim().is_empty() { default_base } else { base_name.trim() };
+    let mut created: Option<PathBuf> = None;
     for i in 0..200 {
-        let name = if i == 0 { format!("{base}{ext}") } else { format!("{base} ({i}){ext}") };
-        let path = dir.join(name);
+        // Windows skips "(1)": "New folder", "New folder (2)", "New folder (3)"...
+        let name = if i == 0 { format!("{base}{ext}") } else { format!("{base} ({}){ext}", i + 1) };
+        let path = dir.join(&name);
         if !path.exists() {
             let ok = match kind {
                 NewItemKind::Folder => std::fs::create_dir(&path).is_ok(),
                 NewItemKind::TextFile => std::fs::write(&path, b"").is_ok(),
             };
             if ok {
-                desktop_refresh();
-                return Some(path);
+                created = Some(path);
+                break;
             }
         }
     }
-    None
+    let path = created?;
+    let file_name = path.file_name()?.to_string_lossy().to_string();
+
+    unsafe {
+        // Notify the Shell cleanly for just this item + Desktop folder (no jarring SHCNE_ASSOCCHANGED flash).
+        let event = match kind {
+            NewItemKind::Folder => SHCNE_MKDIR,
+            NewItemKind::TextFile => SHCNE_CREATE,
+        };
+        let path_w: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let dir_w: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, Some(path_w.as_ptr() as *const _), None);
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, Some(dir_w.as_ptr() as *const _), None);
+
+        // Wait briefly for Explorer's desktop view to pick up the new item, then position, focus, select, and start rename.
+        let name_w: Vec<u16> = file_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut renamed = false;
+        for attempt in 0..16 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let done = with_desktop_view(|view, fv2| {
+                let sf: IShellFolder = fv2.GetFolder().ok()?;
+                let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                let mut attrs = 0u32;
+                if sf.ParseDisplayName(HWND::default(), None, PCWSTR(name_w.as_ptr()), None, &mut pidl, &mut attrs).is_err() || pidl.is_null() {
+                    return None;
+                }
+                let def_view = view.GetWindow().ok().unwrap_or_default();
+                let list_view = FindWindowExW(Some(def_view), None, w!("SysListView32"), None).ok().unwrap_or_default();
+                if !def_view.0.is_null() {
+                    let _ = SetForegroundWindow(def_view);
+                }
+                if !list_view.0.is_null() {
+                    let _ = SetForegroundWindow(list_view);
+                }
+                let flags = fv2.GetCurrentFolderFlags().unwrap_or(0);
+                let auto_arrange = (flags & FWF_AUTOARRANGE.0 as u32) != 0;
+                let sel_flags = (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_EDIT.0) as u32;
+                let mut positioned = false;
+                if !auto_arrange {
+                    if let Some((sx, sy)) = click_px {
+                        let mut pt = POINT { x: sx, y: sy };
+                        if !list_view.0.is_null() {
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(list_view, &mut pt);
+                        }
+                        let pidl_const = pidl as *const ITEMIDLIST;
+                        if fv2.SelectAndPositionItems(1, &pidl_const, Some(&pt), sel_flags).is_ok() {
+                            positioned = true;
+                        }
+                    }
+                }
+                if !positioned {
+                    let _ = view.SelectItem(pidl as *const ITEMIDLIST, sel_flags);
+                }
+                CoTaskMemFree(Some(pidl as *const _));
+
+                // Verify inline Edit control opened; if not, nudge with F2 once.
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let has_edit = !list_view.0.is_null() && FindWindowExW(Some(list_view), None, w!("Edit"), None).is_ok();
+                if !has_edit && !list_view.0.is_null() {
+                    let down = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, ..Default::default() } } };
+                    let up = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F2, dwFlags: KEYEVENTF_KEYUP, ..Default::default() } } };
+                    SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32);
+                }
+                Some(true)
+            });
+            if done == Some(true) {
+                renamed = true;
+                break;
+            }
+        }
+        if !renamed {
+            desktop_refresh();
+        }
+    }
+    Some(path)
 }
 
 /// Check whether the already-open Windows clipboard has `Preferred DropEffect` set to `DROPEFFECT_MOVE` (Cut).

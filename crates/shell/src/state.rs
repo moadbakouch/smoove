@@ -156,8 +156,20 @@ pub enum Menu {
     Power,
     Stash(u64),
     Note(u64),
-    /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
+    /// A program that may have nothing but its icon in the notification area `(pid, pin_key)`.
+    Tray(u32, String),
+}
+
+/// Active tab inside the Clipboard popup when `cfg.general.clips_extras` is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClipsTab {
+    Clipboard,
+    Emoji,
+    Kaomoji,
+    Symbols,
+}
+impl ClipsTab {
+    pub const ALL: [ClipsTab; 4] = [Self::Clipboard, Self::Emoji, Self::Kaomoji, Self::Symbols];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,7 +215,9 @@ impl Page {
                 // Where the apps live (bar vs inside pill) belongs to `Page::Apps`.
                 let apps_on_bar = to.bar.order.contains(&Island::Apps);
                 let apps_in_pill = to.home.apps;
-                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.gap, to.bar.edge_gap) = (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.gap, c.bar.edge_gap);
+                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.locked, to.bar.gap, to.bar.edge_gap) =
+                    (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.locked, c.bar.gap, c.bar.edge_gap);
+                (to.bar.pinned_tray, to.bar.show_tray_chevron) = (c.bar.pinned_tray, c.bar.show_tray_chevron);
                 (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
                 (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
                 (to.bar.folded, to.bar.folds) = (c.bar.folded, c.bar.folds);
@@ -235,8 +249,8 @@ impl Page {
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
-                to.general.win_key = c.general.win_key;
-                (to.general.media_keys, to.general.clips_key, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.fold_key);
+                (to.general.win_key, to.general.start_key) = (c.general.win_key, c.general.start_key);
+                (to.general.media_keys, to.general.clips_key, to.general.clips_extras, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.clips_extras, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 to.general.emoji_key = c.general.emoji_key;
                 (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
@@ -584,6 +598,14 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    /// Pin or unpin a system tray icon (`pin_key`) beside Wi-Fi & Volume on the bar.
+    TrayPinToggle(String),
+    /// Switch active tab inside the Clipboard popup.
+    ClipsTab(ClipsTab),
+    KaomojiCat(smooth_core::emoji::KaomojiCat),
+    SymbolCat(smooth_core::emoji::SymbolCat),
+    /// Start/cancel live shortcut capture for Smoove Start hotkey in Settings -> Keys.
+    StartKeyCapture,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -733,6 +755,12 @@ pub enum Act {
     VoiceDeleteData,
     VoiceRefreshDevices,
     VoiceUndo,
+    /// Speaking (TTS) download & playback controls.
+    TtsDownload,
+    TtsDownloadCancel,
+    TtsDeleteData,
+    TtsTest,
+    TtsStop,
     /// Periodic hidden-feature & shortcut tips.
     TipOpen(usize),
     TipNever,
@@ -1413,6 +1441,17 @@ pub struct State {
     pub voice_disk_bytes: u64,
     pub voice_warm: bool,
     pub voice_undo: Option<VoiceUndo>,
+    /// Unified Clipboard tabs & extra picker state.
+    pub clips_tab: ClipsTab,
+    pub kaomoji_cat: smooth_core::emoji::KaomojiCat,
+    pub symbol_cat: smooth_core::emoji::SymbolCat,
+    pub clips_extra_sel: usize,
+    /// Live hotkey capture mode for `general.start_key` in Settings -> Keys.
+    pub capturing_start_key: bool,
+    /// Speaking (TTS) offline Piper voice download state & live speaking flag.
+    pub tts_download: VoiceDownload,
+    pub tts_ready: bool,
+    pub tts_speaking: bool,
     /// One-time "What do you want on your bar?" prompt for upgrading users (5 s countdown on Choose now).
     pub bar_prompt_until: Option<Instant>,
     /// Periodic 2–3 hour hidden-feature & shortcut tips cursor + next schedule.
@@ -1639,6 +1678,14 @@ impl State {
             bar_prompt_until: None,
             tip_idx: 0,
             next_tip_at: None,
+            clips_tab: ClipsTab::Clipboard,
+            kaomoji_cat: smooth_core::emoji::KaomojiCat::Recent,
+            symbol_cat: smooth_core::emoji::SymbolCat::Recent,
+            clips_extra_sel: 0,
+            capturing_start_key: false,
+            tts_download: VoiceDownload::default(),
+            tts_ready: false,
+            tts_speaking: false,
         }
     }
     /// Whether Smoove animations are enabled (independent of Windows "Adjust for best performance").
@@ -2455,9 +2502,14 @@ warn = false
         c.general.preview_key = false;
         c.general.shortcuts_v12 = false;
         c.general.tips_enabled = false;
+        c.general.start_key = StartKey::AltSpace;
+        c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;
         c.bar.edge_gap = 24.0;
         c.bar.apps_auto_fit = false;
+        c.bar.locked = true;
+        c.bar.pinned_tray = vec!["discord.exe|1".into()];
+        c.bar.show_tray_chevron = false;
         c.voice = VoiceCfg {
             enabled: true,
             trigger: VoiceTrigger::WinHold,
@@ -2471,6 +2523,8 @@ warn = false
             smart_actions: false,
             duck_media: false,
             chime: false,
+            read_answers: false,
+            tts_backend: TtsBackend::Piper,
             input_device: "mic-1".into(),
             output_device: "spk-1".into(),
         };

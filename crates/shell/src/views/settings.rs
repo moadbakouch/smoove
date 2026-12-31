@@ -556,7 +556,10 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if !self.begin_item(title, sub) {
             return None;
         }
-        let h = if sub.is_empty() { 48.0 } else { 60.0 };
+        let q_w = (self.a.w - 2.0 * ROW_PAD).max(80.0);
+        let w = (q_w - ctl - 14.0).max(80.0);
+        let sub_h = if sub.is_empty() || matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.shared().measure(sub, 12.0, 400, Some(w)).1.ceil().max(18.0) };
+        let h = if sub.is_empty() { 48.0 } else { (10.0 + 20.0 + 2.0 + sub_h + 10.0).max(60.0) };
         let r = self.a.cut_top(h);
         if self.is_dry() {
             return None;
@@ -569,12 +572,11 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.group_rows += 1;
         }
         let q = r.inset(ROW_PAD, 0.0);
-        let w = (q.w - ctl - 14.0).max(80.0);
         if sub.is_empty() {
             self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
         } else {
             self.ui.text(title, rect(q.x, q.y + 10.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.text(sub, rect(q.x, q.y + 30.0, w, 18.0), 12.0, 400, c.faint);
+            self.ui.para(sub, rect(q.x, q.y + 32.0, w, sub_h + 2.0), 12.0, c.faint);
         }
         Some(r)
     }
@@ -624,7 +626,9 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let failed = matches!(s.phase, SetupPhase::Failed(_));
         let done = s.phase == SetupPhase::Done;
         let has_actions = s.phase.busy() || failed || s.url.is_some() || s.code.is_some();
-        let h = if has_actions { 104.0 } else { 70.0 };
+        let inner_w = (self.a.w - 2.0 * ROW_PAD).max(120.0);
+        let det_h = if matches!(self.mode, Mode::Collect { .. }) || s.detail.is_empty() { 18.0 } else { self.ui.p.shared().measure(&s.detail, 12.0, 400, Some(inner_w)).1.ceil().max(18.0) };
+        let h = 20.0 + 20.0 + det_h + 12.0 + if has_actions { 38.0 } else { 0.0 };
         let r = self.a.cut_top(h);
         if self.is_dry() {
             return;
@@ -650,9 +654,9 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.right(&pct_txt, top.cut_right(pw), 12.0, 600, if failed { c.bad } else { c.accent });
         self.ui.text(title, top, 13.5, 600, c.text);
 
-        // Row 2: live status detail.
-        let sub_r = q.cut_top(18.0);
-        self.ui.text(&s.detail, sub_r, 12.0, 400, if failed { c.bad } else { c.dim });
+        // Row 2: wrapped live status detail.
+        let sub_r = q.cut_top(det_h);
+        self.ui.para(&s.detail, sub_r, 12.0, if failed { c.bad } else { c.dim });
 
         // Row 3: progress bar track + fill.
         q.cut_top(6.0);
@@ -852,26 +856,32 @@ fn tool_label(t: smooth_core::ask::Tool) -> &'static str {
     match t {
         Tool::Codex => "Codex",
         Tool::Claude => "Claude",
-        Tool::Gemini => "Antigravity (agy)",
-        Tool::GeminiCli => "Gemini CLI",
+        Tool::Gemini => "Antigravity",
+        Tool::GeminiCli => "Gemini",
         Tool::Ollama => "Ollama",
         Tool::LmStudio => "LM Studio",
     }
 }
-/// Who answers, local models, and history.
+/// Unified AI & Voice Downloads (Beta), assistants, local models, and history.
 fn assistants(l: &mut List) {
     use crate::jobs::AuthState;
     use smooth_core::ask::Tool;
+    use smooth_core::config::TtsBackend;
     let st = l.ui.st;
+    let v = &st.cfg.voice;
     let (all, usual) = (st.answerers(), st.usual_row());
-    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity agy ollama lm studio local install";
+    const TAGS: &str = "ai ask assistant default model codex chatgpt openai claude anthropic gemini google antigravity agy ollama lm studio local install voice download beta tts stt";
     let need_login = |t: Tool| match t {
         Tool::Claude => st.found.claude == AuthState::NeedLogin,
         Tool::Gemini => st.found.antigravity == AuthState::NeedLogin,
         Tool::Codex => st.found.codex == AuthState::NeedLogin,
         _ => false,
     };
-    l.group(tr("Assistants"), |l| {
+    l.group(tr("AI & Voice (Beta)"), |l| {
+        l.note(tr("Beta: AI assistants, voice listening, and spoken answers are actively improving. Everything downloads into your user folder and can be removed anytime."));
+    });
+    l.group(tr("Downloads & Setup"), |l| {
+        // 1. Cloud AI Assistants (one clean mouse-click card per provider, zero CLI jargon)
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
             let installed = st.ai.contains(&t);
             if let Some(setup) = st.ai_setup.get(&t) {
@@ -879,12 +889,12 @@ fn assistants(l: &mut List) {
                 continue;
             }
             if installed {
-                for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
-                    let sub = if need_login(t) { format!("{} · {}", tr("Sign in needed"), st.command_of(w)) } else { format!("{} · {}", how(t), st.command_of(w)) };
-                    l.tags(TAGS).choice(tool_label(t), &sub, usual == Some(i), Act::AskChoose(w.clone()));
-                }
                 if need_login(t) && !t.login().is_empty() {
-                    l.tags(TAGS).button(tool_label(t), tr("Opens your browser to sign in"), tr("Sign in"), Act::AskLogin(t));
+                    l.tags(TAGS).button(tool_label(t), tr("Click Sign in to connect your account in your browser"), tr("Sign in"), Act::AskLogin(t));
+                } else {
+                    for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
+                        l.tags(TAGS).choice(tool_label(t), &how(t), usual == Some(i), Act::AskChoose(w.clone()));
+                    }
                 }
                 continue;
             }
@@ -892,12 +902,50 @@ fn assistants(l: &mut List) {
             if t == Tool::GeminiCli {
                 continue;
             }
-            let sub = match st.ai_apps.iter().find(|a| a.0 == t) {
-                Some((_, app)) => tr("The {} app is here — install {} for inline answers").replacen("{}", app, 1).replacen("{}", t.product(), 1),
-                None => tr("Installs {} and opens sign-in for inline answers").replace("{}", t.product()),
-            };
+            let sub = tr("One-click automatic setup and browser sign-in for {}").replace("{}", t.product());
             l.tags(TAGS).button(tool_label(t), &sub, tr("Install & sign in"), Act::AskInstall(t));
         }
+        // 2. Voice Listening model (STT - Whisper)
+        l.tags(TAGS).pick(
+            tr("Voice listening model"),
+            tr("Fast (~60 MB) is instant; Accurate (~190 MB) handles accents and French better"),
+            picks!(v.model, voice.model; tr("Fast (~60 MB)") => VoiceModel::Fast, tr("Accurate (~190 MB)") => VoiceModel::Accurate),
+        );
+        if st.voice_download.active {
+            let pct = (st.voice_download.pct * 100.0).round() as u32;
+            let detail = format!("{pct}% · {}", st.voice_download.detail);
+            l.tags(TAGS).button(tr("Downloading listening model"), &detail, tr("Cancel"), Act::VoiceDownloadCancel);
+        } else if !st.voice_ready {
+            let sub = st.voice_download.error.as_deref().unwrap_or_else(|| tr("Required for local voice commands (stays 100% on this PC)"));
+            l.tags(TAGS).button(tr("Voice listening model"), sub, tr("Download"), Act::VoiceDownload);
+        } else {
+            let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
+            l.tags(TAGS).button(tr("Voice listening model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
+        }
+        // 3. Voice Speaking model (TTS - Read AI answers aloud)
+        l.tags(TAGS).pick(
+            tr("Voice speaking model"),
+            tr("Windows Voice works instantly; Offline Neural (~60 MB) downloads a natural local voice"),
+            picks!(v.tts_backend, voice.tts_backend; tr("Windows Voice") => TtsBackend::Windows, tr("Offline Neural (~60 MB)") => TtsBackend::Piper),
+        );
+        if v.tts_backend == TtsBackend::Piper {
+            if st.tts_download.active {
+                let pct = (st.tts_download.pct * 100.0).round() as u32;
+                let detail = format!("{pct}% · {}", st.tts_download.detail);
+                l.tags(TAGS).button(tr("Downloading speaking voice"), &detail, tr("Cancel"), Act::TtsDownloadCancel);
+            } else if !st.tts_ready {
+                let sub = st.tts_download.error.as_deref().unwrap_or_else(|| tr("Download once into your user folder for natural offline speech"));
+                l.tags(TAGS).button(tr("Offline speaking voice"), sub, tr("Download"), Act::TtsDownload);
+            } else {
+                l.tags(TAGS).button(tr("Offline speaking voice ready"), tr("Stored in your Smoove voice folder"), tr("Delete"), Act::TtsDeleteData);
+            }
+        }
+        l.tags(TAGS).button(
+            tr("Test speaking voice"),
+            if st.tts_speaking { tr("Speaking…") } else { tr("Plays a short sample on your selected output device") },
+            if st.tts_speaking { tr("Stop") } else { tr("Test") },
+            if st.tts_speaking { Act::TtsStop } else { Act::TtsTest },
+        );
         if usual.is_none() && !all.is_empty() {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
@@ -937,8 +985,8 @@ fn assistants(l: &mut List) {
             }
             l.tags("ai memory ram sleep unload warm stop").button(tr("Active AI memory"), &parts.join(" · "), tr("Sleep all"), Act::AiSleepAll);
         }
-        l.tags("ai scan look detect find refresh").button(tr("Scan again"), tr("After installing a CLI"), tr("Scan again"), Act::AskLook);
-        l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), tr("Show Smoove where a CLI is installed"), tr("Choose…"), Act::AskPlace);
+        l.tags("ai scan look detect find refresh").button(tr("Scan again"), tr("Re-check installed assistants"), tr("Scan again"), Act::AskLook);
+        l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), tr("Pick an assistant folder yourself"), tr("Choose…"), Act::AskPlace);
         if st.ai_looked {
             l.note(&st.ai_found(tr).join(" · "));
         }
@@ -1037,24 +1085,10 @@ fn voice_settings(l: &mut List) {
     let st = l.ui.st;
     let v = &st.cfg.voice;
     const VTAGS: &str = "voice mic microphone speech whisper speak talk dictation audio";
-    l.group(tr("Local voice assistant"), |l| {
+    l.group(tr("Voice controls"), |l| {
         l.tags(VTAGS).toggle(tr("Enable local voice"), tr("100% on-device speech recognition. Audio stays in RAM and never leaves this PC."), v.enabled, |c| c.voice.enabled ^= true);
-        l.tags(VTAGS).pick(
-            tr("Speech model"),
-            tr("Fast (~60 MB) is instant; Accurate (~190 MB) handles accents and French better"),
-            picks!(v.model, voice.model; tr("Fast (~60 MB)") => VoiceModel::Fast, tr("Accurate (~190 MB)") => VoiceModel::Accurate),
-        );
-        if st.voice_download.active {
-            let pct = (st.voice_download.pct * 100.0).round() as u32;
-            let detail = format!("{pct}% · {}", st.voice_download.detail);
-            l.tags(VTAGS).button(tr("Downloading voice model"), &detail, tr("Cancel"), Act::VoiceDownloadCancel);
-        } else if !st.voice_ready {
-            let sub = st.voice_download.error.as_deref().unwrap_or_else(|| tr("Downloaded once into your user folder; delete anytime"));
-            l.tags(VTAGS).button(tr("Voice engine not installed"), sub, tr("Download model"), Act::VoiceDownload);
-        } else {
-            let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
-            l.tags(VTAGS).button(tr("Local voice model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
-        }
+        l.tags(VTAGS)
+            .toggle(tr("Read AI answers aloud"), tr("When you ask a general question by voice instead of a task, Smoove reads the AI answer aloud"), v.read_answers, |c| c.voice.read_answers ^= true);
         l.tags(VTAGS).pick(
             tr("How to trigger voice"),
             tr("Hold Win past 420 ms without another key; Win+E/V/Tab keep working normally"),
@@ -1396,6 +1430,18 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Arrangement"), |l| {
                 l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", cfg.bar.gap / MAX_GAP, &format!("{:.0} px", cfg.bar.gap), Slide::Gap);
+                l.tags("lock pills freeze fixed stop moving dragging resize accidental").toggle(
+                    tr("Lock pills"),
+                    tr("Stops pills from being dragged, reordered, or resized by accident"),
+                    cfg.bar.locked,
+                    |c| c.bar.locked ^= true,
+                );
+                l.tags("tray background apps chevron arrow wifi volume pin").toggle(
+                    tr("Show background apps button"),
+                    tr("Shows a compact chevron next to Wi-Fi and Volume when background apps are running. Shift+right-click any tray icon to pin it to the bar"),
+                    cfg.bar.show_tray_chevron,
+                    |c| c.bar.show_tray_chevron ^= true,
+                );
                 l.tags("free position drag move place left middle right anywhere split apart").toggle(
                     tr("Pills stay where you drop them"),
                     tr("Drag each one to its own place along the bar"),
@@ -1970,6 +2016,22 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Keys => {
             l.group(tr("Taken over from Windows"), |l| {
+                use smooth_core::config::StartKey;
+                let sk = cfg.general.start_key;
+                let is_custom = matches!(sk, StartKey::Custom { .. });
+                let custom_lbl = if is_custom { sk.label() } else { tr("Custom").to_string() };
+                l.tags("start shortcut hotkey rebind powertoys command palette alt space ctrl space win").pick(
+                    tr("Open Smoove Start"),
+                    if sk.is_plain_win() { tr("Rebind to Alt + Space or Ctrl + Space to keep the Windows key native") } else { tr("Windows key stays 100% native Windows Start") },
+                    &[
+                        ("Win", sk == StartKey::Win, Rc::new(|c: &mut Config| c.general.start_key = StartKey::Win)),
+                        ("Alt + Space", sk == StartKey::AltSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::AltSpace)),
+                        ("Ctrl + Space", sk == StartKey::CtrlSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::CtrlSpace)),
+                        ("Win + Space", sk == StartKey::WinSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::WinSpace)),
+                    ],
+                );
+                let rec_lbl = if st.capturing_start_key { tr("Press shortcut… (Esc to cancel)") } else { tr("Record custom shortcut") };
+                l.tags("start shortcut custom rebind record hotkey keybind").button(tr("Custom Start shortcut"), &format!("{}: {}", tr("Current"), custom_lbl), rec_lbl, Act::StartKeyCapture);
                 l.tags("win key start menu shortcut hotkey").toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
                 l.tags("volume media keys audio osd bubble pill")
                     .toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
@@ -1978,6 +2040,12 @@ fn rows(l: &mut List, p: Page) {
                     if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
                     cfg.general.clips_key,
                     |c| c.general.clips_key ^= true,
+                );
+                l.tags("clipboard emoji kaomoji ascii art symbols tabs win+v win+.").toggle(
+                    tr("Emoji, Kaomoji & Symbols in Clipboard"),
+                    tr("Adds Emoji, ASCII art / Kaomoji, and Symbols tabs inside Win + V just like Windows"),
+                    cfg.general.clips_extras,
+                    |c| c.general.clips_extras ^= true,
                 );
                 l.tags("win+x power user menu system tools shortcut hotkey")
                     .toggle("Win+X", tr("Power-user menu with Windows tools and shutdown options"), cfg.general.win_x_key, |c| c.general.win_x_key ^= true);

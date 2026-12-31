@@ -154,6 +154,11 @@ impl App {
     /// Look up what the list shows, and stay with what was selected.
     pub fn list_clips(&mut self) {
         let st = &mut self.st;
+        if st.cfg.general.clips_extras && st.clips_tab != ClipsTab::Clipboard {
+            st.clips_extra_sel = 0;
+            self.dirty |= topic::LISTS | topic::VIEW;
+            return;
+        }
         let on = st.clips.get(st.selected).copied();
         st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
         let at = on.and_then(|o| st.clips.iter().position(|c| *c == o));
@@ -163,6 +168,7 @@ impl App {
     pub fn open_clips(&mut self) {
         self.st.drafts.insert(Field::Clips, TextBox::default());
         self.st.now = util::local_now();
+        self.st.clips_extra_sel = 0;
         self.sort_clips(Sort::All);
         self.set_field(Some(Field::Clips));
     }
@@ -194,6 +200,48 @@ impl App {
     pub fn clips_key(&mut self, k: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.panel() != Some(&What::Clips) || self.focus.is_some() || self.shown.menu.is_some() {
             return false;
+        }
+        if self.st.cfg.general.clips_extras && k == VK_TAB && ctrl {
+            let i = ClipsTab::ALL.iter().position(|t| *t == self.st.clips_tab).unwrap_or(0);
+            self.act(Act::ClipsTab(ClipsTab::ALL[(i + 1) % ClipsTab::ALL.len()]), self.keyboard());
+            return true;
+        }
+        if self.st.cfg.general.clips_extras && self.st.clips_tab != ClipsTab::Clipboard {
+            let hits = clips::extra_hits(&self.st);
+            let cols = clips::extra_cols(self.st.clips_tab);
+            let n = hits.len();
+            let last = n.saturating_sub(1);
+            let at = self.st.clips_extra_sel.min(last);
+            match k {
+                VK_LEFT => {
+                    self.st.clips_extra_sel = at.saturating_sub(1);
+                    self.dirty |= topic::VIEW;
+                    return true;
+                }
+                VK_RIGHT => {
+                    self.st.clips_extra_sel = (at + 1).min(last);
+                    self.dirty |= topic::VIEW;
+                    return true;
+                }
+                VK_UP => {
+                    self.st.clips_extra_sel = at.saturating_sub(cols);
+                    self.dirty |= topic::VIEW;
+                    return true;
+                }
+                VK_DOWN => {
+                    self.st.clips_extra_sel = (at + cols).min(last);
+                    self.dirty |= topic::VIEW;
+                    return true;
+                }
+                VK_RETURN => {
+                    if let Some(hit) = hits.get(at) {
+                        let act = if ctrl { Act::Copy(hit.glyph.clone()) } else { Act::EmojiPick(hit.glyph.clone()) };
+                        self.act(act, self.keyboard());
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
         }
         let (n, at) = (self.st.clips.len(), self.st.selected);
         let grid = self.st.sort == Sort::Pictures;

@@ -130,6 +130,9 @@ pub enum Msg {
     VoiceWakeResult(Option<String>),
     VoiceDownloadProgress(f32, String),
     VoiceDownloadDone(Result<(), String>),
+    TtsDownloadProgress(f32, String),
+    TtsDownloadDone(Result<(), String>),
+    TtsDone,
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
 }
 
@@ -1577,7 +1580,6 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
 
     type LoginShared = Arc<Mutex<(Option<String>, Option<String>, bool)>>;
     let shared: LoginShared = Arc::new(Mutex::new((None, None, false)));
-    let parallels = is_parallels_vm();
     let mut handles = Vec::new();
     let pipe_reader = |reader: std::fs::File, link: Link, shared: LoginShared| {
         std::thread::spawn(move || {
@@ -1595,24 +1597,24 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
                         g.0 = Some(u.clone());
                         changed = true;
                     }
-                    // On Parallels VMs, open directly in Windows Edge so localhost callbacks succeed;
-                    // on native Windows the CLI itself launches the default browser (UI still shows "Open browser").
-                    if !g.2 && parallels {
+                    // Auto-open the OAuth URL in the user's browser once so login is 100% mouse-click only.
+                    if !g.2 {
                         g.2 = true;
                         open_oauth_url(&u);
                     }
                 }
                 if let Some(code) = extract_device_code(trimmed) {
                     if g.1.as_deref() != Some(code.as_str()) {
-                        g.1 = Some(code);
+                        g.1 = Some(code.clone());
+                        let _ = os::clipboard::write(0, &os::clipboard::Clip::Text(code));
                         changed = true;
                     }
                 }
                 if changed {
                     let detail = if g.1.is_some() {
-                        smooth_core::i18n::tr("Enter the code in your browser to finish signing in").into()
+                        smooth_core::i18n::tr("Code copied — paste it in your browser to finish signing in").into()
                     } else {
-                        smooth_core::i18n::tr("Finish signing in in your browser…").into()
+                        smooth_core::i18n::tr("Browser opened — click Sign in to finish").into()
                     };
                     link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::WaitingSignIn, pct: 92, detail, url: g.0.clone(), code: g.1.clone() })));
                 }
@@ -1785,8 +1787,14 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
                         let prev = pct_atom.load(SeqCst);
                         let next = (prev + 2).min(78);
                         pct_atom.store(next, SeqCst);
-                        let shown: String = t.chars().take(72).collect();
-                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Installing, pct: next, detail: shown, url: None, code: None })));
+                        let friendly = if next < 40 {
+                            smooth_core::i18n::tr("Downloading assistant…").to_string()
+                        } else if next < 70 {
+                            smooth_core::i18n::tr("Installing components…").to_string()
+                        } else {
+                            smooth_core::i18n::tr("Finishing setup…").to_string()
+                        };
+                        link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Installing, pct: next, detail: friendly, url: None, code: None })));
                     }
                 });
                 last_err

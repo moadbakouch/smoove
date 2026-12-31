@@ -86,6 +86,191 @@ choice!(
     /// Speech recognition language hint.
     VoiceLang { Auto, En, Fr }
 );
+choice!(
+    /// Voice speaking (TTS) engine: built-in Windows voice or downloadable offline Piper neural voice.
+    TtsBackend { Windows, Piper }
+);
+
+/// Modifier bitmask for `StartKey::Custom`.
+pub const MOD_CTRL: u8 = 1;
+pub const MOD_ALT: u8 = 2;
+pub const MOD_SHIFT: u8 = 4;
+pub const MOD_WIN: u8 = 8;
+
+/// Which shortcut opens Smoove Start / Search.
+/// When set to anything other than `Win`, the plain Windows key passes through natively to Windows Start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StartKey {
+    /// Plain Windows key (default).
+    #[default]
+    Win,
+    /// Alt + Space (PowerToys Command Palette style).
+    AltSpace,
+    /// Ctrl + Space.
+    CtrlSpace,
+    /// Win + Space.
+    WinSpace,
+    /// User-recorded custom shortcut (`mods` bitmask of `MOD_*` + Win32 virtual key code).
+    Custom { mods: u8, vk: u16 },
+}
+
+impl StartKey {
+    pub fn is_plain_win(self) -> bool {
+        matches!(self, Self::Win)
+    }
+
+    /// Pack into a lock-free `u32` for the keyboard hook:
+    /// `0` means plain `Win` (handled by `WIN_ALONE`), otherwise `(1 << 24) | (mods << 16) | vk`.
+    pub fn pack(self) -> u32 {
+        match self {
+            Self::Win => 0,
+            Self::AltSpace => (1u32 << 24) | ((MOD_ALT as u32) << 16) | 0x20,
+            Self::CtrlSpace => (1u32 << 24) | ((MOD_CTRL as u32) << 16) | 0x20,
+            Self::WinSpace => (1u32 << 24) | ((MOD_WIN as u32) << 16) | 0x20,
+            Self::Custom { mods, vk } if mods != 0 && vk != 0 => (1u32 << 24) | ((mods as u32) << 16) | (vk as u32),
+            Self::Custom { .. } => 0,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Win => "Win".into(),
+            Self::AltSpace => "Alt + Space".into(),
+            Self::CtrlSpace => "Ctrl + Space".into(),
+            Self::WinSpace => "Win + Space".into(),
+            Self::Custom { mods, vk } => {
+                let mut parts = Vec::new();
+                if mods & MOD_CTRL != 0 {
+                    parts.push("Ctrl".to_string());
+                }
+                if mods & MOD_ALT != 0 {
+                    parts.push("Alt".to_string());
+                }
+                if mods & MOD_SHIFT != 0 {
+                    parts.push("Shift".to_string());
+                }
+                if mods & MOD_WIN != 0 {
+                    parts.push("Win".to_string());
+                }
+                parts.push(vk_label(vk));
+                parts.join(" + ")
+            }
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        let low = s.trim().to_ascii_lowercase();
+        match low.as_str() {
+            "" | "win" => Self::Win,
+            "alt+space" | "alt + space" => Self::AltSpace,
+            "ctrl+space" | "ctrl + space" => Self::CtrlSpace,
+            "win+space" | "win + space" => Self::WinSpace,
+            _ => {
+                let mut mods = 0u8;
+                let mut vk = 0u16;
+                for part in low.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+                    match part {
+                        "ctrl" | "control" => mods |= MOD_CTRL,
+                        "alt" => mods |= MOD_ALT,
+                        "shift" => mods |= MOD_SHIFT,
+                        "win" | "super" | "meta" => mods |= MOD_WIN,
+                        other => {
+                            if let Some(code) = vk_from_str(other) {
+                                vk = code;
+                            }
+                        }
+                    }
+                }
+                if mods == MOD_ALT && vk == 0x20 {
+                    Self::AltSpace
+                } else if mods == MOD_CTRL && vk == 0x20 {
+                    Self::CtrlSpace
+                } else if mods == MOD_WIN && vk == 0x20 {
+                    Self::WinSpace
+                } else if mods != 0 && vk != 0 {
+                    Self::Custom { mods, vk }
+                } else {
+                    Self::Win
+                }
+            }
+        }
+    }
+
+    pub fn serialize_str(self) -> String {
+        match self {
+            Self::Win => "win".into(),
+            Self::AltSpace => "alt+space".into(),
+            Self::CtrlSpace => "ctrl+space".into(),
+            Self::WinSpace => "win+space".into(),
+            Self::Custom { mods, vk } => {
+                let mut parts = Vec::new();
+                if mods & MOD_CTRL != 0 {
+                    parts.push("ctrl".to_string());
+                }
+                if mods & MOD_ALT != 0 {
+                    parts.push("alt".to_string());
+                }
+                if mods & MOD_SHIFT != 0 {
+                    parts.push("shift".to_string());
+                }
+                if mods & MOD_WIN != 0 {
+                    parts.push("win".to_string());
+                }
+                parts.push(vk_label(vk).to_ascii_lowercase());
+                parts.join("+")
+            }
+        }
+    }
+}
+
+pub fn vk_label(vk: u16) -> String {
+    match vk {
+        0x20 => "Space".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0xC0 => "`".into(),
+        0x30..=0x39 => ((vk as u8) as char).to_string(),
+        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        other => format!("VK{other:02X}"),
+    }
+}
+
+fn vk_from_str(s: &str) -> Option<u16> {
+    match s {
+        "space" => Some(0x20),
+        "tab" => Some(0x09),
+        "enter" | "return" => Some(0x0D),
+        "`" | "backquote" | "grave" => Some(0xC0),
+        _ if s.len() == 1 => {
+            let b = s.as_bytes()[0].to_ascii_uppercase();
+            if b.is_ascii_alphanumeric() {
+                Some(b as u16)
+            } else {
+                None
+            }
+        }
+        _ if s.starts_with('f') => {
+            let n: u16 = s[1..].parse().ok()?;
+            (1..=12).contains(&n).then_some(0x6F + n)
+        }
+        _ if s.starts_with("vk") => u16::from_str_radix(&s[2..], 16).ok(),
+        _ => None,
+    }
+}
+
+impl Serialize for StartKey {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.serialize_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StartKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        Ok(Self::parse(&raw))
+    }
+}
 
 choice!(
     /// What the panel of the pill is made of. The lists are the tabs with to-dos and the like.
@@ -348,11 +533,15 @@ pub struct General {
     /// Set the taskbar of Windows to match, also for when Smoove is not running.
     pub quiet_windows: bool,
     pub win_key: bool,
+    /// Shortcut that opens Smoove Start / Search (`Win` by default, or e.g. `Alt + Space`).
+    pub start_key: StartKey,
     pub alt_tab: bool,
     pub switcher_style: SwitcherStyle,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Show Emoji, Kaomoji / ASCII art, and Symbols tabs inside the Clipboard panel.
+    pub clips_extras: bool,
     /// Ctrl+Alt+B folds a floating bar and brings it back.
     pub fold_key: bool,
     /// Win+X opens Smoove's power-user menu.
@@ -563,6 +752,12 @@ pub struct Bar {
     /// once for all upgrading users (while preserving existing `spots`/`placed`), and respects explicit toggles after.
     #[serde(rename = "free_pills")]
     pub free: bool,
+    /// Lock pill positions and widths so dragging/rearranging/resizing cannot move them accidentally.
+    pub locked: bool,
+    /// System tray / background app keys pinned directly beside Wi-Fi & Volume on the bar.
+    pub pinned_tray: Vec<String>,
+    /// Show a compact chevron beside Wi-Fi & Volume when unpinned background tray apps are running.
+    pub show_tray_chevron: bool,
     /// Where that is, from 0 at the left end to 1 at the right one.
     pub spots: BTreeMap<Island, f32>,
     /// In which order they were put there. When there is not enough room, the last one stays and the others step aside.
@@ -784,6 +979,10 @@ pub struct VoiceCfg {
     pub duck_media: bool,
     /// Soft start/stop audio cue (respects DND and mute).
     pub chime: bool,
+    /// Read AI answers aloud when you ask a general question via voice.
+    pub read_answers: bool,
+    /// Speaking engine: built-in Windows voice (instant) or downloadable offline Piper neural voice.
+    pub tts_backend: TtsBackend,
     /// Preferred microphone endpoint ID (empty = Windows default input).
     pub input_device: String,
     /// Preferred speaker/headphone endpoint ID (empty = Windows default output).
@@ -805,6 +1004,8 @@ impl Default for VoiceCfg {
             smart_actions: true,
             duck_media: true,
             chime: true,
+            read_answers: true,
+            tts_backend: TtsBackend::Windows,
             input_device: String::new(),
             output_device: String::new(),
         }
@@ -820,10 +1021,12 @@ impl Default for General {
             replace_taskbar: true,
             quiet_windows: true,
             win_key: true,
+            start_key: StartKey::Win,
             alt_tab: true,
             switcher_style: SwitcherStyle::Previews,
             media_keys: true,
             clips_key: true,
+            clips_extras: true,
             fold_key: true,
             win_x_key: true,
             run_key: true,
@@ -939,6 +1142,9 @@ impl Default for Bar {
             gap: 8.0,
             edge_gap: DEFAULT_EDGE_GAP,
             free: true,
+            locked: false,
+            pinned_tray: vec![],
+            show_tray_chevron: true,
             spots: BTreeMap::new(),
             placed: vec![],
             launcher: false,

@@ -16,20 +16,60 @@ const ROW: f32 = 56.0;
 const HEAD: f32 = 28.0;
 /// Pictures stand next to each other when there is nothing else in the list.
 pub const COLS: usize = 4;
+pub const EMOJI_COLS: usize = 14;
+pub const KAOMOJI_COLS: usize = 4;
+pub const SYMBOL_COLS: usize = 14;
 const CELL: f32 = 138.0;
+const EXTRA_CELL: f32 = 46.0;
+const KAOMOJI_H: f32 = 44.0;
 /// How many rows Page Up and Page Down go.
 pub const PAGE: usize = 6;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
-    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
+    (800.0f32.min(ctx.w - 24.0), (PAD + 38.0 + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
 }
 
+pub fn extra_hits(st: &State) -> Vec<smooth_core::emoji::EmojiHit> {
+    let q = st.draft(Field::Clips);
+    match st.clips_tab {
+        ClipsTab::Clipboard => vec![],
+        ClipsTab::Emoji => smooth_core::emoji::search(q, smooth_core::emoji::EmojiCategory::from_u8(st.emoji_cat), &st.emoji_history),
+        ClipsTab::Kaomoji => smooth_core::emoji::search_kaomoji(q, st.kaomoji_cat, &st.emoji_history),
+        ClipsTab::Symbols => smooth_core::emoji::search_symbols(q, st.symbol_cat, &st.emoji_history),
+    }
+}
+
+pub fn extra_cols(tab: ClipsTab) -> usize {
+    match tab {
+        ClipsTab::Kaomoji => KAOMOJI_COLS,
+        ClipsTab::Symbols => SYMBOL_COLS,
+        _ => EMOJI_COLS,
+    }
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    let tab = if st.cfg.general.clips_extras { st.clips_tab } else { ClipsTab::Clipboard };
+    if st.cfg.general.clips_extras {
+        let tabs = [
+            (tr("Clipboard").to_string(), tab == ClipsTab::Clipboard, Act::ClipsTab(ClipsTab::Clipboard)),
+            (tr("Emoji").to_string(), tab == ClipsTab::Emoji, Act::ClipsTab(ClipsTab::Emoji)),
+            (tr("Kaomoji").to_string(), tab == ClipsTab::Kaomoji, Act::ClipsTab(ClipsTab::Kaomoji)),
+            (tr("Symbols").to_string(), tab == ClipsTab::Symbols, Act::ClipsTab(ClipsTab::Symbols)),
+        ];
+        ui.segments(a.cut_top(34.0), &tabs);
+        a.cut_top(10.0);
+    }
+
+    if tab != ClipsTab::Clipboard {
+        draw_extras(ui, a, tab);
+        return;
+    }
+
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();
     let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
@@ -91,6 +131,11 @@ fn pins(st: &State) -> usize {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    let tab = if st.cfg.general.clips_extras { st.clips_tab } else { ClipsTab::Clipboard };
+    if tab != ClipsTab::Clipboard {
+        body_extras(ui, tab);
+        return;
+    }
     let mut a = ui.p.area();
     if grid(st) {
         for (n, row) in st.clips.chunks(COLS).enumerate() {
@@ -384,4 +429,116 @@ pub fn shot(ui: &mut Ui) {
     foot.cut_right(4.0);
     ui.text(tr("Drag it anywhere"), rect(foot.x, foot.y + 3.0, foot.w, 19.0), 13.0, 600, c.text);
     ui.text(&about(i), rect(foot.x, foot.y + 21.0, foot.w, 16.0), 11.5, 400, c.dim);
+}
+
+fn draw_extras(ui: &mut Ui, mut a: Rect, tab: ClipsTab) {
+    let (st, c) = (ui.st, ui.c);
+    let mut top = a.cut_top(40.0);
+    if tab == ClipsTab::Emoji {
+        let mut tones = top.cut_right(148.0);
+        top.cut_right(8.0);
+        for (i, &(_, hex)) in smooth_core::emoji::TONES.iter().enumerate() {
+            let cell = tones.cut_left(24.0);
+            let active = st.emoji_history.tone as usize == i;
+            if active {
+                ui.p.circle(cell.cx(), cell.cy(), 10.0, c.accent.alpha(0.35));
+            }
+            ui.p.circle(cell.cx(), cell.cy(), 6.5, smooth_core::color::rgb(hex));
+            ui.spot(cell, tr("Skin tone"), 10.0, Act::EmojiTone(i as u8));
+        }
+    }
+    let hint = match tab {
+        ClipsTab::Emoji => tr("Search emoji"),
+        ClipsTab::Kaomoji => tr("Search kaomoji & ASCII art"),
+        ClipsTab::Symbols => tr("Search symbols"),
+        ClipsTab::Clipboard => tr("Search what you copied"),
+    };
+    ui.field(top, Field::Clips, hint, Some(g::SEARCH), 14.0);
+    a.cut_top(8.0);
+
+    // Category bar
+    let cat_row = a.cut_top(30.0);
+    match tab {
+        ClipsTab::Emoji => {
+            const ICONS: [(&str, &str); 8] = [("🕒", "Recent"), ("😀", "Smileys"), ("👋", "People"), ("🌿", "Nature"), ("🍕", "Food"), ("⚽", "Activities"), ("💻", "Objects"), ("★", "Symbols")];
+            for (idx, (col, (glyph, name))) in cat_row.columns(8, 4.0).into_iter().zip(ICONS).enumerate() {
+                let active = st.emoji_cat as usize == idx && st.draft(Field::Clips).trim().is_empty();
+                if active {
+                    ui.p.fill(col, 8.0, c.accent.alpha(0.22));
+                }
+                ui.center(glyph, col, 15.0, 400, if active { c.accent } else { c.text });
+                let s = ui.spot(col, tr(name), 8.0, Act::EmojiCat(idx as u8));
+                s.tip = Some(tr(name).into());
+            }
+        }
+        ClipsTab::Kaomoji => {
+            let items: Vec<_> =
+                smooth_core::emoji::KaomojiCat::ALL.iter().map(|&cat| (tr(cat.label()).to_string(), st.kaomoji_cat == cat && st.draft(Field::Clips).trim().is_empty(), Act::KaomojiCat(cat))).collect();
+            ui.segments(cat_row, &items);
+        }
+        ClipsTab::Symbols => {
+            let items: Vec<_> =
+                smooth_core::emoji::SymbolCat::ALL.iter().map(|&cat| (tr(cat.label()).to_string(), st.symbol_cat == cat && st.draft(Field::Clips).trim().is_empty(), Act::SymbolCat(cat))).collect();
+            ui.segments(cat_row, &items);
+        }
+        ClipsTab::Clipboard => {}
+    }
+    a.cut_top(8.0);
+
+    let mut foot = a.cut_bottom(20.0);
+    a.cut_bottom(8.0);
+    let list = extra_hits(st);
+    let sel = st.clips_extra_sel.min(list.len().saturating_sub(1));
+    if let Some(h) = list.get(sel) {
+        let w = ui.p.measure(&h.name, 11.5, 500) + 8.0;
+        ui.right(&h.name, foot.cut_right(w.min(260.0)), 11.5, 500, c.dim);
+    }
+    for (key, what) in [("Enter", tr("Insert")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + Tab", tr("Switch tab")), ("Esc", tr("Close"))] {
+        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+        ui.p.fill(k, 6.0, c.track);
+        ui.center(key, k, 11.0, 600, c.dim);
+        foot.cut_left(7.0);
+        let w = ui.p.measure(what, 11.5, 400) + 16.0;
+        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+    }
+
+    if list.is_empty() {
+        ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Clips));
+        return;
+    }
+    let cols = extra_cols(tab);
+    let row_h = if tab == ClipsTab::Kaomoji { KAOMOJI_H } else { EXTRA_CELL };
+    let rows = list.len().div_ceil(cols);
+    ui.out.body = Some((a, rows as f32 * row_h));
+}
+
+fn body_extras(ui: &mut Ui, tab: ClipsTab) {
+    let (st, c) = (ui.st, ui.c);
+    let list = extra_hits(st);
+    let sel = st.clips_extra_sel.min(list.len().saturating_sub(1));
+    let cols = extra_cols(tab);
+    let row_h = if tab == ClipsTab::Kaomoji { KAOMOJI_H } else { EXTRA_CELL };
+    let mut a = ui.p.area();
+    for (r_idx, chunk) in list.chunks(cols).enumerate() {
+        let row = a.cut_top(row_h);
+        for (c_idx, (cell, hit)) in row.columns(cols, if tab == ClipsTab::Kaomoji { 8.0 } else { 2.0 }).into_iter().zip(chunk).enumerate() {
+            let idx = r_idx * cols + c_idx;
+            let q = if tab == ClipsTab::Kaomoji { cell.inset(0.0, 3.0) } else { cell.inset(2.0, 2.0) };
+            if idx == sel {
+                ui.p.fill(q, 10.0, c.accent.alpha(0.24));
+            } else if tab == ClipsTab::Kaomoji {
+                ui.p.fill(q, 10.0, c.card);
+            }
+            let sz = match tab {
+                ClipsTab::Emoji => 22.0,
+                ClipsTab::Kaomoji => 13.0,
+                ClipsTab::Symbols => 19.0,
+                ClipsTab::Clipboard => 16.0,
+            };
+            ui.center(&hit.glyph, q, sz, 400, c.text);
+            let s = ui.spot(q, &hit.name, 10.0, Act::EmojiPick(hit.glyph.clone()));
+            s.alt = Act::Copy(hit.glyph.clone());
+            s.tip = Some(hit.name.clone());
+        }
+    }
 }

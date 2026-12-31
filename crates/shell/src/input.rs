@@ -312,7 +312,7 @@ impl App {
                         self.grab = Grab::App(Carried { id: key, row }, h);
                         self.drag_app(n, x, y);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.screens[n].folded(&self.st) => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && !self.st.cfg.bar.locked && self.screens[n].folded(&self.st) => {
                         let (i, place) = (*i, *place);
                         let vertical = self.st.cfg.bar.edge.vertical();
                         let cur = if vertical { y } else { x };
@@ -323,7 +323,7 @@ impl App {
                         self.grab = Grab::Folded(off);
                         self.drag_button(n, cur - off);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.is_island(n, *slot) => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && !self.st.cfg.bar.locked && self.is_island(n, *slot) => {
                         let (i, place) = (*i, *place);
                         let vertical = self.st.cfg.bar.edge.vertical();
                         let cur = if vertical { y } else { x };
@@ -876,9 +876,9 @@ impl App {
                         v => Act::Open(What::Menu(Menu::Windows(v))),
                     },
                     (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
-                    (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i).map(smooth_platform::tray::owner_pid) {
-                        Some(p) if !smooth_platform::wins::is_shell(p) => Act::Open(What::Menu(Menu::Tray(p))),
-                        _ => spot.alt,
+                    (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i) {
+                        Some(t) => Act::Open(What::Menu(Menu::Tray(smooth_platform::tray::owner_pid(t), t.pin_key()))),
+                        None => spot.alt,
                     },
                     _ => spot.alt,
                 };
@@ -1386,6 +1386,9 @@ impl App {
         }
     }
     fn edge_at(&self, n: usize, slot: Slot, x: f32, y: f32) -> Option<bool> {
+        if self.st.cfg.bar.locked {
+            return None;
+        }
         let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
         let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot) && !self.screens[n].folded(&self.st))?;
         if self.st.cfg.bar.edge.vertical() {
@@ -1834,6 +1837,39 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
+        if self.st.capturing_start_key && desk {
+            if k == VK_ESCAPE {
+                self.st.capturing_start_key = false;
+                self.dirty |= topic::VIEW;
+                return;
+            }
+            // Ignore bare modifier presses until a real key is pressed with at least one modifier.
+            if !matches!(k, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN) {
+                let mut mods = 0u8;
+                if ctrl {
+                    mods |= smooth_core::config::MOD_CTRL;
+                }
+                if alt {
+                    mods |= smooth_core::config::MOD_ALT;
+                }
+                if shift {
+                    mods |= smooth_core::config::MOD_SHIFT;
+                }
+                if win::held(VK_LWIN) || win::held(VK_RWIN) {
+                    mods |= smooth_core::config::MOD_WIN;
+                }
+                if mods != 0 {
+                    let vk = k.0;
+                    let sk = smooth_core::config::StartKey::Custom { mods, vk };
+                    let normalized = smooth_core::config::StartKey::parse(&sk.serialize_str());
+                    self.st.capturing_start_key = false;
+                    self.act(Act::Set(std::rc::Rc::new(move |c| c.general.start_key = normalized)), self.keyboard());
+                    self.dirty |= topic::VIEW;
+                    return;
+                }
+            }
+            return;
+        }
         if self.walking.is_some() && !menu && self.shown.panel.is_none() {
             return self.walk_key(k, shift);
         }
@@ -1842,6 +1878,7 @@ impl App {
         // Those that go through a list instead of an answer.
         let asked = if chatting { self.ask_rows() } else { 0 };
         match k {
+            VK_ESCAPE if self.st.tts_speaking => return self.tts_stop(),
             VK_ESCAPE if self.st.voice_phase.active() => return self.voice_cancel(),
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE if chatting && self.st.ask_view == AskView::Who => return self.ask_leave(),
@@ -2337,9 +2374,30 @@ impl App {
             }
             Key::StageToggle => self.stage_toggle(),
             Key::Search => toggle(self, What::Start, false),
-            Key::Clips => toggle(self, What::Clips, false),
+            Key::Clips => {
+                self.st.clips_tab = ClipsTab::Clipboard;
+                toggle(self, What::Clips, false);
+            }
             Key::Run => toggle(self, What::Run, false),
-            Key::Emoji => toggle(self, What::Emoji, false),
+            Key::Emoji => {
+                if self.st.cfg.general.clips_extras {
+                    if self.panel() == Some(&What::Clips) && self.st.clips_tab == ClipsTab::Emoji {
+                        self.close(true);
+                    } else {
+                        self.st.clips_tab = ClipsTab::Emoji;
+                        self.st.clips_extra_sel = 0;
+                        if self.panel() != Some(&What::Clips) {
+                            let here = self.here();
+                            self.open(What::Clips, Some(here), None);
+                        } else {
+                            self.st.drafts.insert(Field::Clips, TextBox::default());
+                            self.dirty |= topic::VIEW | topic::LISTS;
+                        }
+                    }
+                } else {
+                    toggle(self, What::Emoji, false);
+                }
+            }
             Key::PreviewDown => self.preview_space_down(),
             Key::PreviewUp => self.preview_space_up(),
             Key::VoiceDown | Key::VoiceUp | Key::VoiceCancel | Key::VoiceToggle => self.on_voice_key(k),

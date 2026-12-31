@@ -160,7 +160,32 @@ impl App {
             Act::EmojiCat(cat) => {
                 self.st.emoji_cat = cat;
                 self.st.emoji_selected = 0;
+                self.st.clips_extra_sel = 0;
                 self.st.drafts.insert(Field::Emoji, TextBox::default());
+                if self.panel() == Some(&What::Clips) {
+                    self.st.drafts.insert(Field::Clips, TextBox::default());
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::ClipsTab(tab) => {
+                self.st.clips_tab = tab;
+                self.st.clips_extra_sel = 0;
+                self.st.drafts.insert(Field::Clips, TextBox::default());
+                if tab == ClipsTab::Clipboard {
+                    self.list_clips();
+                }
+                self.dirty |= topic::VIEW | topic::LISTS | topic::EDIT;
+            }
+            Act::KaomojiCat(cat) => {
+                self.st.kaomoji_cat = cat;
+                self.st.clips_extra_sel = 0;
+                self.st.drafts.insert(Field::Clips, TextBox::default());
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::SymbolCat(cat) => {
+                self.st.symbol_cat = cat;
+                self.st.clips_extra_sel = 0;
+                self.st.drafts.insert(Field::Clips, TextBox::default());
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
             Act::EmojiTone(tone) => {
@@ -191,8 +216,13 @@ impl App {
                 });
             }
             Act::DesktopNew(kind) => {
+                let base = match kind {
+                    smooth_platform::shell_menu::NewItemKind::Folder => tr("New folder").to_string(),
+                    smooth_platform::shell_menu::NewItemKind::TextFile => tr("New Text Document").to_string(),
+                };
+                let click = Some(self.st.desktop_click);
                 util::thread_sta("desktop-new", move || {
-                    let _ = smooth_platform::shell_menu::desktop_create_new(kind);
+                    let _ = smooth_platform::shell_menu::desktop_create_new(kind, &base, click);
                 });
             }
             Act::DesktopNextWallpaper => {
@@ -877,6 +907,22 @@ impl App {
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::TrayPinToggle(key) => {
+                if !key.is_empty() {
+                    let key_c = key.clone();
+                    self.act(
+                        Act::Set(std::rc::Rc::new(move |c| {
+                            if let Some(pos) = c.bar.pinned_tray.iter().position(|k| k == &key_c) {
+                                c.bar.pinned_tray.remove(pos);
+                            } else {
+                                c.bar.pinned_tray.push(key_c.clone());
+                            }
+                        })),
+                        at,
+                    );
+                    self.dirty |= topic::TRAY | topic::VIEW;
+                }
+            }
 
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
@@ -994,8 +1040,17 @@ impl App {
             }
             Act::VoiceStop => self.voice_stop_and_transcribe(),
             Act::VoiceCancel => self.voice_cancel(),
+            Act::StartKeyCapture => {
+                self.st.capturing_start_key ^= true;
+                self.dirty |= topic::VIEW;
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
+            Act::TtsDownload => self.tts_start_download(),
+            Act::TtsDownloadCancel => self.tts_cancel_download(),
+            Act::TtsDeleteData => self.tts_delete_data(),
+            Act::TtsTest => self.tts_speak_text(tr("Hello! Smoove voice is ready.")),
+            Act::TtsStop => self.tts_stop(),
             Act::VoiceDeleteData => self.voice_delete_data(),
             Act::VoiceRefreshDevices => self.voice_refresh_status(),
             Act::VoiceUndo => self.voice_undo(),
@@ -1014,6 +1069,9 @@ impl App {
             Act::AskCopy => self.ask_copy(),
             Act::AskLeave => self.ask_leave(),
             Act::AskLogin(tool) => {
+                if self.panel() != Some(&What::Settings(Page::Ai)) {
+                    self.open(What::Settings(Page::Ai), None, None);
+                }
                 jobs::ai_login(&self.link, tool, &self.st.cfg.search.places);
             }
             Act::AskInstall(tool) => {

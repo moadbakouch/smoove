@@ -1901,6 +1901,9 @@ fn rows(l: &mut List, p: Page) {
                             ),
                         );
                     }
+                    if st.monitors.len() > 1 {
+                        draw_stageflow_monitor_map(l);
+                    }
                     l.tags("stageflow stage manager windows grouping all at once one at a time").pick(
                         tr("Windows of an app"),
                         "",
@@ -2107,6 +2110,14 @@ fn rows(l: &mut List, p: Page) {
                             (tr("Where cursor is"), cfg.alerts.monitor == AlertMonitor::Cursor, Rc::new(|c: &mut Config| c.alerts.monitor = AlertMonitor::Cursor)),
                         ],
                     );
+                    if cfg.alerts.monitor == AlertMonitor::Primary && st.monitor_count > 1 {
+                        l.tags("banner monitor screen primary lock never move secondary").toggle(
+                            tr("Never move banners to another screen"),
+                            tr("Holds notifications in the centre during fullscreen games instead of showing them on another monitor"),
+                            cfg.alerts.stay_on_primary,
+                            |c| c.alerts.stay_on_primary ^= true,
+                        );
+                    }
                 }
                 {
                     use smooth_core::notes::NoteCategory;
@@ -2816,6 +2827,90 @@ fn gradient_slider(ui: &mut Ui, mut row: Rect, label: &str, value: f32, stops: &
     s.role = Role::Slider;
     s.glow = None;
     s.value = v;
+}
+
+/// Windows-Settings-style interactive monitor layout diagram for toggling StageFlow per screen.
+fn draw_stageflow_monitor_map(l: &mut List) {
+    let title = tr("Screens using StageFlow");
+    let sub = tr("Click a screen to turn StageFlow on or off on that monitor");
+    l.tags("stageflow monitor display multi screen layout enable disable");
+    if !l.begin_item(title, sub) {
+        return;
+    }
+    let r = l.a.cut_top(172.0);
+    if l.is_dry() {
+        return;
+    }
+    let c = l.ui.c;
+    if l.in_group {
+        if l.group_rows > 0 {
+            l.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
+        }
+        l.group_rows += 1;
+    }
+    let mut inner = r.inset(ROW_PAD, 10.0);
+    l.ui.text(title, inner.cut_top(20.0), 13.5, 500, c.text);
+    l.ui.text(sub, inner.cut_top(16.0), 11.5, 400, c.faint);
+    inner.cut_top(8.0);
+    let canvas = inner;
+    l.ui.p.fill(canvas, 12.0, c.well);
+    l.ui.p.stroke(canvas, 12.0, 1.0, c.line);
+
+    let mons = &l.ui.st.monitors;
+    if mons.is_empty() {
+        return;
+    }
+    let min_x = mons.iter().map(|m| m.x).min().unwrap_or(0) as f32;
+    let min_y = mons.iter().map(|m| m.y).min().unwrap_or(0) as f32;
+    let max_x = mons.iter().map(|m| m.x + m.w).max().unwrap_or(1920) as f32;
+    let max_y = mons.iter().map(|m| m.y + m.h).max().unwrap_or(1080) as f32;
+    let span_w = (max_x - min_x).max(1.0);
+    let span_h = (max_y - min_y).max(1.0);
+    let pad = 12.0;
+    let avail_w = (canvas.w - pad * 2.0).max(40.0);
+    let avail_h = (canvas.h - pad * 2.0).max(40.0);
+    let k = (avail_w / span_w).min(avail_h / span_h);
+    let ox = canvas.x + pad + (avail_w - span_w * k) * 0.5;
+    let oy = canvas.y + pad + (avail_h - span_h * k) * 0.5;
+    let side = l.ui.st.cfg.bar.effective_stage_side();
+
+    for (idx, m) in mons.iter().enumerate() {
+        let bx = ox + (m.x as f32 - min_x) * k;
+        let by = oy + (m.y as f32 - min_y) * k;
+        let bw = (m.w as f32 * k).max(42.0);
+        let bh = (m.h as f32 * k).max(32.0);
+        let box_r = rect(bx, by, bw, bh).inset(2.0, 2.0);
+        let disabled = l.ui.st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name));
+        let on = !disabled;
+        l.ui.p.fill(box_r, 9.0, if on { c.accent.alpha(0.18) } else { c.card });
+        l.ui.p.stroke(box_r, 9.0, if on { 1.6 } else { 1.0 }, if on { c.accent } else { c.line });
+        if on {
+            let sx = match side {
+                StageSide::Left => box_r.x + 5.0,
+                StageSide::Right => box_r.right() - 9.0,
+            };
+            l.ui.p.fill(rect(sx, box_r.y + box_r.h * 0.2, 4.0, box_r.h * 0.6), 2.0, c.accent);
+        }
+        let num = if m.primary { format!("{} ★", idx + 1) } else { format!("{}", idx + 1) };
+        l.ui.center(&num, rect(box_r.x, box_r.cy() - 15.0, box_r.w, 18.0), 14.0, 700, if on { c.text } else { c.dim });
+        let res = format!("{}×{}", m.w, m.h);
+        l.ui.center(&res, rect(box_r.x, box_r.cy() + 2.0, box_r.w, 14.0), 10.0, 400, c.faint);
+        let mon_name = m.name.clone();
+        let lbl = format!("{} {} ({})", tr("Screen"), idx + 1, if on { tr("On") } else { tr("Off") });
+        let s = l.ui.spot(
+            box_r,
+            &lbl,
+            9.0,
+            Act::Set(Rc::new(move |c| {
+                if c.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&mon_name)) {
+                    c.bar.stage.disabled_monitors.retain(|d| !d.eq_ignore_ascii_case(&mon_name));
+                } else {
+                    c.bar.stage.disabled_monitors.push(mon_name.clone());
+                }
+            })),
+        );
+        s.role = Role::Toggle(on);
+    }
 }
 
 fn short_url(u: &str) -> String {

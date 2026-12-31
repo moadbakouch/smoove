@@ -409,6 +409,26 @@ impl StageManager {
         }
     }
 
+    /// Release a window from StageFlow groups (e.g. when its monitor is disabled or it moves to a disabled monitor)
+    /// without permanently marking it unmanaged so it can re-enter StageFlow later.
+    pub fn release_window(&mut self, hwnd: isize) {
+        for d in self.desktops.values_mut() {
+            for g in &mut d.groups {
+                g.windows.retain(|&h| h != hwnd);
+                if g.last_active == hwnd {
+                    g.last_active = g.windows.last().copied().unwrap_or(0);
+                }
+            }
+            d.groups.retain(|g| !g.windows.is_empty());
+            d.active.retain(|&mon, &mut gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon));
+            d.desktop_revealed.retain(|&mon, opt| opt.is_none_or(|gid| d.groups.iter().any(|g| g.id == gid && g.monitor == mon)));
+            d.parked_to_bar.retain(|gid| d.groups.iter().any(|g| g.id == *gid));
+        }
+        self.tucked_by_us.retain(|&h| h != hwnd);
+        self.saved_rects.remove(&hwnd);
+        self.session_framed.remove(&hwnd);
+    }
+
     /// Mark an elevated/UIPI-protected window as unmanaged so Stage Manager never creates a phantom strip card.
     pub fn mark_unmanaged(&mut self, hwnd: isize) {
         self.unmanaged.insert(hwnd);

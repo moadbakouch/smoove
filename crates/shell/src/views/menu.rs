@@ -327,11 +327,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     None,
                     i(g::CLOSE, tr("Turn off Keep awake"), Act::KeepAwakeFor(u64::MAX)),
                 ],
-                Island::Shelf => vec![
-                    i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Shelf)),
-                    i(g::ADD, tr("Add files…"), Act::ShelfAdd),
-                    bad(g::DELETE, tr("Clear shelf"), Act::ShelfClear),
-                ],
+                Island::Shelf => {
+                    vec![i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Shelf)), i(g::ADD, tr("Add files…"), Act::ShelfAdd), bad(g::DELETE, tr("Clear shelf"), Act::ShelfClear)]
+                }
                 Island::Pill | Island::Status | Island::Folders => vec![],
             };
             v.push(None);

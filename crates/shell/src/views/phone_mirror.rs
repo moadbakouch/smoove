@@ -160,11 +160,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
 
     // Quality chips (Resolution, Bitrate, FPS) + Window Resize snaps
     let mut qual = a.cut_bottom(26.0);
-    let q_items = [
-        (format!("{}p", p.max_size), Act::PhoneCycleRes),
-        (format!("{} Mbps", p.bitrate_mbps), Act::PhoneCycleBitrate),
-        (format!("{} FPS", p.max_fps), Act::PhoneCycleFps),
-    ];
+    let q_items = [(format!("{}p", p.max_size), Act::PhoneCycleRes), (format!("{} Mbps", p.bitrate_mbps), Act::PhoneCycleBitrate), (format!("{} FPS", p.max_fps), Act::PhoneCycleFps)];
     for (lbl, act) in q_items {
         let w = ui.p.measure(&lbl, 10.5, 600) + 14.0;
         let r = qual.cut_left(w).center(w, 23.0);

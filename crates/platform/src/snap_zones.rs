@@ -17,6 +17,7 @@ pub struct ZoneOverlay {
 }
 
 impl ZoneOverlay {
+    #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, work: Rect, zones: &[Rect], hovered: Option<usize>, accent_rgb: (u8, u8, u8), dark: bool, corners: f32, glass_rgb: (u8, u8, u8), tint: f32) {
         let wx = work.x.round() as i32;
         let wy = work.y.round() as i32;

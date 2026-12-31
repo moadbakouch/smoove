@@ -34,11 +34,8 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     let aw = ui.p.measure(add_lbl, 11.5, 600) + 20.0;
     ui.button(head.cut_right(aw).center(aw, 26.0), None, add_lbl, Kind::Normal, Act::ShelfAdd);
     head.cut_right(6.0);
-    let title = if st.shelf.items.is_empty() {
-        tr("File Shelf").to_string()
-    } else {
-        format!("{} · {}", tr("File Shelf"), plural(st.shelf.items.len() as u64, "file", "files", ["fichier", "fichiers"]))
-    };
+    let title =
+        if st.shelf.items.is_empty() { tr("File Shelf").to_string() } else { format!("{} · {}", tr("File Shelf"), plural(st.shelf.items.len() as u64, "file", "files", ["fichier", "fichiers"])) };
     ui.text(&title, head, 13.5, 600, c.text);
     a.cut_top(8.0);
 

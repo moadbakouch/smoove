@@ -1297,6 +1297,7 @@ impl Overlay {
 
     /// The pointer is over the apps, at `x` in units of the interface, or no longer there.
     pub fn magnify(&self, x: Option<f32>, motion: Motion) {
+        let x = x.filter(|_| !motion.reduced);
         let _ = match x {
             Some(x) => {
                 let left = self.island(Island::Apps).map_or(0.0, |r| r.x);

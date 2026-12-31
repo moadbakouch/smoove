@@ -333,3 +333,45 @@ fn find(dir: &str, filter: &str, max: usize) -> Result<Vec<Hit>> {
         .filter(|h| !h.path.is_empty() && !OF_NO_USE.iter().any(|p| h.path.contains(p)))
         .collect())
 }
+
+/// Native Windows Save File dialog for JSON layout backups.
+pub fn pick_save_json(default_name: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH};
+    let _com = crate::util::ComGuard::sta();
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetOptions(FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+        let filter = [COMDLG_FILTERSPEC { pszName: w!("Smoove Layout (*.json)"), pszSpec: w!("*.json") }];
+        let _ = dlg.SetFileTypes(&filter);
+        let _ = dlg.SetDefaultExtension(w!("json"));
+        let _ = dlg.SetFileName(&HSTRING::from(default_name));
+        dlg.Show(None).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = pw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(pw.0 as *const _));
+        path
+    }
+}
+
+/// Native Windows Open File dialog for JSON layout backups.
+pub fn pick_open_json() -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH};
+    let _com = crate::util::ComGuard::sta();
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetOptions(FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+        let filter = [COMDLG_FILTERSPEC { pszName: w!("Smoove Layout (*.json)"), pszSpec: w!("*.json") }];
+        let _ = dlg.SetFileTypes(&filter);
+        dlg.Show(None).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = pw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(pw.0 as *const _));
+        path
+    }
+}

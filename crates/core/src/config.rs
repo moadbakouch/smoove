@@ -1432,6 +1432,45 @@ impl Config {
     }
 }
 
+/// Portable layout backup bundle (bar, appearance, quick settings, folders, and workspaces).
+/// Never includes API keys, tokens, or personal credentials.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutBundle {
+    pub version: u32,
+    pub bar: Bar,
+    pub look: Look,
+    pub quick: QuickCfg,
+    pub folders: Vec<crate::folders::Folder>,
+    pub spaces: Vec<crate::spaces::Space>,
+}
+
+impl Default for LayoutBundle {
+    fn default() -> Self {
+        Self { version: 1, bar: Bar::default(), look: Look::default(), quick: QuickCfg::default(), folders: vec![], spaces: vec![] }
+    }
+}
+
+impl LayoutBundle {
+    pub fn from_app(cfg: &Config, folders: &[crate::folders::Folder], spaces: &[crate::spaces::Space]) -> Self {
+        Self { version: 1, bar: cfg.bar.clone(), look: cfg.look.clone(), quick: cfg.quick.clone(), folders: folders.to_vec(), spaces: spaces.to_vec() }
+    }
+
+    pub fn export_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
+    pub fn import_json(raw: &str) -> Result<Self, String> {
+        let mut bundle: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let mut probe = Config { bar: bundle.bar, look: bundle.look, quick: bundle.quick, ..Config::default() };
+        probe.repair();
+        bundle.bar = probe.bar;
+        bundle.look = probe.look;
+        bundle.quick = probe.quick;
+        Ok(bundle)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1779,5 +1818,19 @@ claude = "C:\\tools\\claude.exe"
         c.voice.input_device = "mic-123".into();
         let saved = toml::to_string_pretty(&c).unwrap();
         assert_eq!(Config::parse(&saved).voice, c.voice);
+    }
+
+    #[test]
+    fn layout_bundle_roundtrips_cleanly() {
+        let mut c = Config::default();
+        c.bar.edge = Edge::Left;
+        c.bar.edge_gap = 18.0;
+        c.look.corners = 0.75;
+        let bundle = LayoutBundle::from_app(&c, &[], &[]);
+        let json = bundle.export_json().unwrap();
+        let restored = LayoutBundle::import_json(&json).unwrap();
+        assert_eq!(restored.bar.edge, Edge::Left);
+        assert_eq!(restored.bar.edge_gap, 18.0);
+        assert_eq!(restored.look.corners, 0.75);
     }
 }

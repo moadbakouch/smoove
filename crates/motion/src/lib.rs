@@ -281,6 +281,34 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_disables_every_spring_and_duration() {
+        for style in [Style::Springy, Style::Calm] {
+            for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+                let m = Motion { style, speed, reduced: true };
+                assert!(m.panel().is_none());
+                assert!(m.retreat().is_none());
+                assert!(m.follow().is_none());
+                assert!(m.level(false).is_none());
+                assert!(m.emerge(1.0).is_none());
+                assert!(m.sink().is_none());
+                assert!(m.bounce().is_none());
+                assert!(m.swing().is_none());
+                assert!(m.pointer().is_none());
+                assert!(m.feedback().is_none());
+                assert_eq!(m.content_in(), Duration::ZERO);
+                assert_eq!(m.content_out(), Duration::ZERO);
+                assert_eq!(m.popover(), Duration::ZERO);
+                assert_eq!(m.vanish(), Duration::ZERO);
+                assert_eq!(m.wave(200.0), Duration::ZERO);
+                assert_eq!(m.hop(), Duration::ZERO);
+                assert_eq!(m.bloom(), Duration::ZERO);
+                assert_eq!(m.flight(), Duration::ZERO);
+                assert_eq!(m.light(), Duration::ZERO);
+            }
+        }
+    }
+
+    #[test]
     fn interrupting_does_not_jump() {
         let t0 = Instant::now();
         let mut a = Animated::new(0.0);

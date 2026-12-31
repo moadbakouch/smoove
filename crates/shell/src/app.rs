@@ -6400,10 +6400,20 @@ impl App {
                         base_dst
                     };
                     let crop = wins::visible_source_insets(h);
+                    // Smooth motion-blur pulse on outgoing StageFlow transition snapshots (strictly skipped under Reduce Motion).
+                    let outgoing_snap = self.stage_snapshots.get(&h).map(|b| {
+                        if !self.motion.reduced && !dur.is_zero() {
+                            let mut pix = os::image::Pixels { w: b.w, h: b.h, bgra: b.bgra.clone() };
+                            pix.blur(2);
+                            Bitmap::new(pix.w, pix.h, pix.bgra)
+                        } else {
+                            b.clone()
+                        }
+                    });
                     flights.push(smooth_compose::TransitionFlight {
                         source_hwnd: h,
                         crop,
-                        snapshot: self.stage_snapshots.get(&h).cloned(),
+                        snapshot: outgoing_snap,
                         is_outgoing: true,
                         pivot_x: strip_pivot,
                         persp_d: strip_persp,

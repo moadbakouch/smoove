@@ -99,7 +99,7 @@ impl App {
             let primary_id = if !app.is_empty() { app } else { exe };
             Some(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe).with_visible(visible, &on, slot))
         };
-        self.st.wins.iter().filter_map(kept).collect()
+        self.st.wins.iter().filter_map(kept).enumerate().map(|(idx, k)| k.with_z_order(idx as u32)).collect()
     }
     pub fn spaces_changed(&mut self) {
         self.unsaved.spaces = true;

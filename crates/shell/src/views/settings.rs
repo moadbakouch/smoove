@@ -1594,6 +1594,20 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
             });
+            l.group(tr("Layout backup"), |l| {
+                l.tags("export import layout config backup share bar theme folders workspaces").button(
+                    tr("Export layout…"),
+                    tr("Save or load your bar, theme, folders, and workspaces in one click"),
+                    tr("Export layout…"),
+                    Act::ExportLayout,
+                );
+                l.tags("export import layout config backup share bar theme folders workspaces").button(
+                    tr("Import layout…"),
+                    tr("Save or load your bar, theme, folders, and workspaces in one click"),
+                    tr("Import layout…"),
+                    Act::ImportLayout,
+                );
+            });
         }
         Page::Apps => {
             l.group(tr("Place"), |l| {

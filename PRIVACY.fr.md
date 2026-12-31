@@ -40,6 +40,7 @@ Les fichiers récents et les tâches affichés dans le menu d'une application so
 - **Recherche sur le web :** ce que vous avez tapé va à votre navigateur et au moteur de recherche choisi, quand vous pressez la touche prévue.
 - **Questions à une IA, seulement quand vous en envoyez une :** la question, et ce qui a été dit avant dans la même conversation, vont au programme que vous avez choisi, comme Codex, Claude Code ou Gemini, avec votre propre compte et selon ses conditions. Smoove n'ajoute aucun fichier ni rien d'autre sur vous. Ollama et LM Studio répondent sur ce PC, et Smoove ne propose pas les modèles d'Ollama qui tournent dans son cloud.
 - **Voix locale, seulement si vous téléchargez le modèle :** Smoove télécharge le binaire Whisper open-source depuis GitHub et le modèle vocal choisi depuis `huggingface.co` une seule fois dans `%LOCALAPPDATA%\Smoove\voice`. La reconnaissance vocale tourne ensuite 100% hors ligne sur ce PC.
+- **Partage LAN (Beam) :** les transferts restent sur votre réseau local via le protocole LocalSend v2 ; les liens mobiles (`apps.apple.com`, `play.google.com`, `localsend.org`) sont encodés hors ligne en QR code et Smoove ne les contacte jamais.
 - **Un rapport de bug, seulement quand vous pressez Envoyer :** ce que vous avez écrit, les fichiers ajoutés, votre nom si vous l'avez donné, et les lignes sous *Ceci est joint*. Plus de détails ci-dessous.
 
 ## Rapports de bugs

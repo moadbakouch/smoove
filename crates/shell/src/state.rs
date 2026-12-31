@@ -209,6 +209,7 @@ impl Page {
                 (to.general.seconds, to.general.clock_calendar, to.general.clocks) = (c.general.seconds, c.general.clock_calendar, c.general.clocks);
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
+                to.lan_share = c.lan_share;
             }
             Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
             Page::Bar => {
@@ -614,6 +615,10 @@ pub enum Act {
     ConvertFile(String, smooth_core::convert::TargetFormat),
     /// Toggle Amphetamine-style Keep Awake (prevents sleep & display dim).
     KeepAwakeToggle,
+    /// Launch `scrcpy` directly for connected Android device.
+    LaunchScrcpy,
+    /// Open Windows Camera preview on demand.
+    OpenCameraPreview,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -2544,6 +2549,19 @@ warn = false
         c.bar.locked = true;
         c.bar.pinned_tray = vec!["discord.exe|1".into()];
         c.bar.show_tray_chevron = false;
+        c.lan_share.enabled = true;
+        c.lan_share.alias = "Desk".into();
+        c.lan_share.device_model = "PC".into();
+        c.lan_share.device_type = "laptop".into();
+        c.lan_share.fingerprint = "fp1".into();
+        c.lan_share.port = 53318;
+        c.lan_share.multicast_addr = "224.0.0.168".into();
+        c.lan_share.https = true;
+        c.lan_share.legacy_subnet_scan = true;
+        c.lan_share.save_dir = "C:/Downloads".into();
+        c.lan_share.auto_accept = true;
+        c.lan_share.pin = "1234".into();
+        c.lan_share.pause_in_games = false;
         c.voice = VoiceCfg {
             enabled: true,
             trigger: VoiceTrigger::WinHold,

@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod banner;
 pub mod bar;
+pub mod camera;
 pub mod clips;
 pub mod emoji;
 pub mod features;
@@ -8,6 +9,7 @@ pub mod folders;
 pub mod home;
 pub mod menu;
 pub mod notes;
+pub mod phone_mirror;
 pub mod preview;
 mod privacy;
 pub mod quick;
@@ -15,6 +17,7 @@ pub mod reports;
 pub mod run;
 pub mod settings;
 pub mod shutdown;
+pub mod smoovedrop;
 pub mod start;
 pub mod switcher;
 pub mod tour;
@@ -120,7 +123,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Spaces) => VIEW | LISTS,
         What::Island(I::Folders) => VIEW | ICONS,
+        What::Island(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake) => VIEW | NET,
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
+        What::Widget(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake) => VIEW | EDIT | NET | ICONS,
         What::Widget(_) => VIEW,
         What::FolderMenu(_) => VIEW | ICONS | APPS,
         What::Folders => VIEW | ICONS | APPS | EDIT,
@@ -195,7 +200,7 @@ pub fn key(st: &State, w: &What) -> Key {
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
         What::PillApps | What::BarApps | What::StartApps => (format!("{w:?}"), st.draft(Field::PillApps).to_string()),
-        What::Home => ("home".into(), format!("{:?}{:?}", st.tab, st.cfg.alerts.sort)),
+        What::Home => ("home".into(), format!("{:?}{:?}{:?}", st.home_tab, st.tab, st.cfg.alerts.sort)),
         What::Notifications => ("notes".into(), format!("{:?}", st.cfg.alerts.sort)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.

@@ -65,6 +65,10 @@ pub fn island_icon(i: Island) -> char {
         Island::ScreenTime => g::CLOCK,
         Island::Wallpaper => g::PICTURE,
         Island::Spaces => g::SPACES,
+        Island::SmooveDrop => g::SEND,
+        Island::Camera => g::CAMERA,
+        Island::PhoneMirror => g::PHONE,
+        Island::KeepAwake => g::SUN,
     }
 }
 
@@ -83,6 +87,10 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Spaces => tr("Workspaces"),
+        Island::SmooveDrop => "SmooveDrop",
+        Island::Camera => tr("Camera Mirror"),
+        Island::PhoneMirror => tr("Phone Mirroring"),
+        Island::KeepAwake => tr("Keep awake"),
     }
 }
 
@@ -1300,29 +1308,55 @@ fn rows(l: &mut List, p: Page) {
                     st.keep_awake,
                     Act::KeepAwakeToggle,
                 );
-                l.tags("lan share beam localsend transfer files local network wifi")
-                    .toggle(tr("LAN Share (Beam)"), tr("Compatible with LocalSend (Apache 2.0)"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
+                l.tags("lan share beam smoovedrop localsend transfer files local network wifi")
+                    .toggle("SmooveDrop", tr("Compatible with LocalSend (Apache 2.0)"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
                 if cfg.lan_share.enabled {
-                    l.tags("lan share localsend games pause").toggle(
+                    l.tags("smoovedrop progress pill notifications transfer").pick(
+                        tr("SmooveDrop transfer progress"),
+                        tr("Where active file transfers are displayed"),
+                        &[
+                            (
+                                tr("Pill"),
+                                cfg.lan_share.progress == smooth_core::lanshare::SmooveDropProgress::Pill,
+                                Rc::new(|c: &mut Config| c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Pill),
+                            ),
+                            (
+                                tr("Notifications"),
+                                cfg.lan_share.progress == smooth_core::lanshare::SmooveDropProgress::Notifications,
+                                Rc::new(|c: &mut Config| c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Notifications),
+                            ),
+                            (
+                                tr("Both"),
+                                cfg.lan_share.progress == smooth_core::lanshare::SmooveDropProgress::Both,
+                                Rc::new(|c: &mut Config| c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Both),
+                            ),
+                            (
+                                tr("Off"),
+                                cfg.lan_share.progress == smooth_core::lanshare::SmooveDropProgress::Off,
+                                Rc::new(|c: &mut Config| c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Off),
+                            ),
+                        ],
+                    );
+                    l.tags("lan share smoovedrop localsend games pause").toggle(
                         tr("Pause LAN Share in games"),
                         tr("Stops multicast discovery while a fullscreen game is active"),
                         cfg.lan_share.pause_in_games,
                         |c| c.lan_share.pause_in_games ^= true,
                     );
-                    l.tags("lan share localsend auto accept")
+                    l.tags("lan share smoovedrop localsend auto accept")
                         .toggle(tr("Auto-accept transfers"), tr("Saves incoming files directly without asking"), cfg.lan_share.auto_accept, |c| c.lan_share.auto_accept ^= true);
                 }
-                l.tags("scrcpy android phone mirror usb screen").button(
-                    tr("Android screen mirror (scrcpy)"),
-                    tr("Launches scrcpy directly for your connected Android device"),
-                    tr("Launch"),
-                    Act::LaunchScrcpy,
-                );
-                l.tags("camera preview webcam video").button(
-                    tr("Camera preview"),
-                    tr("Opens a quick camera check without keeping your webcam active in the background"),
+                l.tags("scrcpy android phone mirror usb wireless screen").button(
+                    tr("Phone Mirroring (Android only)"),
+                    tr("Bundled inside Smoove — mirrors over USB or Wi-Fi with zero extra installs"),
                     tr("Open"),
-                    Act::OpenCameraPreview,
+                    Act::Open(What::Widget(Island::PhoneMirror)),
+                );
+                l.tags("camera mirror preview webcam video").button(
+                    tr("Camera Mirror"),
+                    tr("Opens a live embedded camera check; webcam turns off immediately when closed"),
+                    tr("Open"),
+                    Act::Open(What::Widget(Island::Camera)),
                 );
             });
             l.group(tr("Start afresh"), reset_all);

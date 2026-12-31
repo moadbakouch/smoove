@@ -356,7 +356,8 @@ impl Sampler {
         let nic_total = (nic_down + nic_up).max(0.0);
         let dt = self.io_at.map(|at| now.saturating_duration_since(at).as_secs_f64()).filter(|&s| s >= 0.2 && s <= STALE.as_secs_f64());
 
-        let mut by_exe: std::collections::HashMap<String, (String, Vec<(u32, u64)>, f64)> = std::collections::HashMap::new();
+        type ExeNetAcc = (String, Vec<(u32, u64)>, f64);
+        let mut by_exe: std::collections::HashMap<String, ExeNetAcc> = std::collections::HashMap::new();
         let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)> = std::collections::HashMap::new();
 
         unsafe {

@@ -293,6 +293,12 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::Spaces => {
                     st.spaces.iter().take(8).map(|s| i(g::SPACES, &s.name, Act::SpaceOpen(s.id))).chain([None, i(g::SAVE, tr("Save open windows…"), Act::Open(What::Widget(Island::Spaces)))]).collect()
                 }
+                Island::SmooveDrop => {
+                    vec![i(g::REFRESH, tr("Refresh nearby devices"), Act::SmooveDropRefresh), i(g::QR, tr("Get mobile app (QR)"), Act::SmooveDropQr(Some(smooth_core::lanshare::StoreLink::Ios)))]
+                }
+                Island::Camera => vec![i(g::FLIP, tr("Mirrored"), Act::CameraFlip), windows(g::SETTINGS, tr("Camera privacy settings"), "privacy-webcam")],
+                Island::PhoneMirror => vec![i(g::REFRESH, tr("Refresh Android devices"), Act::PhoneRefresh)],
+                Island::KeepAwake => vec![i(g::SUN, if st.keep_awake { tr("Turn off Keep awake") } else { tr("Keep screen awake") }, Act::KeepAwakeToggle)],
                 Island::Pill | Island::Status | Island::Folders => vec![],
             };
             v.push(None);

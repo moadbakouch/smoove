@@ -11,7 +11,22 @@ pub const SIZE: (f32, f32) = (560.0, 560.0);
 const STEPS: u8 = 4;
 
 /// Optional bar islands offered in Step 2 ("What do you want on your bar?").
-const BAR_CHOICES: [Island; 10] = [Island::Pill, Island::Notifications, Island::Spaces, Island::Folders, Island::Memory, Island::Cpu, Island::Network, Island::Ai, Island::Disk, Island::ScreenTime];
+const BAR_CHOICES: [Island; 14] = [
+    Island::Pill,
+    Island::Notifications,
+    Island::Spaces,
+    Island::Folders,
+    Island::SmooveDrop,
+    Island::Camera,
+    Island::PhoneMirror,
+    Island::KeepAwake,
+    Island::Memory,
+    Island::Cpu,
+    Island::Network,
+    Island::Ai,
+    Island::Disk,
+    Island::ScreenTime,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Preset {
@@ -128,8 +143,8 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(14.0);
             // 2-column live toggle grid of bar pills.
             const COLS: usize = 2;
-            const GAP: f32 = 8.0;
-            const TILE_H: f32 = 46.0;
+            const GAP: f32 = 6.0;
+            const TILE_H: f32 = 34.0;
             let tile_w = (a.w - GAP) / COLS as f32;
             for (idx, island) in BAR_CHOICES.into_iter().enumerate() {
                 let col = (idx % COLS) as f32;
@@ -147,16 +162,21 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 }));
                 let bg = if on { c.accent.alpha(0.16) } else { c.card };
                 let border = if on { c.accent.alpha(0.55) } else { c.line };
-                ui.p.fill(r, 12.0, bg);
-                ui.p.stroke(r, 12.0, 1.0, border);
-                ui.spot(r, name, 12.0, act).role = Role::Toggle(on);
-                let mut q = r.inset(12.0, 0.0);
-                ui.p.icon(island_icon(island), q.cut_left(22.0), 15.0, if on { c.accent } else { c.dim });
-                q.cut_left(8.0);
-                if on {
-                    ui.p.icon(g::CHECK, q.cut_right(18.0), 13.0, c.accent);
+                ui.p.fill(r, 10.0, bg);
+                ui.p.stroke(r, 10.0, 1.0, border);
+                ui.spot(r, name, 10.0, act).role = Role::Toggle(on);
+                let mut q = r.inset(10.0, 0.0);
+                if island == Island::SmooveDrop {
+                    let ico = q.cut_left(20.0).center(16.0, 16.0);
+                    super::smoovedrop::draw_smoovedrop_icon(ui.p, ico, if on { c.accent } else { c.dim }, None);
+                } else {
+                    ui.p.icon(island_icon(island), q.cut_left(20.0), 14.0, if on { c.accent } else { c.dim });
                 }
-                ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                q.cut_left(7.0);
+                if on {
+                    ui.p.icon(g::CHECK, q.cut_right(16.0), 12.0, c.accent);
+                }
+                ui.text(name, q, 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
             }
             let grid_h = ((BAR_CHOICES.len() + 1) / COLS) as f32 * (TILE_H + GAP);
             a.cut_top(grid_h + 4.0);

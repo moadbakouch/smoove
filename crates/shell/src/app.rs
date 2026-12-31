@@ -422,6 +422,10 @@ pub struct App {
     stats_warming: bool,
     /// Pending debounced `(exe_path, bps)` QoS throttle request.
     pub qos_pending: Option<(String, u64)>,
+    /// Live SmooveDrop (LocalSend v2) UDP multicast + HTTPS/HTTP engine (running only when enabled).
+    pub smoovedrop: Option<os::lanshare::SmooveDropService>,
+    /// Live Media Foundation webcam session (open ONLY while Camera Mirror UI is visible).
+    pub camera: Option<os::camera::CameraSession>,
     /// Snoozed notifications waiting to return.
     pub snoozed: Vec<(Instant, notify::Note)>,
     /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
@@ -667,6 +671,8 @@ impl App {
             last_text_click: None,
             stats_warming: false,
             qos_pending: None,
+            smoovedrop: None,
+            camera: None,
             snoozed: vec![],
             quit: false,
             drawn_by: (wins::window_manager(), Instant::now()),
@@ -778,6 +784,9 @@ impl App {
         a.voice_refresh_status();
         a.sync_wake_listener();
         a.schedule_hidden_tip();
+        a.sync_smoovedrop();
+        jobs::detect_vpn(&a.link);
+        jobs::check_admin_helper(&a.link);
         if a.waits.is_some() {
             a.open(What::Privacy(false), None, None);
         } else if !a.st.cfg.general.welcomed && asks {
@@ -785,7 +794,9 @@ impl App {
         } else if run.open_tour {
             a.open(What::Tour(0), None, None);
         } else if run.open_phone_mirror {
+            a.st.home_tab = HomeTab::Phone;
             a.open(What::Home, None, None);
+            jobs::adb_devices(&a.link);
         } else if asks && !known {
             // The bar works all the while; nobody is kept from it by a text.
             a.privacy_due = true;
@@ -1527,6 +1538,7 @@ impl App {
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                self.sync_camera();
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => self.power(),
@@ -1556,7 +1568,9 @@ impl App {
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Call(Call::PhoneMirror) => {
+                self.st.home_tab = HomeTab::Phone;
                 self.open(What::Home, None, None);
+                jobs::adb_devices(&self.link);
             }
             Ev::Drop(files, text) => self.dropped(files, text),
             Ev::Carries(files) => self.carries(files),
@@ -2121,6 +2135,54 @@ impl App {
                 if self.st.fans != fans {
                     self.st.fans = fans;
                     self.dirty |= topic::STATS | topic::VIEW;
+                }
+            }
+            Msg::SmooveDrop(ev) => self.handle_smoovedrop_event(ev),
+            Msg::SmooveDropPicked(peer_fp, paths) => {
+                if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == peer_fp).cloned() {
+                    if let Some(svc) = &self.smoovedrop {
+                        svc.send_files(peer, paths);
+                    }
+                }
+            }
+            Msg::Camera(ev) => match ev {
+                os::camera::CameraEvent::Devices(devs) => {
+                    self.st.camera_devices = devs;
+                    self.dirty |= topic::VIEW;
+                }
+                os::camera::CameraEvent::Frame(px) => {
+                    self.st.camera_error.clear();
+                    self.st.camera_frame = Some(smooth_compose::painter::Bitmap::new(px.w, px.h, px.bgra));
+                    self.dirty |= topic::VIEW;
+                }
+                os::camera::CameraEvent::Error(e) => {
+                    self.st.camera_error = e;
+                    self.st.camera_frame = None;
+                    self.dirty |= topic::VIEW;
+                }
+            },
+            Msg::AdbDevices(devs) => {
+                if self.st.adb_devices != devs {
+                    self.st.adb_devices = devs;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::PhoneResult(res) => match res {
+                Ok(msg) => {
+                    self.st.phone_status = msg.clone();
+                    self.say(tr("Phone Mirroring"), &msg);
+                    self.dirty |= topic::VIEW;
+                }
+                Err(e) => {
+                    self.st.phone_status = e.clone();
+                    self.say(tr("Phone Mirroring"), &e);
+                    self.dirty |= topic::VIEW;
+                }
+            },
+            Msg::Controllers(ctrls) => {
+                if self.st.controllers != ctrls {
+                    self.st.controllers = ctrls;
+                    self.dirty |= topic::VIEW;
                 }
             }
             Msg::AiModels(v) => {
@@ -3054,6 +3116,10 @@ impl App {
     fn play(&mut self, game: bool) {
         self.game = game;
         self.st.playing = game;
+        self.sync_camera();
+        if let Some(svc) = &self.smoovedrop {
+            svc.set_paused(game && self.st.cfg.lan_share.pause_in_games);
+        }
         self.sync_match_dwm();
         self.game_win_override = None;
         if game {
@@ -3831,6 +3897,16 @@ impl App {
                 self.st.often = self.often();
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                if matches!(w, What::Home) {
+                    self.sync_camera();
+                    if self.st.home_tab == HomeTab::SmooveDrop {
+                        if let Some(svc) = &self.smoovedrop {
+                            svc.announce_now();
+                        }
+                    } else if self.st.home_tab == HomeTab::Phone {
+                        jobs::adb_devices(&self.link);
+                    }
+                }
             }
             What::Quick(q) => {
                 self.st.night_light = power::night_light().unwrap_or(self.st.night_light);
@@ -3840,9 +3916,13 @@ impl App {
                     Quick::Wifi | Quick::Bluetooth => {
                         self.forget_password();
                         self.after(Tick::Rescan, 0);
+                        if matches!(q, Quick::Bluetooth) {
+                            jobs::controllers(&self.link);
+                        }
                     }
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
+                        jobs::controllers(&self.link);
                     }
                     _ => {}
                 }
@@ -3864,6 +3944,18 @@ impl App {
                     jobs::read_fans(&self.link);
                 }
                 self.later(Tick::Stats, 0);
+            }
+            What::Widget(Island::SmooveDrop) => {
+                jobs::check_admin_helper(&self.link);
+                if let Some(svc) = &self.smoovedrop {
+                    svc.announce_now();
+                }
+            }
+            What::Widget(Island::Camera) => {
+                self.sync_camera();
+            }
+            What::Widget(Island::PhoneMirror) => {
+                jobs::adb_devices(&self.link);
             }
             What::Settings(page) => {
                 self.st.ai_looked = false;
@@ -3889,6 +3981,7 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.sync_camera();
         if p.what == What::Voice || (p.what == What::Start && self.st.voice_phase.active()) {
             self.voice_cancel();
         }
@@ -5443,6 +5536,14 @@ impl App {
         }
         self.keep_config();
         self.pills_changed(&was, &now);
+        if was.lan_share != now.lan_share {
+            self.sync_smoovedrop();
+        }
+        if was.camera.mirrored != now.camera.mirrored {
+            if let Some(cam) = &self.camera {
+                cam.set_mirrored(now.camera.mirrored);
+            }
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);
@@ -5752,6 +5853,132 @@ impl App {
     pub fn quit(&mut self) {
         self.quit = true;
     }
+
+    /// Start, stop, or update the real LocalSend v2 SmooveDrop background service.
+    pub fn sync_smoovedrop(&mut self) {
+        if self.run.hands_off {
+            return;
+        }
+        let cfg = self.st.cfg.lan_share.clone();
+        if !cfg.enabled {
+            if let Some(svc) = self.smoovedrop.take() {
+                svc.stop();
+            }
+            self.st.lan_peers.clear();
+            self.st.lan_offer = None;
+            self.st.lan_error.clear();
+            return;
+        }
+        if let Some(svc) = &self.smoovedrop {
+            if svc.port() == cfg.port {
+                svc.update_cfg(cfg.clone());
+                svc.set_paused(self.game && cfg.pause_in_games);
+                return;
+            }
+        }
+        if let Some(svc) = self.smoovedrop.take() {
+            svc.stop();
+        }
+        match os::lanshare::SmooveDropService::start(cfg.clone(), self.link.post(Msg::SmooveDrop)) {
+            Ok(svc) => {
+                svc.set_paused(self.game && cfg.pause_in_games);
+                self.st.lan_error.clear();
+                self.smoovedrop = Some(svc);
+                // Silently ensure Windows Firewall rule when Admin Helper is already enabled.
+                if self.st.admin_helper {
+                    let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
+                    let port = cfg.port;
+                    util::thread("smoovedrop-fw", move || {
+                        let _ = os::admin_helper::run_request(&os::admin_helper::AdminRequest::EnsureLanShareFirewall { exe_path: exe.to_string_lossy().into_owned(), port });
+                    });
+                }
+            }
+            Err(e) => {
+                self.st.lan_error = e;
+            }
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    /// Strict zero-idle Camera Mirror lifecycle: open ONLY while visible and never during games or lock screen.
+    pub fn sync_camera(&mut self) {
+        if self.run.hands_off {
+            return;
+        }
+        let panel = self.shown.panel.as_ref().map(|p| &p.what);
+        let want = !self.game && self.visible && (panel == Some(&What::Widget(Island::Camera)) || (panel == Some(&What::Home) && self.st.home_tab == HomeTab::Camera));
+        if want {
+            if self.camera.is_none() {
+                self.st.camera_error.clear();
+                self.camera = Some(os::camera::CameraSession::start(self.st.camera_index, self.st.cfg.camera.mirrored, self.link.post(Msg::Camera)));
+            }
+        } else if self.camera.is_some() {
+            self.camera = None;
+            self.st.camera_frame = None;
+        }
+    }
+
+    pub fn say_keyed(&mut self, key: &'static str, progress: Option<f32>, title: &str, body: &str) {
+        let n = notify::Note { app: smooth_core::APP.into(), title: title.into(), body: body.into(), at: util::now(), ..Default::default() };
+        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        self.st.push_toast_keyed(key, progress, n, Instant::now() + secs, To::Sender);
+        crate::uia::announce(self, &format!("{title} {body}"));
+        self.dirty |= topic::NOTES | topic::PILL;
+    }
+
+    fn handle_smoovedrop_event(&mut self, ev: os::lanshare::SmooveDropEvent) {
+        match ev {
+            os::lanshare::SmooveDropEvent::Peers(peers) => {
+                self.st.lan_peers = peers;
+                self.dirty |= topic::VIEW;
+            }
+            os::lanshare::SmooveDropEvent::Incoming(offer) => {
+                let title = format!("SmooveDrop · {}", offer.sender_alias);
+                let body = format!("{} ({})", offer.files.len(), crate::ui::bytes(offer.total_bytes));
+                self.st.lan_offer = Some(offer);
+                self.say_keyed("smoovedrop-offer", None, &title, &body);
+                if !self.game {
+                    if self.st.cfg.bar.order.contains(&Island::SmooveDrop) {
+                        self.open(What::Widget(Island::SmooveDrop), None, None);
+                    } else {
+                        self.st.home_tab = HomeTab::SmooveDrop;
+                        self.open(What::Home, None, None);
+                    }
+                }
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            os::lanshare::SmooveDropEvent::Transfer(t) => {
+                let mode = self.st.cfg.lan_share.progress;
+                if mode.show_in_notifications() {
+                    let frac = t.fraction();
+                    let pct = (frac * 100.0).round() as u32;
+                    let (msg, prog) = match &t.status {
+                        smooth_core::lanshare::TransferStatus::Done => (tr("Transfer complete").to_string(), Some(1.0)),
+                        smooth_core::lanshare::TransferStatus::Rejected => (tr("Declined").to_string(), None),
+                        smooth_core::lanshare::TransferStatus::Cancelled => (tr("Cancelled").to_string(), None),
+                        smooth_core::lanshare::TransferStatus::Error(e) => (e.clone(), None),
+                        _ => (format!("{} · {pct}%", t.current_file), Some(frac)),
+                    };
+                    self.say_keyed("smoovedrop-progress", prog, &format!("SmooveDrop · {}", t.peer_alias), &msg);
+                }
+                if t.status == smooth_core::lanshare::TransferStatus::Done {
+                    self.st.lan_offer = None;
+                }
+                self.st.lan_transfer = Some(t);
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            os::lanshare::SmooveDropEvent::ReceivedText { from, text } => {
+                let _ = smooth_platform::clipboard::write(0, &smooth_platform::clipboard::Clip::Text(text));
+                self.say_keyed("smoovedrop-text", None, &format!("SmooveDrop · {from}"), tr("Copied received text to clipboard"));
+                self.dirty |= topic::VIEW;
+            }
+            os::lanshare::SmooveDropEvent::Error(e) => {
+                self.st.lan_error = e.clone();
+                self.say_keyed("smoovedrop-err", None, "SmooveDrop", &e);
+                self.dirty |= topic::VIEW;
+            }
+        }
+    }
     /// Copy this binary to `%LOCALAPPDATA%\Programs\Smoove\smoove.exe`, register shortcuts/uninstall, and hand over.
     pub fn install_and_handover(&mut self, tour: bool) {
         if crate::install::is_installed() {
@@ -5941,6 +6168,10 @@ impl App {
         self.save();
         if self.st.keep_awake {
             os::power::set_keep_awake(false, false);
+        }
+        self.camera = None;
+        if let Some(svc) = self.smoovedrop.take() {
+            svc.stop();
         }
         if !self.st.qos_limits.is_empty() {
             let _ = os::admin_helper::run_request(&os::admin_helper::AdminRequest::ClearAllSmooveQos);

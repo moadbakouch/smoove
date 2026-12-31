@@ -76,6 +76,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
+            Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
+            Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
+            Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
+            Island::KeepAwake => (300.0, 140.0),
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
@@ -296,6 +300,22 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_bottom(10.0);
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
+        }
+        Island::SmooveDrop => super::smoovedrop::draw_panel(ui, a),
+        Island::Camera => super::camera::draw_panel(ui, a),
+        Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
+        Island::KeepAwake => {
+            title_settings(ui, &mut a, tr("Keep awake"), "", Some(Page::General));
+            a.cut_top(6.0);
+            ui.text(tr("Prevents Windows from sleeping or dimming the screen until turned off"), a.cut_top(34.0), 12.0, 400, c.dim);
+            a.cut_top(8.0);
+            ui.button(
+                a.cut_top(34.0),
+                Some(g::SUN),
+                if st.keep_awake { tr("Turn off Keep awake") } else { tr("Keep screen awake") },
+                if st.keep_awake { Kind::Primary } else { Kind::Normal },
+                Act::KeepAwakeToggle,
+            );
         }
         Island::Spaces => {
             let mut head = a.cut_top(28.0);
@@ -1125,6 +1145,117 @@ mod app_media_tests {
                 .collect();
             assert_eq!(kills.len(), 1, "only user app should get one-click End task in {island:?}");
             assert!(kills[0].ends_with("brave.exe"));
+        }
+    }
+
+    #[test]
+    fn v16_smoovedrop_camera_phone_network_and_all_bar_edges_render_cleanly() {
+        use smooth_core::config::{Edge, Theme};
+        use smooth_core::lanshare::{IncomingOffer, LanTransfer, Peer, StoreLink, TransferDirection, TransferFile, TransferStatus};
+
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+
+        // Populate rich v1.6 live state (SmooveDrop peer + offer + active transfer, Camera frame, Phone device, Protected game + normal app, VPN, Controller).
+        st.cfg.lan_share.enabled = true;
+        st.lan_peers.push(Peer {
+            alias: "iPhone 16 Pro".into(),
+            device_model: "iPhone".into(),
+            device_type: "mobile".into(),
+            fingerprint: "fp-iphone".into(),
+            ip: "192.168.1.22".into(),
+            port: 53317,
+            https: true,
+        });
+        st.lan_offer = Some(IncomingOffer {
+            session_id: "s1".into(),
+            sender_alias: "iPhone 16 Pro".into(),
+            sender_model: "iPhone".into(),
+            files: vec![TransferFile { id: "f1".into(), name: "IMG_1024.JPG".into(), size: 4_200_000, mime: "image/jpeg".into(), preview: None }],
+            total_bytes: 4_200_000,
+        });
+        st.lan_transfer = Some(LanTransfer {
+            session_id: "s1".into(),
+            direction: TransferDirection::Receive,
+            peer_alias: "iPhone 16 Pro".into(),
+            peer_model: "iPhone".into(),
+            files: vec![],
+            current_file: "IMG_1024.JPG".into(),
+            bytes_done: 2_100_000,
+            bytes_total: 4_200_000,
+            speed_bps: 18_500_000.0,
+            status: TransferStatus::Active,
+            saved_dir: "C:\\Downloads".into(),
+        });
+        st.camera_frame = Some(smooth_compose::painter::Bitmap::new(64, 36, vec![200u8; 64 * 36 * 4]));
+        st.adb_devices.push(smooth_platform::scrcpy::AdbDevice { serial: "R58M1234".into(), model: "Galaxy S24".into(), wireless: false });
+        st.phone_wireless_open = true;
+        st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
+        st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
+        st.net_apps = vec![
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0 },
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0 },
+        ];
+        st.controllers.push(smooth_platform::controllers::ControllerInfo {
+            id: "bt-ps5".into(),
+            name: "DualSense Wireless Controller".into(),
+            kind: smooth_platform::controllers::ControllerKind::Ps5DualSense,
+            connection: smooth_platform::controllers::ConnectionKind::Bluetooth,
+            battery: Some(82),
+        });
+
+        // 1. Render SmooveDrop (normal + QR), Camera, PhoneMirror, KeepAwake, Network, Cpu, Quick Bluetooth, Welcome(2), and all 4 Home tabs.
+        for what in [
+            What::Widget(Island::SmooveDrop),
+            What::Widget(Island::Camera),
+            What::Widget(Island::PhoneMirror),
+            What::Widget(Island::KeepAwake),
+            What::Widget(Island::Network),
+            What::Widget(Island::Cpu),
+            What::Quick(Quick::Bluetooth),
+            What::Welcome(2),
+        ] {
+            let s = crate::views::size(&st, &gfx.shared, ctx, &what);
+            gfx.offscreen(s.0.ceil().max(1.0) as u32, s.1.ceil().max(1.0) as u32, 1.0, |p| {
+                let _ = crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1));
+            })
+            .unwrap();
+        }
+        st.lan_qr = Some(StoreLink::Ios);
+        let s_qr = crate::views::size(&st, &gfx.shared, ctx, &What::Widget(Island::SmooveDrop));
+        gfx.offscreen(s_qr.0.ceil() as u32, s_qr.1.ceil() as u32, 1.0, |p| {
+            let _ = crate::render::view(p, &st, ctx, &What::Widget(Island::SmooveDrop), rect(0.0, 0.0, s_qr.0, s_qr.1));
+        })
+        .unwrap();
+        st.lan_qr = None;
+
+        for tab in [HomeTab::Home, HomeTab::Camera, HomeTab::SmooveDrop, HomeTab::Phone] {
+            st.home_tab = tab;
+            let s = crate::views::size(&st, &gfx.shared, ctx, &What::Home);
+            gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| {
+                let _ = crate::render::view(p, &st, ctx, &What::Home, rect(0.0, 0.0, s.0, s.1));
+            })
+            .unwrap();
+        }
+
+        // 2. Render all 4 new bar pills + Pill + Status across all 4 screen edges and Dark/Light + Reduce Motion.
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            for theme in [Theme::Dark, Theme::Light] {
+                st.cfg.bar.edge = edge;
+                st.cfg.look.theme = theme;
+                st.cfg.look.reduce_motion = theme == Theme::Light;
+                for island in [Island::Pill, Island::Status, Island::SmooveDrop, Island::Camera, Island::PhoneMirror, Island::KeepAwake] {
+                    let what = What::Island(island);
+                    let s = crate::views::size(&st, &gfx.shared, ctx, &what);
+                    assert!(s.0 > 10.0 && s.1 > 10.0, "{island:?} on {edge:?} must have non-zero size");
+                    gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| {
+                        let _ = crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1));
+                    })
+                    .unwrap();
+                }
+            }
         }
     }
 }

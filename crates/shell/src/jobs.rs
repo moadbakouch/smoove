@@ -138,6 +138,12 @@ pub enum Msg {
     QosApplied(String, u64, Result<String, String>),
     Vpn(Option<os::system_tools::VpnStatus>),
     Fans(Vec<os::system_tools::FanSensor>),
+    SmooveDrop(os::lanshare::SmooveDropEvent),
+    SmooveDropPicked(String, Vec<std::path::PathBuf>),
+    Camera(os::camera::CameraEvent),
+    AdbDevices(Vec<os::scrcpy::AdbDevice>),
+    PhoneResult(Result<String, String>),
+    Controllers(Vec<os::controllers::ControllerInfo>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -345,6 +351,56 @@ pub fn read_fans(link: &Link) {
     let link = link.clone();
     thread("fan-read", move || {
         link.send(Msg::Fans(os::system_tools::read_safe_fan_sensors()));
+    });
+}
+
+pub fn pick_smoovedrop_files(link: &Link, peer_fp: String) {
+    let link = link.clone();
+    apartment("smoovedrop-pick", move || {
+        let out = os::files::pick_any_files();
+        if !out.is_empty() {
+            link.send(Msg::SmooveDropPicked(peer_fp, out));
+        }
+    });
+}
+
+pub fn adb_devices(link: &Link) {
+    let link = link.clone();
+    thread("adb-list", move || {
+        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+    });
+}
+
+pub fn phone_pair(link: &Link, ip_port: String, code: String) {
+    let link = link.clone();
+    thread("adb-pair", move || {
+        let res = os::scrcpy::pair_wireless_adb(&ip_port, &code);
+        link.send(Msg::PhoneResult(res));
+        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+    });
+}
+
+pub fn phone_connect(link: &Link, ip_port: String) {
+    let link = link.clone();
+    thread("adb-connect", move || {
+        let res = os::scrcpy::connect_wireless_adb(&ip_port);
+        link.send(Msg::PhoneResult(res));
+        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+    });
+}
+
+pub fn phone_launch(link: &Link, serial: Option<String>, preset: smooth_core::lanshare::ScrcpyPreset) {
+    let link = link.clone();
+    thread("phone-mirror", move || {
+        let res = os::scrcpy::launch_scrcpy(serial.as_deref(), &preset).map(|()| "Phone Mirroring started".into());
+        link.send(Msg::PhoneResult(res));
+    });
+}
+
+pub fn controllers(link: &Link) {
+    let link = link.clone();
+    thread("controllers", move || {
+        link.send(Msg::Controllers(os::controllers::list_controllers()));
     });
 }
 

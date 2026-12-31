@@ -303,6 +303,11 @@ pub enum Control {
     ShowDesktop,
     Settings,
     Tray,
+    SmooveDrop,
+    Camera,
+    PhoneMirror,
+    KeepAwake,
+    Pomodoro,
 }
 impl Control {
     pub const ALL: &'static [Control] = &[
@@ -327,6 +332,11 @@ impl Control {
         Control::ShowDesktop,
         Control::Settings,
         Control::Tray,
+        Control::SmooveDrop,
+        Control::Camera,
+        Control::PhoneMirror,
+        Control::KeepAwake,
+        Control::Pomodoro,
     ];
     pub fn resizable(self) -> bool {
         !matches!(self, Control::Brightness | Control::Volume | Control::Mixer | Control::Media | Control::Tray)
@@ -357,6 +367,11 @@ impl Control {
             Control::ShowDesktop => "show-desktop",
             Control::Settings => "settings",
             Control::Tray => "tray",
+            Control::SmooveDrop => "smoovedrop",
+            Control::Camera => "camera",
+            Control::PhoneMirror => "phone-mirror",
+            Control::KeepAwake => "keep-awake",
+            Control::Pomodoro => "pomodoro",
         }
     }
     pub fn from_key(k: &str) -> Option<Control> {
@@ -470,6 +485,10 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Spaces,
+    SmooveDrop,
+    Camera,
+    PhoneMirror,
+    KeepAwake,
 }
 
 impl Island {
@@ -487,10 +506,27 @@ impl Island {
         Island::ScreenTime,
         Island::Wallpaper,
         Island::Spaces,
+        Island::SmooveDrop,
+        Island::Camera,
+        Island::PhoneMirror,
+        Island::KeepAwake,
     ];
     /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
     /// needs it.
-    pub const INFO: [Island; 8] = [Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::ScreenTime, Island::Wallpaper, Island::Spaces];
+    pub const INFO: [Island; 12] = [
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Spaces,
+        Island::SmooveDrop,
+        Island::Camera,
+        Island::PhoneMirror,
+        Island::KeepAwake,
+    ];
     pub fn info(self) -> bool {
         Self::INFO.contains(&self)
     }
@@ -1773,7 +1809,7 @@ mod tests {
         assert!(!c.switch(Island::Cpu, Island::Disk));
         c.order.clone_from(&before.order);
         assert_eq!(c, before);
-        assert!(Island::INFO.iter().all(|i| !i.fixed()) && Island::ALL.iter().filter(|i| i.info()).count() == 8);
+        assert!(Island::INFO.iter().all(|i| !i.fixed()) && Island::ALL.iter().filter(|i| i.info()).count() == Island::INFO.len());
     }
     #[test]
     fn thousands_of_switches_in_a_row_lose_nothing() {

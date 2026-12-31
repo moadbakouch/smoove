@@ -375,3 +375,31 @@ pub fn pick_open_json() -> Option<PathBuf> {
         path
     }
 }
+
+/// Native Windows Open File dialog allowing multi-select of any files (used by SmooveDrop Send).
+pub fn pick_any_files() -> Vec<PathBuf> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH};
+    let _com = crate::util::ComGuard::sta();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return out };
+        let _ = dlg.SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+        if dlg.Show(None).is_err() {
+            return out;
+        }
+        let Ok(items) = dlg.GetResults() else { return out };
+        let count = items.GetCount().unwrap_or(0);
+        for idx in 0..count {
+            if let Ok(item) = items.GetItemAt(idx) {
+                if let Ok(pw) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                    if let Ok(s) = pw.to_string() {
+                        out.push(PathBuf::from(s));
+                    }
+                    CoTaskMemFree(Some(pw.0 as *const _));
+                }
+            }
+        }
+    }
+    out
+}

@@ -408,6 +408,7 @@ pub enum Slide {
     PreviewVolume,
     PillSize,
     Corners,
+    Tint,
     Gap,
     EdgeGap,
     Shutdown,

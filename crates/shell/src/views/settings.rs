@@ -889,13 +889,14 @@ fn assistants(l: &mut List) {
         Tool::Codex => st.found.codex == AuthState::NeedLogin,
         _ => false,
     };
-    if crate::voice_ctrl::VOICE_COMING_SOON {
+    if !crate::voice_ctrl::voice_unlocked(st) {
         l.group(tr("AI Assistants"), |l| {
-            l.note(tr("Connect your Cloud or Local AI assistants to ask questions directly from Smoove Start."));
+            l.note(tr("Smoove links to each provider's official CLI (separate from desktop apps like Claude, ChatGPT or Gemini) so answers stream directly inside Start."));
         });
     } else {
         l.group(tr("AI & Voice (Beta)"), |l| {
-            l.note(tr("Beta: AI assistants, voice listening, and spoken answers are actively improving. Everything downloads into your user folder and can be removed anytime."));
+            l.note(tr("Owner dev build: Voice listening & agentic commands are unlocked here while hidden behind Coming Soon for public users."));
+            l.tags("voice feedback bug report beta").button(tr("Voice AI feedback"), tr("Send notes or issues directly from your build"), tr("Report feedback"), Act::ReportBug);
         });
     }
     l.group(tr("Downloads & Setup"), |l| {
@@ -920,10 +921,10 @@ fn assistants(l: &mut List) {
             if t == Tool::GeminiCli {
                 continue;
             }
-            let sub = tr("One-click automatic setup and browser sign-in for {}").replace("{}", t.product());
-            l.tags(TAGS).button(tool_label(t), &sub, tr("Install & sign in"), Act::AskInstall(t));
+            let sub = tr("Installs the official {} CLI (separate from the desktop app) and opens browser sign-in").replace("{}", t.product());
+            l.tags(TAGS).button(tool_label(t), &sub, tr("Install CLI & sign in"), Act::AskInstall(t));
         }
-        if !crate::voice_ctrl::VOICE_COMING_SOON {
+        if crate::voice_ctrl::voice_unlocked(st) {
             // 2. Voice Listening model (STT - Whisper)
             l.tags(TAGS).pick(
                 tr("Voice listening model"),
@@ -1371,8 +1372,43 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("glass blur acrylic mica wallpaper solid backdrop transparent").pick(
                     tr("Background"),
                     tr("Live blurs what is behind; wallpaper costs less"),
-                    picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+                    &[
+                        (
+                            tr("Live"),
+                            cfg.look.glass == Glass::Live,
+                            Rc::new(|c: &mut Config| {
+                                c.look.glass = Glass::Live;
+                                if c.look.tint >= 0.90 {
+                                    c.look.tint = 0.62;
+                                }
+                            }),
+                        ),
+                        (
+                            tr("Wallpaper"),
+                            cfg.look.glass == Glass::Wallpaper,
+                            Rc::new(|c: &mut Config| {
+                                c.look.glass = Glass::Wallpaper;
+                                if c.look.tint >= 0.90 {
+                                    c.look.tint = 0.62;
+                                }
+                            }),
+                        ),
+                        (tr("Solid"), cfg.look.glass == Glass::Solid, Rc::new(|c: &mut Config| c.look.glass = Glass::Solid)),
+                    ],
                 );
+                if cfg.look.glass != Glass::Solid {
+                    let frac = ((cfg.look.tint - 0.30) / 0.65).clamp(0.0, 1.0);
+                    l.tags("glass opacity tint transparency frosted blur").slider_pct(
+                        tr("Glass opacity"),
+                        tr("Lower values let more of what is behind show through"),
+                        frac,
+                        (cfg.look.tint * 100.0).round() as i32,
+                        Slide::Tint,
+                    );
+                }
+                if cfg.look.glass == Glass::Live && !st.look.transparency {
+                    l.note(tr("Windows Transparency Effects is off in Windows Settings — Live glass falls back to Solid until it is enabled."));
+                }
                 l.tags("scale dpi ui size small medium normal large bigger smaller").pick(
                     tr("Size"),
                     tr("Of everything: the bar, panels and text"),
@@ -2339,9 +2375,9 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             assistants(l);
-            if crate::voice_ctrl::VOICE_COMING_SOON {
+            if !crate::voice_ctrl::voice_unlocked(st) {
                 l.group(tr("Voice AI"), |l| {
-                    l.note(tr("Coming soon — hands-free voice commands, wake word, and spoken AI answers are currently in development."));
+                    l.note(tr("Coming soon — hands-free voice commands, wake word, and agentic actions are in development. AI text search and limits remain fully active."));
                 });
             } else {
                 voice_settings(l);
@@ -2498,6 +2534,9 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Delete what Smoove has saved"), |l| {
                 for w in Wipe::EACH.into_iter().chain([Wipe::All]) {
+                    if w == Wipe::Voice && !crate::voice_ctrl::voice_unlocked(st) {
+                        continue;
+                    }
                     let (title, sub) = match w {
                         Wipe::Lists => (tr("To-dos and events"), ""),
                         Wipe::Clipboard => (tr("Clipboard history"), tr("With what is pinned")),

@@ -1910,3 +1910,14 @@ Holds notifications in the centre during fullscreen games instead of showing the
 Screens using StageFlow = Écrans utilisant StageFlow
 Click a screen to turn StageFlow on or off on that monitor = Cliquez sur un écran pour activer ou désactiver StageFlow dessus
 Screen = Écran
+Smoove links to each provider's official CLI (separate from desktop apps like Claude, ChatGPT or Gemini) so answers stream directly inside Start. = Smoove utilise le CLI officiel de chaque fournisseur (distinct des applis bureau Claude, ChatGPT ou Gemini) pour afficher les réponses directement dans Démarrer.
+Owner dev build: Voice listening & agentic commands are unlocked here while hidden behind Coming Soon for public users. = Build développeur : l’écoute vocale et les commandes agentiques sont activées ici et masquées derrière Bientôt disponible pour le public.
+Voice AI feedback = Retour IA vocale
+Send notes or issues directly from your build = Envoyez vos remarques ou problèmes directement depuis votre build
+Report feedback = Envoyer un retour
+Installs the official {} CLI (separate from the desktop app) and opens browser sign-in = Installe le CLI officiel {} (distinct de l’appli bureau) et ouvre la connexion dans le navigateur
+Install CLI & sign in = Installer le CLI et se connecter
+Glass opacity = Opacité du verre
+Lower values let more of what is behind show through = Des valeurs basses laissent davantage apparaître l’arrière-plan
+Windows Transparency Effects is off in Windows Settings — Live glass falls back to Solid until it is enabled. = Les effets de transparence sont désactivés dans Windows — le verre en direct repasse en Uni tant qu’ils restent coupés.
+Coming soon — hands-free voice commands, wake word, and agentic actions are in development. AI text search and limits remain fully active. = Bientôt disponible — la voix mains libres, le mot d’activation et les actions agentiques sont en développement. La recherche IA et les limites restent actives.

@@ -467,6 +467,17 @@ pub fn apps(link: &Link) {
                 v.push(g);
             }
         }
+        // Discover Epic Games titles (e.g. Rocket League) and verified Uninstall-registered apps lacking Start shortcuts.
+        for g in os::apps::epic_games().into_iter().chain(os::apps::extra_installed_apps()) {
+            let dup = v.iter().any(|a| {
+                a.id.eq_ignore_ascii_case(&g.id)
+                    || (!g.target.is_empty() && a.target.eq_ignore_ascii_case(&g.target))
+                    || a.name.eq_ignore_ascii_case(&g.name)
+            });
+            if !dup {
+                v.push(g);
+            }
+        }
         v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {

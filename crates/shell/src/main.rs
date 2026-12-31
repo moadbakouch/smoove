@@ -82,9 +82,7 @@ fn main() {
             }
             if !trial && !open_tour && !open_phone_mirror && install::should_auto_install(false) {
                 util::migrate_legacy_data();
-                if smooth_core::config::Config::load(&app::file("config.toml")).general.welcomed {
-                    return end(install::install());
-                }
+                return end(install::install());
             }
             run(trial, open_tour, open_phone_mirror);
         }

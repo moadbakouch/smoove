@@ -30,8 +30,12 @@ pub enum AdminRequest {
     ClearAllSmooveQos,
     /// Ensure Private-network inbound TCP + UDP Windows Defender Firewall rules for SmooveDrop.
     EnsureLanShareFirewall { exe_path: String, port: u16 },
+    /// Ensure Private + Public inbound TCP + UDP Windows Defender Firewall rules for SmooveDrop (when user's home Wi-Fi is set to Public).
+    EnsureLanShareFirewallAll { exe_path: String, port: u16 },
     /// Install an `.inf` Android USB driver silently via `pnputil.exe`.
     InstallUsbDriver { inf_path: String },
+    /// Run privately downloaded Bulk Crap Uninstaller (`BCU-console.exe`) for clean leftover removal.
+    RunBcuUninstall { bcu_console: String, target: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +180,8 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
             }
         }
-        AdminRequest::EnsureLanShareFirewall { exe_path, port } => {
+        AdminRequest::EnsureLanShareFirewall { exe_path, port } | AdminRequest::EnsureLanShareFirewallAll { exe_path, port } => {
+            let all_profiles = matches!(req, AdminRequest::EnsureLanShareFirewallAll { .. });
             if *port < 1024 {
                 return Err("Port must be >= 1024".into());
             }
@@ -185,6 +190,7 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                 return Err("Firewall rule is restricted to smoove.exe".into());
             }
             let port_s = port.to_string();
+            let profile_arg = if all_profiles { "profile=private,public" } else { "profile=private" };
             for (proto, name) in [("TCP", "SmooveDrop (TCP)"), ("UDP", "SmooveDrop (UDP)")] {
                 let _ = hidden_cmd("netsh.exe").args(["advfirewall", "firewall", "delete", "rule", &format!("name={name}")]).output();
                 let out = hidden_cmd("netsh.exe")
@@ -199,7 +205,7 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                         &format!("protocol={proto}"),
                         &format!("localport={port_s}"),
                         &format!("program={exe_path}"),
-                        "profile=private",
+                        profile_arg,
                         "enable=yes",
                     ])
                     .output()
@@ -208,7 +214,7 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                     return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
                 }
             }
-            Ok(format!("Firewall open on Private network port {port}"))
+            Ok(if all_profiles { format!("Firewall open on Private & Public networks (port {port})") } else { format!("Firewall open on Private network port {port}") })
         }
         AdminRequest::InstallUsbDriver { inf_path } => {
             let p = Path::new(inf_path);
@@ -220,6 +226,24 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                 Ok("Android USB driver installed".into())
             } else {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        AdminRequest::RunBcuUninstall { bcu_console, target } => {
+            let p = Path::new(bcu_console);
+            let low = bcu_console.to_ascii_lowercase();
+            if !p.is_file() || !low.ends_with("bcu-console.exe") || !low.contains("\\smoove\\tools\\bcu\\") {
+                return Err("Bulk Crap Uninstaller helper path is invalid".into());
+            }
+            if target.trim().is_empty() || target.len() > 260 {
+                return Err("Invalid uninstall target".into());
+            }
+            let out = hidden_cmd(bcu_console).args(["uninstall", target.trim(), "/U", "/Q"]).output().map_err(|e| e.to_string())?;
+            if out.status.success() {
+                Ok("Deep uninstall completed".into())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if !err.is_empty() { err } else if !stdout.is_empty() { stdout } else { "BCU uninstall did not finish cleanly".into() })
             }
         }
     }

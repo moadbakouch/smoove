@@ -164,14 +164,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     if st.cfg.bar.edge.vertical() {
         let thick = pill_h(st).max(H);
         let len = match i {
-            Island::Apps => {
-                let nat = natural_vertical_apps_len(st, ctx.monitor, ctx.apps);
-                if !st.cfg.bar.apps_auto_fit && st.cfg.bar.apps_width > 0.0 {
-                    st.cfg.bar.apps_width.max(nat)
-                } else {
-                    nat
-                }
-            }
+            Island::Apps => natural_vertical_apps_len(st, ctx.monitor, ctx.apps),
             Island::Folders => {
                 let top = smooth_core::folders::inside(&st.folders, 0).count();
                 (10.0 + top.max(1) as f32 * 38.0).min(240.0)
@@ -256,10 +249,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     } else {
         (0.0, None)
     };
-    let mut slot = SLOT;
-    if i == Island::Apps && !st.cfg.bar.apps_auto_fit && st.cfg.bar.apps_width > 0.0 {
-        slot = ((ui.p.area().w - 10.0 - inline_pill_width(st, sh)) / app_slots(st, ctx.monitor, ctx.apps) as f32).max(SLOT);
-    }
+    let slot = SLOT;
     island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
 }
 
@@ -370,12 +360,21 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 for idx in pinned.into_iter().take(8) {
                     let row = a.cut_top(28.0);
                     let t = &st.tray[idx];
+                    let pin_key = format!("tray:{}", t.pin_key());
                     let name = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
                     let s = ui.spot(row.center(30.0, 26.0), &name, 8.0, Act::Tray(idx));
                     s.alt = Act::TrayMenu(idx);
-                    s.drag = Some(format!("tray:{}", t.pin_key()));
+                    s.drag = Some(pin_key.clone());
+                    s.pic = Some(pin_key.clone());
+                    if !st.cfg.bar.icon_hover {
+                        s.glow = None;
+                    }
                     s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
-                    ui.picture(&IconRef::File(format!("tray:{idx}")), row.center(16.0, 16.0));
+                    let draw = match st.icon(&format!("tray:{idx}")) {
+                        Some(b) => Drawn::Icon(b, 0.0),
+                        None => Drawn::Glyph(g::APPS, 14.0, c.dim),
+                    };
+                    ui.out.sprites.push(Sprite { key: pin_key, r: row.center(16.0, 16.0), draw, magnify: false });
                 }
                 a.cut_top(4.0);
                 let div = a.cut_top(1.0);
@@ -730,13 +729,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for idx in pinned.into_iter().take(12) {
                 f.add(28.0, |ui, r| {
                     let t = &st.tray[idx];
+                    let pin_key = format!("tray:{}", t.pin_key());
                     let name = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
                     let q = r.center(26.0, 30.0);
                     let s = ui.spot(q, &name, 10.0, Act::Tray(idx));
                     s.alt = Act::TrayMenu(idx);
-                    s.drag = Some(format!("tray:{}", t.pin_key()));
+                    s.drag = Some(pin_key.clone());
+                    s.pic = Some(pin_key.clone());
+                    if !st.cfg.bar.icon_hover {
+                        s.glow = None;
+                    }
                     s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
-                    ui.picture(&IconRef::File(format!("tray:{idx}")), q.center(16.0, 16.0));
+                    let draw = match st.icon(&format!("tray:{idx}")) {
+                        Some(b) => Drawn::Icon(b, 0.0),
+                        None => Drawn::Glyph(g::APPS, 14.0, c.dim),
+                    };
+                    ui.out.sprites.push(Sprite { key: pin_key, r: q.center(16.0, 16.0), draw, magnify: false });
                 });
             }
             if has_pinned {

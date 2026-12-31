@@ -1042,6 +1042,7 @@ impl App {
             Act::VoiceCancel => self.voice_cancel(),
             Act::StartKeyCapture => {
                 self.st.capturing_start_key ^= true;
+                self.sync_keys();
                 self.dirty |= topic::VIEW;
             }
             Act::VoiceDownload => self.voice_start_download(),

@@ -66,6 +66,12 @@ pub enum Grab {
     Tray {
         key: String,
         before: Vec<String>,
+        look: std::rc::Rc<smooth_compose::Bitmap>,
+        at: (i32, i32),
+        when: Instant,
+        speed: f32,
+        lean: f32,
+        over: bool,
     },
     /// A window hanging on the pointer by its picture.
     Window,
@@ -260,18 +266,42 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
-                    (_, Some(key)) if key.starts_with("tray:") && far > APP_DRAG => {
+                    (_, Some(key)) if key.starts_with("tray:") && far > APP_DRAG && (!matches!(slot, Slot::Bar(_)) || !self.st.cfg.bar.locked) => {
                         let tray_key = key[5..].to_string();
                         let (slot, place) = (*slot, *place);
+                        let scale = self.screens[n].scale;
                         self.hide_tip();
                         self.squeeze(n, slot, false);
                         self.feel(n, slot, place, None);
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                        // Paint a crisp 34x34 floating glass badge for GPU Overlay::hold physics.
+                        let badge_sz = 34.0f32;
+                        let px = (badge_sz * scale).ceil() as u32;
+                        let icon = self.st.tray.iter().position(|t| t.pin_key() == tray_key).and_then(|idx| self.st.icon(&format!("tray:{idx}")));
+                        let pal = self.st.pal;
+                        let bgra = self
+                            .gfx
+                            .offscreen(px, px, scale, |p| {
+                                let a = p.area();
+                                p.fill(a, 10.0, pal.card);
+                                p.stroke(a.inset(0.5, 0.5), 10.0, 1.0, pal.line);
+                                match &icon {
+                                    Some(b) => p.image(b, a.center(18.0, 18.0), 0.0, 1.0),
+                                    None => p.icon(crate::ui::g::APPS, a.center(16.0, 16.0), 14.0, pal.dim),
+                                }
+                            })
+                            .unwrap_or_else(|_| vec![0u8; (px * px * 4) as usize]);
                         if matches!(self.panel(), Some(What::Quick(_))) {
                             self.close(false);
                         }
+                        let sprite_key = format!("tray:{tray_key}");
+                        for s in &mut self.screens {
+                            let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| surf.page.held = Some(sprite_key.clone()));
+                        }
                         let before = self.st.cfg.bar.pinned_tray.clone();
-                        self.grab = Grab::Tray { key: tray_key.clone(), before };
+                        let was_over = before.iter().any(|k| k == &tray_key);
+                        self.grab =
+                            Grab::Tray { key: tray_key.clone(), before, look: smooth_compose::Bitmap::new(px, px, bgra), at: self.last, when: Instant::now(), speed: 0.0, lean: 0.0, over: was_over };
                         self.drag_tray(n, &tray_key, x, y);
                     }
                     (_, Some(key)) if key.starts_with("qc:") && far > APP_DRAG && self.st.quick_edit => {
@@ -857,7 +887,11 @@ impl App {
                 self.st.quick_drag = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Tray { before, .. } => {
+            Grab::Tray { before, over, .. } => {
+                for s in &mut self.screens {
+                    let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| surf.page.held = None);
+                    s.let_go(self.motion, !over);
+                }
                 if self.st.cfg.bar.pinned_tray != before {
                     self.keep_config();
                     self.dirty |= topic::TRAY | topic::VIEW;
@@ -956,6 +990,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray { before, .. } => {
+                for s in &mut self.screens {
+                    let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Status), |_, surf| surf.page.held = None);
+                    s.let_go(self.motion, true);
+                }
                 self.st.cfg.bar.pinned_tray = before;
                 self.dirty |= topic::TRAY | topic::VIEW;
             }
@@ -1355,9 +1393,12 @@ impl App {
             let (span, len) = if vertical { (self.screens[n].ctx.h, r.h) } else { (self.screens[n].ctx.w, r.w) };
             let left = x - len / 2.0;
             let to = pull(left, len, span, MARGIN);
-            // Whoever is in the middle already makes way to the side this one does not come from, and stays there
-            // while it is held. So the two are never quite level.
-            let side = self.shown.centred.map_or(0.01f32.copysign(x - span / 2.0), |c| c.1);
+            // Lock the center snap side with a 24 px deadzone so wide pills never ping-pong between sides.
+            let dx_mid = x - span / 2.0;
+            let side = match self.shown.centred {
+                Some((_, s)) if dx_mid.abs() < 24.0 => s,
+                _ => 0.01f32.copysign(dx_mid),
+            };
             self.shown.centred = to.middle.then_some((self.screens[n].m.id, side));
             let at = if to.middle { to.x + side } else { to.x };
             self.st.lead = Some(i);
@@ -1365,11 +1406,24 @@ impl App {
             self.st.cfg.bar.spots.insert(i, pin(at, len, span, MARGIN));
             return;
         }
-        // The first island after the pointer along the main axis comes after it.
+        // Anti-jump hysteresis for wide pills: require crossing neighbor midpoint by >= 18 px before swapping order.
+        let cur_idx = self.st.cfg.bar.order.iter().position(|o| *o == i).unwrap_or(0);
+        let hyst = 18.0f32;
         let next = self.screens[n]
             .bar
             .iter()
-            .filter(|b| b.0 != i && (if vertical { b.1.rect.cy() } else { b.1.rect.cx() }) > x)
+            .filter(|b| {
+                if b.0 == i {
+                    return false;
+                }
+                let mid = if vertical { b.1.rect.cy() } else { b.1.rect.cx() };
+                let b_idx = self.st.cfg.bar.order.iter().position(|o| *o == b.0).unwrap_or(0);
+                if b_idx > cur_idx {
+                    mid + hyst > x
+                } else {
+                    mid - hyst > x
+                }
+            })
             .min_by(|a, b| (if vertical { a.1.rect.y } else { a.1.rect.x }).total_cmp(&(if vertical { b.1.rect.y } else { b.1.rect.x })))
             .map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
@@ -1419,9 +1473,30 @@ impl App {
         }
     }
     /// Drag a tray icon between Control Center and the Status pill on the bar (Bottom, Top, Left, or Right).
-    /// When over the Status pill drop zone, pins/reorders it live so the pill expands smoothly following the drag.
-    /// Dragging it off the Status pill unpins it immediately so the pill shrinks back smoothly.
+    /// Renders a GPU floating glass badge with velocity lean (`Overlay::hold`) and boundary hysteresis so
+    /// sibling GPU `Sprite` icons glide smoothly with zero choppiness.
     fn drag_tray(&mut self, n: usize, key: &str, x: f32, y: f32) {
+        let calm = self.motion.flight().is_zero();
+        let cur_at = self.last;
+        let mut was_over = false;
+        let mut lean_now = 0.0f32;
+        if let Grab::Tray { at, when, speed, lean, over, .. } = &mut self.grab {
+            was_over = *over;
+            let secs = when.elapsed().as_secs_f32().max(0.001);
+            *speed += ((cur_at.0 - at.0) as f32 / secs - *speed) * (secs / 0.05).min(1.0);
+            let target_lean = if calm { 0.0 } else { (*speed * -0.006).clamp(-10.0, 10.0) };
+            if (target_lean - *lean).abs() > 1.0 {
+                *lean = target_lean;
+            }
+            (*at, *when) = (cur_at, Instant::now());
+            lean_now = *lean;
+        }
+        if let Grab::Tray { look, .. } = &self.grab {
+            let look = look.clone();
+            for s in &mut self.screens {
+                let _ = s.hold(self.motion, &look, (34.0, 34.0), cur_at, lean_now);
+            }
+        }
         let r = if self.is_island(n, Slot::Bar(Island::Status)) {
             self.screens[n].island(Island::Status)
         } else {
@@ -1429,15 +1504,19 @@ impl App {
             crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx).into_iter().find(|(i, _)| *i == Island::Status).map(|(_, r)| r)
         };
         let Some(r) = r else { return };
-        let pad = 16.0;
+        // Hysteresis: 14 px enter, 24 px exit eliminates boundary flicker completely.
+        let pad = if was_over { 24.0 } else { 14.0 };
         let over_status = x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad;
+        if let Grab::Tray { over, .. } = &mut self.grab {
+            *over = over_status;
+        }
         let vertical = self.st.cfg.bar.edge.vertical();
         let before = self.st.cfg.bar.pinned_tray.clone();
         if over_status {
             let mut list: Vec<String> = self.st.cfg.bar.pinned_tray.iter().filter(|k| k.as_str() != key).cloned().collect();
             let slot_sz = 28.0;
             let rel = if vertical { (y - (r.y + 8.0)).max(0.0) } else { (x - (r.x + 12.0)).max(0.0) };
-            let idx = ((rel / slot_sz).floor() as usize).min(list.len());
+            let idx = ((rel / slot_sz).round() as usize).min(list.len());
             list.insert(idx, key.to_string());
             self.st.cfg.bar.pinned_tray = list;
         } else {
@@ -1903,6 +1982,7 @@ impl App {
         if self.st.capturing_start_key && desk {
             if k == VK_ESCAPE {
                 self.st.capturing_start_key = false;
+                self.sync_keys();
                 self.dirty |= topic::VIEW;
                 return;
             }
@@ -2586,15 +2666,59 @@ impl App {
                         self.st.switch_stage_mode = false;
                         self.switch_stages_all.clear();
                         self.st.switch_stages.clear();
-                        self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                        self.switch_all = self.mru_switcher_windows();
                         self.st.switch = self.switch_all.clone();
                         self.st.selected = 0;
                         self.st.drafts.remove(&Field::Filter);
+                        // If the current foreground window isn't at index 0 (e.g. desktop focused), don't skip index 0.
+                        let fg = wins::root_owner(wins::foreground());
+                        if self.st.switch.first().copied() != Some(fg) && !back {
+                            first_stage_step = false;
+                        }
                         // A quick press switches at once, without showing anything.
                         self.after(Tick::Switcher, 90);
                     }
                 }
                 if first_stage_step {
+                    self.choose(if back { -1 } else { 1 });
+                } else {
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Key::SwitchApp(back) => {
+                let mut step = true;
+                if self.switch_all.is_empty() && !self.st.switch_stage_mode {
+                    self.windows_for_switcher();
+                    self.st.switch_stage_mode = false;
+                    self.switch_stages_all.clear();
+                    self.st.switch_stages.clear();
+                    let all_mru = self.mru_switcher_windows();
+                    let fg = wins::root_owner(wins::foreground());
+                    let fg_owner = self.st.owner.get(&fg).cloned();
+                    let fg_exe = self.st.wins.iter().find(|w| w.hwnd == fg).map(|w| smooth_platform::util::file_stem(&w.exe).to_ascii_lowercase()).filter(|s| !s.is_empty());
+                    let same: Vec<isize> = all_mru
+                        .into_iter()
+                        .filter(|&h| {
+                            if fg_owner.as_ref().is_some_and(|o| !o.is_empty() && self.st.owner.get(&h) == Some(o)) {
+                                return true;
+                            }
+                            fg_exe.as_ref().is_some_and(|e| self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| smooth_platform::util::file_stem(&w.exe).eq_ignore_ascii_case(e)))
+                        })
+                        .collect();
+                    if same.is_empty() {
+                        self.end_switch();
+                        return;
+                    }
+                    self.switch_all = same;
+                    self.st.switch = self.switch_all.clone();
+                    self.st.selected = 0;
+                    self.st.drafts.remove(&Field::Filter);
+                    if self.st.switch.first().copied() != Some(fg) && !back {
+                        step = false;
+                    }
+                    self.after(Tick::Switcher, 90);
+                }
+                if step {
                     self.choose(if back { -1 } else { 1 });
                 } else {
                     self.dirty |= topic::VIEW;
@@ -2630,6 +2754,11 @@ impl App {
                 };
                 self.end_switch();
                 if let Some(h) = single {
+                    // Synchronously record the chosen window at the front of MRU so rapid back-to-back
+                    // Alt+Tab taps toggle A <-> B deterministically before Win32 focus events arrive.
+                    self.mru_wins.retain(|&x| x != h);
+                    self.mru_wins.insert(0, h);
+                    self.st.active = h;
                     wins::activate(h);
                 } else if let Some(p) = pair {
                     self.restore_pair_like_workspace(p);
@@ -2730,6 +2859,27 @@ impl App {
             self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
             self.dirty |= topic::VIEW;
         }
+    }
+    /// Build the non-StageFlow switcher list in true MRU order (with current foreground first if live,
+    /// followed by MRU history, then any remaining live windows in Z-order). Prevents `WS_EX_TOPMOST`
+    /// windows from sitting at index 0 and breaking fast Alt+Tab.
+    fn mru_switcher_windows(&self) -> Vec<isize> {
+        let mut out = Vec::with_capacity(self.st.wins.len());
+        let fg = wins::root_owner(wins::foreground());
+        if fg != 0 && self.st.wins.iter().any(|w| w.hwnd == fg) {
+            out.push(fg);
+        }
+        for &h in &self.mru_wins {
+            if !out.contains(&h) && self.st.wins.iter().any(|w| w.hwnd == h) {
+                out.push(h);
+            }
+        }
+        for w in &self.st.wins {
+            if !out.contains(&w.hwnd) {
+                out.push(w.hwnd);
+            }
+        }
+        out
     }
     pub fn open_switcher(&mut self) {
         if keys::SWITCHING.load(Relaxed) && (!self.switch_all.is_empty() || !self.switch_stages_all.is_empty()) {

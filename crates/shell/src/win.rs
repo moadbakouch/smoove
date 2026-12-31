@@ -303,7 +303,15 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             // Alt alone would open a menu that is not there.
             WM_SYSCOMMAND if w.0 & 0xfff0 == SC_KEYMENU as usize => LRESULT(0),
-            WM_SYSCOMMAND | WM_SYSKEYDOWN => DefWindowProcW(h, m, w, l),
+            WM_SYSCOMMAND => DefWindowProcW(h, m, w, l),
+            WM_SYSKEYDOWN => {
+                push(Ev::Key(w.0 as u16));
+                if matches!(VIRTUAL_KEY(w.0 as u16), VK_F4 | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LMENU | VK_RMENU | VK_MENU) {
+                    DefWindowProcW(h, m, w, l)
+                } else {
+                    LRESULT(0)
+                }
+            }
             WM_MOVE | WM_SIZE | WM_DPICHANGED => {
                 push(Ev::Moved(me));
                 LRESULT(0)

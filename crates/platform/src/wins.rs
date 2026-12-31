@@ -336,8 +336,13 @@ pub fn activate(h: isize) {
 pub fn front(h: isize) {
     crate::util::earn_foreground();
     unsafe {
-        // Bring its open dialog, if there is one.
-        let _ = SetForegroundWindow(GetLastActivePopup(hwnd(h)));
+        let w = hwnd(h);
+        let target = GetLastActivePopup(w);
+        if !SetForegroundWindow(target).as_bool() {
+            // Fast Alt+Tab (< 90 ms) without an active overlay can hit Windows' foreground lock;
+            // SwitchToThisWindow reliably brings the target window forward.
+            SwitchToThisWindow(target, true);
+        }
     }
 }
 

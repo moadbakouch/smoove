@@ -596,15 +596,19 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
+        let v: Vec<_> = items.iter().map(|(l, on, f)| (*l, *on, Act::Set(f.clone()))).collect();
+        self.pick_acts(title, sub, &v);
+    }
+    fn pick_acts(&mut self, title: &str, sub: &str, items: &[(&str, bool, Act)]) {
         let w = if matches!(self.mode, Mode::Collect { .. }) {
             0.0
         } else {
             let cell = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 20.0;
-            (cell * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.54)
+            (cell * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.56)
         };
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
-        let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
+        let v: Vec<_> = items.iter().map(|(l, on, act)| (l.to_string(), *on, act.clone())).collect();
         let from = self.ui.out.spots.len();
         self.ui.segments(r, &v);
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
@@ -877,9 +881,15 @@ fn assistants(l: &mut List) {
         Tool::Codex => st.found.codex == AuthState::NeedLogin,
         _ => false,
     };
-    l.group(tr("AI & Voice (Beta)"), |l| {
-        l.note(tr("Beta: AI assistants, voice listening, and spoken answers are actively improving. Everything downloads into your user folder and can be removed anytime."));
-    });
+    if crate::voice_ctrl::VOICE_COMING_SOON {
+        l.group(tr("AI Assistants"), |l| {
+            l.note(tr("Connect your Cloud or Local AI assistants to ask questions directly from Smoove Start."));
+        });
+    } else {
+        l.group(tr("AI & Voice (Beta)"), |l| {
+            l.note(tr("Beta: AI assistants, voice listening, and spoken answers are actively improving. Everything downloads into your user folder and can be removed anytime."));
+        });
+    }
     l.group(tr("Downloads & Setup"), |l| {
         // 1. Cloud AI Assistants (one clean mouse-click card per provider, zero CLI jargon)
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
@@ -905,47 +915,49 @@ fn assistants(l: &mut List) {
             let sub = tr("One-click automatic setup and browser sign-in for {}").replace("{}", t.product());
             l.tags(TAGS).button(tool_label(t), &sub, tr("Install & sign in"), Act::AskInstall(t));
         }
-        // 2. Voice Listening model (STT - Whisper)
-        l.tags(TAGS).pick(
-            tr("Voice listening model"),
-            tr("Fast (~60 MB) is instant; Accurate (~190 MB) handles accents and French better"),
-            picks!(v.model, voice.model; tr("Fast (~60 MB)") => VoiceModel::Fast, tr("Accurate (~190 MB)") => VoiceModel::Accurate),
-        );
-        if st.voice_download.active {
-            let pct = (st.voice_download.pct * 100.0).round() as u32;
-            let detail = format!("{pct}% · {}", st.voice_download.detail);
-            l.tags(TAGS).button(tr("Downloading listening model"), &detail, tr("Cancel"), Act::VoiceDownloadCancel);
-        } else if !st.voice_ready {
-            let sub = st.voice_download.error.as_deref().unwrap_or_else(|| tr("Required for local voice commands (stays 100% on this PC)"));
-            l.tags(TAGS).button(tr("Voice listening model"), sub, tr("Download"), Act::VoiceDownload);
-        } else {
-            let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
-            l.tags(TAGS).button(tr("Voice listening model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
-        }
-        // 3. Voice Speaking model (TTS - Read AI answers aloud)
-        l.tags(TAGS).pick(
-            tr("Voice speaking model"),
-            tr("Windows Voice works instantly; Offline Neural (~60 MB) downloads a natural local voice"),
-            picks!(v.tts_backend, voice.tts_backend; tr("Windows Voice") => TtsBackend::Windows, tr("Offline Neural (~60 MB)") => TtsBackend::Piper),
-        );
-        if v.tts_backend == TtsBackend::Piper {
-            if st.tts_download.active {
-                let pct = (st.tts_download.pct * 100.0).round() as u32;
-                let detail = format!("{pct}% · {}", st.tts_download.detail);
-                l.tags(TAGS).button(tr("Downloading speaking voice"), &detail, tr("Cancel"), Act::TtsDownloadCancel);
-            } else if !st.tts_ready {
-                let sub = st.tts_download.error.as_deref().unwrap_or_else(|| tr("Download once into your user folder for natural offline speech"));
-                l.tags(TAGS).button(tr("Offline speaking voice"), sub, tr("Download"), Act::TtsDownload);
+        if !crate::voice_ctrl::VOICE_COMING_SOON {
+            // 2. Voice Listening model (STT - Whisper)
+            l.tags(TAGS).pick(
+                tr("Voice listening model"),
+                tr("Fast (~60 MB) is instant; Accurate (~190 MB) handles accents and French better"),
+                picks!(v.model, voice.model; tr("Fast (~60 MB)") => VoiceModel::Fast, tr("Accurate (~190 MB)") => VoiceModel::Accurate),
+            );
+            if st.voice_download.active {
+                let pct = (st.voice_download.pct * 100.0).round() as u32;
+                let detail = format!("{pct}% · {}", st.voice_download.detail);
+                l.tags(TAGS).button(tr("Downloading listening model"), &detail, tr("Cancel"), Act::VoiceDownloadCancel);
+            } else if !st.voice_ready {
+                let sub = st.voice_download.error.as_deref().unwrap_or_else(|| tr("Required for local voice commands (stays 100% on this PC)"));
+                l.tags(TAGS).button(tr("Voice listening model"), sub, tr("Download"), Act::VoiceDownload);
             } else {
-                l.tags(TAGS).button(tr("Offline speaking voice ready"), tr("Stored in your Smoove voice folder"), tr("Delete"), Act::TtsDeleteData);
+                let used = if st.voice_disk_bytes > 0 { bytes(st.voice_disk_bytes) } else { tr("Installed").into() };
+                l.tags(TAGS).button(tr("Voice listening model ready"), &used, tr("Delete"), Act::VoiceDeleteData);
             }
+            // 3. Voice Speaking model (TTS - Read AI answers aloud)
+            l.tags(TAGS).pick(
+                tr("Voice speaking model"),
+                tr("Windows Voice works instantly; Offline Neural (~60 MB) downloads a natural local voice"),
+                picks!(v.tts_backend, voice.tts_backend; tr("Windows Voice") => TtsBackend::Windows, tr("Offline Neural (~60 MB)") => TtsBackend::Piper),
+            );
+            if v.tts_backend == TtsBackend::Piper {
+                if st.tts_download.active {
+                    let pct = (st.tts_download.pct * 100.0).round() as u32;
+                    let detail = format!("{pct}% · {}", st.tts_download.detail);
+                    l.tags(TAGS).button(tr("Downloading speaking voice"), &detail, tr("Cancel"), Act::TtsDownloadCancel);
+                } else if !st.tts_ready {
+                    let sub = st.tts_download.error.as_deref().unwrap_or_else(|| tr("Download once into your user folder for natural offline speech"));
+                    l.tags(TAGS).button(tr("Offline speaking voice"), sub, tr("Download"), Act::TtsDownload);
+                } else {
+                    l.tags(TAGS).button(tr("Offline speaking voice ready"), tr("Stored in your Smoove voice folder"), tr("Delete"), Act::TtsDeleteData);
+                }
+            }
+            l.tags(TAGS).button(
+                tr("Test speaking voice"),
+                if st.tts_speaking { tr("Speaking…") } else { tr("Plays a short sample on your selected output device") },
+                if st.tts_speaking { tr("Stop") } else { tr("Test") },
+                if st.tts_speaking { Act::TtsStop } else { Act::TtsTest },
+            );
         }
-        l.tags(TAGS).button(
-            tr("Test speaking voice"),
-            if st.tts_speaking { tr("Speaking…") } else { tr("Plays a short sample on your selected output device") },
-            if st.tts_speaking { tr("Stop") } else { tr("Test") },
-            if st.tts_speaking { Act::TtsStop } else { Act::TtsTest },
-        );
         if usual.is_none() && !all.is_empty() {
             l.note(&tr("Choose who answers when you press {}. The others answer to their own command.").replace("{}", st.search_keys().0));
         }
@@ -2012,20 +2024,33 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Taken over from Windows"), |l| {
                 use smooth_core::config::StartKey;
                 let sk = cfg.general.start_key;
-                let custom_lbl = sk.label();
-                l.tags("start shortcut hotkey rebind powertoys command palette alt space ctrl space win").pick(
+                let is_custom_chip = matches!(sk, StartKey::WinSpace | StartKey::Custom { .. });
+                let rec_chip: String = if st.capturing_start_key {
+                    tr("Press keys…").into()
+                } else if is_custom_chip {
+                    sk.label()
+                } else {
+                    tr("Record").into()
+                };
+                let start_sub = if st.capturing_start_key {
+                    tr("Press a modifier + key to bind, or Esc to cancel")
+                } else if sk.is_plain_win() {
+                    tr("Pick a shortcut or click Record to keep the Windows key native")
+                } else {
+                    tr("Windows key stays native Windows Start")
+                };
+                l.tags("start shortcut custom hotkey rebind record keybind powertoys command palette alt space ctrl space win").pick_acts(
                     tr("Open Smoove Start"),
-                    if sk.is_plain_win() { tr("Rebind to Alt + Space or Ctrl + Space to keep the Windows key native") } else { tr("Windows key stays 100% native Windows Start") },
+                    start_sub,
                     &[
-                        ("Win", sk == StartKey::Win, Rc::new(|c: &mut Config| c.general.start_key = StartKey::Win)),
-                        ("Alt + Space", sk == StartKey::AltSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::AltSpace)),
-                        ("Ctrl + Space", sk == StartKey::CtrlSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::CtrlSpace)),
-                        ("Win + Space", sk == StartKey::WinSpace, Rc::new(|c: &mut Config| c.general.start_key = StartKey::WinSpace)),
+                        ("Win", sk == StartKey::Win && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::Win))),
+                        ("Alt + Space", sk == StartKey::AltSpace && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::AltSpace))),
+                        ("Ctrl + Space", sk == StartKey::CtrlSpace && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::CtrlSpace))),
+                        (&rec_chip, st.capturing_start_key || is_custom_chip, Act::StartKeyCapture),
                     ],
                 );
-                let rec_lbl = if st.capturing_start_key { tr("Press shortcut… (Esc to cancel)") } else { tr("Record custom shortcut") };
-                l.tags("start shortcut custom rebind record hotkey keybind").button(tr("Custom Start shortcut"), &format!("{}: {}", tr("Current"), custom_lbl), rec_lbl, Act::StartKeyCapture);
-                l.tags("win key start menu shortcut hotkey").toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+                let win_sub = if sk.is_plain_win() { tr("Start, Win+1–9, Win+A, Win+B, Win+S") } else { tr("Win+1–9, Win+A, Win+B, Win+S (plain Win opens native Windows Start)") };
+                l.tags("win key start menu shortcut hotkey").toggle(tr("Windows key"), win_sub, cfg.general.win_key, |c| c.general.win_key ^= true);
                 l.tags("volume media keys audio osd bubble pill")
                     .toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
                 l.tags("win+v clipboard history paste stash shortcut").toggle(
@@ -2100,7 +2125,13 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Ai => {
             assistants(l);
-            voice_settings(l);
+            if crate::voice_ctrl::VOICE_COMING_SOON {
+                l.group(tr("Voice AI"), |l| {
+                    l.note(tr("Coming soon — hands-free voice commands, wake word, and spoken AI answers are currently in development."));
+                });
+            } else {
+                voice_settings(l);
+            }
             use crate::jobs::AuthState;
             use smooth_core::ask::Tool;
             l.group(tr("Usage limits"), |l| {

@@ -11,6 +11,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Paramètres** (`config.toml`) : vos choix, avec votre nom, votre ville et les adresses de vos calendriers si vous les avez donnés. Gardés jusqu'à ce que vous les réinitialisiez.
 - **Tâches et événements** (`todos.json`, `events.json`) : ce que vous avez écrit. Gardés jusqu'à ce que vous les supprimiez.
 - **Historique du presse-papiers** (`stash.json` et le dossier `stash`) : les 150 derniers textes et fichiers et les 60 dernières images que vous avez copiés, et ce que vous avez épinglé. Ce que les gestionnaires de mots de passe marquent comme secret n'est jamais gardé, et les codes de connexion seulement si vous les épinglez. Vous pouvez le désactiver.
+- **Étagère de fichiers** (`shelf.json`) : les chemins des fichiers déposés sur l'étagère de Smoove pour les glisser-déposer plus tard. Gardés localement jusqu'à suppression.
 - **Notifications** (`notes.json`) : les 200 dernières que des applications vous ont montrées, pour le centre de notifications. Gardées jusqu'à ce que vous les effaciez.
 - **Temps d'écran** (`screen.json`) : combien de temps vous avez utilisé quelle application, sur environ deux mois.
 - **Questions à une IA** (`talks.json`) : les 60 dernières conversations. Vous pouvez le désactiver.

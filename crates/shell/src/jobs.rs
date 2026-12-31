@@ -140,6 +140,7 @@ pub enum Msg {
     Fans(Vec<os::system_tools::FanSensor>),
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
+    ShelfPicked(Vec<std::path::PathBuf>),
     Camera(os::camera::CameraEvent),
     AdbDevices(Vec<os::scrcpy::AdbDevice>),
     PhoneResult(Result<String, String>),
@@ -360,6 +361,16 @@ pub fn pick_smoovedrop_files(link: &Link, peer_fp: String) {
         let out = os::files::pick_any_files();
         if !out.is_empty() {
             link.send(Msg::SmooveDropPicked(peer_fp, out));
+        }
+    });
+}
+
+pub fn pick_shelf_files(link: &Link) {
+    let link = link.clone();
+    apartment("shelf-pick", move || {
+        let out = os::files::pick_any_files();
+        if !out.is_empty() {
+            link.send(Msg::ShelfPicked(out));
         }
     });
 }

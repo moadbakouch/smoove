@@ -1111,8 +1111,85 @@ impl App {
             }
             Act::KeepAwakeToggle => {
                 self.st.keep_awake ^= true;
+                self.st.keep_awake_until = None;
+                self.st.keep_awake_total = 0;
                 smooth_platform::power::set_keep_awake(self.st.keep_awake, true);
                 self.say(if self.st.keep_awake { tr("Keep Awake is on") } else { tr("Keep Awake is off") }, "");
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            Act::KeepAwakeFor(secs) => {
+                if secs == 0 {
+                    self.st.keep_awake = false;
+                    self.st.keep_awake_until = None;
+                    self.st.keep_awake_total = 0;
+                    smooth_platform::power::set_keep_awake(false, true);
+                    self.say(tr("Keep Awake is off"), "");
+                } else if secs == u64::MAX {
+                    self.st.keep_awake = true;
+                    self.st.keep_awake_until = None;
+                    self.st.keep_awake_total = 0;
+                    smooth_platform::power::set_keep_awake(true, true);
+                    self.say(tr("Keep Awake is on"), tr("Indefinite"));
+                } else {
+                    self.st.keep_awake = true;
+                    self.st.keep_awake_until = Some(Instant::now() + Duration::from_secs(secs));
+                    self.st.keep_awake_total = secs;
+                    smooth_platform::power::set_keep_awake(true, true);
+                    let lbl = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
+                    self.say(tr("Keep Awake is on"), &lbl);
+                }
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            Act::ShelfAdd => {
+                jobs::pick_shelf_files(&self.link);
+            }
+            Act::ShelfAddPath(path) => {
+                let p = std::path::PathBuf::from(&path);
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or(&path).to_string();
+                self.st.shelf.add_paths(std::slice::from_ref(&path), util::now());
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.say(tr("Added to File Shelf"), &name);
+                self.dirty |= topic::VIEW;
+            }
+            Act::ShelfRemove(id) => {
+                self.st.shelf.remove(id);
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.dirty |= topic::VIEW;
+            }
+            Act::ShelfClear => {
+                self.st.shelf.clear();
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneQuickLaunch => {
+                if let Some(hwnd) = self.st.wins.iter().find(|w| w.title.contains("Phone Mirroring")).map(|w| w.hwnd) {
+                    self.close(false);
+                    if !self.stage_activate_hwnd(hwnd) {
+                        wins::activate(hwnd);
+                    }
+                } else if let Some(dev) = self.st.adb_devices.first().cloned() {
+                    jobs::phone_launch(&self.link, Some(dev.serial), self.st.phone_preset.clone());
+                } else {
+                    self.st.home_tab = HomeTab::Phone;
+                    jobs::adb_devices(&self.link);
+                    self.open(What::Home, Some(at.monitor), None);
+                }
+            }
+            Act::OpenInMainPill(tab) => {
+                self.st.home_tab = tab;
+                self.sync_camera();
+                if tab == HomeTab::SmooveDrop {
+                    jobs::check_admin_helper(&self.link);
+                    if let Some(svc) = &self.smoovedrop {
+                        svc.announce_now();
+                    }
+                } else if tab == HomeTab::Phone {
+                    jobs::adb_devices(&self.link);
+                }
+                self.open(What::Home, Some(at.monitor), None);
                 self.dirty |= topic::VIEW;
             }
             Act::LaunchScrcpy => {

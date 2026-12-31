@@ -373,6 +373,79 @@ impl<'a> Painter<'a> {
         self.arc(x, y, radius, width, 0.0, 1.0, track);
         self.arc(x, y, radius, width, 0.0, value.clamp(0.0, 1.0), col);
     }
+    /// Draining progress border around a rounded pill rectangle, clockwise from 12 o'clock (`fraction` in 0..=1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pill_progress(&self, a: Rect, radius: f32, width: f32, fraction: f32, col: Color, track: Color) {
+        let frac = fraction.clamp(0.0, 1.0);
+        let r = radius.clamp(0.0, (a.w.min(a.h) / 2.0).max(0.0));
+        if track.a > 0.001 {
+            self.stroke(a, r, width, track);
+        }
+        if frac <= 0.002 {
+            return;
+        }
+        if frac >= 0.999 {
+            self.stroke(a, r, width, col);
+            return;
+        }
+        let hl = (a.w - 2.0 * r).max(0.0);
+        let vl = (a.h - 2.0 * r).max(0.0);
+        let arc_len = std::f32::consts::FRAC_PI_2 * r;
+        let perim = 2.0 * hl + 2.0 * vl + 4.0 * arc_len;
+        if perim <= 0.01 {
+            return;
+        }
+        let mut rem = perim * frac;
+        let g = self.path(|s| unsafe {
+            let cx = a.x + a.w / 2.0;
+            s.BeginFigure(v2(cx, a.y), D2D1_FIGURE_BEGIN_HOLLOW);
+            let line = |rem: &mut f32, x0: f32, y0: f32, x1: f32, y1: f32, len: f32| {
+                if *rem <= 0.0 || len <= 0.001 {
+                    return;
+                }
+                let t = (*rem / len).min(1.0);
+                s.AddLine(v2(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+                *rem -= len;
+            };
+            let corner = |rem: &mut f32, ox: f32, oy: f32, a0: f32| {
+                if *rem <= 0.0 || arc_len <= 0.001 {
+                    return;
+                }
+                let t = (*rem / arc_len).min(1.0);
+                let ang = a0 + std::f32::consts::FRAC_PI_2 * t;
+                s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: v2(ox + r * ang.cos(), oy + r * ang.sin()),
+                    size: D2D_SIZE_F { width: r, height: r },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                *rem -= arc_len;
+            };
+            // 1. Top-right half-straight
+            line(&mut rem, cx, a.y, a.right() - r, a.y, hl * 0.5);
+            // 2. Top-right arc (-PI/2 -> 0)
+            corner(&mut rem, a.right() - r, a.y + r, -std::f32::consts::FRAC_PI_2);
+            // 3. Right straight
+            line(&mut rem, a.right(), a.y + r, a.right(), a.bottom() - r, vl);
+            // 4. Bottom-right arc (0 -> PI/2)
+            corner(&mut rem, a.right() - r, a.bottom() - r, 0.0);
+            // 5. Bottom straight
+            line(&mut rem, a.right() - r, a.bottom(), a.x + r, a.bottom(), hl);
+            // 6. Bottom-left arc (PI/2 -> PI)
+            corner(&mut rem, a.x + r, a.bottom() - r, std::f32::consts::FRAC_PI_2);
+            // 7. Left straight
+            line(&mut rem, a.x, a.bottom() - r, a.x, a.y + r, vl);
+            // 8. Top-left arc (PI -> 3PI/2)
+            corner(&mut rem, a.x + r, a.y + r, std::f32::consts::PI);
+            // 9. Top-left half-straight
+            line(&mut rem, a.x + r, a.y, cx, a.y, hl * 0.5);
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
     /// A filled shape through `points`, its corners rounded by `round`. `col` has to be opaque.
     pub fn shape(&self, points: &[(f32, f32)], round: f32, col: Color) {
         let Some((first, rest)) = points.split_first() else { return };

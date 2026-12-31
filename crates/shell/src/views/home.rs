@@ -101,6 +101,7 @@ impl Plan {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = match st.home_tab {
         HomeTab::Home => Plan::new(st, ctx).height(st),
+        HomeTab::Shelf => PAD * 2.0 + 46.0 + super::shelf::panel_height(st),
         HomeTab::Camera => PAD * 2.0 + 46.0 + super::camera::PANEL_H,
         HomeTab::SmooveDrop => PAD * 2.0 + 46.0 + super::smoovedrop::panel_height(st),
         HomeTab::Phone => PAD * 2.0 + 46.0 + super::phone_mirror::panel_height(st),
@@ -112,19 +113,35 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
 
-    // BoringNotch-style top tab strip (`Home | Camera | SmooveDrop | Phone`)
-    let lan_badge = if !st.lan_peers.is_empty() || st.lan_offer.is_some() { format!("SmooveDrop · {}", st.lan_peers.len().max(1)) } else { "SmooveDrop".into() };
-    let phone_badge = if !st.adb_devices.is_empty() { format!("{} · {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").into() };
-    let top_tabs = [
-        (tr("Home").into(), st.home_tab == HomeTab::Home, Act::HomeTab(HomeTab::Home)),
-        (tr("Camera").into(), st.home_tab == HomeTab::Camera, Act::HomeTab(HomeTab::Camera)),
-        (lan_badge, st.home_tab == HomeTab::SmooveDrop, Act::HomeTab(HomeTab::SmooveDrop)),
-        (phone_badge, st.home_tab == HomeTab::Phone, Act::HomeTab(HomeTab::Phone)),
-    ];
-    ui.segments(a.cut_top(34.0), &top_tabs);
-    a.cut_top(12.0);
+    // BoringNotch-style configurable top tab strip (`Home | Shelf | Camera | SmooveDrop | Phone`)
+    let mut top_tabs: Vec<(String, bool, Act)> = Vec::new();
+    for &tid in &st.cfg.home.tabs {
+        use smooth_core::config::HomeTabId;
+        let (lbl, tab) = match tid {
+            HomeTabId::Home => (tr("Home").to_string(), HomeTab::Home),
+            HomeTabId::Shelf => (
+                if st.shelf.items.is_empty() { tr("Shelf").to_string() } else { format!("{} · {}", tr("Shelf"), st.shelf.items.len()) },
+                HomeTab::Shelf,
+            ),
+            HomeTabId::Camera => (tr("Camera").to_string(), HomeTab::Camera),
+            HomeTabId::SmooveDrop => (
+                if !st.lan_peers.is_empty() || st.lan_offer.is_some() { format!("Drop · {}", st.lan_peers.len().max(1)) } else { "Drop".into() },
+                HomeTab::SmooveDrop,
+            ),
+            HomeTabId::Phone => (
+                if st.adb_devices.len() > 1 { format!("{} · {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").to_string() },
+                HomeTab::Phone,
+            ),
+        };
+        top_tabs.push((lbl, st.home_tab == tab, Act::HomeTab(tab)));
+    }
+    if top_tabs.len() > 1 {
+        ui.segments(a.cut_top(34.0), &top_tabs);
+        a.cut_top(12.0);
+    }
 
     match st.home_tab {
+        HomeTab::Shelf => return super::shelf::draw_panel(ui, a),
         HomeTab::Camera => return super::camera::draw_panel(ui, a),
         HomeTab::SmooveDrop => return super::smoovedrop::draw_panel(ui, a),
         HomeTab::Phone => return super::phone_mirror::draw_panel(ui, a),

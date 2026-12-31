@@ -492,6 +492,7 @@ pub enum Island {
     Camera,
     PhoneMirror,
     KeepAwake,
+    Shelf,
 }
 
 impl Island {
@@ -513,10 +514,11 @@ impl Island {
         Island::Camera,
         Island::PhoneMirror,
         Island::KeepAwake,
+        Island::Shelf,
     ];
     /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
     /// needs it.
-    pub const INFO: [Island; 12] = [
+    pub const INFO: [Island; 13] = [
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -529,14 +531,29 @@ impl Island {
         Island::Camera,
         Island::PhoneMirror,
         Island::KeepAwake,
+        Island::Shelf,
     ];
     pub fn info(self) -> bool {
         Self::INFO.contains(&self)
     }
-    /// These cannot be switched off.
+    /// These cannot be switched off (the Main Pill hosts Home, Shelf, Camera, SmooveDrop, Phone, timers & media).
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Notifications | Island::Apps | Island::Status)
+        matches!(self, Island::Notifications | Island::Apps | Island::Status | Island::Pill)
     }
+}
+
+/// Top-level feature tabs inside the Main Pill (`Home` is always present; the others can be toggled or reordered).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HomeTabId {
+    Home,
+    Shelf,
+    Camera,
+    SmooveDrop,
+    Phone,
+}
+impl HomeTabId {
+    pub const ALL: [HomeTabId; 5] = [Self::Home, Self::Shelf, Self::Camera, Self::SmooveDrop, Self::Phone];
 }
 
 /// Deserializes `bar.order` while silently dropping removed island names (e.g. legacy `"github"`).
@@ -829,6 +846,8 @@ pub struct Bar {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    /// Enabled & ordered top feature tabs inside the Main Pill (`Home` is always kept).
+    pub tabs: Vec<HomeTabId>,
     /// From top to bottom, also those that are switched off.
     pub blocks: Vec<Block>,
     /// A line of apps: those that were pinned to it, and then the ones used the most.
@@ -1242,6 +1261,7 @@ impl Default for Bar {
 impl Default for Home {
     fn default() -> Self {
         Self {
+            tabs: HomeTabId::ALL.to_vec(),
             blocks: Block::ALL.to_vec(),
             apps: false,
             search: true,
@@ -1463,6 +1483,11 @@ impl Config {
         }
         let mut seen_ctrl = std::collections::HashSet::new();
         self.quick.controls.retain(|c| seen_ctrl.insert(*c));
+        // Main Pill is always kept on the bar because it holds Home, Shelf, Camera, SmooveDrop, Phone & media.
+        if !self.bar.order.contains(&Island::Pill) {
+            let at = self.bar.order.iter().position(|i| *i == Island::Status).map_or(0, |p| p + 1);
+            self.bar.order.insert(at.min(self.bar.order.len()), Island::Pill);
+        }
         // The apps can move into the pill, but not disappear altogether.
         let inside = self.home.apps && self.bar.order.contains(&Island::Pill);
         for (must, at) in [(Island::Status, 0), (Island::Apps, usize::MAX)] {
@@ -1523,6 +1548,16 @@ impl Config {
             }
         }
         self.home.clips_rows = self.home.clips_rows.clamp(1, 6);
+        let mut seen_tabs = vec![];
+        self.home.tabs.retain(|t| {
+            !seen_tabs.contains(t) && {
+                seen_tabs.push(*t);
+                true
+            }
+        });
+        if !self.home.tabs.contains(&HomeTabId::Home) {
+            self.home.tabs.insert(0, HomeTabId::Home);
+        }
         self.qos.clamp();
         // Clean stale AI settings from older versions so upgrades and fresh installs behave predictably.
         self.search.models.retain(|t, m| t.local() && !m.trim().is_empty());
@@ -1612,10 +1647,9 @@ mod tests {
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"live\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
         assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Live, 0.95, "Ola", Size::Normal));
-        for must in [Island::Notifications, Island::Apps, Island::Status] {
+        for must in [Island::Notifications, Island::Apps, Island::Status, Island::Pill] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
-        assert!(!c.bar.order.contains(&Island::Pill), "pill can be turned off in bar.order");
         assert_eq!(Config::parse("not toml [").look, Config::default().look);
         // Legacy configs with removed T3/GitHub fields still parse cleanly and keep the rest of bar.order.
         let legacy = Config::parse("[bar]\norder = [\"apps\", \"github\", \"network\", \"status\"]\n[alerts]\nagents = \"all\"\n[feeds]\ngithub = \"octocat\"\n[ai]\nt3 = true\n");
@@ -1712,7 +1746,7 @@ mod tests {
         let apps = |t: &str| Config::parse(t).bar.order.contains(&Island::Apps);
         assert!(apps("[bar]\norder = [\"pill\", \"status\"]\n"));
         assert!(!apps("[bar]\norder = [\"pill\", \"status\"]\n[home]\napps = true\n"));
-        assert!(apps("[bar]\norder = [\"status\"]\n[home]\napps = true\n"), "nor can they be inside a pill that is not there");
+        assert!(Config::parse("[bar]\norder = [\"status\"]\n").bar.order.contains(&Island::Pill), "main pill stays on the bar");
         let c = Config::parse("[home]\nblocks = [\"calendar\", \"clipboard\", \"clipboard\"]\nclips_rows = 99\n");
         assert_eq!((c.home.blocks.len(), c.home.clips_rows), (6, 6));
         assert_eq!(Config::default().home.blocks, Block::ALL);

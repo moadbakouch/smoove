@@ -79,7 +79,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
             Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
             Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
-            Island::KeepAwake => (300.0, 140.0),
+            Island::KeepAwake => (320.0, 212.0),
+            Island::Shelf => (420.0, (PAD * 2.0 + super::shelf::panel_height(st)).min(max)),
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
@@ -304,18 +305,24 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::SmooveDrop => super::smoovedrop::draw_panel(ui, a),
         Island::Camera => super::camera::draw_panel(ui, a),
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
+        Island::Shelf => super::shelf::draw_panel(ui, a),
         Island::KeepAwake => {
-            title_settings(ui, &mut a, tr("Keep awake"), "", Some(Page::General));
-            a.cut_top(6.0);
-            ui.text(tr("Prevents Windows from sleeping or dimming the screen until turned off"), a.cut_top(34.0), 12.0, 400, c.dim);
+            let right = super::bar::keep_awake_left_text(st).unwrap_or_else(|| if st.keep_awake { tr("On").into() } else { tr("Off").into() });
+            title_settings(ui, &mut a, tr("Keep awake"), &right, Some(Page::General));
+            a.cut_top(4.0);
+            ui.text(tr("Prevents sleep and screen dimming. Auto-pauses below 15% laptop battery."), a.cut_top(30.0), 11.5, 400, c.dim);
             a.cut_top(8.0);
-            ui.button(
-                a.cut_top(34.0),
-                Some(g::SUN),
-                if st.keep_awake { tr("Turn off Keep awake") } else { tr("Keep screen awake") },
-                if st.keep_awake { Kind::Primary } else { Kind::Normal },
-                Act::KeepAwakeToggle,
-            );
+            let row1 = a.cut_top(32.0).columns(3, 6.0);
+            for ((lbl, secs), cell) in [(tr("15 min"), 900u64), (tr("30 min"), 1800), (tr("1 hour"), 3600)].into_iter().zip(row1) {
+                let on = st.keep_awake && st.keep_awake_total == secs;
+                ui.button(cell, None, lbl, if on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(secs));
+            }
+            a.cut_top(6.0);
+            let row2 = a.cut_top(32.0).columns(3, 6.0);
+            for ((lbl, secs), cell) in [(tr("2 hours"), 7200u64), (tr("Indefinite"), 0), (tr("Turn off"), u64::MAX)].into_iter().zip(row2) {
+                let on = (secs == 0 && st.keep_awake && st.keep_awake_until.is_none()) || (secs == 7200 && st.keep_awake && st.keep_awake_total == 7200);
+                ui.button(cell, None, lbl, if on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(secs));
+            }
         }
         Island::Spaces => {
             let mut head = a.cut_top(28.0);

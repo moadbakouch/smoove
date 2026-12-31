@@ -69,6 +69,7 @@ pub fn island_icon(i: Island) -> char {
         Island::Camera => g::CAMERA,
         Island::PhoneMirror => g::PHONE,
         Island::KeepAwake => g::SUN,
+        Island::Shelf => g::FOLDER,
     }
 }
 
@@ -91,6 +92,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Camera => tr("Camera Mirror"),
         Island::PhoneMirror => tr("Phone Mirroring"),
         Island::KeepAwake => tr("Keep awake"),
+        Island::Shelf => tr("File Shelf"),
     }
 }
 
@@ -1629,6 +1631,11 @@ fn rows(l: &mut List, p: Page) {
                         Island::Spaces => "workspace workspaces windows layout arrange save restore",
                         Island::Wallpaper => "wallpaper background switcher widget",
                         Island::Folders => "app folders custom menu shortcuts droptop",
+                        Island::SmooveDrop => "smoovedrop localsend lan file share drop airdrop",
+                        Island::Camera => "camera mirror webcam preview notch",
+                        Island::PhoneMirror => "phone mirror scrcpy android screen",
+                        Island::KeepAwake => "keep awake plug amphetamine sleep timer",
+                        Island::Shelf => "file shelf boringnotch tray drag drop",
                         _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
@@ -1638,31 +1645,52 @@ fn rows(l: &mut List, p: Page) {
             if !cfg.bar.free {
                 l.note(tr("Drag islands along the bar to arrange them."));
             }
-            if cfg.bar.order.contains(&Island::Pill) {
-                l.group(tr("Pill"), |l| {
-                    l.tags("pill size height scale dynamic island resize").slider_pct(
-                        tr("Pill size"),
-                        tr("Adjust the height and scale of the centre pill"),
-                        (cfg.bar.pill_size - 0.8) / 0.55,
-                        (cfg.bar.pill_size * 100.0).round() as i32,
-                        Slide::PillSize,
+            l.group(tr("Pill"), |l| {
+                l.tags("pill size height scale dynamic island resize").slider_pct(
+                    tr("Pill size"),
+                    tr("Adjust the height and scale of the centre pill"),
+                    (cfg.bar.pill_size - 0.8) / 0.55,
+                    (cfg.bar.pill_size * 100.0).round() as i32,
+                    Slide::PillSize,
+                );
+                if cfg.bar.pill_width > 0.0 {
+                    l.tags("pill width reset auto resize drag edge").button(
+                        tr("Pill width"),
+                        &format!("{:.0} px", cfg.bar.pill_width),
+                        tr("Reset width"),
+                        Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
                     );
-                    if cfg.bar.pill_width > 0.0 {
-                        l.tags("pill width reset auto resize drag edge").button(
-                            tr("Pill width"),
-                            &format!("{:.0} px", cfg.bar.pill_width),
-                            tr("Reset width"),
-                            Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
-                        );
-                    }
-                    l.note(tr("Drag either edge of a pill on the bar to resize it anytime."));
-                });
-            } else {
-                l.group(tr("Pill"), |l| {
-                    l.note(tr("When the pill is off, its controls and panels open from the apps bar."));
-                    l.tags("pill show dynamic island").button(tr("The pill is switched off"), "", tr("Show it"), Act::Set(Rc::new(|c| c.bar.order.push(Island::Pill))));
-                });
-            }
+                }
+                l.note(tr("The Main Pill stays on the bar so media, timers, Shelf, Camera, SmooveDrop, and Phone Mirroring are always one click away."));
+                l.heading(tr("Main Pill tabs"));
+                use smooth_core::config::HomeTabId;
+                let optional_tabs = [
+                    (HomeTabId::Shelf, island_icon(Island::Shelf), tr("Shelf"), "shelf files drag drop boringnotch"),
+                    (HomeTabId::Camera, island_icon(Island::Camera), tr("Camera"), "camera webcam mirror preview"),
+                    (HomeTabId::SmooveDrop, island_icon(Island::SmooveDrop), "SmooveDrop", "smoovedrop localsend lan share"),
+                    (HomeTabId::Phone, island_icon(Island::PhoneMirror), tr("Phone"), "phone mirror scrcpy android"),
+                ];
+                let tab_toggles: Vec<_> = optional_tabs
+                    .iter()
+                    .map(|&(id, icon, label, kw)| {
+                        let on = cfg.home.tabs.contains(&id);
+                        (
+                            icon,
+                            label,
+                            kw,
+                            on,
+                            Act::Set(Rc::new(move |c| {
+                                if on {
+                                    c.home.tabs.retain(|x| *x != id);
+                                } else if !c.home.tabs.contains(&id) {
+                                    c.home.tabs.push(id);
+                                }
+                            })),
+                        )
+                    })
+                    .collect();
+                l.grid_toggles(tab_toggles);
+            });
             l.group(tr("Inside the pill"), |l| {
                 l.tags("search field ask ai find home pill")
                     .toggle(tr("Search field"), tr("Search or ask an AI right in the pill; you can also just type"), cfg.home.search, |c| c.home.search ^= true);

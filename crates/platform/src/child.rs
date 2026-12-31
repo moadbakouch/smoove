@@ -20,9 +20,9 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
@@ -38,15 +38,20 @@ struct HiddenProc {
 unsafe impl Send for HiddenProc {}
 
 impl HiddenProc {
-    fn raw_handle(&self) -> HANDLE {
-        self.process
-    }
     fn pid(&self) -> u32 {
         self.pid
     }
     fn is_alive(&self) -> bool {
         let mut code = 0u32;
         unsafe { GetExitCodeProcess(self.process, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32 }
+    }
+    fn try_wait_code(&self) -> Option<u32> {
+        let mut code = 0u32;
+        if unsafe { GetExitCodeProcess(self.process, &mut code).is_ok() } && code != STILL_ACTIVE.0 as u32 {
+            Some(code)
+        } else {
+            None
+        }
     }
     fn kill(&self) {
         unsafe {
@@ -190,15 +195,88 @@ fn make_pipe(inherit_read: bool, inherit_write: bool) -> std::io::Result<(HANDLE
 
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
+struct OwnedHandle(HANDLE);
+impl OwnedHandle {
+    fn into_raw(self) -> HANDLE {
+        let h = self.0;
+        std::mem::forget(self);
+        h
+    }
+}
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedPty(HPCON);
+impl OwnedPty {
+    fn into_raw(self) -> HPCON {
+        let p = self.0;
+        std::mem::forget(self);
+        p
+    }
+}
+impl Drop for OwnedPty {
+    fn drop(&mut self) {
+        unsafe {
+            ClosePseudoConsole(self.0);
+        }
+    }
+}
+
+/// Public handle for a hidden ConPTY child process (used by installer/login jobs).
+pub struct ConPtyChild {
+    proc: HiddenProc,
+}
+impl ConPtyChild {
+    pub fn try_wait_code(&self) -> Option<u32> {
+        self.proc.try_wait_code()
+    }
+    pub fn kill(&self) {
+        self.proc.kill();
+    }
+    pub fn wait(&self) {
+        self.proc.wait();
+    }
+}
+
+/// Spawn any executable or `.cmd`/`.bat` inside an invisible ConPTY with fresh Registry PATH/env
+/// and optional Job Object attachment while suspended (so fast grandchildren never escape).
+pub fn spawn_hidden(exe: &Path, args: &[String], dir: &Path, leash: Option<&Arc<Leash>>) -> std::io::Result<(ConPtyChild, File, File, File)> {
+    let job = leash.map(|l| l.job());
+    let (proc, _assigned, stdin, stdout, stderr) = spawn_hidden_conpty(exe, args, dir, job)?;
+    Ok((ConPtyChild { proc }, stdin, stdout, stderr))
+}
+
 /// Spawn `exe` with clean redirected `stdin`/`stdout`/`stderr` pipes attached to an invisible
 /// Windows PseudoConsole (ConPTY) so grandchildren never flash visible `conhost.exe` windows.
-fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Result<(HiddenProc, File, File, File)> {
+/// When `assign_job` is `Some`, the child is created `CREATE_SUSPENDED`, assigned to the Job Object,
+/// and resumed before returning so fast grandchildren cannot escape the job.
+fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path, assign_job: Option<HANDLE>) -> std::io::Result<(HiddenProc, bool, File, File, File)> {
     let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut cmdline = if is_script { format!("cmd.exe /C {}", quote_win_arg(&exe.to_string_lossy())) } else { quote_win_arg(&exe.to_string_lossy()) };
-    for a in args {
-        cmdline.push(' ');
-        cmdline.push_str(&quote_win_arg(a));
-    }
+    let cmdline = if is_script {
+        let mut inner = quote_win_arg(&exe.to_string_lossy());
+        for a in args {
+            inner.push(' ');
+            inner.push_str(&quote_win_arg(a));
+        }
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let cmd_exe = format!(r"{sys_root}\System32\cmd.exe");
+        // Wrap the entire `/C` payload in outer quotes so `cmd.exe` never strips quotes from `exe` + `args`.
+        format!("\"{cmd_exe}\" /C \"{inner}\"")
+    } else {
+        let mut c = quote_win_arg(&exe.to_string_lossy());
+        for a in args {
+            c.push(' ');
+            c.push_str(&quote_win_arg(a));
+        }
+        c
+    };
     let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain(std::iter::once(0)).collect();
     let dir_w: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     let env_w = build_env_block(exe);
@@ -208,46 +286,44 @@ fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Resu
     let _spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     // Create headless ConPTY BEFORE the inheritable stdio pipes so `conhost.exe` never inherits
-    // `in_r`/`out_w`/`err_w`.
-    let pty_setup = (|| -> Option<(HPCON, HANDLE, HANDLE)> {
+    // `in_r`/`out_w`/`err_w`. RAII guards prevent leaks on any early error path.
+    let mut pty_setup = (|| -> Option<(OwnedPty, OwnedHandle, OwnedHandle)> {
         let (pty_in_r, pty_in_w) = make_pipe(false, false).ok()?;
+        let (pty_in_r, pty_in_w) = (OwnedHandle(pty_in_r), OwnedHandle(pty_in_w));
         let (pty_out_r, pty_out_w) = make_pipe(false, false).ok()?;
-        let hpc = unsafe { CreatePseudoConsole(COORD { X: 120, Y: 30 }, pty_in_r, pty_out_w, 0).ok() };
-        unsafe {
-            let _ = CloseHandle(pty_in_r);
-            let _ = CloseHandle(pty_out_w);
-        }
-        match hpc {
-            Some(p) => Some((p, pty_in_w, pty_out_r)),
-            None => {
-                unsafe {
-                    let _ = CloseHandle(pty_in_w);
-                    let _ = CloseHandle(pty_out_r);
-                }
-                None
-            }
-        }
+        let (pty_out_r, pty_out_w) = (OwnedHandle(pty_out_r), OwnedHandle(pty_out_w));
+        let hpc = unsafe { CreatePseudoConsole(COORD { X: 120, Y: 30 }, pty_in_r.0, pty_out_w.0, 0).ok()? };
+        drop(pty_in_r);
+        drop(pty_out_w);
+        Some((OwnedPty(hpc), pty_in_w, pty_out_r))
     })();
 
     let (in_r, in_w) = make_pipe(true, false)?;
+    let (in_r, in_w) = (OwnedHandle(in_r), OwnedHandle(in_w));
     let (out_r, out_w) = make_pipe(false, true)?;
+    let (out_r, out_w) = (OwnedHandle(out_r), OwnedHandle(out_w));
     let (err_r, err_w) = make_pipe(false, true)?;
-    let mut inherit_list = [in_r, out_w, err_w];
+    let (err_r, err_w) = (OwnedHandle(err_r), OwnedHandle(err_w));
+    let mut inherit_list = [in_r.0, out_w.0, err_w.0];
 
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.StartupInfo.wShowWindow = SW_HIDE.0 as u16;
-    si.StartupInfo.hStdInput = in_r;
-    si.StartupInfo.hStdOutput = out_w;
-    si.StartupInfo.hStdError = err_w;
+    si.StartupInfo.hStdInput = in_r.0;
+    si.StartupInfo.hStdOutput = out_w.0;
+    si.StartupInfo.hStdError = err_w.0;
 
-    let mut attr_buf: Vec<u8> = Vec::new();
+    // Pointer-aligned storage for PROC_THREAD_ATTRIBUTE_LIST.
+    let mut attr_buf: Vec<usize> = Vec::new();
     let mut attr_init = false;
     let mut flags = CREATE_UNICODE_ENVIRONMENT;
-    let mut pty_handle = None;
-    let mut pty_in_keep = None;
-    let mut pty_out_drain = None;
+    if assign_job.is_some() {
+        flags |= CREATE_SUSPENDED;
+    }
+    let mut pty_handle: Option<OwnedPty> = None;
+    let mut pty_in_keep: Option<OwnedHandle> = None;
+    let mut pty_out_drain: Option<OwnedHandle> = None;
 
     let attr_count = if pty_setup.is_some() { 2 } else { 1 };
     let mut size = 0usize;
@@ -255,24 +331,19 @@ fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Resu
         let _ = InitializeProcThreadAttributeList(None, attr_count, None, &mut size);
     }
     if size > 0 {
-        attr_buf.resize(size, 0);
+        attr_buf.resize(size.div_ceil(size_of::<usize>()), 0);
         let list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut _);
         if unsafe { InitializeProcThreadAttributeList(Some(list), attr_count, None, &mut size) }.is_ok() {
             attr_init = true;
             let _ = unsafe { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, Some(inherit_list.as_mut_ptr() as *const _), size_of_val(&inherit_list), None, None) };
             si.lpAttributeList = list;
             flags |= EXTENDED_STARTUPINFO_PRESENT;
-            if let Some((hpc, pin, pout)) = pty_setup {
-                if unsafe { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, Some(hpc.0 as *const _), size_of::<HPCON>(), None, None) }.is_ok() {
+            if let Some((hpc, pin, pout)) = pty_setup.take() {
+                if unsafe { UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, Some(hpc.0 .0 as *const _), size_of::<HPCON>(), None, None) }.is_ok() {
                     pty_handle = Some(hpc);
                     pty_in_keep = Some(pin);
                     pty_out_drain = Some(pout);
                 } else {
-                    unsafe {
-                        ClosePseudoConsole(hpc);
-                        let _ = CloseHandle(pin);
-                        let _ = CloseHandle(pout);
-                    }
                     flags |= CREATE_NO_WINDOW;
                 }
             } else {
@@ -281,13 +352,7 @@ fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Resu
         }
     }
     if !attr_init {
-        if let Some((hpc, pin, pout)) = pty_setup {
-            unsafe {
-                ClosePseudoConsole(hpc);
-                let _ = CloseHandle(pin);
-                let _ = CloseHandle(pout);
-            }
-        }
+        drop(pty_setup);
         flags |= CREATE_NO_WINDOW;
     }
 
@@ -300,47 +365,38 @@ fn spawn_hidden_conpty(exe: &Path, args: &[String], dir: &Path) -> std::io::Resu
         }
     }
     // Always close child ends in parent.
-    unsafe {
-        let _ = CloseHandle(in_r);
-        let _ = CloseHandle(out_w);
-        let _ = CloseHandle(err_w);
-    }
+    drop(in_r);
+    drop(out_w);
+    drop(err_w);
 
     if let Err(e) = res {
-        unsafe {
-            let _ = CloseHandle(in_w);
-            let _ = CloseHandle(out_r);
-            let _ = CloseHandle(err_r);
-            if let Some(p) = pty_handle {
-                ClosePseudoConsole(p);
-            }
-            if let Some(h) = pty_in_keep {
-                let _ = CloseHandle(h);
-            }
-            if let Some(h) = pty_out_drain {
-                let _ = CloseHandle(h);
-            }
-        }
         return Err(std::io::Error::from(e));
     }
 
+    let mut job_assigned = false;
+    if let Some(job) = assign_job {
+        job_assigned = unsafe { AssignProcessToJobObject(job, pi.hProcess).is_ok() };
+        unsafe {
+            let _ = ResumeThread(pi.hThread);
+        }
+    }
     unsafe {
         let _ = CloseHandle(pi.hThread);
     }
     // Drain PTY output pipe on a tiny detached thread so grandchildren writing to CONOUT$ never block.
     if let Some(pout) = pty_out_drain {
-        let mut f = unsafe { File::from_raw_handle(pout.0 as _) };
+        let mut f = unsafe { File::from_raw_handle(pout.into_raw().0 as _) };
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while f.read(&mut buf).is_ok_and(|n| n > 0) {}
         });
     }
 
-    let proc = HiddenProc { process: pi.hProcess, pid: pi.dwProcessId, pty: pty_handle, pty_in: pty_in_keep };
-    let stdin = unsafe { File::from_raw_handle(in_w.0 as _) };
-    let stdout = unsafe { File::from_raw_handle(out_r.0 as _) };
-    let stderr = unsafe { File::from_raw_handle(err_r.0 as _) };
-    Ok((proc, stdin, stdout, stderr))
+    let proc = HiddenProc { process: pi.hProcess, pid: pi.dwProcessId, pty: pty_handle.map(OwnedPty::into_raw), pty_in: pty_in_keep.map(OwnedHandle::into_raw) };
+    let stdin = unsafe { File::from_raw_handle(in_w.into_raw().0 as _) };
+    let stdout = unsafe { File::from_raw_handle(out_r.into_raw().0 as _) };
+    let stderr = unsafe { File::from_raw_handle(err_r.into_raw().0 as _) };
+    Ok((proc, job_assigned, stdin, stdout, stderr))
 }
 
 fn create_job() -> Option<HANDLE> {
@@ -417,6 +473,7 @@ impl Leash {
 /// and terminates its entire Job Object tree on drop or cancel.
 pub struct WarmChild {
     leash: Arc<Leash>,
+    job_assigned: bool,
     child: HiddenProc,
     stdin: File,
     stdout: BufReader<File>,
@@ -425,14 +482,13 @@ pub struct WarmChild {
 impl WarmChild {
     pub fn spawn(exe: &Path, args: &[String], dir: &Path) -> std::io::Result<Self> {
         let leash = Leash::new().ok_or_else(|| std::io::Error::other("could not create job object"))?;
-        let (child, stdin, stdout, mut stderr) = spawn_hidden_conpty(exe, args, dir)?;
-        let _ = unsafe { AssignProcessToJobObject(leash.job(), child.raw_handle()) };
+        let (child, job_assigned, stdin, stdout, mut stderr) = spawn_hidden_conpty(exe, args, dir, Some(leash.job()))?;
         // Drain stderr so warm child never blocks on a full stderr pipe.
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while stderr.read(&mut buf).is_ok_and(|n| n > 0) {}
         });
-        Ok(Self { leash, child, stdin, stdout: BufReader::new(stdout) })
+        Ok(Self { leash, job_assigned, child, stdin, stdout: BufReader::new(stdout) })
     }
 
     pub fn is_alive(&mut self) -> bool {
@@ -442,40 +498,52 @@ impl WarmChild {
     /// Write one NDJSON turn and stream stdout lines until `on_line` returns `false` (turn complete),
     /// `cancel` is cut, or `timeout` elapses.
     pub fn send_and_read(&mut self, cancel: &Arc<Leash>, input: &str, timeout: Duration, mut on_line: impl FnMut(&str) -> bool) -> std::io::Result<End> {
-        if cancel.is_cut() || !self.is_alive() {
+        if cancel.is_cut() {
             return Ok(End::Cut);
         }
-        self.stdin.write_all(input.as_bytes())?;
-        self.stdin.flush()?;
+        if !self.is_alive() {
+            return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "warm session not alive"));
+        }
 
-        // Watchdog thread cuts our warm leash if `cancel` is tripped or `timeout` expires.
+        // Start watchdog BEFORE `stdin.write_all` so even a wedged stdin pipe is interrupted on cancel/timeout.
         let done = Arc::new(AtomicBool::new(false));
         let done_w = done.clone();
         let cancel_w = cancel.clone();
         let own_leash = self.leash.clone();
+        let job_assigned = self.job_assigned;
+        let child_pid = self.child.pid();
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             while !done_w.load(SeqCst) {
                 if cancel_w.is_cut() || start.elapsed() >= timeout {
                     own_leash.cut();
+                    if !job_assigned {
+                        let _ = crate::wins::end(child_pid);
+                    }
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(80));
             }
         });
 
-        let mut line = String::new();
+        if let Err(e) = self.stdin.write_all(input.as_bytes()).and_then(|_| self.stdin.flush()) {
+            done.store(true, SeqCst);
+            return if cancel.is_cut() { Ok(End::Cut) } else { Err(e) };
+        }
+
+        let mut buf = Vec::new();
         let mut ended_ok = false;
         loop {
-            line.clear();
-            match self.stdout.read_line(&mut line) {
+            buf.clear();
+            match self.stdout.read_until(b'\n', &mut buf) {
                 Ok(0) => break,
                 Ok(_) => {
                     if cancel.is_cut() {
                         done.store(true, SeqCst);
                         return Ok(End::Cut);
                     }
-                    if !on_line(&line) {
+                    let line = String::from_utf8_lossy(&buf);
+                    if !on_line(line.trim()) {
                         ended_ok = true;
                         break;
                     }
@@ -605,25 +673,11 @@ pub fn talk(leash: &Arc<Leash>, exe: &Path, args: &[String], dir: &Path, input: 
     if leash.is_cut() {
         return Ok(End::Cut);
     }
-    let (p, mut to, out, err) = spawn_hidden_conpty(exe, args, dir)?;
-
     // Use a dedicated per-call Job Object so terminating this child never poisons subsequent retries on `leash`.
     let call_job = create_job();
-    let mut job_assigned = false;
-    if let Some(cj) = call_job {
-        if let Err(e) = unsafe { AssignProcessToJobObject(cj, p.raw_handle()) } {
-            // Fast-exiting wrappers or MSIX/AppContainer processes can return E_ACCESSDENIED:
-            // never discard stdout/stderr or kill a healthy MSIX child!
-            if e.code() != E_ACCESSDENIED && p.is_alive() {
-                p.kill();
-                p.wait();
-                unsafe {
-                    let _ = CloseHandle(cj);
-                }
-                return Err(e.into());
-            }
-        } else {
-            job_assigned = true;
+    let (p, job_assigned, mut to, out, err) = spawn_hidden_conpty(exe, args, dir, call_job)?;
+    if job_assigned {
+        if let Some(cj) = call_job {
             if let Ok(mut jobs) = leash.call_jobs.lock() {
                 jobs.push(cj.0 as isize);
             }

@@ -682,7 +682,7 @@ fn is_gui_ai(t: Tool, p: &Path) -> bool {
         Tool::Claude => comps.iter().any(|c| c == "anthropicclaude"),
         Tool::Codex => {
             let n = comps.len();
-            n >= 3 && comps[n - 1] == "codex.exe" && comps[n - 2] == "codex" && matches!(comps[n - 3].as_str(), "programs" | "openai")
+            n >= 3 && comps[n - 1] == "codex.exe" && comps[n - 2] == "codex" && comps[n - 3] == "programs"
         }
         Tool::Gemini => {
             // Reject Electron IDE's `resources\app\bin\agy.cmd` launcher scripts.
@@ -940,6 +940,7 @@ pub fn unload_local_models(link: &Link) {
         let lms_up = os::local::answers(port(Tool::LmStudio));
         let served = SERVED.lock().unwrap().0.is_some();
         if !ollama_up && !lms_up && !served {
+            link.send(Msg::AiModelInfo(BTreeMap::new(), Some(Vec::new()), os::stats::gpu_vram_bytes(), true));
             return;
         }
         let Some(leash) = os::child::Leash::new() else { return };
@@ -1111,10 +1112,21 @@ fn ask_dir() -> PathBuf {
 }
 struct WarmSlot {
     tool: Tool,
+    exe: PathBuf,
     model: Option<String>,
     chat_id: u64,
+    session: Option<String>,
     child: os::child::WarmChild,
     last_used: Instant,
+}
+impl Drop for WarmSlot {
+    fn drop(&mut self) {
+        if let Some(s) = self.session.take() {
+            let tool = self.tool;
+            let exe = self.exe.clone();
+            thread("ai warm clean", move || forget(tool, &exe, &s));
+        }
+    }
 }
 static WARM_CLOUD: std::sync::LazyLock<Mutex<Option<WarmSlot>>> = std::sync::LazyLock::new(|| Mutex::new(None));
 static WARM_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1130,17 +1142,41 @@ pub fn ai_warm_sleep(link: &Link, in_game: bool) {
 }
 
 fn schedule_warm_reaper(link: Link, seq: u64) {
-    thread("ai warm sleep", move || {
-        std::thread::sleep(WARM_IDLE_TTL);
-        if WARM_SEQ.load(SeqCst) != seq {
-            return;
-        }
-        let mut g = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|s| s.last_used.elapsed() >= WARM_IDLE_TTL) {
-            *g = None;
-            link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
-        }
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(Link, u64)>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(Link, u64)>();
+        thread("ai warm sleep", move || {
+            let mut pending: Option<(Link, u64, Instant)> = None;
+            loop {
+                match &pending {
+                    None => match rx.recv() {
+                        Ok((l, s)) => pending = Some((l, s, Instant::now() + WARM_IDLE_TTL)),
+                        Err(_) => break,
+                    },
+                    Some((_, _, deadline)) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(wait) {
+                            Ok((l, s)) => pending = Some((l, s, Instant::now() + WARM_IDLE_TTL)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if let Some((l, s, _)) = pending.take() {
+                                    if WARM_SEQ.load(SeqCst) == s {
+                                        let mut g = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner());
+                                        if g.as_ref().is_some_and(|slot| slot.last_used.elapsed() >= WARM_IDLE_TTL) {
+                                            *g = None;
+                                            l.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                }
+            }
+        });
+        tx
     });
+    let _ = tx.send((link, seq));
 }
 
 fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, exe: &Path, h: &mut Heard) -> std::io::Result<os::child::End> {
@@ -1156,9 +1192,10 @@ fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, e
     let model = ai_model(q.tool, q.fast).filter(|m| !REFUSED.lock().unwrap().contains(&(q.tool, m.clone())));
     // Fast path: persistent Warm AI session for Claude & Antigravity when enabled.
     if q.warm && q.tool.supports_warm() {
+        let start_seq = WARM_SEQ.load(SeqCst);
         let reuse = {
             let mut slot = WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if slot.as_mut().is_some_and(|s| s.tool == q.tool && s.model == model && (q.before.is_empty() || s.chat_id == q.chat_id) && s.child.is_alive()) {
+            if slot.as_mut().is_some_and(|s| s.tool == q.tool && s.model == model && !q.before.is_empty() && s.chat_id == q.chat_id && s.child.is_alive()) {
                 slot
             } else {
                 None
@@ -1167,7 +1204,7 @@ fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, e
         let (mut slot, reused) = match reuse {
             Some(s) => (Some(s), true),
             None => match os::child::WarmChild::spawn(exe, &q.tool.warm_args(model.as_deref()), &dir) {
-                Ok(child) => (Some(WarmSlot { tool: q.tool, model: model.clone(), chat_id: q.chat_id, child, last_used: Instant::now() }), false),
+                Ok(child) => (Some(WarmSlot { tool: q.tool, exe: exe.to_path_buf(), model: model.clone(), chat_id: q.chat_id, session: None, child, last_used: Instant::now() }), false),
                 Err(_) => (None, false),
             },
         };
@@ -1176,18 +1213,32 @@ fn ask_tool(link: &Link, leash: &Arc<os::child::Leash>, id: u64, q: &Question, e
             let turn_text = if reused { q.text.clone() } else { smooth_core::ask::prompt(&q.before, &q.text) };
             let line = q.tool.warm_input(&turn_text);
             if let Ok(end) = s.child.send_and_read(leash, &line, PATIENCE, |l| hears(link, leash, id, q.tool, h, l)) {
-                if matches!(end, os::child::End::Done(_)) && s.child.is_alive() && !leash.is_cut() {
-                    s.last_used = Instant::now();
-                    s.chat_id = q.chat_id;
-                    let seq = WARM_SEQ.fetch_add(1, SeqCst) + 1;
-                    *WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
-                    link.send(Msg::WarmStatus(crate::state::WarmStatus::Warm(q.tool)));
-                    schedule_warm_reaper(link.clone(), seq);
-                    return Ok(end);
-                }
                 if matches!(end, os::child::End::Cut | os::child::End::Late) {
                     link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
                     return Ok(end);
+                }
+                if let os::child::End::Done(ref complaint) = end {
+                    h.over(complaint);
+                    if h.end == Some(Ok(())) {
+                        if s.child.is_alive() && !leash.is_cut() && WARM_SEQ.load(SeqCst) == start_seq {
+                            if let Some(sess) = h.session.take() {
+                                s.session = Some(sess);
+                            }
+                            s.last_used = Instant::now();
+                            s.chat_id = q.chat_id;
+                            let seq = WARM_SEQ.fetch_add(1, SeqCst) + 1;
+                            *WARM_CLOUD.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+                            link.send(Msg::WarmStatus(crate::state::WarmStatus::Warm(q.tool)));
+                            schedule_warm_reaper(link.clone(), seq);
+                        } else {
+                            link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+                        }
+                        return Ok(end);
+                    }
+                    if matches!(h.end, Some(Err(Why::SignedOut | Why::Limit))) {
+                        link.send(Msg::WarmStatus(crate::state::WarmStatus::Off));
+                        return Ok(end);
+                    }
                 }
             }
             // Transparent fallback: warm pipe died or refused; clear and fall through to one-shot `talk()`.
@@ -1456,33 +1507,52 @@ pub fn ai_setup_cancel(link: &Link, tool: Tool) {
     link.send(Msg::AiSetup(tool, None));
 }
 
-fn fresh_path_for(exe: Option<&Path>) -> Option<std::ffi::OsString> {
-    let mut dirs = os::child::path();
-    if let Some(p) = exe.and_then(|e| e.parent()) {
-        if !dirs.iter().any(|d| d == p) {
-            dirs.insert(0, p.to_path_buf());
+/// Read a stream splitting on either `\n` or `\r` so progress bars (`winget`/`npm`/`curl`)
+/// refresh activity immediately instead of waiting for `\n`.
+fn read_cr_lf_lines(mut reader: impl std::io::Read, mut on_line: impl FnMut(&str)) {
+    let mut buf = [0u8; 4096];
+    let mut acc = Vec::new();
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\n' || b == b'\r' {
+                if !acc.is_empty() {
+                    let s = String::from_utf8_lossy(&acc);
+                    on_line(&s);
+                    acc.clear();
+                }
+            } else if acc.len() < 4096 {
+                acc.push(b);
+            }
         }
     }
-    for extra in [var("USERPROFILE").map(|u| u.join(r".local\bin")), var("LOCALAPPDATA").map(|l| l.join(r"agy\bin"))].into_iter().flatten() {
-        if extra.is_dir() && !dirs.iter().any(|d| d == &extra) {
-            dirs.push(extra);
-        }
+    if !acc.is_empty() {
+        let s = String::from_utf8_lossy(&acc);
+        on_line(&s);
     }
-    std::env::join_paths(&dirs).ok()
 }
 
-/// Run the tool's OAuth login hidden (`CREATE_NO_WINDOW`), automatically capturing any OAuth URL
-/// to launch the user's browser directly and surfacing any device code + progress inside Smoove.
+fn is_parallels_vm() -> bool {
+    Path::new(r"C:\Program Files\Parallels").is_dir() || Path::new(r"C:\Program Files (x86)\Parallels").is_dir()
+}
+
+/// Run the tool's OAuth login hidden inside a headless ConPTY, automatically capturing any OAuth URL
+/// and surfacing any device code + progress inside Smoove.
 fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, places: &BTreeMap<Tool, String>) {
     use smooth_core::ask::{extract_device_code, extract_login_url, SetupPhase};
-    use std::io::{BufRead, BufReader};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let send = |phase: SetupPhase, pct: u8, detail: String, url: Option<String>, code: Option<String>| {
         link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct, detail, url, code })));
     };
+
+    let login_args: Vec<String> = tool.login().split_whitespace().map(String::from).collect();
+    if login_args.is_empty() {
+        os::util::open(tool.site());
+        link.send(Msg::AiSetup(tool, None));
+        return;
+    }
 
     FOUND.lock().unwrap().remove(&tool);
     let Some(exe) = ai_program(tool) else {
@@ -1492,44 +1562,26 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
 
     send(SetupPhase::OpeningBrowser, 88, smooth_core::i18n::tr("Opening browser sign-in…").into(), None, None);
 
-    let login_args: Vec<&str> = tool.login().split_whitespace().collect();
-    let is_script = exe.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut cmd = if is_script {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(&exe).args(&login_args);
-        c
-    } else {
-        let mut c = Command::new(&exe);
-        c.args(&login_args);
-        c
-    };
-    cmd.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Some(p) = fresh_path_for(Some(&exe)) {
-        cmd.env("PATH", p);
-    }
-
-    let mut child = match cmd.spawn() {
+    let child_leash = os::child::Leash::new();
+    let (child, _keep_stdin, out, err) = match os::child::spawn_hidden(&exe, &login_args, &ask_dir(), child_leash.as_ref()) {
         Ok(c) => c,
         Err(e) => {
             send(SetupPhase::Failed(e.to_string()), 0, e.to_string(), None, None);
             return;
         }
     };
-    // Keep stdin open until child exits so CLIs never abort their localhost callback server on EOF.
-    let _keep_stdin = child.stdin.take();
-    // Register child on leash so Cancel kills the whole process tree cleanly.
-    let _ = leash.attach(&child);
 
     type LoginShared = Arc<Mutex<(Option<String>, Option<String>, bool)>>;
     let shared: LoginShared = Arc::new(Mutex::new((None, None, false)));
+    let parallels = is_parallels_vm();
     let mut handles = Vec::new();
-    let pipe_reader = |reader: Box<dyn std::io::Read + Send>, link: Link, shared: LoginShared| {
+    let pipe_reader = |reader: std::fs::File, link: Link, shared: LoginShared| {
         std::thread::spawn(move || {
             let mut last_line = String::new();
-            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+            read_cr_lf_lines(reader, |line| {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
-                    continue;
+                    return;
                 }
                 last_line = trimmed.to_string();
                 let mut g = shared.lock().unwrap();
@@ -1539,7 +1591,9 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
                         g.0 = Some(u.clone());
                         changed = true;
                     }
-                    if !g.2 {
+                    // On Parallels VMs, open directly in Windows Edge so localhost callbacks succeed;
+                    // on native Windows the CLI itself launches the default browser (UI still shows "Open browser").
+                    if !g.2 && parallels {
                         g.2 = true;
                         open_oauth_url(&u);
                     }
@@ -1558,38 +1612,43 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
                     };
                     link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::WaitingSignIn, pct: 92, detail, url: g.0.clone(), code: g.1.clone() })));
                 }
-            }
+            });
             last_line
         })
     };
 
-    if let Some(out) = child.stdout.take() {
-        handles.push(pipe_reader(Box::new(out), link.clone(), shared.clone()));
-    }
-    if let Some(err) = child.stderr.take() {
-        handles.push(pipe_reader(Box::new(err), link.clone(), shared.clone()));
-    }
+    handles.push(pipe_reader(out, link.clone(), shared.clone()));
+    handles.push(pipe_reader(err, link.clone(), shared.clone()));
 
     let deadline = Instant::now() + Duration::from_secs(300);
     let status = loop {
         if leash.is_cut() {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Some(cl) = &child_leash {
+                cl.cut();
+            }
+            child.kill();
+            child.wait();
             link.send(Msg::AiSetup(tool, None));
             return;
         }
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("Timed out waiting for browser sign-in".to_string());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(250)),
-            Err(e) => break Err(e.to_string()),
+        if let Some(code) = child.try_wait_code() {
+            break Ok(code);
         }
+        if Instant::now() >= deadline {
+            if let Some(cl) = &child_leash {
+                cl.cut();
+            }
+            child.kill();
+            child.wait();
+            break Err("Timed out waiting for browser sign-in".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(250));
     };
 
+    // Terminate any lingering grandchildren holding stdout/stderr open so `h.join()` never hangs.
+    if let Some(cl) = &child_leash {
+        cl.cut();
+    }
     let mut tail = String::new();
     for h in handles {
         if let Ok(s) = h.join() {
@@ -1605,11 +1664,14 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
     }
 
     match status {
-        Ok(s) if s.success() => {
+        Ok(0) => {
+            clear_limit_cache(tool);
             ai_tools_fresh(link, places);
             send(SetupPhase::Done, 100, smooth_core::i18n::tr("Signed in and ready!").into(), None, None);
             std::thread::sleep(Duration::from_secs(3));
-            link.send(Msg::AiSetup(tool, None));
+            if !leash.is_cut() {
+                link.send(Msg::AiSetup(tool, None));
+            }
         }
         Ok(_) => {
             let msg = if tail.is_empty() { smooth_core::i18n::tr("Sign-in did not complete").into() } else { tail };
@@ -1625,9 +1687,8 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
 
 /// Open an OAuth login URL; on Parallels VMs (where the default browser often routes to macOS and
 /// breaks `localhost` callbacks), prefer Windows' own Edge browser directly when installed.
-fn open_oauth_url(url: &str) {
-    let is_parallels = Path::new(r"C:\Program Files\Parallels").is_dir() || Path::new(r"C:\Program Files (x86)\Parallels").is_dir();
-    if is_parallels {
+pub fn open_oauth_url(url: &str) {
+    if is_parallels_vm() {
         for edge in [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"] {
             if Path::new(edge).is_file() && std::process::Command::new(edge).arg(url).spawn().is_ok() {
                 return;
@@ -1654,14 +1715,10 @@ pub fn ai_login(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
     });
 }
 
-/// Install an official CLI assistant completely hidden (`CREATE_NO_WINDOW`) with real in-app progress,
+/// Install an official CLI assistant completely hidden inside ConPTY with real in-app progress,
 /// then automatically launch browser sign-in.
 pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
     use smooth_core::ask::{parse_install_progress, SetupPhase};
-    use std::io::{BufRead, BufReader};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let Some(script) = tool.install_ps() else {
         os::util::open(tool.site());
@@ -1674,19 +1731,25 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
     let link = link.clone();
     let places = places.clone();
     thread("ai install", move || {
+        struct SetupCleanup(Tool, Arc<os::child::Leash>);
+        impl Drop for SetupCleanup {
+            fn drop(&mut self) {
+                let mut map = AI_SETUP_LEASHES.lock().unwrap();
+                if map.get(&self.0).is_some_and(|l| Arc::ptr_eq(l, &self.1)) {
+                    map.remove(&self.0);
+                }
+            }
+        }
+        let _cleanup = SetupCleanup(tool, leash.clone());
+
         link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Downloading, pct: 8, detail: smooth_core::i18n::tr("Starting installer…").into(), url: None, code: None })));
 
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(p) = fresh_path_for(None) {
-            cmd.env("PATH", p);
-        }
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let ps_exe = PathBuf::from(format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe"));
+        let ps_args = vec!["-NoProfile".to_string(), "-NonInteractive".to_string(), "-ExecutionPolicy".to_string(), "Bypass".to_string(), "-Command".to_string(), script.to_string()];
 
-        let mut child = match cmd.spawn() {
+        let child_leash = os::child::Leash::new();
+        let (child, _stdin, out, err) = match os::child::spawn_hidden(&ps_exe, &ps_args, &ask_dir(), child_leash.as_ref()) {
             Ok(c) => c,
             Err(e) => {
                 let msg = e.to_string();
@@ -1694,19 +1757,19 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
                 return;
             }
         };
-        let _ = leash.attach(&child);
+        drop(_stdin);
 
         let started = Instant::now();
         let last_activity = Arc::new(AtomicU64::new(0));
         let cur_pct = Arc::new(std::sync::atomic::AtomicU8::new(15));
         let mut handles = Vec::new();
-        let spawn_reader = |reader: Box<dyn std::io::Read + Send>, link: Link, act: Arc<AtomicU64>, pct_atom: Arc<std::sync::atomic::AtomicU8>| {
+        let spawn_reader = |reader: std::fs::File, link: Link, act: Arc<AtomicU64>, pct_atom: Arc<std::sync::atomic::AtomicU8>| {
             std::thread::spawn(move || {
                 let mut last_err = String::new();
-                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                read_cr_lf_lines(reader, |line| {
                     let t = line.trim();
                     if t.is_empty() {
-                        continue;
+                        return;
                     }
                     act.store(started.elapsed().as_secs(), SeqCst);
                     if let Some((phase, pct, detail)) = parse_install_progress(t) {
@@ -1715,52 +1778,57 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
                         link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase, pct: p, detail, url: None, code: None })));
                     } else {
                         last_err = t.to_string();
-                        // Surface real installer activity so the progress bar never looks frozen at 15%.
                         let prev = pct_atom.load(SeqCst);
-                        let next = (prev + 3).min(78);
+                        let next = (prev + 2).min(78);
                         pct_atom.store(next, SeqCst);
                         let shown: String = t.chars().take(72).collect();
                         link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Installing, pct: next, detail: shown, url: None, code: None })));
                     }
-                }
+                });
                 last_err
             })
         };
-        if let Some(out) = child.stdout.take() {
-            handles.push(spawn_reader(Box::new(out), link.clone(), last_activity.clone(), cur_pct.clone()));
-        }
-        if let Some(err) = child.stderr.take() {
-            handles.push(spawn_reader(Box::new(err), link.clone(), last_activity.clone(), cur_pct.clone()));
-        }
+        handles.push(spawn_reader(out, link.clone(), last_activity.clone(), cur_pct.clone()));
+        handles.push(spawn_reader(err, link.clone(), last_activity.clone(), cur_pct.clone()));
 
-        let deadline = started + Duration::from_secs(240);
+        let deadline = started + Duration::from_secs(300);
         let status = loop {
             if leash.is_cut() {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Some(cl) = &child_leash {
+                    cl.cut();
+                }
+                child.kill();
+                child.wait();
                 link.send(Msg::AiSetup(tool, None));
                 return;
             }
             let idle_secs = started.elapsed().as_secs().saturating_sub(last_activity.load(SeqCst));
-            match child.try_wait() {
-                Ok(Some(s)) => break Ok(s),
-                Ok(None) if idle_secs >= 60 => {
-                    leash.cut();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err("Installer stopped responding (check permissions or internet)".to_string());
-                }
-                Ok(None) if Instant::now() >= deadline => {
-                    leash.cut();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err("Installer timed out".to_string());
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-                Err(e) => break Err(e.to_string()),
+            if let Some(code) = child.try_wait_code() {
+                break Ok(code);
             }
+            if idle_secs >= 150 {
+                if let Some(cl) = &child_leash {
+                    cl.cut();
+                }
+                child.kill();
+                child.wait();
+                break Err("Installer stopped responding (check permissions or internet)".to_string());
+            }
+            if Instant::now() >= deadline {
+                if let Some(cl) = &child_leash {
+                    cl.cut();
+                }
+                child.kill();
+                child.wait();
+                break Err("Installer timed out".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(200));
         };
 
+        // Cut child_leash so any background grandchild holding pipes open cannot hang `h.join()`.
+        if let Some(cl) = &child_leash {
+            cl.cut();
+        }
         let mut last_err = String::new();
         for h in handles {
             if let Ok(s) = h.join() {
@@ -1776,22 +1844,20 @@ pub fn ai_install(link: &Link, tool: Tool, places: &BTreeMap<Tool, String>) {
         }
 
         match status {
-            Ok(s) if s.success() => {
+            Ok(0) => {
                 ai_tools_fresh(&link, &places);
                 run_hidden_login(&link, &leash, tool, &places);
             }
             Ok(_) => {
+                // Re-scan in case the CLI landed outside PATH.
+                ai_tools_fresh(&link, &places);
                 let msg = if last_err.is_empty() { smooth_core::i18n::tr("Installation failed").into() } else { last_err };
                 link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Failed(msg.clone()), pct: 0, detail: msg, url: None, code: None })));
             }
             Err(msg) => {
+                ai_tools_fresh(&link, &places);
                 link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::Failed(msg.clone()), pct: 0, detail: msg, url: None, code: None })));
             }
-        }
-
-        let mut map = AI_SETUP_LEASHES.lock().unwrap();
-        if map.get(&tool).is_some_and(|l| Arc::ptr_eq(l, &leash)) {
-            map.remove(&tool);
         }
     });
 }
@@ -2069,11 +2135,23 @@ fn fetched(url: &str, force: bool) -> String {
 /// `(fetched_at, plan, auth_state, ttl_secs, is_rate_limited)`
 type LimitCache = Mutex<Option<(Instant, Option<Plan>, AuthState, u64, bool)>>;
 
+static CLAUDE_LIMIT_CACHE: LimitCache = Mutex::new(None);
+static CODEX_LIMIT_CACHE: LimitCache = Mutex::new(None);
+static AGY_LIMIT_CACHE: LimitCache = Mutex::new(None);
+
+fn clear_limit_cache(tool: Tool) {
+    match tool {
+        Tool::Claude => *CLAUDE_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None,
+        Tool::Codex => *CODEX_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None,
+        Tool::Gemini | Tool::GeminiCli => *AGY_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None,
+        _ => {}
+    }
+}
+
 /// Live Claude / Claude Code account limits via Anthropic's OAuth usage endpoint using the user's
 /// local `.credentials.json` token (single-flight, cached 5 minutes; respects 429 backoff even on `force`).
 fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     static INFLIGHT: Mutex<()> = Mutex::new(());
-    static CACHE: LimitCache = Mutex::new(None);
     let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let now_s = os::util::now();
     let cfg_dir = var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("USERPROFILE")?.join(".claude")));
@@ -2096,7 +2174,7 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     let expires_ms = if raw_exp > 0 && raw_exp < 10_000_000_000 { raw_exp.saturating_mul(1000) } else { raw_exp };
     let now_ms = now_s.saturating_mul(1000);
     let prev_good = {
-        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = CLAUDE_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
             if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
                 return (plan.clone(), *st);
@@ -2116,22 +2194,22 @@ fn claude_live(force: bool) -> (Option<Plan>, AuthState) {
     let (plan, st, ttl, rl) = match os::web::send("GET", "https://api.anthropic.com/api/oauth/usage", &headers, &[], 512 << 10, |_| {}) {
         Ok((200, body)) => match usage::claude_oauth(&String::from_utf8_lossy(&body), now_s) {
             Some(p) => (Some(p), AuthState::Ready, 300, false),
-            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300, false),
         },
-        Ok((401, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((401, _)) => (None, AuthState::NeedLogin, 300, false),
         Ok((403, body)) => {
             let txt = String::from_utf8_lossy(&body);
             let waf = txt.trim_start().starts_with('<') || txt.contains("cloudflare") || txt.contains("Just a moment");
             if waf {
-                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 60, false)
+                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, false)
             } else {
-                (None, AuthState::NeedLogin, 60, false)
+                (None, AuthState::NeedLogin, 300, false)
             }
         }
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 90 }, true),
-        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 120 }, true),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, false),
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
+    *CLAUDE_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 
@@ -2152,7 +2230,6 @@ fn jwt_expired(token: &str, now_s: i64) -> bool {
 /// local `auth.json` token (single-flight, cached 5 minutes; distinguishes WAF 403 from 401 auth failure).
 fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     static INFLIGHT: Mutex<()> = Mutex::new(());
-    static CACHE: LimitCache = Mutex::new(None);
     let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let now_s = os::util::now();
     let base = var("CODEX_HOME").or_else(|| Some(var("USERPROFILE")?.join(".codex")));
@@ -2172,7 +2249,7 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let has_refresh = v.pointer("/tokens/refresh_token").or_else(|| v.pointer("/refresh_token")).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
     let account_id = v.pointer("/tokens/account_id").or_else(|| v.pointer("/account_id")).and_then(|x| x.as_str()).unwrap_or("");
     let prev_good = {
-        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = CODEX_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
             if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
                 return (plan.clone(), *st);
@@ -2190,36 +2267,35 @@ fn codex_live(force: bool) -> (Option<Plan>, AuthState) {
     let (plan, st, ttl, rl) = match os::web::send("GET", "https://chatgpt.com/backend-api/wham/usage", &headers, &[], 512 << 10, |_| {}) {
         Ok((200, body)) => match usage::codex_api(&String::from_utf8_lossy(&body), now_s) {
             Some(p) => (Some(p), AuthState::Ready, 300, false),
-            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
+            None => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 300, false),
         },
-        Ok((401, _)) => (None, AuthState::NeedLogin, 60, false),
+        Ok((401, _)) => (None, AuthState::NeedLogin, 300, false),
         Ok((403, body)) => {
             // Cloudflare/WAF challenges return HTML on 403 — preserve last valid plan instead of wiping it to NeedLogin!
             let txt = String::from_utf8_lossy(&body);
             let is_waf = txt.trim_start().starts_with('<') || txt.to_ascii_lowercase().contains("cloudflare") || txt.contains("Just a moment");
             if is_waf {
-                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 120, true)
+                (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, true)
             } else {
-                (None, AuthState::NeedLogin, 60, false)
+                (None, AuthState::NeedLogin, 300, false)
             }
         }
-        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 90 }, true),
-        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 30, false),
+        Ok((429, _)) => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, if prev_good.is_some() { 300 } else { 120 }, true),
+        _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, false),
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
+    *CODEX_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 
 /// Live Antigravity quota via `agy usage --json` (single-flight, cached 5 minutes; keeps last valid plan on transient CLI timeouts).
 fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
     static INFLIGHT: Mutex<()> = Mutex::new(());
-    static CACHE: LimitCache = Mutex::new(None);
     let _single = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(exe) = ai_program(Tool::Gemini) else {
         return (None, AuthState::Missing);
     };
     let prev_good = {
-        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = AGY_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, plan, st, ttl, rate_limited)) = guard.as_ref() {
             if at.elapsed().as_secs() < *ttl && (!force || *rate_limited) {
                 return (plan.clone(), *st);
@@ -2251,12 +2327,12 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
             _ => out,
         };
         match Why::of(&complaint) {
-            Why::SignedOut => (None, AuthState::NeedLogin, 60, false),
-            Why::Limit => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 90, true),
-            _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 20, false),
+            Why::SignedOut => (None, AuthState::NeedLogin, 300, false),
+            Why::Limit => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, true),
+            _ => (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown }, 180, false),
         }
     };
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
+    *AGY_LIMIT_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), plan.clone(), st, ttl, rl));
     (plan, st)
 }
 

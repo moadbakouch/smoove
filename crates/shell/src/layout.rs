@@ -59,7 +59,7 @@ pub fn resize(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island, right: boo
     // A pill with a place of its own keeps its other edge there.
     let (by, most) = if st.cfg.bar.free { (by, if right { span - MARGIN - from_pos } else { from_end - MARGIN }) } else { (by * 2.0, f32::MAX) };
     let (least, own, wide) = if vertical {
-        let nat = bar::size(st, sh, ctx, who).1;
+        let nat = bar::natural_vertical_len(st, ctx, who);
         if who == Island::Apps {
             (10.0 + bar::SLOT, nat, (span - 2.0 * MARGIN).max(nat))
         } else {
@@ -184,7 +184,7 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
         let (least, room) = (10.0 + bar::SLOT * if n == 0 && st.cfg.bar.launcher { 2.0 } else { 1.0 } + inline, span - MARGIN * 2.0 - others);
         left = room;
         ctx.apps = fit_apps(n, bar::SLOT, least, room.min(want));
-        let min_apps_len = if vertical { main_len(Island::Apps, *ctx) } else { bar::apps_width(st, sh, ctx.monitor, ctx.apps, 0.0) };
+        let min_apps_len = if vertical { bar::natural_vertical_apps_len(st, ctx.monitor, ctx.apps) } else { bar::apps_width(st, sh, ctx.monitor, ctx.apps, 0.0) };
         // Made narrow on purpose, they need no more than that.
         if room >= 0.0 && !dock || ctx.apps >= n.min(4).min(fit_apps(n, bar::SLOT, least, want)) && room >= least.max(min_apps_len) {
             break;
@@ -199,9 +199,14 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
         ctx.apps = fit_apps(n, bar::SLOT, least, neighbor_cap);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
-        i.w = main_len(Island::Apps, *ctx);
-        if !vertical && !st.cfg.bar.apps_auto_fit && want < f32::MAX {
-            i.w = bar::apps_width(st, sh, ctx.monitor, ctx.apps, want.min(left)).floor();
+        if vertical {
+            let nat = bar::natural_vertical_apps_len(st, ctx.monitor, ctx.apps);
+            i.w = if !st.cfg.bar.apps_auto_fit && want < f32::MAX { want.min(left).max(nat) } else { nat };
+        } else {
+            i.w = main_len(Island::Apps, *ctx);
+            if !st.cfg.bar.apps_auto_fit && want < f32::MAX {
+                i.w = bar::apps_width(st, sh, ctx.monitor, ctx.apps, want.min(left)).floor();
+            }
         }
     }
     // Nobody is left to give up a place, so a pill of a chosen width has to be content with less.
@@ -269,16 +274,17 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     if vertical {
         let right = st.cfg.bar.edge == Edge::Right;
         let line_x = if right { ctx.w - eg - anchor / 2.0 } else { eg + anchor / 2.0 };
+        let max_w = (ctx.w - eg - MARGIN).max(anchor);
         let place = |p: Placed<Island>| {
             let w = match grown {
-                Some(g) if g.who == p.kind => g.size.0.min((ctx.w - 2.0 * MARGIN).max(anchor)),
+                Some(g) if g.who == p.kind => g.size.0.min(max_w),
                 _ => anchor,
             };
             let h = match grown {
                 Some(g) if g.who == p.kind => g.size.1.min((ctx.h - 2.0 * MARGIN).max(p.w)),
                 _ => p.w,
             };
-            let x = if right { line_x + anchor / 2.0 - w } else { line_x - anchor / 2.0 };
+            let x = (if right { line_x + anchor / 2.0 - w } else { line_x - anchor / 2.0 }).clamp(MARGIN, (ctx.w - MARGIN - w).max(MARGIN));
             let y = p.x.clamp(MARGIN, (ctx.h - MARGIN - h).max(MARGIN));
             (p.kind, rect(x, y, w, h))
         };

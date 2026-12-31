@@ -477,7 +477,9 @@ fn draw_chat(ui: &mut Ui) {
             match &chat.stage {
                 Asked::Busy(_) => buttons.push((g::STOP, tr("Stop"), Kind::Normal, Act::AskStop)),
                 Asked::Failed(Why::SignedOut) => {
-                    buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
+                    if !chat.tool.login().is_empty() {
+                        buttons.push((g::PERSON, tr("Sign in"), Kind::Primary, Act::AskLogin(chat.tool)));
+                    }
                     buttons.push((g::RESTART, tr("Ask again"), Kind::Normal, Act::AskAgain));
                 }
                 Asked::Failed(Why::Terms) => buttons.push((g::SEND, tr("Send it"), Kind::Primary, Act::AskAgain)),

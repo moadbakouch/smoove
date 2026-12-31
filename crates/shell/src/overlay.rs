@@ -578,17 +578,26 @@ impl Overlay {
             if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
                 p.1 = match self.side {
                     Side::Folded => at,
+                    _ if st.cfg.bar.edge.vertical() => rect(p.1.x, (at.cy() - p.1.h / 2.0).clamp(layout::MARGIN, (self.ctx.h - layout::MARGIN - p.1.h).max(layout::MARGIN)), p.1.w, p.1.h),
                     _ => rect((at.cx() - p.1.w / 2.0).clamp(layout::MARGIN, (self.ctx.w - layout::MARGIN - p.1.w).max(layout::MARGIN)), p.1.y, p.1.w, p.1.h),
                 };
             }
         } else if self.alone && !st.cfg.bar.free {
             if let Some(p) = places.iter_mut().find(|p| p.0 == home) {
-                p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+                if st.cfg.bar.edge.vertical() {
+                    p.1.y = ((self.ctx.h - p.1.h) / 2.0).round();
+                } else {
+                    p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+                }
             }
         }
-        if let Some((i, x)) = shown.held.filter(|_| !st.cfg.bar.free && !button) {
+        if let Some((i, pos)) = shown.held.filter(|_| !st.cfg.bar.free && !button) {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
-                p.1.x = x - p.1.w / 2.0;
+                if st.cfg.bar.edge.vertical() {
+                    p.1.y = pos - p.1.h / 2.0;
+                } else {
+                    p.1.x = pos - p.1.w / 2.0;
+                }
             }
         }
         let edge = Self::edge_anchor(st.cfg.bar.edge);
@@ -662,7 +671,7 @@ impl Overlay {
         }
 
         // Not when the others leave no room for it there.
-        let arrived = |i: Island| places.iter().any(|p| p.0 == i && (p.1.cx() - self.ctx.w / 2.0).abs() <= 1.0);
+        let arrived = |i: Island| places.iter().any(|p| p.0 == i && if st.cfg.bar.edge.vertical() { (p.1.cy() - self.ctx.h / 2.0).abs() <= 1.0 } else { (p.1.cx() - self.ctx.w / 2.0).abs() <= 1.0 });
         if shown.centred.is_some_and(|c| c.0 == self.m.id) && shown.held.is_some_and(|h| arrived(h.0)) {
             if self.guide.is_none() {
                 let g = Frame::new(&self.gfx, size, 0.0, st.pal.accent)?;
@@ -829,7 +838,8 @@ impl Overlay {
 
     /// Where the button of a folded bar is.
     fn button(&self, st: &State, places: &[(Island, Rect)]) -> Rect {
-        let pill = places.iter().find(|p| p.0 == home_island(st)).map_or(self.ctx.w / 2.0, |p| p.1.cx());
+        let vertical = st.cfg.bar.edge.vertical();
+        let pill = places.iter().find(|p| p.0 == home_island(st)).map_or(if vertical { self.ctx.h / 2.0 } else { self.ctx.w / 2.0 }, |p| if vertical { p.1.cy() } else { p.1.cx() });
         layout::button(st, self.ctx, st.cfg.bar.folds.get(&self.m.name).copied(), pill)
     }
     /// Is only the button there, or what comes out of it?
@@ -1128,9 +1138,9 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, s.rect.h) * k) as i32));
         }
         if let Some(r) = self.desktop_rect(st) {
-            // Square, so that the last pixel of the screen counts too.
+            // Square, so that the last pixel of the screen counts too (without spanning across the screen on Left/Top edges).
             let r = px(r, k);
-            v.push((r.x as i32, r.y as i32, self.m.w, self.m.h, 0));
+            v.push((r.x as i32, r.y as i32, (r.right().ceil() as i32).min(self.m.w), (r.bottom().ceil() as i32).min(self.m.h), 0));
         }
         // They take no clicks before they have arrived, and neither does what is under them.
         if let Some(r) = self.flying {
@@ -1246,7 +1256,15 @@ impl Overlay {
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
         if let Some(hit) = slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
-            let below = || (matches!(f.what, What::Island(_)) && !st.floating()).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| (x - f.rect.x, f.rect.h / 2.0));
+            let below = || {
+                (matches!(f.what, What::Island(_)) && !st.floating()).then(|| self.to_the_edge(st, f.rect)).filter(|e| e.contains(x, y)).map(|_| {
+                    if st.cfg.bar.edge.vertical() {
+                        (f.rect.w / 2.0, y - f.rect.y)
+                    } else {
+                        (x - f.rect.x, f.rect.h / 2.0)
+                    }
+                })
+            };
             let (lx, ly) = f.local(x, y).or_else(below)?;
             Some((s, f.page.hit(lx, ly)))
         }) {

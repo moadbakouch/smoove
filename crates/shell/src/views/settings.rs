@@ -668,28 +668,28 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             let mut row = q.cut_top(28.0);
             if let Some(u) = &s.url {
                 let lbl = tr("Open browser");
-                let w = self.ui.p.measure(lbl, 12.0, 600) + 28.0;
-                self.ui.button(row.cut_left(w), None, lbl, Kind::Primary, Act::Url(u.clone()));
+                let w = self.ui.p.measure(lbl, 13.0, 600) + 32.0;
+                self.ui.button(row.cut_left(w), None, lbl, Kind::Primary, Act::OpenOAuth(u.clone()));
                 row.cut_left(8.0);
             }
             if let Some(code) = &s.code {
                 let lbl = tr("Copy code: {}").replace("{}", code);
-                let w = self.ui.p.measure(&lbl, 12.0, 600) + 28.0;
-                self.ui.button(row.cut_left(w), None, &lbl, Kind::Normal, Act::Copy(code.clone()));
+                let w = self.ui.p.measure(&lbl, 13.0, 600) + 32.0;
+                self.ui.button(row.cut_left(w), None, &lbl, Kind::Normal, Act::CopyText(code.clone()));
                 row.cut_left(8.0);
             }
             if failed {
                 let r_lbl = tr("Retry");
-                let rw = self.ui.p.measure(r_lbl, 12.0, 600) + 28.0;
+                let rw = self.ui.p.measure(r_lbl, 13.0, 600) + 32.0;
                 let retry_act = if installed { Act::AskLogin(tool) } else { Act::AskInstall(tool) };
                 self.ui.button(row.cut_left(rw), None, r_lbl, Kind::Primary, retry_act);
                 row.cut_left(8.0);
                 let d_lbl = tr("Dismiss");
-                let dw = self.ui.p.measure(d_lbl, 12.0, 600) + 26.0;
+                let dw = self.ui.p.measure(d_lbl, 13.0, 600) + 30.0;
                 self.ui.button(row.cut_left(dw), None, d_lbl, Kind::Quiet, Act::AskSetupCancel(tool));
             } else if s.phase.busy() {
                 let lbl = tr("Cancel");
-                let w = self.ui.p.measure(lbl, 12.0, 600) + 26.0;
+                let w = self.ui.p.measure(lbl, 13.0, 600) + 30.0;
                 self.ui.button(row.cut_right(w), None, lbl, Kind::Quiet, Act::AskSetupCancel(tool));
             }
         }

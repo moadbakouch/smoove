@@ -45,7 +45,7 @@ impl App {
 
     /// Show a one-time contextual tip the first time the user tries a feature (dormant until used).
     pub fn maybe_first_use_guide(&mut self, id: &str, title: &'static str, body: &'static str) {
-        if self.st.playing || self.st.cfg.alerts.do_not_disturb {
+        if self.st.playing || self.quiet() || !self.covered.is_empty() || self.run.trial || self.run.hands_off || self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
             return;
         }
         if self.memory.seen_guides.iter().any(|s| s == id) {
@@ -60,6 +60,7 @@ impl App {
     pub fn schedule_hidden_tip(&mut self) {
         if !self.st.cfg.general.tips_enabled {
             self.st.next_tip_at = None;
+            self.cancel(Tick::HiddenTip);
             return;
         }
         let when = Instant::now() + HIDDEN_TIP_INTERVAL;
@@ -72,7 +73,14 @@ impl App {
             return;
         }
         self.schedule_hidden_tip();
-        if self.st.playing || self.st.cfg.alerts.do_not_disturb || !self.st.cfg.general.welcomed {
+        if self.st.playing
+            || self.quiet()
+            || !self.covered.is_empty()
+            || self.run.trial
+            || self.run.hands_off
+            || self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Off
+            || !self.st.cfg.general.welcomed
+        {
             return;
         }
         let idx = self.st.tip_idx % HIDDEN_TIPS.len();
@@ -91,6 +99,7 @@ impl App {
     pub fn disable_hidden_tips(&mut self) {
         self.st.cfg.general.tips_enabled = false;
         self.st.next_tip_at = None;
+        self.cancel(Tick::HiddenTip);
         self.st.toasts.retain(|t| t.replace_key != Some("smoove-tip"));
         self.unsaved.config = true;
         self.later(Tick::Save, 500);
@@ -100,7 +109,7 @@ impl App {
     /// One-time "What do you want on your bar?" prompt for upgrading users, with a 5-second guard
     /// on "Choose now" so users never accidentally overwrite their existing bar layout.
     pub fn maybe_show_bar_prompt(&mut self) {
-        if !self.st.cfg.general.welcomed || self.st.playing || self.run.trial || self.run.hands_off {
+        if !self.st.cfg.general.welcomed || self.st.playing || self.quiet() || self.run.trial || self.run.hands_off || self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
             return;
         }
         if self.memory.bar_prompted {
@@ -223,9 +232,18 @@ impl App {
     }
 
     pub fn voice_start(&mut self, latched: bool) {
-        if self.st.playing {
+        if self.st.playing || self.called.is_some() {
             return;
         }
+        let target_mon = self.keyboard().monitor;
+        let mon = if self.played.contains(&target_mon) {
+            let Some(free) = self.st.screens.iter().map(|s| s.monitor).find(|m| !self.played.contains(m)) else {
+                return;
+            };
+            free
+        } else {
+            target_mon
+        };
         if !self.st.cfg.voice.enabled {
             self.notify_self("voice-setup", tr("Voice is off"), tr("Turn on Local Voice in Settings → AI."), 6, To::VoiceSetup, None);
             return;
@@ -263,13 +281,13 @@ impl App {
         self.st.voice_silent_since = None;
         self.st.voice_until = None;
         self.voice_last_frame = Some(Instant::now());
+        keys::VOICE_ACTIVE.store(true, Relaxed);
 
         self.maybe_first_use_guide("voice", "Local Voice Assistant", "Hold Win to speak, or hold briefly & release for hands-free. Press Esc anytime to cancel.");
 
         // If Floating Search is NOT open, show the standalone floating voice pill without stealing focus.
         let search_open = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start && self.st.start_style() == StartStyle::Pill);
         if !search_open {
-            let mon = self.keyboard().monitor;
             self.open_soft(What::Voice, mon, smooth_core::Rect::default());
         }
         self.dirty |= topic::VIEW | topic::SEARCH;
@@ -321,9 +339,14 @@ impl App {
         self.st.voice_silent_since = None;
         self.st.voice_until = None;
         self.voice_last_frame = None;
+        keys::VOICE_ACTIVE.store(false, Relaxed);
+        self.cancel(Tick::VoiceFrame);
         if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Voice) {
             self.shown.panel = None;
             self.soft = false;
+            if self.st.cfg.bar.stage.enabled {
+                self.stage_sync_strips();
+            }
         }
         self.dirty |= topic::VIEW | topic::SEARCH;
     }
@@ -387,8 +410,13 @@ impl App {
         if seq != self.voice_seq {
             return;
         }
+        if err == "__MAX_SAMPLES__" {
+            self.voice_stop_and_transcribe();
+            return;
+        }
         self.voice_recorder = None;
         self.voice_duck = None;
+        keys::VOICE_ACTIVE.store(false, Relaxed);
         self.st.voice_phase = VoicePhase::Error(err.clone());
         self.st.voice_text = err;
         self.st.voice_until = Some(Instant::now() + Duration::from_secs(3));
@@ -493,7 +521,7 @@ impl App {
             }
             LocalIntent::Focus(mins) => {
                 if let Some(m) = mins {
-                    self.act(Act::Timer(m * 60), at);
+                    self.timer(m * 60, true);
                 } else {
                     self.act(Act::Focus, at);
                 }
@@ -506,6 +534,8 @@ impl App {
                 if target.is_none_or(|t| t != cur) {
                     self.act(Act::StageToggle, at);
                     self.st.voice_undo = Some(VoiceUndo::ToggleStage);
+                    let msg = if !cur { tr("StageFlow is on") } else { tr("StageFlow is off") };
+                    self.notify_self("voice-act", msg, "", 5, To::VoiceUndo, None);
                 }
             }
             LocalIntent::NightLight(target) => {
@@ -514,7 +544,7 @@ impl App {
                     self.act(Act::NightLight, at);
                     self.st.voice_undo = Some(VoiceUndo::ToggleNightLight);
                     let msg = if !cur { tr("Night light on") } else { tr("Night light off") };
-                    self.notify_self("toggle-night", msg, "", 4, To::VoiceUndo, None);
+                    self.notify_self("voice-act", msg, "", 4, To::VoiceUndo, None);
                 }
             }
             LocalIntent::Dnd(target) => {
@@ -527,7 +557,7 @@ impl App {
                     self.dirty |= topic::NOTES | topic::VIEW;
                     self.st.voice_undo = Some(VoiceUndo::ToggleDnd);
                     let msg = if next { tr("Do not disturb on") } else { tr("Do not disturb off") };
-                    self.notify_self("toggle-dnd", msg, "", 4, To::VoiceUndo, None);
+                    self.notify_self("voice-act", msg, "", 4, To::VoiceUndo, None);
                 }
             }
             LocalIntent::OpenClipboard => self.act(Act::Open(What::Clips), at),
@@ -631,6 +661,9 @@ impl App {
     }
 
     pub fn on_voice_download_progress(&mut self, pct: f32, detail: String) {
+        if self.voice_dl_cancel.is_none() {
+            return;
+        }
         self.st.voice_download.active = true;
         self.st.voice_download.pct = pct.clamp(0.0, 1.0);
         self.st.voice_download.detail = detail.clone();
@@ -639,7 +672,7 @@ impl App {
     }
 
     pub fn on_voice_download_done(&mut self, res: Result<(), String>) {
-        self.voice_dl_cancel = None;
+        let was_cancelled = self.voice_dl_cancel.take().is_none_or(|c| c.load(Relaxed));
         self.st.voice_download.active = false;
         self.st.voice_ready = voice_engine::is_ready(self.st.cfg.voice.model);
         self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
@@ -651,8 +684,12 @@ impl App {
                 self.st.cfg.voice.enabled = true;
                 self.unsaved.config = true;
                 self.later(Tick::Save, 500);
-                self.sync_voice_keys();
+                self.sync_keys();
                 self.notify_self("voice-dl", tr("Local Voice is ready"), tr("Hold Win anytime to speak."), 6, To::SelfToggle, None);
+            }
+            Err(e) if was_cancelled || e == "Cancelled" => {
+                self.st.voice_download.error = None;
+                self.st.voice_download.detail.clear();
             }
             Err(e) => {
                 self.st.voice_download.error = Some(e.clone());
@@ -663,15 +700,19 @@ impl App {
     }
 
     pub fn voice_delete_data(&mut self) {
+        if let Some(c) = self.voice_dl_cancel.take() {
+            c.store(true, Relaxed);
+        }
+        self.st.voice_download.active = false;
         self.voice_cancel();
         let _ = voice_engine::delete_voice_data();
-        self.st.voice_ready = false;
-        self.st.voice_disk_bytes = 0;
-        self.st.voice_warm = false;
+        self.st.voice_ready = voice_engine::is_ready(self.st.cfg.voice.model);
+        self.st.voice_disk_bytes = voice_engine::voice_disk_bytes();
+        self.st.voice_warm = voice_engine::is_warm_whisper_running();
         self.st.cfg.voice.enabled = false;
         self.unsaved.config = true;
         self.later(Tick::Save, 500);
-        self.sync_voice_keys();
+        self.sync_keys();
         self.notify_self("voice-dl", tr("Local Voice data deleted"), "", 4, To::SelfToggle, None);
         self.dirty |= topic::VIEW;
     }

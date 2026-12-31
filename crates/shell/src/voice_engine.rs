@@ -56,12 +56,15 @@ const WARM_IDLE_SECS: u64 = 600;
 
 struct WarmWhisper {
     child: Child,
+    leash: Option<Arc<os::child::Leash>>,
     port: u16,
     model: VoiceModel,
     last_used: Instant,
 }
 
 static WARM_WHISPER: Mutex<Option<WarmWhisper>> = Mutex::new(None);
+static WARM_START_LOCK: Mutex<()> = Mutex::new(());
+static TMP_WAV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Directory where Smoove stores optional local voice binaries and models.
 pub fn voice_dir() -> PathBuf {
@@ -92,26 +95,33 @@ pub fn server_path() -> PathBuf {
 }
 
 fn find_exe(root: &Path, name: &str) -> Option<PathBuf> {
-    let direct = root.join(name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let Ok(entries) = std::fs::read_dir(root) else { return None };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            let nested = p.join(name);
-            if nested.is_file() {
-                return Some(nested);
+    fn walk(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+        let direct = dir.join(name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if depth == 0 {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return None };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(found) = walk(&p, name, depth - 1) {
+                    return Some(found);
+                }
             }
         }
+        None
     }
-    None
+    walk(root, name, 3)
 }
 
-/// True when both the Whisper binary and the selected model are installed locally.
+/// True when both the Whisper binary (with companion DLLs) and the selected model are installed locally.
 pub fn is_ready(model: VoiceModel) -> bool {
-    cli_path().is_file() && model_path(model).is_file()
+    let cli = cli_path();
+    let dll_ok = cli.parent().is_some_and(|d| d.join("whisper.dll").is_file() || d.join("ggml.dll").is_file() || d.join("ggml-base.dll").is_file());
+    cli.is_file() && dll_ok && model_path(model).is_file()
 }
 
 /// Total disk bytes used by `%LOCALAPPDATA%\Smoove\voice\`.
@@ -136,6 +146,9 @@ pub fn voice_disk_bytes() -> u64 {
 pub fn unload_warm_whisper() {
     if let Ok(mut guard) = WARM_WHISPER.lock() {
         if let Some(mut w) = guard.take() {
+            if let Some(l) = w.leash.take() {
+                l.cut();
+            }
             let _ = w.child.kill();
             let _ = w.child.wait();
         }
@@ -148,6 +161,9 @@ pub fn reap_idle_warm_whisper() {
         if let Some(w) = guard.as_ref() {
             if w.last_used.elapsed() >= Duration::from_secs(WARM_IDLE_SECS) {
                 if let Some(mut old) = guard.take() {
+                    if let Some(l) = old.leash.take() {
+                        l.cut();
+                    }
                     let _ = old.child.kill();
                     let _ = old.child.wait();
                 }
@@ -189,17 +205,24 @@ pub fn download_voice_assets(model: VoiceModel, cancel: Arc<AtomicBool>, on_prog
         }
         on_progress(0.04, "Downloading local voice engine…".into());
         let bin_url = resolve_whisper_bin_url();
-        let zip_bytes = os::web::fetch(&bin_url, 64 << 20, |got| {
+        let zip_bytes = os::web::fetch_cancellable(&bin_url, 64 << 20, &cancel, |got| {
             let frac = (got as f32 / BIN_BYTES_EST as f32).clamp(0.0, 1.0);
             on_progress(0.04 + frac * 0.22, format!("Downloading local voice engine ({:.1} MB)…", got as f32 / 1_048_576.0));
         })
-        .map_err(|e| format!("Could not download voice engine: {e}"))?;
+        .map_err(|e| if cancel.load(Relaxed) { "Cancelled".into() } else { format!("Could not download voice engine: {e}") })?;
 
         if cancel.load(Relaxed) {
             return Err("Cancelled".into());
         }
         let zip_path = dir.join("whisper-bin-x64.zip");
+        struct ZipGuard(PathBuf);
+        impl Drop for ZipGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
         std::fs::write(&zip_path, &zip_bytes).map_err(|e| format!("Could not save voice archive: {e}"))?;
+        let _zip_guard = ZipGuard(zip_path.clone());
 
         on_progress(0.28, "Extracting local voice engine…".into());
         let status = hidden_cmd("tar")
@@ -212,7 +235,6 @@ pub fn download_voice_assets(model: VoiceModel, cancel: Arc<AtomicBool>, on_prog
             .stderr(Stdio::null())
             .status()
             .map_err(|e| format!("Could not extract voice engine: {e}"))?;
-        let _ = std::fs::remove_file(&zip_path);
         if !status.success() || !cli_path().is_file() {
             return Err("Voice engine archive did not contain whisper-cli.exe".into());
         }
@@ -229,11 +251,11 @@ pub fn download_voice_assets(model: VoiceModel, cancel: Arc<AtomicBool>, on_prog
             VoiceModel::Accurate => (MODEL_ACCURATE_URL, ACCURATE_BYTES_EST, "Accurate model (~190 MB)"),
         };
         on_progress(0.32, format!("Downloading {label}…"));
-        let bytes = os::web::fetch(url, 260 << 20, |got| {
+        let bytes = os::web::fetch_cancellable(url, 260 << 20, &cancel, |got| {
             let frac = (got as f32 / est as f32).clamp(0.0, 1.0);
             on_progress(0.32 + frac * 0.64, format!("Downloading {label} ({:.1} MB)…", got as f32 / 1_048_576.0));
         })
-        .map_err(|e| format!("Could not download voice model: {e}"))?;
+        .map_err(|e| if cancel.load(Relaxed) { "Cancelled".into() } else { format!("Could not download voice model: {e}") })?;
 
         if cancel.load(Relaxed) {
             return Err("Cancelled".into());
@@ -277,15 +299,21 @@ pub fn transcribe(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang, warm: bo
 }
 
 fn ensure_warm_server(model: VoiceModel) -> Result<u16, String> {
-    let mut guard = WARM_WHISPER.lock().map_err(|_| "Voice lock poisoned".to_string())?;
-    if let Some(w) = guard.as_mut() {
-        if w.model == model && matches!(w.child.try_wait(), Ok(None)) {
-            w.last_used = Instant::now();
-            return Ok(w.port);
+    let _start_guard = WARM_START_LOCK.lock().map_err(|_| "Voice start lock poisoned".to_string())?;
+    {
+        let mut guard = WARM_WHISPER.lock().map_err(|_| "Voice lock poisoned".to_string())?;
+        if let Some(w) = guard.as_mut() {
+            if w.model == model && matches!(w.child.try_wait(), Ok(None)) {
+                w.last_used = Instant::now();
+                return Ok(w.port);
+            }
+            if let Some(l) = w.leash.take() {
+                l.cut();
+            }
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+            *guard = None;
         }
-        let _ = w.child.kill();
-        let _ = w.child.wait();
-        *guard = None;
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Could not pick local port: {e}"))?;
@@ -296,19 +324,54 @@ fn ensure_warm_server(model: VoiceModel) -> Result<u16, String> {
     let mdl = model_path(model);
     let mut cmd: Command = hidden_cmd(&srv);
     cmd.args(["-m"]).arg(&mdl).args(["--host", "127.0.0.1", "--port", &port.to_string(), "-t", "4"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let child = cmd.spawn().map_err(|e| format!("Could not start local voice server: {e}"))?;
-    *guard = Some(WarmWhisper { child, port, model, last_used: Instant::now() });
-    drop(guard);
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start local voice server: {e}"))?;
+    let leash = os::child::Leash::new();
+    if let Some(l) = &leash {
+        let _ = l.attach(&child);
+    }
 
-    // Wait up to 3.5 s for localhost server to accept connections.
-    let deadline = Instant::now() + Duration::from_millis(3500);
+    // Wait up to 4.5 s for localhost server to accept connections (checking early exit).
+    let deadline = Instant::now() + Duration::from_millis(4500);
+    let mut ready = false;
     while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
         if TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_millis(120)).is_ok() {
-            return Ok(port);
+            ready = true;
+            break;
         }
         std::thread::sleep(Duration::from_millis(80));
     }
-    Err("Local voice server did not start in time".into())
+    if !ready {
+        if let Some(l) = leash {
+            l.cut();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Local voice server did not start in time".into());
+    }
+
+    let mut guard = WARM_WHISPER.lock().map_err(|_| "Voice lock poisoned".to_string())?;
+    *guard = Some(WarmWhisper { child, leash, port, model, last_used: Instant::now() });
+    Ok(port)
+}
+
+fn decode_http_body(headers: &str, body: &str) -> String {
+    if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        let mut out = String::new();
+        let mut rest = body;
+        while let Some((len_hex, after)) = rest.split_once("\r\n") {
+            let Ok(len) = usize::from_str_radix(len_hex.trim(), 16) else { break };
+            if len == 0 || after.len() < len {
+                break;
+            }
+            out.push_str(&after[..len]);
+            rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+        }
+        return out;
+    }
+    body.to_string()
 }
 
 fn transcribe_via_warm_server(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> Result<String, String> {
@@ -331,14 +394,20 @@ fn transcribe_via_warm_server(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLa
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
     let raw = String::from_utf8_lossy(&resp);
-    let json_part = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&raw);
+    let (head, body_raw) = raw.split_once("\r\n\r\n").ok_or_else(|| "Bad voice server response".to_string())?;
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200") {
+        return Err(format!("Voice server HTTP error: {status_line}"));
+    }
+    let json_part = decode_http_body(head, body_raw);
     let parsed: serde_json::Value = serde_json::from_str(json_part.trim()).map_err(|e| format!("Bad voice server response: {e}"))?;
-    let text = parsed.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let text = parsed.get("text").and_then(|v| v.as_str()).ok_or_else(|| "Voice server returned no text".to_string())?.trim().to_string();
     Ok(text)
 }
 
 fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> Result<String, String> {
-    let tmp = std::env::temp_dir().join(format!("smoove-voice-{}-{}.wav", std::process::id(), Instant::now().elapsed().as_nanos()));
+    let seq = TMP_WAV_SEQ.fetch_add(1, Relaxed);
+    let tmp = std::env::temp_dir().join(format!("smoove-voice-{}-{seq}.wav", std::process::id()));
     struct TmpGuard(PathBuf);
     impl Drop for TmpGuard {
         fn drop(&mut self) {
@@ -348,19 +417,54 @@ fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> R
     std::fs::write(&tmp, wav_bytes).map_err(|e| format!("Could not buffer audio: {e}"))?;
     let _guard = TmpGuard(tmp.clone());
 
-    let out = hidden_cmd(cli_path())
+    let mut child = hidden_cmd(cli_path())
         .args(["-m"])
         .arg(model_path(model))
         .args(["-l", lang_code(lang), "--no-timestamps", "-nt", "-np", "-t", "4", "-f"])
         .arg(&tmp)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Could not run local voice engine: {e}"))?;
 
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_h = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        if let Some(mut r) = out_pipe.take() {
+            let _ = r.read_to_end(&mut v);
+        }
+        v
+    });
+    let err_h = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        if let Some(mut r) = err_pipe.take() {
+            let _ = r.read_to_end(&mut v);
+        }
+        v
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("Local voice engine timed out".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => break Err(format!("Could not run local voice engine: {e}")),
+        }
+    }?;
+    let stdout = out_h.join().unwrap_or_default();
+    let stderr = err_h.join().unwrap_or_default();
+
+    if !status.success() {
+        let err = String::from_utf8_lossy(&stderr);
         return Err(format!("Voice engine failed: {}", err.lines().last().unwrap_or("unknown error")));
     }
-    let text = String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    let text = String::from_utf8_lossy(&stdout).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
     Ok(text)
 }

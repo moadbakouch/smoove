@@ -252,7 +252,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             if name == "ask-pill" {
                 st.cfg.search.style = smooth_core::config::StartStyle::Pill;
             }
-            st.chat = Some(Chat { id: 0, tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, model: String::new(), turns, stage });
+            st.chat = Some(Chat { id: 0, session_id: 0, tool: if name == "ask-signed-out" { Tool::Claude } else { Tool::Codex }, model: String::new(), turns, stage });
             (st.chatting, st.field) = (true, Some(Field::Search));
             What::Start
         }
@@ -286,13 +286,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => AskView::Who,
             };
             if name == "ask-local" {
-                st.chat = Some(Chat { id: 0, tool: Tool::Ollama, model: "qwen3:8b".into(), turns: vec![], stage: Asked::Ready });
+                st.chat = Some(Chat { id: 0, session_id: 0, tool: Tool::Ollama, model: "qwen3:8b".into(), turns: vec![], stage: Asked::Ready });
             } else if matches!(name, "ask-who" | "ask-none") {
                 st.drafts.insert(Field::Search, TextBox::new("why is the sky blue"));
             }
             if name.starts_with("start-last") {
                 let turns = vec![Turn { question: "How do I undo the last commit but keep the changes?".into(), answer: "…".into() }];
-                (st.last_answer, st.chat) = (true, Some(Chat { id: 0, tool: Tool::Codex, model: String::new(), turns, stage: Asked::Ready }));
+                (st.last_answer, st.chat) = (true, Some(Chat { id: 0, session_id: 0, tool: Tool::Codex, model: String::new(), turns, stage: Asked::Ready }));
             }
             if name != "start-asked" {
                 (st.cfg.search.style, st.cfg.search.big) = (smooth_core::config::StartStyle::Pill, name != "start-last-small");

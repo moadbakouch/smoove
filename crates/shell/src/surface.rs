@@ -834,10 +834,17 @@ impl Page {
         }
         Ok(())
     }
-    /// Put a held sprite under the pointer.
+    /// Put a held sprite under the pointer (horizontal bar).
     pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
             glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
+        }
+        Ok(())
+    }
+    /// Put a held sprite under the pointer along Y (vertical bar).
+    pub fn carry_y(&self, key: &str, y: f32, k: f32) -> Result<()> {
+        if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
+            glide(&l.0, (s.r.x * k).round(), ((y - s.r.h / 2.0) * k).round(), None)?;
         }
         Ok(())
     }

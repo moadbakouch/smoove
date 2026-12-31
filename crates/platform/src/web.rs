@@ -1,7 +1,8 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::*;
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_ABORT, E_INVALIDARG};
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -88,7 +89,17 @@ fn crack_https(url: &str) -> Result<(HSTRING, HSTRING, u16)> {
 /// Not more than `limit` bytes. `so_far` hears how many there are.
 pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     let recv_ms = if limit > LIMIT { 45_000 } else { 15_000 };
-    let (code, body) = ask_with_proxy_fallback("GET", url, "", &[], limit, recv_ms, |_| {}, &mut so_far)?;
+    let (code, body) = ask_with_proxy_fallback("GET", url, "", &[], limit, recv_ms, None, |_| {}, &mut so_far)?;
+    if code == 200 {
+        Ok(body)
+    } else {
+        Err(Error::new(status(code), format!("HTTP {code}")))
+    }
+}
+/// Same as `fetch`, but aborts the `WinHttpReadData` loop immediately when `cancel` turns `true`.
+pub fn fetch_cancellable(url: &str, limit: usize, cancel: &AtomicBool, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    let recv_ms = if limit > LIMIT { 45_000 } else { 15_000 };
+    let (code, body) = ask_with_proxy_fallback("GET", url, "", &[], limit, recv_ms, Some(cancel), |_| {}, &mut so_far)?;
     if code == 200 {
         Ok(body)
     } else {
@@ -98,19 +109,32 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
 /// Send something and hear what comes back, whatever the server thinks of it: its code and its words. `headers` end with a line
 /// break each. `sent` hears how much is on its way.
 pub fn send(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, mut sent: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
-    ask_with_proxy_fallback(method, url, headers, body, limit, 30_000, &mut sent, |_| {})
+    ask_with_proxy_fallback(method, url, headers, body, limit, 30_000, None, &mut sent, |_| {})
 }
 #[allow(clippy::too_many_arguments)]
-fn ask_with_proxy_fallback(method: &str, url: &str, headers: &str, body: &[u8], limit: usize, recv_ms: i32, mut sent: impl FnMut(usize), mut so_far: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
-    match ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, &mut sent, &mut so_far) {
+fn ask_with_proxy_fallback(
+    method: &str,
+    url: &str,
+    headers: &str,
+    body: &[u8],
+    limit: usize,
+    recv_ms: i32,
+    cancel: Option<&AtomicBool>,
+    mut sent: impl FnMut(usize),
+    mut so_far: impl FnMut(usize),
+) -> Result<(u32, Vec<u8>)> {
+    match ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, cancel, &mut sent, &mut so_far) {
         Ok(r) => Ok(r),
         Err(e) => {
+            if cancel.is_some_and(|c| c.load(Relaxed)) {
+                return Err(e);
+            }
             // Retry direct (NO_PROXY) when Windows WPAD / auto-proxy service is disabled or broken
             // (common on debloated Windows installs, VPNs, and home networks without a WPAD server).
             let code = (e.code().0 as u32) & 0xFFFF;
             let proxy_err = matches!(code, 12180 | 12167 | 12166 | 12178 | 12002 | 12029);
             if proxy_err {
-                ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_NO_PROXY, sent, so_far)
+                ask(method, url, headers, body, limit, recv_ms, WINHTTP_ACCESS_TYPE_NO_PROXY, cancel, sent, so_far)
             } else {
                 Err(e)
             }
@@ -126,6 +150,7 @@ fn ask(
     limit: usize,
     recv_ms: i32,
     proxy: WINHTTP_ACCESS_TYPE,
+    cancel: Option<&AtomicBool>,
     mut sent: impl FnMut(usize),
     mut so_far: impl FnMut(usize),
 ) -> Result<(u32, Vec<u8>)> {
@@ -163,6 +188,9 @@ fn ask(
         let mut out = vec![];
         let mut b = [0u8; 16384];
         loop {
+            if cancel.is_some_and(|c| c.load(Relaxed)) {
+                return Err(Error::new(E_ABORT, "Cancelled"));
+            }
             let mut n = 0;
             WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
             if n == 0 {

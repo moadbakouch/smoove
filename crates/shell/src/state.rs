@@ -587,6 +587,8 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Open an OAuth sign-in URL via `jobs::open_oauth_url` (Edge on Parallels) without closing Settings.
+    OpenOAuth(String),
     Reveal(String),
     Copy(String),
     /// Another clock: its time zone, and what to call it.
@@ -771,6 +773,8 @@ impl Hit {
 pub struct Chat {
     /// Its number among those that are kept, or 0.
     pub id: u64,
+    /// Monotonic runtime session id (never 0) so warm cloud processes stay bound to one chat.
+    pub session_id: u64,
     pub tool: smooth_core::ask::Tool,
     /// The model it began with, and goes on with. Empty: whichever the program has.
     pub model: String,
@@ -1897,7 +1901,7 @@ impl State {
             To::VoiceSetup => vec![(tr("Open AI settings"), Act::Open(What::Settings(Page::Ai)))],
             To::Tip(idx) => vec![(tr("Check it out"), Act::TipOpen(*idx)), (tr("Never show again"), Act::TipNever)],
             To::BarPrompt => {
-                let left = self.bar_prompt_until.map(|u| u.saturating_duration_since(Instant::now()).as_secs()).unwrap_or(0);
+                let left = self.bar_prompt_until.map(|u| (u.saturating_duration_since(Instant::now()).as_millis() as u64).div_ceil(1000)).unwrap_or(0);
                 let choose = match left {
                     5.. => tr("Choose now (5s)"),
                     4 => tr("Choose now (4s)"),
@@ -1935,13 +1939,13 @@ impl State {
             return None;
         }
         let now = Instant::now();
-        self.toasts.iter().find(|t| t.to != To::Try && t.until > now)
+        self.toasts.iter().find(|t| !matches!(t.to, To::Try | To::BarPrompt) && t.until > now)
     }
     /// Newest first.
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
-        // The card of what is being tried is never in the pill, which may be what is tried.
+        // The card of what is being tried (and the one-time bar prompt) are never in the pill.
         // Clip-saved alerts during a game also show as a banner on the active game screen even when desktop alerts use the pill.
-        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || t.to == To::Try || (self.playing && matches!(t.to, To::Clip(_)));
+        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || matches!(t.to, To::Try | To::BarPrompt) || (self.playing && matches!(t.to, To::Clip(_)));
         // Only what the player asked for is worth showing beside a game.
         self.toasts.iter().filter(|t| t.until > now && here(t) && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
     }

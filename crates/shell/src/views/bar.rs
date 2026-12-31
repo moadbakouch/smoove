@@ -141,19 +141,41 @@ pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32, f32) {
     island(&mut f, st, ctx, i);
     (least_pill(st, sh), f.x.ceil(), smooth_core::config::PILL_WIDTH.1)
 }
+/// Natural vertical length of `Island::Apps` for `count` visible apps (ignoring manual `apps_width`).
+pub fn natural_vertical_apps_len(st: &State, monitor: isize, count: usize) -> f32 {
+    10.0 + app_slots(st, monitor, count) as f32 * SLOT
+}
+
+/// Natural vertical length of a resizable island (`Apps` or `Pill`), ignoring manual `apps_width`/`pill_width`
+/// so edge-resize snapping never feeds back into itself.
+pub fn natural_vertical_len(st: &State, ctx: Ctx, i: Island) -> f32 {
+    match i {
+        Island::Apps => natural_vertical_apps_len(st, ctx.monitor, st.dock_on(ctx.monitor).len()),
+        Island::Pill => match st.pill() {
+            Pill::Media => 108.0,
+            Pill::Timer => 76.0,
+            _ => 54.0,
+        },
+        _ => 52.0,
+    }
+}
+
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     if st.cfg.bar.edge.vertical() {
         let thick = pill_h(st).max(H);
         let len = match i {
             Island::Apps => {
-                let nat = 10.0 + app_slots(st, ctx.monitor, ctx.apps) as f32 * SLOT;
+                let nat = natural_vertical_apps_len(st, ctx.monitor, ctx.apps);
                 if !st.cfg.bar.apps_auto_fit && st.cfg.bar.apps_width > 0.0 {
                     st.cfg.bar.apps_width.max(nat)
                 } else {
                     nat
                 }
             }
-            Island::Folders => (10.0 + st.folders.len().max(1) as f32 * 38.0).min(240.0),
+            Island::Folders => {
+                let top = smooth_core::folders::inside(&st.folders, 0).count();
+                (10.0 + top.max(1) as f32 * 38.0).min(240.0)
+            }
             Island::Status => {
                 if st.battery.is_some() {
                     152.0
@@ -252,7 +274,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
             a.cut_top(5.0);
             let start_r = a.cut_top(SLOT);
             let sa = start_r.center(34.0, 34.0);
-            ui.out.sprites.push(Sprite { key: START.into(), r: sa.center(ICON, ICON), draw: Drawn::Mark, magnify: true });
+            ui.out.sprites.push(Sprite { key: START.into(), r: sa.center(ICON, ICON), draw: Drawn::Mark, magnify: false });
             let s = ui.spot(sa, tr("Start"), 11.0, Act::Toggle(What::Start));
             s.alt = Act::Open(What::Menu(Menu::Home));
             s.pic = Some(START.into());
@@ -291,7 +313,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                     None => Drawn::Letter(name),
                 };
                 let (_progress, draw) = marked(ui, t, draw);
-                ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+                ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: false });
                 if count > 0 && !plain {
                     let h = if on {
                         16.0
@@ -321,18 +343,20 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
         }
         Island::Folders => {
             a.cut_top(5.0);
-            if st.folders.is_empty() {
+            let roots: Vec<_> = smooth_core::folders::inside(&st.folders, 0).collect();
+            if roots.is_empty() {
                 let r = a.cut_top(38.0);
                 let s = ui.icon_button(r.center(34.0, 34.0), g::FOLDER, tr("App folders"), Act::Open(What::Folders));
                 s.tip = Some(tr("App folders").into());
             } else {
-                for f in &st.folders {
+                for f in roots {
                     if a.h < 34.0 {
                         break;
                     }
                     let r = a.cut_top(38.0);
-                    let s = ui.spot(r.center(34.0, 34.0), &f.name, 10.0, Act::Toggle(What::FolderMenu(f.id)));
-                    s.tip = Some(f.name.clone());
+                    let name = folder_name(f);
+                    let s = ui.spot(r.center(34.0, 34.0), name, 10.0, Act::Toggle(What::FolderMenu(f.id)));
+                    s.tip = Some(name.to_string());
                     s.alt = Act::Open(What::Menu(Menu::Folder(f.id)));
                     match crate::ui::icon_for_folder(&f.icon) {
                         IconRef::Glyph(gl) => ui.p.icon(gl, r.center(22.0, 22.0), 16.0, c.text),

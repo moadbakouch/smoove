@@ -86,6 +86,8 @@ pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
 pub static VOICE_WIN: AtomicBool = AtomicBool::new(false);
 /// Enables optional Alt+Space voice toggle.
 pub static VOICE_ALT_SPACE: AtomicBool = AtomicBool::new(false);
+/// Set by the shell while a voice session is active so `Esc` can cancel hands-free voice without focus.
+pub static VOICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_TYPING: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_EATEN: AtomicBool = AtomicBool::new(false);
 /// Enables the Ctrl+Alt+Win shortcut that toggles Windows key lock.
@@ -280,12 +282,14 @@ impl Machine {
                     self.win_async = false;
                     let active = std::mem::replace(&mut self.win, false);
                     let was_voice = std::mem::take(&mut self.voice_win_active);
+                    let used = std::mem::take(&mut self.used);
+                    let kept = std::mem::take(&mut self.kept);
                     if was_voice {
                         out.mask = true;
                         out.key = Some(Key::VoiceUp);
-                    } else if active && (self.kept || !self.used && (on.win || on.start)) {
+                    } else if active && (kept || !used && (on.win || on.start)) {
                         out.mask = true;
-                        if !self.kept {
+                        if !kept {
                             out.key = Some(Key::Win);
                         }
                     }
@@ -437,7 +441,8 @@ unsafe extern "system" fn voice_hold_timer(_hwnd: HWND, _msg: u32, id: usize, _t
         return;
     }
     let post = STATE.with_borrow_mut(|(m, post)| {
-        if m.win && !m.used && !m.kept && !m.voice_win_active {
+        let ctrl = m.down[VK_LCONTROL.0 as usize] || m.down[VK_RCONTROL.0 as usize];
+        if m.win && !m.used && !m.kept && !m.voice_win_active && !m.alt && !m.shift && !ctrl {
             m.voice_win_active = true;
             m.kept = true;
             post.clone()
@@ -587,7 +592,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     voice_alt_space: VOICE_ALT_SPACE.load(Relaxed),
                 };
                 if is_win && down && !injected && on.voice_win && !on.win_locked {
-                    let should_arm = STATE.with_borrow(|(m, _)| !m.win && !m.used && !m.kept);
+                    let mods_held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+                    let should_arm = !mods_held && STATE.with_borrow(|(m, _)| !m.win);
                     if should_arm {
                         disarm_voice_timer();
                         let id = SetTimer(None, 0, 420, Some(voice_hold_timer));
@@ -595,8 +601,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 } else if !is_win && down {
                     disarm_voice_timer();
+                    let esc_cancel = !injected && VIRTUAL_KEY(k.vkCode as u16) == VK_ESCAPE && VOICE_ACTIVE.load(Relaxed);
                     let cancel_post = STATE.with_borrow_mut(|(m, post)| {
-                        if m.voice_win_active {
+                        if m.voice_win_active || esc_cancel {
                             m.voice_win_active = false;
                             post.clone()
                         } else {
@@ -605,6 +612,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     });
                     if let Some(p) = cancel_post {
                         p(Key::VoiceCancel);
+                        if esc_cancel {
+                            return LRESULT(1);
+                        }
                     }
                 } else if is_win && !down {
                     disarm_voice_timer();

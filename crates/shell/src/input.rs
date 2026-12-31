@@ -199,7 +199,8 @@ impl App {
         if self.screens[n].desktop_rect(&self.st).is_some_and(|r| r.contains(ux, uy)) || matches!(self.screens[n].hit(&self.st, ux, uy), Some((Slot::Desktop | Slot::Banner(_), _))) {
             return;
         }
-        self.screens[n].touched(&self.st, self.motion, ux);
+        let touch = if self.st.cfg.bar.edge.vertical() { uy } else { ux };
+        self.screens[n].touched(&self.st, self.motion, touch);
         let delay = if self.covered.contains(&self.screens[n].m.id) { 60 } else { 15 };
         self.after(Tick::Reveal, delay);
     }
@@ -1086,13 +1087,15 @@ impl App {
         if dots.is_some() && !self.box_open(n) {
             self.open(What::Widget(Island::Apps), Some(self.screens[n].m.id), dots);
         }
-        let (scale, both) = (self.screens[n].scale, self.box_open(n));
+        let (scale, both, vertical) = (self.screens[n].scale, self.box_open(n), self.st.cfg.bar.edge.vertical());
         for slot in [Slot::Bar(Island::Apps), Slot::Pop].into_iter().take(1 + both as usize) {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
                 s.page.held = Some(id.clone());
                 if both {
                     s.let_out();
                     s.page.carry_to(&id, (x - s.rect.x, y - s.rect.y), scale)
+                } else if vertical {
+                    s.page.carry_y(&id, y - s.rect.y, scale)
                 } else {
                     s.page.carry(&id, x - s.rect.x, scale)
                 }
@@ -1118,6 +1121,7 @@ impl App {
         let to = match rest {
             Some((r, places)) if r.contains(x, y) => near(&places).map(|i| seen + i),
             // It is on the bar, or comes to it.
+            _ if at < seen && vertical => (0..seen).min_by(|a, b| (on[*a].1 - y).abs().total_cmp(&(on[*b].1 - y).abs())),
             _ if at < seen => (0..seen).min_by(|a, b| (on[*a].0 - x).abs().total_cmp(&(on[*b].0 - x).abs())),
             _ if bar.inset(-8.0, -8.0).contains(x, y) => near(&on),
             _ => None,
@@ -2404,9 +2408,9 @@ impl App {
                 self.sync_keys();
                 if !self.game {
                     if locked {
-                        self.say(tr("Windows key locked"), tr("Press Ctrl+Alt+Win again to unlock"));
+                        self.notify_self("toggle-winlock", tr("Windows key locked"), tr("Press Ctrl+Alt+Win again to unlock"), 4, To::SelfToggle, None);
                     } else {
-                        self.say(tr("Windows key unlocked"), "");
+                        self.notify_self("toggle-winlock", tr("Windows key unlocked"), "", 3, To::SelfToggle, None);
                     }
                 }
                 self.dirty |= topic::VIEW;

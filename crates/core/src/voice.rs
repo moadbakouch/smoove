@@ -53,7 +53,7 @@ pub fn clean_transcript(raw: &str) -> Option<String> {
     if trimmed.len() < 2 {
         return None;
     }
-    let low = trimmed.to_ascii_lowercase();
+    let low = trimmed.to_lowercase();
     if HALLUCINATIONS.contains(&low.as_str()) {
         return None;
     }
@@ -127,18 +127,58 @@ pub enum LocalIntent {
     DraftMessage { app: DraftApp, recipient: String, text: String },
 }
 
+/// Unicode-safe case-insensitive prefix strip that never subtracts byte lengths across `.to_lowercase()`.
+fn strip_prefix_ci<'a>(s: &'a str, prefix_low: &str) -> Option<&'a str> {
+    let mut p_chars = prefix_low.chars();
+    let mut byte_end = 0;
+    for (idx, ch) in s.char_indices() {
+        let Some(want) = p_chars.next() else {
+            return Some(&s[idx..]);
+        };
+        let mut lc = ch.to_lowercase();
+        if lc.next() != Some(want) || lc.next().is_some() {
+            return None;
+        }
+        byte_end = idx + ch.len_utf8();
+    }
+    if p_chars.next().is_none() {
+        Some(&s[byte_end..])
+    } else {
+        None
+    }
+}
+
+/// Unicode-safe case-insensitive suffix strip.
+fn strip_suffix_ci<'a>(s: &'a str, suffix_low: &str) -> Option<&'a str> {
+    let mut p_chars = suffix_low.chars().rev();
+    let mut byte_start = s.len();
+    for (idx, ch) in s.char_indices().rev() {
+        let Some(want) = p_chars.next() else {
+            return Some(&s[..byte_start]);
+        };
+        let mut lc = ch.to_lowercase();
+        if lc.next() != Some(want) || lc.next().is_some() {
+            return None;
+        }
+        byte_start = idx;
+    }
+    if p_chars.next().is_none() {
+        Some(&s[..byte_start])
+    } else {
+        None
+    }
+}
+
 /// Strip conversational filler prefixes so `"hey smoove please set a timer for 5 minutes"` matches cleanly.
 fn strip_fillers(s: &str) -> String {
     let mut cur = s.trim().trim_end_matches(['.', '!', '?']).trim().to_string();
     const PREFIXES: &[&str] = &["hey smoove", "ok smoove", "smoove", "please", "can you please", "can you", "could you please", "could you", "dis-moi", "s'il te plaît", "s'il te plait", "stp"];
     loop {
-        let low = cur.to_ascii_lowercase();
         let mut stripped = false;
         for p in PREFIXES {
-            if let Some(rest) = low.strip_prefix(p) {
+            if let Some(rest) = strip_prefix_ci(&cur, p) {
                 if rest.is_empty() || rest.starts_with([' ', ',', ':']) {
-                    let cut = cur.len() - rest.len();
-                    cur = cur[cut..].trim_start_matches([' ', ',', ':']).trim().to_string();
+                    cur = rest.trim_start_matches([' ', ',', ':']).trim().to_string();
                     stripped = true;
                     break;
                 }
@@ -161,15 +201,12 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
     if cleaned.is_empty() {
         return None;
     }
-    let low = cleaned.to_ascii_lowercase();
+    let low = cleaned.to_lowercase();
 
     // 1. Rock-solid Dictation ("type ..." / "dictate ..." / "écris ...")
-    let raw_trimmed = raw.trim();
-    let raw_low = raw_trimmed.to_lowercase();
     for p in ["type ", "dictate ", "write ", "écris ", "ecris ", "dicte "] {
-        if let Some(rest) = raw_low.strip_prefix(p) {
-            let cut = raw_trimmed.len() - rest.len();
-            let text = raw_trimmed[cut..].trim();
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let text = rest.trim();
             if !text.is_empty() {
                 return Some(LocalIntent::Dictate(text.to_string()));
             }
@@ -194,18 +231,17 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         "ajoute a mes taches ",
         "rappelle-moi de ",
     ] {
-        if let Some(rest) = low.strip_prefix(p) {
-            let cut = cleaned.len() - rest.len();
-            let item = cleaned[cut..].trim();
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let item = rest.trim();
             if !item.is_empty() {
                 return Some(LocalIntent::AddTodo(item.to_string()));
             }
         }
     }
-    if let Some(rest) = low.strip_prefix("add ") {
+    if let Some(rest) = strip_prefix_ci(&cleaned, "add ") {
         for suffix in [" to my to-dos", " to my todos", " to my to-do list", " to my todo list", " to to-dos", " to todos"] {
-            if let Some(body_low) = rest.strip_suffix(suffix) {
-                let item = cleaned[4..4 + body_low.len()].trim();
+            if let Some(body) = strip_suffix_ci(rest, suffix) {
+                let item = body.trim();
                 if !item.is_empty() {
                     return Some(LocalIntent::AddTodo(item.to_string()));
                 }
@@ -215,9 +251,8 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
 
     // 4. Smoove Calendar scheduling (reusing `quickadd::event`)
     for p in ["schedule ", "add event ", "add to my calendar ", "planifie ", "ajoute au calendrier "] {
-        if let Some(rest) = low.strip_prefix(p) {
-            let cut = cleaned.len() - rest.len();
-            let body = cleaned[cut..].trim();
+        if let Some(rest) = strip_prefix_ci(&cleaned, p) {
+            let body = rest.trim();
             if !body.is_empty() {
                 let today = crate::date::Date::of(now_local);
                 let parsed = crate::quickadd::parse(body, today, today);
@@ -316,9 +351,8 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
         return Some(LocalIntent::OpenUrl(url));
     }
     for (prefix, base) in [("search youtube for ", "https://www.youtube.com/results?search_query="), ("google ", "https://www.google.com/search?q=")] {
-        if let Some(rest) = low.strip_prefix(prefix) {
-            let cut = cleaned.len() - rest.len();
-            let q = cleaned[cut..].trim();
+        if let Some(rest) = strip_prefix_ci(&cleaned, prefix) {
+            let q = rest.trim();
             if !q.is_empty() {
                 return Some(LocalIntent::OpenUrl(format!("{base}{}", crate::search::encode(q))));
             }
@@ -341,10 +375,10 @@ pub fn route_local(raw: &str, now_local: i64, spaces: &[(u64, &str)], folders: &
 }
 
 fn parse_on_off(low: &str) -> Option<bool> {
-    if low.contains("turn on") || low.contains("enable") || low.contains("active") || low.ends_with(" on") {
-        Some(true)
-    } else if low.contains("turn off") || low.contains("disable") || low.contains("désactive") || low.contains("desactive") || low.ends_with(" off") {
+    if low.contains("turn off") || low.contains("disable") || low.contains("désactive") || low.contains("desactive") || low.ends_with(" off") {
         Some(false)
+    } else if low.contains("turn on") || low.contains("enable") || low.contains("active") || low.ends_with(" on") {
+        Some(true)
     } else {
         None
     }
@@ -369,29 +403,36 @@ fn best_name_match<'a, I: Iterator<Item = (u64, &'a str)>>(query_low: &str, item
 
 /// Parse safe messaging draft: `"send <msg> to <recipient> on discord/whatsapp"` (never auto-sends!).
 fn parse_safe_draft(cleaned: &str) -> Option<LocalIntent> {
-    let low = cleaned.to_ascii_lowercase();
-    let rest = low.strip_prefix("send ").or_else(|| low.strip_prefix("envoie "))?;
-    let cut = cleaned.len() - rest.len();
-    let orig_rest = &cleaned[cut..];
-    let (app, suffix_len) = if let Some(r) = rest.strip_suffix(" on discord") {
-        (DraftApp::Discord, rest.len() - r.len())
-    } else if let Some(r) = rest.strip_suffix(" on whatsapp") {
-        (DraftApp::WhatsApp, rest.len() - r.len())
-    } else if let Some(r) = rest.strip_suffix(" sur discord") {
-        (DraftApp::Discord, rest.len() - r.len())
+    let orig_rest = strip_prefix_ci(cleaned, "send ").or_else(|| strip_prefix_ci(cleaned, "envoie "))?;
+    let (app, core) = if let Some(c) = strip_suffix_ci(orig_rest, " on discord") {
+        (DraftApp::Discord, c)
+    } else if let Some(c) = strip_suffix_ci(orig_rest, " on whatsapp") {
+        (DraftApp::WhatsApp, c)
+    } else if let Some(c) = strip_suffix_ci(orig_rest, " sur discord") {
+        (DraftApp::Discord, c)
     } else {
-        let r = rest.strip_suffix(" sur whatsapp")?;
-        (DraftApp::WhatsApp, rest.len() - r.len())
+        let c = strip_suffix_ci(orig_rest, " sur whatsapp")?;
+        (DraftApp::WhatsApp, c)
     };
-    let core = orig_rest[..orig_rest.len() - suffix_len].trim();
-    let core_low = core.to_ascii_lowercase();
-    let (idx, sep_len) = core_low.rfind(" to ").map(|i| (i, 4)).or_else(|| core_low.rfind(" à ").map(|i| (i, " à ".len())))?;
+    let core = core.trim();
+    // Locate the last " to " or " à " / " À " safely on char boundaries.
+    let (idx, sep_len) = rfind_ci(core, " to ").or_else(|| rfind_ci(core, " à "))?;
     let msg = core[..idx].trim().trim_matches(['"', '\'', '“', '”']);
     let recipient = core[idx + sep_len..].trim();
     if msg.is_empty() || recipient.is_empty() {
         return None;
     }
     Some(LocalIntent::DraftMessage { app, recipient: recipient.to_string(), text: msg.to_string() })
+}
+
+fn rfind_ci(s: &str, needle_low: &str) -> Option<(usize, usize)> {
+    let mut found = None;
+    for (idx, _) in s.char_indices() {
+        if let Some(rest) = strip_prefix_ci(&s[idx..], needle_low) {
+            found = Some((idx, s.len() - idx - rest.len()));
+        }
+    }
+    found
 }
 
 /// Strictly allowlisted Level 2 conversational actions returned by a Warm/Local AI.
@@ -461,7 +502,13 @@ mod tests {
         assert_eq!(route_local("turn on night light", now, &spaces, &folders, &apps), Some(LocalIntent::NightLight(Some(true))));
         assert_eq!(route_local("set volume to 35%", now, &spaces, &folders, &apps), Some(LocalIntent::SetVolume(0.35)));
         assert_eq!(route_local("open Spotify", now, &spaces, &folders, &apps), Some(LocalIntent::LaunchApp("spotify".into())));
-        assert_eq!(route_local("type hello everyone!", now, &spaces, &folders, &apps), Some(LocalIntent::Dictate("hello everyone!".into())));
+        assert_eq!(route_local("type hello everyone!", now, &spaces, &folders, &apps), Some(LocalIntent::Dictate("hello everyone".into())));
+        assert_eq!(route_local("Hey Smoove, type hello everyone", now, &spaces, &folders, &apps), Some(LocalIntent::Dictate("hello everyone".into())));
+        // Unicode lowercase-expanding characters must never panic.
+        assert_eq!(route_local("Écris İstanbul", now, &spaces, &folders, &apps), Some(LocalIntent::Dictate("İstanbul".into())));
+        // French désactive must return Some(false), not Some(true).
+        assert_eq!(route_local("désactive la lumière nocturne", now, &spaces, &folders, &apps), Some(LocalIntent::NightLight(Some(false))));
+        assert_eq!(clean_transcript("MERCI D'AVOIR REGARDÉ"), None);
         assert_eq!(
             route_local("send 'I'm 5 min late' to Alex on WhatsApp", now, &spaces, &folders, &apps),
             Some(LocalIntent::DraftMessage { app: DraftApp::WhatsApp, recipient: "Alex".into(), text: "I'm 5 min late".into() })

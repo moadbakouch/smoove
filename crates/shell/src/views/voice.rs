@@ -31,10 +31,8 @@ pub fn draw_accent_glow(p: &Painter, box_rect: Rect, radius: f32, accent: Color,
     let mid = base.alpha(0.42 + e * 0.26);
     let peak = bright.alpha(0.88 + e * 0.12);
 
-    // 1. Soft bottom radiance inside the lower edge of the pill/panel.
-    let rad_h = (box_rect.h * 0.42).clamp(16.0, 44.0);
-    let bottom_band = rect(box_rect.x + 2.0, box_rect.bottom() - rad_h, (box_rect.w - 4.0).max(0.0), rad_h);
-    p.fill_gradient(bottom_band, radius.min(rad_h * 0.5), &[(0.0, base.alpha(0.0)), (0.55, base.alpha(0.07 + e * 0.08)), (1.0, base.alpha(0.22 + e * 0.18))], false);
+    // 1. Soft bottom radiance inside the lower edge of the pill/panel (exact pill radius, zero corner bleed).
+    p.fill_gradient(box_rect, radius, &[(0.0, base.alpha(0.0)), (0.58, base.alpha(0.0)), (0.80, base.alpha(0.07 + e * 0.08)), (1.0, base.alpha(0.22 + e * 0.18))], false);
 
     // 2. Layered outer soft bloom strokes (expanding slightly inward/outward).
     let outer_stops = [(0.0, soft), (0.35, mid), (0.55, base.alpha(0.52 + e * 0.22)), (0.8, soft), (1.0, base.alpha(0.08))];

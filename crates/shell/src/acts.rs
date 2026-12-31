@@ -639,7 +639,7 @@ impl App {
             }
             Act::ToastOpen(seq) => {
                 let Some(t) = self.st.toast_by_seq(seq).cloned() else { return };
-                if t.to == To::Try {
+                if matches!(t.to, To::Try | To::BarPrompt) {
                     // A click beside the buttons is no answer.
                     return;
                 }
@@ -884,6 +884,13 @@ impl App {
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
+            }
+            Act::OpenOAuth(u) => {
+                if self.run.hands_off {
+                    let _ = std::fs::write(crate::app::file("opened.txt"), &u);
+                    return;
+                }
+                util::thread("open-oauth", move || crate::jobs::open_oauth_url(&u));
             }
             Act::Url(u) => {
                 self.expect();
@@ -1223,12 +1230,16 @@ impl App {
                 let parent = self.st.folder(id).map_or(0, |f| f.parent);
                 if smooth_core::folders::delete_folder(&mut self.st.folders, id) {
                     if self.st.folder_edit == Some(id) {
-                        self.st.folder_edit = self.st.folder(parent).or(self.st.folders.first()).map(|f| f.id);
+                        // Clear folder_edit and discard the deleted folder's name draft BEFORE calling
+                        // `set_field(None)` so `commit_field()` cannot rename the next surviving folder!
+                        self.st.folder_edit = None;
                         self.st.folder_item_edit = None;
                         self.st.folder_adding_item = false;
+                        self.st.drafts.remove(&Field::FolderName);
                         if matches!(self.st.field, Some(Field::FolderName | Field::FolderItemName | Field::FolderItemTarget | Field::FolderItemArgs | Field::FolderAppSearch)) {
                             self.set_field(None);
                         }
+                        self.st.folder_edit = self.st.folder(parent).or(self.st.folders.first()).map(|f| f.id);
                         let name = self.st.folder_edit.and_then(|fid| self.st.folder(fid)).map_or(String::new(), |f| f.name.clone());
                         self.st.drafts.insert(Field::FolderName, TextBox::new(&name));
                     }
@@ -1622,7 +1633,7 @@ impl App {
         self.after(Tick::Windows, 160);
         self.dirty |= topic::APPS | topic::VIEW;
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    pub(crate) fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -1652,7 +1663,12 @@ impl App {
     }
     /// Hide a popup banner only, keeping the notification in Notification Center history (like Windows 11).
     fn hide_toast(&mut self, seq: u64) {
-        if let Some(uid) = self.st.toast_by_seq(seq).map(|t| t.note.uid) {
+        let info = self.st.toast_by_seq(seq).map(|t| (t.replace_key == Some("smoove-bar-prompt"), t.note.uid));
+        if let Some((is_bar_prompt, uid)) = info {
+            if is_bar_prompt {
+                self.st.bar_prompt_until = None;
+                self.cancel(Tick::BarPrompt);
+            }
             if self.shown.panel.is_none() && matches!(self.st.field, Some(Field::NoteReply(u, _)) if u == uid) {
                 self.set_field(None);
             }

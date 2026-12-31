@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(results(&st, "/")[0].title, "/ai");
         assert!(matches!(&results(&st, "/co")[0].act, Act::Ask(w, q) if w.tool == Tool::Codex && q.is_empty()));
         assert_eq!(results(&st, "/ai").len(), 1);
-        st.chat = Some(Chat { id: 0, tool: Tool::Codex, model: String::new(), turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
+        st.chat = Some(Chat { id: 0, session_id: 0, tool: Tool::Codex, model: String::new(), turns: vec![Turn { question: "q".into(), answer: "a".into() }], stage: Asked::Ready });
         assert!(matches!(results(&st, "/ai")[1].act, Act::AskShow));
         assert!(matches!(results(&st, "/claude hi")[0].act, Act::Url(_)), "not on this computer");
         // Whatever is typed can be a question, right after the web.

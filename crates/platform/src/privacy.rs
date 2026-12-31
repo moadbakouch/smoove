@@ -58,17 +58,38 @@ fn using(what: &str) -> Vec<String> {
 /// Reports now and on every change - sleeps in between.
 pub fn watch(post: Post<InUse>) {
     crate::util::thread("privacy", move || unsafe {
+        struct RegGuard(HKEY);
+        impl Drop for RegGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+        struct EvtGuard(HANDLE);
+        impl Drop for EvtGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
         let mut k = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(STORE), None, KEY_NOTIFY | KEY_READ, &mut k).is_err() {
             return;
         }
-        let (Ok(e), Ok(mic)) = (CreateEventW(None, false, false, None), CreateEventW(None, false, false, None)) else { return };
+        let k = RegGuard(k);
+        let Ok(e) = CreateEventW(None, false, false, None) else { return };
+        let e = EvtGuard(e);
+        let Ok(mic) = CreateEventW(None, false, false, None) else { return };
+        let mic = EvtGuard(mic);
+        let mic_raw = mic.0;
         // Not every version of Windows writes down who uses the microphone, so we check the sound system.
-        let mut ears = Ears::new(move || drop(SetEvent(mic))).ok();
+        let mut ears = Ears::new(move || drop(SetEvent(mic_raw))).ok();
         let mut last = InUse::default();
         let mut written = true;
         loop {
-            if written && RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
+            if written && RegNotifyChangeKeyValue(k.0, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e.0), true).is_err() {
                 return;
             }
             let mut now = InUse { microphone: ears.as_mut().map(|e| e.recording()).unwrap_or_default(), camera: using("webcam") };
@@ -80,7 +101,7 @@ pub fn watch(post: Post<InUse>) {
                 last = now.clone();
                 post(now);
             }
-            let woke = WaitForMultipleObjects(&[e, mic], false, INFINITE);
+            let woke = WaitForMultipleObjects(&[e.0, mic.0], false, INFINITE);
             if woke == WAIT_FAILED {
                 return;
             }

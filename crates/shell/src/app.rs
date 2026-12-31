@@ -343,7 +343,7 @@ pub struct App {
     /// Temporary in-game override when toggling Ctrl+Alt+Win while a game is focused; clears on exit.
     pub game_win_override: Option<bool>,
     /// When the Windows key was pressed in a game, for as long as what it opened is there.
-    called: Option<Instant>,
+    pub(crate) called: Option<Instant>,
     visible: bool,
     listening: bool,
     used: (String, i64),
@@ -1586,6 +1586,9 @@ impl App {
                 self.end_switch();
             }
             self.activated();
+            if self.stage_launch.is_some() || self.stage_anim.is_some() || self.stage_wait.is_some() {
+                self.look_around();
+            }
             self.raise();
             self.refresh_kbd(h, false);
         }
@@ -2703,12 +2706,12 @@ impl App {
         let active_prog_ids: std::collections::HashSet<String> = st.tasks.iter().filter(|t| st.mark(t).0 != os::buttons::Progress::None).map(|t| t.id.clone()).collect();
         st.progress_vel.retain(|id, _| active_prog_ids.contains(id));
         let stage_enabled = st.cfg.bar.stage.enabled;
-        if stage_enabled {
+        if stage_enabled && refresh_pairs {
             // Prune StageFlow only for truly closed windows (`!IsWindow`), NEVER wiping cloaked windows on other Virtual Desktops!
             let valid_desks = wins::all_desktop_ids();
             self.stage_mgr.prune_dead(wins::exists, &valid_desks);
             self.stage_snapshots.retain(|h, _| wins::exists(*h));
-        } else if !self.stage_snapshots.is_empty() {
+        } else if !stage_enabled && !self.stage_snapshots.is_empty() {
             self.stage_snapshots.clear();
         }
         st.icons.borrow_mut().retain(|k, _| k.strip_prefix("button:").is_none_or(|k| k.split(':').next().and_then(|h| h.parse().ok()).is_some_and(|h: isize| st.app_buttons.contains_key(&h))));
@@ -2718,7 +2721,7 @@ impl App {
             self.close(!self.soft);
         }
         let mut desk_changed = false;
-        if stage_enabled {
+        if stage_enabled && refresh_pairs {
             // Check for Virtual Desktop switch BEFORE `activated()` so `stage_on_focus()` never runs
             // with the new desktop's windows while `stage_mgr.current_desktop` still points at the old desktop!
             let cur_desk = wins::current_desktop_id();
@@ -2731,7 +2734,7 @@ impl App {
                 let active_for_desk = if self.st.wins.iter().any(|w| w.hwnd == fg_h) { fg_h } else { self.st.active };
                 let snap = self.stage_snapshot();
                 let work = self.stage_work_areas();
-                let cfg = self.st.cfg.bar.stage.clone();
+                let cfg = self.stage_config();
                 let active_ok = !self.game && !self.run.trial && !self.run.hands_off;
                 let fx = self.stage_mgr.set_desktop(cur_desk, &snap, active_for_desk, &cfg, &work, active_ok);
                 if active_ok {
@@ -2754,12 +2757,30 @@ impl App {
         }
         if self.panel() == Some(&What::Switcher) {
             let live: std::collections::HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
-            let dead: Vec<isize> = self.switch_all.iter().copied().filter(|h| !live.contains(h)).collect();
+            let mut dead: Vec<isize> = self.switch_all.iter().copied().filter(|h| !live.contains(h)).collect();
+            if self.st.stage_switcher_active() {
+                for s in &self.switch_stages_all {
+                    match s {
+                        SwitchStage::Group { windows, .. } => {
+                            for &h in windows {
+                                if !live.contains(&h) && !dead.contains(&h) {
+                                    dead.push(h);
+                                }
+                            }
+                        }
+                        SwitchStage::Floating(h) => {
+                            if !live.contains(h) && !dead.contains(h) {
+                                dead.push(*h);
+                            }
+                        }
+                    }
+                }
+            }
             for h in dead {
                 self.leave_switcher(h);
             }
         }
-        if stage_enabled && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off {
+        if stage_enabled && refresh_pairs && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off {
             let snap = self.stage_snapshot();
             let (pend_restore, pend_tuck) = self.stage_pending_lists();
             self.stage_mgr.sync_windows_with_pending(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping, &pend_restore, &pend_tuck);
@@ -2867,6 +2888,10 @@ impl App {
         if prev_screens != (self.covered.clone(), self.played.clone()) {
             self.sync_match_dwm();
             if self.st.cfg.bar.stage.enabled && !self.game {
+                let active_mon = self.stage_launch.as_ref().map(|l| l.monitor).or_else(|| self.stage_anim.as_ref().map(|p| p.monitor)).or_else(|| self.stage_wait.as_ref().map(|w| w.monitor));
+                if active_mon.is_some_and(|m| self.covered.contains(&m) || self.played.contains(&m)) {
+                    self.stage_abort_pending();
+                }
                 self.stage_sync_strips();
             }
         }
@@ -3401,6 +3426,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if self.panel() == Some(&What::Voice) && what != What::Voice && self.st.voice_phase.active() {
+            self.voice_cancel();
+        }
         if let What::Settings(page) = what {
             if self.panel() == Some(&What::Preview) {
                 self.close_preview();
@@ -3708,6 +3736,9 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Voice || (p.what == What::Start && self.st.voice_phase.active()) {
+            self.voice_cancel();
+        }
         if p.what == What::Start {
             self.search_leaves();
         }
@@ -4142,7 +4173,7 @@ impl App {
                     if let Some(gid) = self.stage_mgr.group_of(wh) {
                         let snap = self.stage_snapshot();
                         let work = self.stage_work_areas();
-                        let cfg = self.st.cfg.bar.stage.clone();
+                        let cfg = self.stage_config();
                         let fx = self.stage_mgr.move_group_to_monitor(gid, dest_mon, true, false, &snap, &cfg, &work);
                         self.stage_animate_and_execute(fx, Some(dest_mon), None);
                     }
@@ -4938,6 +4969,10 @@ impl App {
         match was {
             What::Welcome(_) if !matches!(next, Some(What::Welcome(_))) && !self.st.cfg.general.welcomed => {
                 self.set(|c| c.general.welcomed = true);
+                if !self.memory.bar_prompted {
+                    self.memory.bar_prompted = true;
+                    self.remember();
+                }
                 if self.st.can_install && self.st.want_install && !self.run.trial && !self.run.hands_off {
                     self.install_and_handover(matches!(next, Some(What::Tour(_))));
                 }
@@ -5283,16 +5318,12 @@ impl App {
             }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
-            if was.bar.edge != now.bar.edge && now.bar.edge.vertical() {
-                // Smartly keep StageFlow on the opposite edge whenever the bar moves to Left/Right.
-                self.st.cfg.bar.stage.side = self.st.cfg.bar.effective_stage_side();
-                self.unsaved.config = true;
-            }
             self.start_over();
-            if was.bar.edge != now.bar.edge && self.st.cfg.bar.stage.enabled {
-                self.stage_host.hide_all();
-                self.stage_sync_strips();
-            }
+        }
+        if was.bar.effective_stage_side() != now.bar.effective_stage_side() && now.bar.stage.enabled {
+            (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover) = (None, None, None, None);
+            self.stage_host.hide_all();
+            self.stage_sync_strips();
         }
         if was.general.clocks != now.general.clocks {
             self.places();
@@ -5303,19 +5334,12 @@ impl App {
             self.st.now = util::local_now();
             self.dirty |= topic::CLOCK;
         }
+        if was.general.tips_enabled != now.general.tips_enabled {
+            self.schedule_hidden_tip();
+        }
         let g = |c: &Config| {
             let g = &c.general;
-            (
-                g.replace_taskbar,
-                (g.quiet_windows, g.welcomed),
-                g.win_key,
-                g.alt_tab,
-                g.media_keys,
-                (g.clips_key && c.feeds.clipboard, g.fold_key),
-                c.bar.reserve_space,
-                c.bar.hide,
-                c.bar.edge_gap.to_bits(),
-            )
+            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key), c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -5353,6 +5377,18 @@ impl App {
         }
         if was.search.warm && !now.search.warm {
             jobs::ai_warm_sleep(&self.link, false);
+            crate::voice_engine::unload_warm_whisper();
+            self.st.voice_warm = false;
+        }
+        if was.voice != now.voice {
+            if was.voice.model != now.voice.model {
+                self.st.voice_ready = crate::voice_engine::is_ready(now.voice.model);
+                self.st.voice_disk_bytes = crate::voice_engine::voice_disk_bytes();
+            }
+            if !now.voice.enabled && self.st.voice_phase.active() {
+                self.voice_cancel();
+            }
+            self.sync_voice_keys();
         }
         if was.search.local_idle != now.search.local_idle {
             self.ai_manually_unloaded = false;
@@ -5371,7 +5407,7 @@ impl App {
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.magnify_style != now.bar.magnify_style {
             self.recolour = true;
         }
-        if was.bar.pill_size != now.bar.pill_size || was.bar.order.contains(&Island::Pill) != now.bar.order.contains(&Island::Pill) {
+        if was.bar.pill_size != now.bar.pill_size || was.bar.edge_gap.to_bits() != now.bar.edge_gap.to_bits() || was.bar.order.contains(&Island::Pill) != now.bar.order.contains(&Island::Pill) {
             self.reserve();
         }
         if was.home.media_disabled != now.home.media_disabled {
@@ -5388,7 +5424,7 @@ impl App {
                 if now.bar.stage.enabled {
                     self.stage_engage();
                     if !self.run.trial && !self.run.hands_off && !self.game {
-                        self.say(tr("StageFlow is on"), tr("Alt + Tab now switches stages. Drag cards from the edge to group apps."));
+                        self.notify_self("toggle-stage", tr("StageFlow is on"), tr("Alt + Tab now switches stages. Drag cards from the edge to group apps."), 5, To::SelfToggle, None);
                         // Offer the 8-step ELI5 StageFlow tutorial automatically once on very first enable.
                         if !self.st.seen.iter().any(|s| s.starts_with("stageflow-")) {
                             let mon = self.here();
@@ -5400,7 +5436,7 @@ impl App {
                     if !self.run.trial && !self.run.hands_off && !self.game {
                         let body =
                             if for_ws { tr("Turned off for your workspace. Alt + Tab now switches single windows.") } else { tr("All windows are back. Alt + Tab now switches single windows.") };
-                        self.say(tr("StageFlow is off"), body);
+                        self.notify_self("toggle-stage", tr("StageFlow is off"), body, 4, To::SelfToggle, None);
                     }
                 }
             } else if now.bar.stage.enabled {
@@ -5423,7 +5459,8 @@ impl App {
                     }
                 }
                 if was.bar.stage.grouping != now.bar.stage.grouping {
-                    let fx = self.stage_mgr.regroup_current_desktop(&snap, &now.bar.stage, &work);
+                    let scfg = self.stage_config();
+                    let fx = self.stage_mgr.regroup_current_desktop(&snap, &scfg, &work);
                     self.stage_animate_and_execute(fx, None, None);
                 } else {
                     self.stage_mgr.sync_windows(&snap, &now.bar.stage.excluded, now.bar.stage.grouping);
@@ -5698,6 +5735,11 @@ impl App {
     fn leave(&mut self) {
         self.revert_match_try_on_exit();
         os::match_win::reset_all_dwm();
+        if let Some(d) = self.voice_duck.take() {
+            d.restore_sync();
+        }
+        self.voice_cancel();
+        crate::voice_engine::unload_warm_whisper();
         self.ask_drop();
         jobs::serve_no_more();
         self.screen_time();
@@ -5743,6 +5785,13 @@ impl App {
 
     // Stage Manager v2: macOS-style focus stages + GPU 3D-tilted recent strip & sideways transitions.
 
+    /// Effective StageFlow config with `side` automatically forced to the opposite edge while the bar is vertical.
+    fn stage_config(&self) -> smooth_core::config::StageConfig {
+        let mut cfg = self.st.cfg.bar.stage.clone();
+        cfg.side = self.st.cfg.bar.effective_stage_side();
+        cfg
+    }
+
     pub fn stage_toggle(&mut self) {
         let on = !self.st.cfg.bar.stage.enabled;
         if on {
@@ -5754,14 +5803,7 @@ impl App {
         }
         self.set(|c| {
             c.bar.stage.enabled = on;
-            if on && c.bar.edge.vertical() {
-                c.bar.stage.side = c.bar.effective_stage_side();
-            }
         });
-        self.notify_self("toggle-stage", if on { tr("StageFlow on") } else { tr("StageFlow off") }, "", 3, To::SelfToggle, None);
-        if on {
-            self.maybe_first_use_guide("stageflow", "StageFlow is on", "Click a side stage to switch, or drag a card into the center to group apps.");
-        }
     }
 
     fn stage_work_areas(&self) -> HashMap<isize, (Rect, f32)> {
@@ -5884,7 +5926,7 @@ impl App {
     }
 
     fn stage_strip_layouts(&self, s: &Overlay) -> Vec<smooth_core::stage::StripCardLayout> {
-        let cfg = &self.st.cfg.bar.stage;
+        let cfg = self.stage_config();
         let groups = self.stage_mgr.strip_groups(s.m.id);
         let items: Vec<(u64, f32)> = groups.iter().map(|g| (g.id, self.stage_mgr.aspect_of(g))).collect();
         let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
@@ -5905,7 +5947,7 @@ impl App {
         let cur_desk = wins::current_desktop_id();
         let snap = self.stage_snapshot();
         let work = self.stage_work_areas();
-        let cfg = self.st.cfg.bar.stage.clone();
+        let cfg = self.stage_config();
         let fx = self.stage_mgr.set_desktop(cur_desk, &snap, self.st.active, &cfg, &work, true);
         wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
         let active_mon = self.st.wins.iter().find(|w| w.hwnd == self.st.active).map(|w| w.monitor);
@@ -6017,7 +6059,7 @@ impl App {
         let mon = self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor);
         let snap = self.stage_snapshot();
         let work = self.stage_work_areas();
-        let cfg = self.st.cfg.bar.stage.clone();
+        let cfg = self.stage_config();
         let fx = self.stage_mgr.on_focus(h, &snap, &cfg, &work);
         self.stage_animate_and_execute(fx, mon, None);
     }
@@ -6178,7 +6220,7 @@ impl App {
                 let m = s.m.clone();
                 let bar_hwnd = s.show;
                 let work = wins::work_area(m.id).unwrap_or_else(|| rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32));
-                let cfg = &self.st.cfg.bar.stage;
+                let cfg = self.stage_config();
                 let layouts = self.stage_strip_layouts(s);
                 let top_card = layouts.first().copied();
                 let default_tilt_y = match cfg.side {
@@ -6424,11 +6466,34 @@ impl App {
         self.stage_sync_strips();
     }
 
+    /// True if an in-flight StageFlow transition on `mon` must abort (game/fullscreen or Virtual Desktop changed).
+    fn stage_transition_blocked(&self, mon: isize) -> bool {
+        if self.game || self.covered.contains(&mon) || self.played.contains(&mon) {
+            return true;
+        }
+        if wins::current_desktop_id() != self.stage_mgr.current_desktop() {
+            return true;
+        }
+        let fg = wins::foreground();
+        if fg != 0 && !self.stage_host.is_own_window(fg) && !self.screens.iter().any(|s| s.input == fg) {
+            let fg_full = wins::fullscreen(fg);
+            if fg_full == Some(mon) || (self.st.cfg.games.step_aside && self.plays(fg, fg_full.is_some()).2) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Phase 2 launcher: waits non-blockingly behind Frame 0 until outgoing windows actually become iconic
     /// (typically 1–2 frames, capped at 64 ms), then launches the GPU 3D flight + synchronized strip pose!
     fn stage_launch_ready(&mut self) {
         self.cancel(Tick::StageLaunch);
         let Some(l) = self.stage_launch.take() else { return };
+        if self.stage_transition_blocked(l.monitor) {
+            self.stage_abort_pending();
+            self.after(Tick::Windows, 0);
+            return;
+        }
         let all_tucked = l.tucks.iter().all(|&h| !wins::exists(h) || wins::is_iconic(h));
         if !all_tucked && l.started.elapsed() < Duration::from_millis(64) {
             self.stage_launch = Some(l);
@@ -6453,6 +6518,11 @@ impl App {
         self.cancel(Tick::StageFinish);
         self.stage_launch = None;
         let Some(p) = self.stage_anim.take() else { return };
+        if self.stage_transition_blocked(p.monitor) {
+            self.stage_abort_pending();
+            self.after(Tick::Windows, 0);
+            return;
+        }
         self.stage_just_landed = std::mem::take(&mut self.stage_flying_out);
 
         // STEP 1 (ZERO DELAY): Hand off landed outgoing flights straight to the real 3D strip cards FIRST
@@ -6529,6 +6599,11 @@ impl App {
     fn stage_wait_ready(&mut self) {
         self.cancel(Tick::StageWaitReady);
         let Some(mut w) = self.stage_wait.take() else { return };
+        if self.stage_transition_blocked(w.monitor) {
+            self.stage_abort_pending();
+            self.after(Tick::Windows, 0);
+            return;
+        }
         if w.fading {
             self.stage_cleanup_fx();
             return;
@@ -6628,7 +6703,7 @@ impl App {
         let from_card = self.stage_card_pose(monitor, group_id);
         let snap = self.stage_snapshot();
         let work = self.stage_work_areas();
-        let cfg = self.st.cfg.bar.stage.clone();
+        let cfg = self.stage_config();
         let fx = self.stage_mgr.merge_into_active(monitor, group_id, &snap, &cfg, &work);
         self.stage_animate_and_execute(fx, Some(monitor), from_card);
     }
@@ -6723,7 +6798,7 @@ impl App {
         let from_card = self.stage_card_pose(monitor, group_id);
         let snap = self.stage_snapshot();
         let work = self.stage_work_areas();
-        let cfg = self.st.cfg.bar.stage.clone();
+        let cfg = self.stage_config();
         let fx = match focus_hwnd {
             Some(h) => self.stage_mgr.switch_to_hwnd(monitor, group_id, h, &snap, &cfg, &work),
             None => self.stage_mgr.switch_to(monitor, group_id, &snap, &cfg, &work),
@@ -6878,7 +6953,7 @@ impl App {
                     }
                     let snap = self.stage_snapshot();
                     let work = self.stage_work_areas();
-                    let cfg = self.st.cfg.bar.stage.clone();
+                    let cfg = self.stage_config();
                     let fx = self.stage_mgr.move_group_to_monitor(group_id, dest_mon, park_only, shift, &snap, &cfg, &work);
                     self.stage_animate_and_execute(fx, Some(dest_mon), None);
                 } else if ready_to_merge {
@@ -6923,7 +6998,7 @@ impl App {
     }
 
     fn stage_monitor_occluded(&self, s: &Overlay) -> bool {
-        let cfg = &self.st.cfg.bar.stage;
+        let cfg = self.stage_config();
         if self.stage_mgr.is_desktop_revealed(s.m.id) {
             return false;
         }
@@ -6954,7 +7029,7 @@ impl App {
             return;
         }
         let (cx, cy) = self.pointer();
-        let cfg = &self.st.cfg.bar.stage;
+        let cfg = self.stage_config();
         let at_edge = self.screens.iter().any(|s| {
             cy >= s.m.y
                 && cy < s.m.y + s.m.h
@@ -7066,8 +7141,8 @@ impl App {
         }
     }
 
-    fn stage_sync_strips(&mut self) {
-        let cfg = &self.st.cfg.bar.stage;
+    pub(crate) fn stage_sync_strips(&mut self) {
+        let cfg = self.stage_config();
         if !cfg.enabled || self.game || self.run.trial || self.run.hands_off {
             self.stage_host.hide_all();
             return;
@@ -7239,7 +7314,7 @@ pub fn next_game_state(current: bool, detected: bool, coming: bool, switching: b
 
 /// Every setting that controls keyboard/mouse hooks or Shift+drag window zones.
 /// Any change here must immediately re-run `sync_keys()` without requiring a restart.
-pub fn keys_sync_signature(c: &Config) -> [bool; 16] {
+pub fn keys_sync_signature(c: &Config) -> [bool; 18] {
     let g = &c.general;
     [
         g.win_key,
@@ -7258,6 +7333,8 @@ pub fn keys_sync_signature(c: &Config) -> [bool; 16] {
         c.bar.stage.shortcut,
         c.bar.stage.enabled,
         c.bar.stage.desktop_click,
+        c.voice.enabled,
+        c.voice.enabled && c.voice.alt_space,
     ]
 }
 

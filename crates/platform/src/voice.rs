@@ -94,7 +94,9 @@ fn pick_endpoint(e: &IMMDeviceEnumerator, flow: EDataFlow, wanted_id: &str) -> R
         if !wanted_id.trim().is_empty() {
             let wide: Vec<u16> = wanted_id.encode_utf16().chain(std::iter::once(0)).collect();
             if let Ok(d) = e.GetDevice(PCWSTR(wide.as_ptr())) {
-                return Ok(d);
+                if d.GetState().is_ok_and(|s| s == DEVICE_STATE_ACTIVE) {
+                    return Ok(d);
+                }
             }
         }
         e.GetDefaultAudioEndpoint(flow, eConsole)
@@ -125,9 +127,8 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        // Detach on cancel/drop so a stalled Bluetooth/WASAPI driver never blocks the UI thread.
+        let _ = self.handle.take();
     }
 }
 
@@ -204,6 +205,8 @@ fn capture_loop(input_device: String, stop: Arc<AtomicBool>, on_level: Post<f32>
                 Err(err) => {
                     if err.code() == AUDCLNT_E_DEVICE_INVALIDATED {
                         on_error("Microphone disconnected".into());
+                    } else {
+                        on_error("Could not read microphone".into());
                     }
                     stop.store(true, Relaxed);
                     break;
@@ -249,6 +252,10 @@ fn capture_loop(input_device: String, stop: Arc<AtomicBool>, on_level: Post<f32>
 
     let _ = unsafe { client.Stop() };
     let _ = unsafe { SetEvent(evt) };
+    if samples.len() >= MAX_SAMPLES && !stop.load(Relaxed) {
+        on_level(0.0);
+        on_error("__MAX_SAMPLES__".into());
+    }
     let duration_ms = ((samples.len() as u64 * 1000) / SAMPLE_RATE as u64).max(started.elapsed().as_millis() as u64).min(u32::MAX as u64) as u32;
     CapturedAudio { samples, duration_ms, peak_rms }
 }
@@ -277,6 +284,9 @@ pub fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
     out
 }
 
+/// Serializes duck/restore lifecycles so rapid restarts never snapshot a ducked 20% volume as `orig`.
+static DUCK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// RAII handle that smoothly ducks other active audio sessions to 20% while held,
 /// and smoothly restores their exact original volumes when dropped.
 pub struct MediaDuckGuard {
@@ -290,6 +300,16 @@ impl MediaDuckGuard {
         let handle = std::thread::Builder::new().name("voice-duck".into()).spawn(move || duck_thread(output_device, rx)).ok();
         Self { tx: Some(tx), handle }
     }
+
+    /// Synchronously restore ducked sessions (used on app exit so volumes are never left at 20%).
+    pub fn restore_sync(mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 impl Drop for MediaDuckGuard {
@@ -297,12 +317,17 @@ impl Drop for MediaDuckGuard {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(());
         }
-        // Detach or wait briefly so the restore ramp finishes cleanly without blocking UI.
+        // Detach so the ~72 ms restore ramp finishes cleanly without blocking the UI thread;
+        // `DUCK_LOCK` guarantees any subsequent `MediaDuckGuard::start` waits for it to finish.
         let _ = self.handle.take();
     }
 }
 
 fn duck_thread(output_device: String, rx: mpsc::Receiver<()>) {
+    let _guard = DUCK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if rx.try_recv().is_ok() {
+        return;
+    }
     let _com = ComGuard::init();
     let Ok(e) = enumerator() else { return };
     let Ok(dev) = pick_endpoint(&e, eRender, &output_device) else { return };

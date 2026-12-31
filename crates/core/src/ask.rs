@@ -268,39 +268,52 @@ impl Tool {
                 "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
                 "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
                 "Write-Output '@@SMOOVE:15:Downloading Claude Code installer...'; ",
-                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://claude.ai/install.ps1').Content; ",
+                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 'https://claude.ai/install.ps1').Content; ",
+                "if ($s -is [byte[]]) { $s = [Text.Encoding]::UTF8.GetString($s) }; ",
                 "Write-Output '@@SMOOVE:30:Running Claude Code installer...'; ",
-                "Invoke-Expression $s; ",
+                "$ErrorActionPreference = 'Continue'; & ([ScriptBlock]::Create($s)); ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
-                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:USERPROFILE\\.local\\bin\"; ",
+                "$p = [Environment]::ExpandEnvironmentVariables(([Environment]::GetEnvironmentVariable('Path','Machine')) + ';' + ([Environment]::GetEnvironmentVariable('Path','User'))); ",
+                "$env:Path = $p + ';' + \"$env:USERPROFILE\\.local\\bin\"; ",
                 "if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { throw 'Claude Code installed, but claude.exe was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
             )),
             Tool::Codex => Some(concat!(
                 "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
-                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
+                "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Continue'; $env:CI = '1'; ",
                 "Write-Output '@@SMOOVE:15:Preparing OpenAI Codex CLI...'; ",
+                "$ok = $false; ",
                 "if (Get-Command npm -ErrorAction SilentlyContinue) { ",
                 "$env:NPM_CONFIG_PREFIX = \"$env:APPDATA\\npm\"; New-Item -ItemType Directory -Force -Path $env:NPM_CONFIG_PREFIX | Out-Null; ",
-                "Write-Output '@@SMOOVE:35:Installing via npm (user scope)...'; npm install -g @openai/codex --no-fund --no-audit --loglevel=error } ",
-                "elseif (Get-Command winget -ErrorAction SilentlyContinue) { Write-Output '@@SMOOVE:35:Installing via winget (user scope)...'; winget install -e --id OpenAI.Codex --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity } ",
-                "else { Write-Output '@@SMOOVE:35:Downloading official Codex installer...'; $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://chatgpt.com/codex/install.ps1').Content; Invoke-Expression $s }; ",
+                "Write-Output '@@SMOOVE:35:Installing via npm (user scope)...'; npm install -g @openai/codex --no-fund --no-audit --loglevel=error; ",
+                "if ($LASTEXITCODE -eq 0) { $ok = $true } }; ",
+                "if (-not $ok -and (Get-Command winget -ErrorAction SilentlyContinue)) { ",
+                "Write-Output '@@SMOOVE:45:Installing via winget (user scope)...'; winget install -e --id OpenAI.Codex --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity; ",
+                "if ($LASTEXITCODE -eq 0) { $ok = $true } }; ",
+                "if (-not $ok) { ",
+                "Write-Output '@@SMOOVE:55:Downloading official Codex installer...'; ",
+                "$ErrorActionPreference = 'Stop'; $s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 'https://chatgpt.com/codex/install.ps1').Content; ",
+                "if ($s -is [byte[]]) { $s = [Text.Encoding]::UTF8.GetString($s) }; ",
+                "$ErrorActionPreference = 'Continue'; & ([ScriptBlock]::Create($s)) }; ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
-                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:APPDATA\\npm\"; ",
+                "$p = [Environment]::ExpandEnvironmentVariables(([Environment]::GetEnvironmentVariable('Path','Machine')) + ';' + ([Environment]::GetEnvironmentVariable('Path','User'))); ",
+                "$env:Path = $p + ';' + \"$env:APPDATA\\npm;$env:LOCALAPPDATA\\Microsoft\\WinGet\\Links;$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin;$env:USERPROFILE\\.local\\bin\"; ",
                 "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { throw 'Codex CLI installed, but codex was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
             )),
             Tool::Gemini => Some(concat!(
                 "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ",
                 "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; $env:CI = '1'; ",
                 "Write-Output '@@SMOOVE:15:Downloading Antigravity CLI installer...'; ",
-                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://antigravity.google/cli/install.ps1').Content; ",
+                "$s = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 'https://antigravity.google/cli/install.ps1').Content; ",
+                "if ($s -is [byte[]]) { $s = [Text.Encoding]::UTF8.GetString($s) }; ",
                 "Write-Output '@@SMOOVE:30:Running Antigravity CLI installer...'; ",
-                "Invoke-Expression $s; ",
+                "$ErrorActionPreference = 'Continue'; & ([ScriptBlock]::Create($s)); ",
                 "Write-Output '@@SMOOVE:85:Verifying installation...'; ",
-                "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') + ';' + \"$env:LOCALAPPDATA\\agy\\bin\"; ",
+                "$p = [Environment]::ExpandEnvironmentVariables(([Environment]::GetEnvironmentVariable('Path','Machine')) + ';' + ([Environment]::GetEnvironmentVariable('Path','User'))); ",
+                "$env:Path = $p + ';' + \"$env:LOCALAPPDATA\\agy\\bin\"; ",
                 "if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { throw 'Antigravity CLI installed, but agy.exe was not found in PATH.' }; ",
-                "Write-Output '@@SMOOVE:100:Installed' } catch { Write-Error $_.Exception.Message; exit 1 }"
+                "Write-Output '@@SMOOVE:100:Installed' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
             )),
             Tool::GeminiCli | Tool::Ollama | Tool::LmStudio => None,
         }
@@ -347,15 +360,32 @@ pub fn parse_install_progress(line: &str) -> Option<(SetupPhase, u8, String)> {
 /// Extract the first `https://` OAuth/login URL from a line of CLI output, stripping ANSI escapes and trailing punctuation.
 pub fn extract_login_url(line: &str) -> Option<String> {
     let clean = strip_ansi(line);
-    let start = clean.find("https://")?;
-    let raw = &clean[start..];
-    let end = raw.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '`')).unwrap_or(raw.len());
-    let url = raw[..end].trim_end_matches(['.', ',', ';', ':']);
-    // Ignore bare homepage or installer URLs; accept real OAuth / login / auth / device links.
-    if url.len() < 16 || url.ends_with("/install.ps1") {
-        return None;
+    let mut rest = clean.as_str();
+    let mut fallback: Option<String> = None;
+    while let Some(start) = rest.find("https://") {
+        let raw = &rest[start..];
+        let end = raw.find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | '`')).unwrap_or(raw.len());
+        let url = raw[..end].trim_end_matches(['.', ',', ';', ':']);
+        if url.len() >= 16 && !url.ends_with("/install.ps1") {
+            let low = url.to_ascii_lowercase();
+            if low.contains("oauth")
+                || low.contains("login")
+                || low.contains("auth")
+                || low.contains("device")
+                || low.contains("signin")
+                || low.contains("sign-in")
+                || low.contains("accounts.google.com")
+                || low.contains("authorize")
+            {
+                return Some(url.to_string());
+            }
+            if fallback.is_none() {
+                fallback = Some(url.to_string());
+            }
+        }
+        rest = &raw[end..];
     }
-    Some(url.to_string())
+    fallback
 }
 
 /// Extract a one-time device login code (e.g. `ABCD-1234` or `WXYZ-9876`) from a line of CLI output.
@@ -380,17 +410,32 @@ pub fn extract_device_code(line: &str) -> Option<String> {
     None
 }
 
-/// Strip basic ANSI escape sequences (`ESC [ ... m` etc.) so URL/code parsing never breaks on coloured CLI output.
+/// Strip ANSI CSI (`ESC [ ...`) and OSC (`ESC ] ... BEL` / `ESC \`) escape sequences so URL/code parsing never breaks.
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for next in chars.by_ref() {
-                if ('@'..='~').contains(&next) {
-                    break;
+        if c == '\x1b' {
+            match chars.peek() {
+                Some(&'[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
                 }
+                Some(&']') => {
+                    chars.next();
+                    let mut prev_esc = false;
+                    for next in chars.by_ref() {
+                        if next == '\x07' || (prev_esc && next == '\\') {
+                            break;
+                        }
+                        prev_esc = next == '\x1b';
+                    }
+                }
+                _ => {}
             }
         } else {
             out.push(c);

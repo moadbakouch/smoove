@@ -9,9 +9,12 @@ use smooth_core::i18n::tr;
 use smooth_platform::child::Leash;
 use smooth_platform::util;
 
+static NEXT_CHAT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Chat {
     pub fn new(who: Who) -> Chat {
-        Chat { id: 0, tool: who.tool, model: who.model, turns: vec![], stage: Asked::Ready }
+        let session_id = NEXT_CHAT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Chat { id: 0, session_id, tool: who.tool, model: who.model, turns: vec![], stage: Asked::Ready }
     }
     /// Another question. Returns everything the tool has to be told.
     fn begin(&mut self, question: &str) -> jobs::Question {
@@ -19,7 +22,7 @@ impl Chat {
         let before = self.turns.clone();
         self.turns.push(Turn { question: question.into(), answer: String::new() });
         self.stage = Asked::Busy(Stage::Starting);
-        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true, idle: smooth_core::config::LocalIdle::Short, warm: false, chat_id: self.id }
+        jobs::Question { tool: self.tool, model: self.model.clone(), before, text: question.into(), fast: true, idle: smooth_core::config::LocalIdle::Short, warm: false, chat_id: self.session_id }
     }
     /// What has come so far. When it is over, returns what there is to say about it.
     fn hear(&mut self, h: Heard) -> Option<String> {
@@ -177,7 +180,8 @@ impl App {
     pub fn ask_talk(&mut self, id: u64) {
         let Some(t) = self.st.talks.get(id).cloned() else { return };
         self.ask_drop();
-        self.st.chat = Some(Chat { id, tool: t.tool, model: t.model, turns: t.turns, stage: Asked::Ready });
+        let session_id = NEXT_CHAT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.st.chat = Some(Chat { id, session_id, tool: t.tool, model: t.model, turns: t.turns, stage: Asked::Ready });
         self.st.drafts.insert(Field::Search, TextBox::default());
         self.ask_view(AskView::Talk);
     }

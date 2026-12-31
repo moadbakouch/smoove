@@ -106,12 +106,11 @@ pub fn draw(ui: &mut Ui, step: u8) {
         2 => {
             head(ui, &mut a, tr("What do you want on your bar?"), tr("Click any preset or pill — your bar updates live."));
             let order = &st.cfg.bar.order;
-            let keep_folders = !st.folders.is_empty() || order.contains(&Island::Folders);
+            let has_folders = !st.folders.is_empty();
             let set_preset = |p: Preset| {
                 Act::Set(Rc::new(move |c| {
-                    let had_folders = keep_folders || c.bar.order.contains(&Island::Folders);
                     c.bar.order = p.islands().to_vec();
-                    if had_folders && !c.bar.order.contains(&Island::Folders) {
+                    if has_folders && !c.bar.order.contains(&Island::Folders) {
                         let pos = c.bar.order.iter().position(|i| *i == Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
                         c.bar.order.insert(pos, Island::Folders);
                     }

@@ -34,6 +34,27 @@ impl StoreLink {
     }
 }
 
+/// Where live SmooveDrop transfer progress is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmooveDropProgress {
+    #[default]
+    Pill,
+    Notifications,
+    Both,
+    Off,
+}
+
+impl SmooveDropProgress {
+    pub fn show_in_pill(self) -> bool {
+        matches!(self, Self::Pill | Self::Both)
+    }
+
+    pub fn show_in_notifications(self) -> bool {
+        matches!(self, Self::Notifications | Self::Both)
+    }
+}
+
 /// Full LocalSend v2 configuration parity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -51,6 +72,7 @@ pub struct LanShareCfg {
     pub auto_accept: bool,
     pub pin: String,
     pub pause_in_games: bool,
+    pub progress: SmooveDropProgress,
 }
 
 impl Default for LanShareCfg {
@@ -63,12 +85,13 @@ impl Default for LanShareCfg {
             fingerprint: String::new(),
             port: DEFAULT_PORT,
             multicast_addr: DEFAULT_MULTICAST_ADDR.into(),
-            https: false,
+            https: true,
             legacy_subnet_scan: false,
             save_dir: String::new(),
             auto_accept: false,
             pin: String::new(),
             pause_in_games: true,
+            progress: SmooveDropProgress::Pill,
         }
     }
 }
@@ -114,6 +137,116 @@ pub struct Peer {
     pub ip: String,
     pub port: u16,
     pub https: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferDirection {
+    Send,
+    Receive,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferFile {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransferStatus {
+    PendingAccept,
+    Active,
+    Done,
+    Rejected,
+    Cancelled,
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LanTransfer {
+    pub session_id: String,
+    pub direction: TransferDirection,
+    pub peer_alias: String,
+    pub peer_model: String,
+    pub files: Vec<TransferFile>,
+    pub current_file: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub speed_bps: f64,
+    pub status: TransferStatus,
+    pub saved_dir: String,
+}
+
+impl LanTransfer {
+    pub fn fraction(&self) -> f32 {
+        if self.bytes_total == 0 {
+            if matches!(self.status, TransferStatus::Done) {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            (self.bytes_done as f64 / self.bytes_total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingOffer {
+    pub session_id: String,
+    pub sender_alias: String,
+    pub sender_model: String,
+    pub files: Vec<TransferFile>,
+    pub total_bytes: u64,
+}
+
+/// Sanitize a filename received from a LAN peer so path traversal or invalid Windows characters are impossible.
+pub fn sanitize_filename(raw: &str) -> String {
+    let leaf = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let mut clean: String = leaf.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')).collect();
+    clean = clean.trim_matches(['.', ' ']).to_string();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "received_file".into()
+    } else {
+        clean
+    }
+}
+
+/// Extract and percent-decode a query parameter from a URL query string (`a=1&b=hello%20world`).
+pub fn parse_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Direct `scrcpy` Android screen-mirroring launch options.
@@ -374,7 +507,13 @@ mod tests {
         let ann = Announcement::from_cfg(&cfg, true);
         assert_eq!(ann.version, "2.0");
         assert_eq!(ann.port, 53317);
-        assert_eq!(ann.protocol, "http");
+        assert_eq!(ann.protocol, "https");
+        assert_eq!(cfg.progress, SmooveDropProgress::Pill);
+        assert!(cfg.progress.show_in_pill() && !cfg.progress.show_in_notifications());
+        assert_eq!(sanitize_filename("../../evil/..\\photo:1?.jpg"), "photo1.jpg");
+        assert_eq!(sanitize_filename(".."), "received_file");
+        assert_eq!(parse_query_param("sessionId=abc&fileId=f%201&token=t+2", "fileId").as_deref(), Some("f 1"));
+        assert_eq!(parse_query_param("sessionId=abc&token=t+2", "token").as_deref(), Some("t 2"));
         assert!(StoreLink::Ios.url().contains("id1661733229"));
         assert!(StoreLink::Android.url().contains("org.localsend.localsend_app"));
         assert!(StoreLink::All.url().contains("localsend.org/download"));

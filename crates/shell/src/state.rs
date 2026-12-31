@@ -2556,12 +2556,13 @@ warn = false
         c.lan_share.fingerprint = "fp1".into();
         c.lan_share.port = 53318;
         c.lan_share.multicast_addr = "224.0.0.168".into();
-        c.lan_share.https = true;
+        c.lan_share.https = false;
         c.lan_share.legacy_subnet_scan = true;
         c.lan_share.save_dir = "C:/Downloads".into();
         c.lan_share.auto_accept = true;
         c.lan_share.pin = "1234".into();
         c.lan_share.pause_in_games = false;
+        c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Both;
         c.voice = VoiceCfg {
             enabled: true,
             trigger: VoiceTrigger::WinHold,

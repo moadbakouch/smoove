@@ -374,7 +374,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                     let s = ui.spot(row.center(30.0, 26.0), &name, 8.0, Act::Tray(idx));
                     s.alt = Act::TrayMenu(idx);
                     s.drag = Some(format!("tray:{}", t.pin_key()));
-                    s.tip = Some(name);
+                    s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
                     ui.picture(&IconRef::File(format!("tray:{idx}")), row.center(16.0, 16.0));
                 }
                 a.cut_top(4.0);
@@ -735,7 +735,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     let s = ui.spot(q, &name, 10.0, Act::Tray(idx));
                     s.alt = Act::TrayMenu(idx);
                     s.drag = Some(format!("tray:{}", t.pin_key()));
-                    s.tip = Some(name);
+                    s.tip = Some(format!("{name} · {}", tr("Drag off or Shift+right-click to unpin")));
                     ui.picture(&IconRef::File(format!("tray:{idx}")), q.center(16.0, 16.0));
                 });
             }

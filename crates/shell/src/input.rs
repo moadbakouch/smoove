@@ -264,8 +264,12 @@ impl App {
                         let tray_key = key[5..].to_string();
                         let (slot, place) = (*slot, *place);
                         self.hide_tip();
+                        self.squeeze(n, slot, false);
                         self.feel(n, slot, place, None);
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                        if matches!(self.panel(), Some(What::Quick(_))) {
+                            self.close(false);
+                        }
                         let before = self.st.cfg.bar.pinned_tray.clone();
                         self.grab = Grab::Tray { key: tray_key.clone(), before };
                         self.drag_tray(n, &tray_key, x, y);
@@ -855,8 +859,7 @@ impl App {
             }
             Grab::Tray { before, .. } => {
                 if self.st.cfg.bar.pinned_tray != before {
-                    self.unsaved.config = true;
-                    self.later(Tick::Save, 500);
+                    self.keep_config();
                     self.dirty |= topic::TRAY | topic::VIEW;
                 }
             }
@@ -1417,9 +1420,16 @@ impl App {
     }
     /// Drag a tray icon between Control Center and the Status pill on the bar (Bottom, Top, Left, or Right).
     /// When over the Status pill drop zone, pins/reorders it live so the pill expands smoothly following the drag.
+    /// Dragging it off the Status pill unpins it immediately so the pill shrinks back smoothly.
     fn drag_tray(&mut self, n: usize, key: &str, x: f32, y: f32) {
-        let Some(r) = self.screens[n].island(Island::Status) else { return };
-        let pad = 44.0;
+        let r = if self.is_island(n, Slot::Bar(Island::Status)) {
+            self.screens[n].island(Island::Status)
+        } else {
+            let mut ctx = self.screens[n].ctx;
+            crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx).into_iter().find(|(i, _)| *i == Island::Status).map(|(_, r)| r)
+        };
+        let Some(r) = r else { return };
+        let pad = 16.0;
         let over_status = x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad;
         let vertical = self.st.cfg.bar.edge.vertical();
         let before = self.st.cfg.bar.pinned_tray.clone();

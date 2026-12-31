@@ -469,7 +469,29 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 ui.p.circle(a.cx() + 8.0, a.cy() - 7.0, 3.5, c.accent);
             }
         }
-        Island::Cpu | Island::Memory | Island::Disk | Island::Network | Island::Ai | Island::ScreenTime | Island::Spaces | Island::Wallpaper => {
+        Island::Cpu
+        | Island::Memory
+        | Island::Disk
+        | Island::Network
+        | Island::Ai
+        | Island::ScreenTime
+        | Island::Spaces
+        | Island::Wallpaper
+        | Island::SmooveDrop
+        | Island::Camera
+        | Island::PhoneMirror
+        | Island::KeepAwake => {
+            if i == Island::SmooveDrop {
+                let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
+                let ico_r = a.center(22.0, 22.0);
+                super::smoovedrop::draw_smoovedrop_icon(ui.p, ico_r, if st.cfg.lan_share.enabled { c.accent } else { c.dim }, active_tr.map(|t| t.fraction()));
+                if let Some(tr_s) = active_tr {
+                    ui.p.ring(a.cx(), a.cy(), 16.0, 2.2, tr_s.fraction(), c.accent, c.track);
+                } else if !st.lan_peers.is_empty() {
+                    ui.p.circle(a.cx() + 10.0, a.cy() - 9.0, 3.0, c.good);
+                }
+                return;
+            }
             let mem = st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32;
             let (glyph, label, col) = match i {
                 Island::Cpu => (g::CPU, percent(st.stats.cpu), load_color(&c, st.stats.cpu)),
@@ -478,18 +500,23 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                     let frac = st.stats.disks.first().map_or(0.0, |d| 1.0 - d.free as f32 / d.total.max(1) as f32);
                     (g::DISK, percent(frac), c.text)
                 }
-                Island::Network => (net_glyph(st), speed(st.stats.down.max(st.stats.up)), c.accent),
+                Island::Network => (net_glyph(st), smooth_core::qos::format_live_rate(st.stats.down.max(st.stats.up), st.cfg.qos.unit), c.accent),
                 Island::Ai => {
                     let pct = on_bar(st).next().map(|(_, w)| limit(&st.cfg.ai, w.used)).unwrap_or_else(|| "AI".into());
                     (g::BOLT, pct, c.accent)
                 }
                 Island::ScreenTime => (g::CLOCK, span(st.screen.total(Date::of(st.now))), c.text),
                 Island::Spaces => (g::SPACES, st.spaces.len().to_string(), c.text),
+                Island::Camera => (g::CAMERA, String::new(), if st.camera_frame.is_some() { c.good } else { c.text }),
+                Island::PhoneMirror => (g::PHONE, if st.adb_devices.is_empty() { String::new() } else { st.adb_devices.len().to_string() }, if st.adb_devices.is_empty() { c.text } else { c.good }),
+                Island::KeepAwake => (g::SUN, if st.keep_awake { tr("On").into() } else { String::new() }, if st.keep_awake { c.accent } else { c.dim }),
                 _ => (g::PICTURE, String::new(), c.text),
             };
-            a.cut_top(6.0);
-            ui.p.icon(glyph, a.cut_top(18.0), 14.0, col);
-            if !label.is_empty() {
+            if label.is_empty() {
+                ui.p.icon(glyph, a.center(22.0, 22.0), 15.0, col);
+            } else {
+                a.cut_top(6.0);
+                ui.p.icon(glyph, a.cut_top(18.0), 14.0, col);
                 ui.center(&label, a.cut_top(16.0), 10.0, 600, c.dim);
             }
         }
@@ -520,6 +547,29 @@ fn detail(st: &State, i: Island) -> String {
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         Island::Spaces if st.cfg.bar.stage.enabled => tr("Opening a workspace will turn off StageFlow").into(),
+        Island::SmooveDrop => {
+            if let Some(tr_s) = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active) {
+                format!("{} {}%", tr_s.peer_alias, (tr_s.fraction() * 100.0).round() as u32)
+            } else if !st.lan_peers.is_empty() {
+                format!("{} {}", st.lan_peers.len(), tr("nearby"))
+            } else {
+                String::new()
+            }
+        }
+        Island::KeepAwake => {
+            if st.keep_awake {
+                tr("On").into()
+            } else {
+                tr("Off").into()
+            }
+        }
+        Island::PhoneMirror => {
+            if st.adb_devices.is_empty() {
+                String::new()
+            } else {
+                st.adb_devices[0].model.clone()
+            }
+        }
         _ => String::new(),
     }
 }
@@ -548,6 +598,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Spaces => w("Workspaces"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::SmooveDrop => Some(("SmooveDrop".into(), Act::Toggle(What::Widget(Island::SmooveDrop)))),
+        Island::Camera => w("Camera Mirror"),
+        Island::PhoneMirror => w("Phone Mirroring"),
+        Island::KeepAwake => Some((tr("Keep awake").into(), Act::KeepAwakeToggle)),
         Island::Folders if st.folders.is_empty() => Some((tr("App folders").to_string(), Act::Open(What::Folders))),
         Island::Folders => only_folder(st).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
         Island::Status | Island::Apps => None,
@@ -760,6 +814,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
                 }
+                if st.vpn.is_some() {
+                    f.icon(g::SHIELD, 13.0, c.accent);
+                    f.gap(7.0);
+                }
                 f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
                 f.gap(8.0);
                 f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
@@ -826,7 +884,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.sized(&smooth_core::qos::format_live_rate(v, st.cfg.qos.unit), "88.8 MB/s", 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
@@ -900,6 +958,36 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             f.gap(5.0);
             return;
+        }
+        Island::SmooveDrop => {
+            let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
+            f.add(20.0, |ui, r| {
+                super::smoovedrop::draw_smoovedrop_icon(ui.p, r.center(18.0, 18.0), if st.cfg.lan_share.enabled { c.accent } else { c.dim }, active_tr.map(|t| t.fraction()));
+            });
+            if let Some(tr_s) = active_tr {
+                f.gap(6.0);
+                f.text(&format!("{}%", (tr_s.fraction() * 100.0).round() as u32), 12.5, 600, c.accent);
+            } else if !st.lan_peers.is_empty() {
+                f.gap(6.0);
+                f.text(&st.lan_peers.len().to_string(), 12.5, 600, c.good);
+            }
+        }
+        Island::Camera => {
+            f.icon(g::CAMERA, 15.0, if st.camera_frame.is_some() { c.good } else { c.text });
+        }
+        Island::PhoneMirror => {
+            f.icon(g::PHONE, 15.0, if st.adb_devices.is_empty() { c.text } else { c.good });
+            if !st.adb_devices.is_empty() {
+                f.gap(6.0);
+                f.text(&st.adb_devices.len().to_string(), 12.5, 600, c.good);
+            }
+        }
+        Island::KeepAwake => {
+            f.icon(g::SUN, 15.0, if st.keep_awake { c.accent } else { c.dim });
+            if st.keep_awake {
+                f.gap(6.0);
+                f.text(tr("Awake"), 12.5, 600, c.accent);
+            }
         }
         _ => {}
     }
@@ -1276,6 +1364,28 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 }
 
 fn pill(f: &mut Flow, st: &State) {
+    // When SmooveDrop has an active transfer and progress is routed to the Pill, show live progress cleanly inside the Main Pill!
+    if st.cfg.lan_share.progress.show_in_pill() {
+        if let Some(tr_s) = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active) {
+            let c = f.c;
+            let frac = tr_s.fraction();
+            f.gap(12.0);
+            f.add(20.0, |ui, r| {
+                super::smoovedrop::draw_smoovedrop_icon(ui.p, r.center(18.0, 18.0), c.accent, Some(frac));
+            });
+            f.gap(7.0);
+            f.text(&format!("{} {}%", tr_s.peer_alias, (frac * 100.0).round() as u32), 12.5, 600, c.text);
+            f.gap(8.0);
+            f.add(44.0, |ui, r| {
+                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                ui.p.fill(b, 2.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * frac).max(5.0), b.h), 2.5, c.accent);
+            });
+            f.gap(12.0);
+            fold_away(f, st, 8.0);
+            return;
+        }
+    }
     face(f, st);
     // What only looks in for a moment has no use for it.
     if !matches!(st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Volume | Pill::Lock) {

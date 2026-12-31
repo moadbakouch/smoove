@@ -78,7 +78,7 @@ pub fn ensure_bundle() -> Result<PhoneMirrorPaths, String> {
     }
     #[cfg(has_embedded_phone_mirror)]
     {
-        return extract_phone_mirror_zip(EMBEDDED_BUNDLE, &dir);
+        extract_phone_mirror_zip(EMBEDDED_BUNDLE, &dir)
     }
     #[cfg(not(has_embedded_phone_mirror))]
     {

@@ -451,6 +451,20 @@ impl App {
     }
 
     pub fn dropped(&mut self, files: Vec<String>, text: Option<String>) {
+        // Native Explorer drag-and-drop directly into SmooveDrop when the SmooveDrop panel/tab is open.
+        let on_smoovedrop = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
+        if on_smoovedrop && !files.is_empty() {
+            let c = self.carry.take().unwrap_or_default();
+            self.back_to(c.order);
+            self.carry_end(c.unfolded);
+            if let (Some(peer), Some(svc)) = (self.st.lan_peers.first().cloned(), &self.smoovedrop) {
+                let paths: Vec<std::path::PathBuf> = files.into_iter().map(std::path::PathBuf::from).collect();
+                svc.send_files(peer, paths);
+            } else {
+                self.say("SmooveDrop", smooth_core::i18n::tr("Open LocalSend on your phone first so it appears under Nearby devices"));
+            }
+            return;
+        }
         let found = self.under();
         let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
         let c = self.carry.take().unwrap_or_default();

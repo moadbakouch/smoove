@@ -190,6 +190,11 @@ fn control_label(ctrl: Control) -> &'static str {
         Control::ShowDesktop => tr("Show desktop"),
         Control::Settings => tr("Settings"),
         Control::Tray => tr("In the background"),
+        Control::SmooveDrop => "SmooveDrop",
+        Control::Camera => tr("Camera Mirror"),
+        Control::PhoneMirror => tr("Phone Mirroring"),
+        Control::KeepAwake => tr("Keep awake"),
+        Control::Pomodoro => tr("Pomodoro"),
     }
 }
 
@@ -216,6 +221,11 @@ fn control_desc(ctrl: Control) -> &'static str {
         Control::ShowDesktop => tr("Hide or restore open windows"),
         Control::Settings => tr("Open Smoove settings"),
         Control::Tray => tr("Apps running in the background"),
+        Control::SmooveDrop => tr("Share files & text on your Wi-Fi"),
+        Control::Camera => tr("Live webcam mirror inside Smoove"),
+        Control::PhoneMirror => tr("Mirror your Android phone screen"),
+        Control::KeepAwake => tr("Keep screen and PC awake"),
+        Control::Pomodoro => tr("Start a 25-minute focus cycle"),
     }
 }
 
@@ -242,6 +252,11 @@ fn control_glyph(ctrl: Control) -> char {
         Control::ShowDesktop => g::WINDOW,
         Control::Settings => g::SETTINGS,
         Control::Tray => g::APPS,
+        Control::SmooveDrop => g::SEND,
+        Control::Camera => g::CAMERA,
+        Control::PhoneMirror => g::PHONE,
+        Control::KeepAwake => g::SUN,
+        Control::Pomodoro => g::TIMER,
     }
 }
 
@@ -648,6 +663,25 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                 Control::StageManager => (g::SPACES, tr("StageFlow"), "", Some(st.cfg.bar.stage.enabled), Act::StageToggle),
                 Control::ShowDesktop => (g::WINDOW, tr("Show desktop"), "", None, Act::ShowDesktop),
                 Control::Settings => (g::SETTINGS, tr("Settings"), "", None, Act::Open(What::Settings(Page::General))),
+                Control::SmooveDrop => (
+                    g::SEND,
+                    "SmooveDrop",
+                    if st.cfg.lan_share.enabled { tr("On") } else { tr("Off") },
+                    Some(st.cfg.lan_share.enabled),
+                    Act::Open(What::Widget(smooth_core::config::Island::SmooveDrop)),
+                ),
+                Control::Camera => (g::CAMERA, tr("Camera Mirror"), "", Some(st.camera_frame.is_some()), Act::Open(What::Widget(smooth_core::config::Island::Camera))),
+                Control::PhoneMirror => (
+                    g::PHONE,
+                    tr("Phone Mirroring"),
+                    if st.adb_devices.is_empty() { tr("Android") } else { &st.adb_devices[0].model },
+                    Some(!st.adb_devices.is_empty()),
+                    Act::Open(What::Widget(smooth_core::config::Island::PhoneMirror)),
+                ),
+                Control::KeepAwake => (g::SUN, tr("Keep awake"), if st.keep_awake { tr("On") } else { tr("Off") }, Some(st.keep_awake), Act::KeepAwakeToggle),
+                Control::Pomodoro => {
+                    (g::TIMER, tr("Pomodoro"), if st.timer.as_ref().is_some_and(|t| t.focus) { tr("Running") } else { "25 min" }, Some(st.timer.as_ref().is_some_and(|t| t.focus)), Act::PomodoroStart)
+                }
                 _ => return,
             };
             if span >= 2 {
@@ -793,12 +827,13 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
     let foot = a.cut_bottom(36.0);
     ui.button(foot, Some(g::ADD), tr("Devices"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
     a.cut_bottom(10.0);
-    if !on {
+    if !on && st.controllers.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("Bluetooth is off"), "");
-    } else if st.net.devices.is_empty() {
+    } else if st.net.devices.is_empty() && st.controllers.is_empty() {
         ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");
     } else {
-        ui.out.body = Some((a, st.net.devices.len() as f32 * 48.0));
+        let ctrl_h = if st.controllers.is_empty() { 0.0 } else { 24.0 + st.controllers.len() as f32 * 52.0 + 8.0 };
+        ui.out.body = Some((a, ctrl_h + st.net.devices.len() as f32 * 48.0));
     }
 }
 
@@ -902,6 +937,37 @@ pub fn body(ui: &mut Ui, q: Quick) {
             }
         }
         Quick::Bluetooth => {
+            if !st.controllers.is_empty() {
+                ui.text(tr("Controllers"), a.cut_top(24.0).inset(12.0, 0.0), 11.5, 600, c.dim);
+                for ctrl in &st.controllers {
+                    let r = a.cut_top(52.0).inset(8.0, 3.0);
+                    ui.card(r);
+                    let mut q = r.inset(10.0, 6.0);
+                    ui.p.icon(g::GAME, q.cut_left(22.0), 16.0, c.accent);
+                    q.cut_left(10.0);
+                    if let Some(pct) = ctrl.battery {
+                        let col = if pct <= 15 {
+                            c.bad
+                        } else if pct <= 30 {
+                            c.warn
+                        } else {
+                            c.good
+                        };
+                        let mut br = q.cut_right(54.0);
+                        ui.right(&format!("{pct}%"), br.cut_top(18.0), 12.0, 600, col);
+                        let bar = rect(br.x + 8.0, br.y + 4.0, br.w - 8.0, 5.0);
+                        ui.p.fill(bar, 2.5, c.track);
+                        ui.p.fill(rect(bar.x, bar.y, (bar.w * (pct as f32 / 100.0)).max(5.0), bar.h), 2.5, col);
+                    }
+                    ui.text(&ctrl.name, rect(q.x, q.y + 1.0, q.w, 18.0), 13.0, 600, c.text);
+                    let sub = match ctrl.connection {
+                        smooth_platform::controllers::ConnectionKind::Bluetooth => "Bluetooth",
+                        smooth_platform::controllers::ConnectionKind::Usb => tr("USB"),
+                    };
+                    ui.text(sub, rect(q.x, q.y + 19.0, q.w, 15.0), 11.0, 400, c.dim);
+                }
+                a.cut_top(8.0);
+            }
             for d in &st.net.devices {
                 let mut r = a.cut_top(48.0).inset(12.0, 2.0);
                 ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });

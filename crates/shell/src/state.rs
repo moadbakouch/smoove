@@ -361,8 +361,20 @@ pub enum Field {
     FolderAppSearch,
     /// Inline text reply box inside a notification (`note.uid`, input index).
     NoteReply(u64, u8),
+    SmooveDropAlias,
+    PhoneIpPort,
+    PhoneCode,
     ReportName,
     ReportText,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeTab {
+    #[default]
+    Home,
+    Camera,
+    SmooveDrop,
+    Phone,
 }
 impl Field {
     /// Room for more than one line, and Enter begins the next.
@@ -627,6 +639,34 @@ pub enum Act {
     AdminHelperInstall,
     /// Remove the `SmooveAdminHelper` Scheduled Task.
     AdminHelperRemove,
+    /// Switch BoringNotch top tab inside the Main Pill (`Home | Camera | SmooveDrop | Phone`).
+    HomeTab(HomeTab),
+    /// SmooveDrop (LocalSend v2) actions.
+    SmooveDropRefresh,
+    SmooveDropRenameToggle,
+    SmooveDropQr(Option<smooth_core::lanshare::StoreLink>),
+    SmooveDropSendPick(String),
+    SmooveDropSendClipboard(String),
+    SmooveDropOfferRespond(String, bool),
+    SmooveDropCancel(String),
+    SmooveDropOpenFolder(String),
+    /// Camera Mirror controls.
+    CameraFlip,
+    CameraNext,
+    /// Bundled Android Phone Mirroring controls.
+    PhoneRefresh,
+    PhoneLaunch(Option<String>),
+    PhoneWirelessToggle,
+    PhonePair,
+    PhoneConnect,
+    PhoneToggleAudio,
+    PhoneToggleScreenOff,
+    PhoneToggleStayAwake,
+    PhoneToggleTop,
+    /// Start a 25-minute Pomodoro focus session directly.
+    PomodoroStart,
+    /// Toggle Focus Mode (hides non-task pills on the bar).
+    FocusModeToggle,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -1228,6 +1268,27 @@ pub struct State {
     pub admin_helper: bool,
     /// Active per-app QoS outbound throttle limits in bits/sec (keyed by lowercase exe path).
     pub qos_limits: BTreeMap<String, u64>,
+    /// Active BoringNotch tab inside the Main Pill (`Home | Camera | SmooveDrop | Phone`).
+    pub home_tab: HomeTab,
+    /// SmooveDrop (LocalSend v2) live peer list, incoming offer, active transfer, QR view, and error.
+    pub lan_peers: Vec<smooth_core::lanshare::Peer>,
+    pub lan_offer: Option<smooth_core::lanshare::IncomingOffer>,
+    pub lan_transfer: Option<smooth_core::lanshare::LanTransfer>,
+    pub lan_qr: Option<smooth_core::lanshare::StoreLink>,
+    pub lan_renaming: bool,
+    pub lan_error: String,
+    /// Live Camera Mirror devices, selected index, latest Direct2D frame, and error.
+    pub camera_devices: Vec<os::camera::CameraDevice>,
+    pub camera_index: usize,
+    pub camera_frame: Option<Rc<Bitmap>>,
+    pub camera_error: String,
+    /// Bundled Android Phone Mirroring devices, preset, and pairing UI state.
+    pub adb_devices: Vec<os::scrcpy::AdbDevice>,
+    pub phone_wireless_open: bool,
+    pub phone_status: String,
+    pub phone_preset: smooth_core::lanshare::ScrcpyPreset,
+    /// Connected Xbox / DualSense / DualShock / Switch Pro controllers & battery levels.
+    pub controllers: Vec<os::controllers::ControllerInfo>,
     /// Live active partial downloads in the user's Downloads folder (populated only while relevant).
     pub active_downloads: Vec<os::downloads::ActiveFileDownload>,
     /// Smoothed progress velocity per app id for live ETA on any taskbar-progress app.
@@ -1545,6 +1606,22 @@ impl State {
             fans: vec![],
             admin_helper: false,
             qos_limits: Default::default(),
+            home_tab: HomeTab::Home,
+            lan_peers: vec![],
+            lan_offer: None,
+            lan_transfer: None,
+            lan_qr: None,
+            lan_renaming: false,
+            lan_error: String::new(),
+            camera_devices: vec![],
+            camera_index: 0,
+            camera_frame: None,
+            camera_error: String::new(),
+            adb_devices: vec![],
+            phone_wireless_open: false,
+            phone_status: String::new(),
+            phone_preset: smooth_core::lanshare::ScrcpyPreset::default(),
+            controllers: vec![],
             active_downloads: vec![],
             progress_vel: Default::default(),
             note_store: Default::default(),

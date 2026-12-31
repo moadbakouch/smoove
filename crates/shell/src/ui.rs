@@ -101,6 +101,10 @@ pub mod g {
     pub const AI: char = '\u{E99A}';
     pub const HISTORY: char = '\u{E81C}';
     pub const LAMP: char = '\u{EA80}';
+    pub const PHONE: char = '\u{E8EA}';
+    pub const REFRESH: char = '\u{E72C}';
+    pub const QR: char = '\u{ED14}';
+    pub const FLIP: char = '\u{E8AB}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }

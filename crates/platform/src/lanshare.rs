@@ -378,7 +378,7 @@ fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
@@ -568,7 +568,7 @@ fn upsert_peer(shared: &Shared, peer: Peer) {
         let mut map = shared.peers.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(peer.fingerprint.clone(), (peer, Instant::now()));
         let mut v: Vec<Peer> = map.values().map(|(p, _)| p.clone()).collect();
-        v.sort_by(|a, b| a.alias.to_lowercase().cmp(&b.alias.to_lowercase()));
+        v.sort_by_key(|a| a.alias.to_lowercase());
         v
     };
     (shared.post)(SmooveDropEvent::Peers(list));
@@ -580,7 +580,7 @@ fn prune_stale_peers(shared: &Shared) {
     map.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(90));
     if map.len() != before {
         let mut v: Vec<Peer> = map.values().map(|(p, _)| p.clone()).collect();
-        v.sort_by(|a, b| a.alias.to_lowercase().cmp(&b.alias.to_lowercase()));
+        v.sort_by_key(|a| a.alias.to_lowercase());
         drop(map);
         (shared.post)(SmooveDropEvent::Peers(v));
     }

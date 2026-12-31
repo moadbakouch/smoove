@@ -1166,6 +1166,131 @@ impl App {
                     Err(e) => self.say(tr("Admin Helper"), &e),
                 }
             }
+            Act::HomeTab(tab) => {
+                if self.st.home_tab != tab {
+                    self.st.home_tab = tab;
+                    self.sync_camera();
+                    if tab == HomeTab::SmooveDrop {
+                        jobs::check_admin_helper(&self.link);
+                        if let Some(svc) = &self.smoovedrop {
+                            svc.announce_now();
+                        }
+                    } else if tab == HomeTab::Phone {
+                        jobs::adb_devices(&self.link);
+                    }
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::SmooveDropRefresh => {
+                if let Some(svc) = &self.smoovedrop {
+                    svc.announce_now();
+                } else if self.st.cfg.lan_share.enabled {
+                    self.sync_smoovedrop();
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::SmooveDropRenameToggle => {
+                self.st.lan_renaming ^= true;
+                if self.st.lan_renaming {
+                    self.st.drafts.insert(Field::SmooveDropAlias, TextBox::new(&self.st.cfg.lan_share.alias));
+                    self.set_field(Some(Field::SmooveDropAlias));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::SmooveDropQr(link) => {
+                self.st.lan_qr = link;
+                self.dirty |= topic::VIEW;
+            }
+            Act::SmooveDropSendPick(fp) => {
+                jobs::pick_smoovedrop_files(&self.link, fp);
+            }
+            Act::SmooveDropSendClipboard(fp) => {
+                if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned() {
+                    let clip = match smooth_platform::clipboard::read(0) {
+                        Some(smooth_platform::clipboard::Clip::Text(t)) => t,
+                        _ => String::new(),
+                    };
+                    if clip.trim().is_empty() {
+                        self.say("SmooveDrop", tr("Clipboard is empty"));
+                    } else if let Some(svc) = &self.smoovedrop {
+                        svc.send_text(peer, clip);
+                    }
+                }
+            }
+            Act::SmooveDropOfferRespond(sid, accept) => {
+                if let Some(svc) = &self.smoovedrop {
+                    svc.respond_offer(&sid, accept);
+                }
+                self.st.lan_offer = None;
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            Act::SmooveDropCancel(sid) => {
+                if let Some(svc) = &self.smoovedrop {
+                    svc.cancel_transfer(&sid);
+                }
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            Act::SmooveDropOpenFolder(dir) => {
+                self.act(Act::Url(dir), at);
+            }
+            Act::CameraFlip => {
+                self.set(|c| c.camera.mirrored ^= true);
+            }
+            Act::CameraNext => {
+                if self.st.camera_devices.len() > 1 {
+                    self.st.camera_index = (self.st.camera_index + 1) % self.st.camera_devices.len();
+                    self.camera = None;
+                    self.st.camera_frame = None;
+                    self.sync_camera();
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::PhoneRefresh => {
+                jobs::adb_devices(&self.link);
+            }
+            Act::PhoneLaunch(serial) => {
+                jobs::phone_launch(&self.link, serial, self.st.phone_preset.clone());
+            }
+            Act::PhoneWirelessToggle => {
+                self.st.phone_wireless_open ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhonePair => {
+                let ip = self.st.draft(Field::PhoneIpPort).trim().to_string();
+                let code = self.st.draft(Field::PhoneCode).trim().to_string();
+                jobs::phone_pair(&self.link, ip, code);
+            }
+            Act::PhoneConnect => {
+                let ip = self.st.draft(Field::PhoneIpPort).trim().to_string();
+                jobs::phone_connect(&self.link, ip);
+            }
+            Act::PhoneToggleAudio => {
+                self.st.phone_preset.audio ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneToggleScreenOff => {
+                self.st.phone_preset.turn_screen_off ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneToggleStayAwake => {
+                self.st.phone_preset.stay_awake ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneToggleTop => {
+                self.st.phone_preset.always_on_top ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PomodoroStart => {
+                let mins = self.st.cfg.home.focus_minutes.max(1);
+                self.timer(mins * 60, true);
+                self.dirty |= topic::TIMER | topic::VIEW;
+            }
+            Act::FocusModeToggle => {
+                self.set(|c| c.home.focus_hide_pills ^= true);
+                let on = self.st.cfg.home.focus_hide_pills;
+                self.say(tr("Focus bar"), if on { tr("Hiding non-task pills") } else { tr("Restored all bar pills") });
+                self.dirty |= topic::VIEW;
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),
@@ -2046,6 +2171,25 @@ impl App {
             Field::Search if self.st.chatting => self.ask_enter(&text),
             Field::ReportName => self.set_field(Some(Field::ReportText)),
             Field::ReportText => self.send_report(),
+            Field::SmooveDropAlias => {
+                let alias = if text.is_empty() { "Smoove PC".into() } else { text };
+                self.st.lan_renaming = false;
+                self.set(|c| c.lan_share.alias = alias);
+                self.set_field(None);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Field::PhoneIpPort => {
+                let code = self.st.draft(Field::PhoneCode).trim().to_string();
+                if code.is_empty() {
+                    jobs::phone_connect(&self.link, text);
+                } else {
+                    jobs::phone_pair(&self.link, text, code);
+                }
+            }
+            Field::PhoneCode => {
+                let ip = self.st.draft(Field::PhoneIpPort).trim().to_string();
+                jobs::phone_pair(&self.link, ip, text);
+            }
             Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {

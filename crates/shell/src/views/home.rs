@@ -94,18 +94,44 @@ impl Plan {
         }
     }
     fn height(&self, st: &State) -> f32 {
-        PAD * 2.0 + 50.0 + if st.cfg.home.search { FIND + 10.0 } else { 0.0 } + self.blocks.iter().map(|b| self.of(st, *b) + 10.0).sum::<f32>()
+        PAD * 2.0 + 46.0 + 50.0 + if st.cfg.home.search { FIND + 10.0 } else { 0.0 } + self.blocks.iter().map(|b| self.of(st, *b) + 10.0).sum::<f32>()
     }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    (W, Plan::new(st, ctx).height(st).min(ctx.h - 24.0))
+    let h = match st.home_tab {
+        HomeTab::Home => Plan::new(st, ctx).height(st),
+        HomeTab::Camera => PAD * 2.0 + 46.0 + super::camera::PANEL_H,
+        HomeTab::SmooveDrop => PAD * 2.0 + 46.0 + super::smoovedrop::panel_height(st),
+        HomeTab::Phone => PAD * 2.0 + 46.0 + super::phone_mirror::panel_height(st),
+    };
+    (W, h.min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let plan = Plan::new(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
+
+    // BoringNotch-style top tab strip (`Home | Camera | SmooveDrop | Phone`)
+    let lan_badge = if !st.lan_peers.is_empty() || st.lan_offer.is_some() { format!("SmooveDrop · {}", st.lan_peers.len().max(1)) } else { "SmooveDrop".into() };
+    let phone_badge = if !st.adb_devices.is_empty() { format!("{} · {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").into() };
+    let top_tabs = [
+        (tr("Home").into(), st.home_tab == HomeTab::Home, Act::HomeTab(HomeTab::Home)),
+        (tr("Camera").into(), st.home_tab == HomeTab::Camera, Act::HomeTab(HomeTab::Camera)),
+        (lan_badge, st.home_tab == HomeTab::SmooveDrop, Act::HomeTab(HomeTab::SmooveDrop)),
+        (phone_badge, st.home_tab == HomeTab::Phone, Act::HomeTab(HomeTab::Phone)),
+    ];
+    ui.segments(a.cut_top(34.0), &top_tabs);
+    a.cut_top(12.0);
+
+    match st.home_tab {
+        HomeTab::Camera => return super::camera::draw_panel(ui, a),
+        HomeTab::SmooveDrop => return super::smoovedrop::draw_panel(ui, a),
+        HomeTab::Phone => return super::phone_mirror::draw_panel(ui, a),
+        HomeTab::Home => {}
+    }
+
+    let plan = Plan::new(st, ui.ctx);
     let mut head = a.cut_top(50.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
@@ -492,18 +518,23 @@ fn timer(ui: &mut Ui, r: Rect) {
         ui.text(if t.focus { tr("Focus: alerts are quiet") } else { tr("Timer") }, a, 12.5, 400, c.dim);
         return;
     }
-    let focus = a.cut_right(118.0);
+    let focus = a.cut_right(112.0);
     let m = st.cfg.home.focus_minutes;
-    ui.button(focus, Some(g::FOCUS), &format!("{} {m}", tr("Focus")), Kind::Primary, Act::Focus);
-    a.cut_right(8.0);
+    ui.button(focus, Some(g::FOCUS), &format!("{} {m}", tr("Focus")), Kind::Primary, Act::PomodoroStart);
+    a.cut_right(6.0);
+    let fm_on = st.cfg.home.focus_hide_pills;
+    let fm_lbl = if fm_on { tr("Focused") } else { tr("Focus bar") };
+    let fm_w = (ui.p.measure(fm_lbl, 11.5, 600) + 18.0).min(86.0);
+    ui.button(a.cut_right(fm_w), None, fm_lbl, if fm_on { Kind::Primary } else { Kind::Normal }, Act::FocusModeToggle);
+    a.cut_right(6.0);
     for n in [15, 5] {
-        ui.button(a.cut_right(if n > 9 { 62.0 } else { 55.0 }), None, &format!("{n} min"), Kind::Normal, Act::Timer(n * 60)).label = format!("{} {n} min", tr("Timer"));
-        a.cut_right(6.0);
+        ui.button(a.cut_right(if n > 9 { 52.0 } else { 46.0 }), None, &format!("{n}m"), Kind::Normal, Act::Timer(n * 60)).label = format!("{} {n} min", tr("Timer"));
+        a.cut_right(5.0);
     }
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
-    ui.p.icon(g::TIMER, a.cut_left(20.0), 15.0, c.dim);
-    a.cut_left(6.0);
-    ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
+    ui.p.icon(g::TIMER, a.cut_left(18.0), 14.0, c.dim);
+    a.cut_left(4.0);
+    ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 12.5);
 }
 
 fn rows(st: &State, t: Tab) -> usize {
@@ -532,6 +563,9 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    if st.home_tab != HomeTab::Home {
+        return;
+    }
     let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
     let h = row_height(t);

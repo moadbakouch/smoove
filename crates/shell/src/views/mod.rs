@@ -16,6 +16,7 @@ pub mod quick;
 pub mod reports;
 pub mod run;
 pub mod settings;
+pub mod shelf;
 pub mod shutdown;
 pub mod smoovedrop;
 pub mod start;
@@ -123,9 +124,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Spaces) => VIEW | LISTS,
         What::Island(I::Folders) => VIEW | ICONS,
-        What::Island(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake) => VIEW | NET,
+        What::Island(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake | I::Shelf) => VIEW | NET | ICONS,
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
-        What::Widget(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake) => VIEW | EDIT | NET | ICONS,
+        What::Widget(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake | I::Shelf) => VIEW | EDIT | NET | ICONS,
         What::Widget(_) => VIEW,
         What::FolderMenu(_) => VIEW | ICONS | APPS,
         What::Folders => VIEW | ICONS | APPS | EDIT,

@@ -237,6 +237,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| Take::Kept(s.id)).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+        // Draining perimeter progress ring around the Main Pill body for Shutdown & timed Keep Awake!
+        if i == Island::Pill {
+            draw_pill_timer_border(ui, a, round);
+        }
     }
     if st.cfg.bar.edge.vertical() {
         draw_vertical(ui, i);
@@ -480,7 +484,19 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
         | Island::SmooveDrop
         | Island::Camera
         | Island::PhoneMirror
-        | Island::KeepAwake => {
+        | Island::KeepAwake
+        | Island::Shelf => {
+            if i == Island::KeepAwake {
+                let col = if st.keep_awake { c.accent } else { c.dim };
+                if let Some(left) = keep_awake_left_text(st) {
+                    a.cut_top(6.0);
+                    draw_plug_icon(ui.p, a.cut_top(18.0).center(16.0, 16.0), col, st.keep_awake);
+                    ui.center(&left, a.cut_top(16.0), 9.5, 600, col);
+                } else {
+                    draw_plug_icon(ui.p, a.center(18.0, 18.0), col, st.keep_awake);
+                }
+                return;
+            }
             if i == Island::SmooveDrop {
                 let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
                 let ico_r = a.center(22.0, 22.0);
@@ -507,9 +523,13 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 }
                 Island::ScreenTime => (g::CLOCK, span(st.screen.total(Date::of(st.now))), c.text),
                 Island::Spaces => (g::SPACES, st.spaces.len().to_string(), c.text),
-                Island::Camera => (g::CAMERA, String::new(), if st.camera_frame.is_some() { c.good } else { c.text }),
-                Island::PhoneMirror => (g::PHONE, if st.adb_devices.is_empty() { String::new() } else { st.adb_devices.len().to_string() }, if st.adb_devices.is_empty() { c.text } else { c.good }),
-                Island::KeepAwake => (g::SUN, if st.keep_awake { tr("On").into() } else { String::new() }, if st.keep_awake { c.accent } else { c.dim }),
+                Island::Camera => (g::CAMERA, String::new(), if st.camera_frame.is_some() { c.accent } else { c.dim }),
+                Island::PhoneMirror => {
+                    let active = !st.adb_devices.is_empty() || st.wins.iter().any(|w| w.title.contains("Phone Mirroring"));
+                    let badge = if st.adb_devices.len() > 1 { st.adb_devices.len().to_string() } else { String::new() };
+                    (g::PHONE, badge, if active { c.accent } else { c.dim })
+                }
+                Island::Shelf => (g::FOLDER, if st.shelf.items.is_empty() { String::new() } else { st.shelf.items.len().to_string() }, if st.shelf.items.is_empty() { c.dim } else { c.accent }),
                 _ => (g::PICTURE, String::new(), c.text),
             };
             if label.is_empty() {
@@ -600,8 +620,9 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Wallpaper => w("Wallpaper"),
         Island::SmooveDrop => Some(("SmooveDrop".into(), Act::Toggle(What::Widget(Island::SmooveDrop)))),
         Island::Camera => w("Camera Mirror"),
-        Island::PhoneMirror => w("Phone Mirroring"),
-        Island::KeepAwake => Some((tr("Keep awake").into(), Act::KeepAwakeToggle)),
+        Island::PhoneMirror => Some((tr("Phone Mirroring").into(), Act::PhoneQuickLaunch)),
+        Island::KeepAwake => w("Keep awake"),
+        Island::Shelf => w("File Shelf"),
         Island::Folders if st.folders.is_empty() => Some((tr("App folders").to_string(), Act::Open(What::Folders))),
         Island::Folders => only_folder(st).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
         Island::Status | Island::Apps => None,
@@ -979,14 +1000,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Camera => {
             f.x = 0.0;
             f.gap(11.0);
-            f.icon(g::CAMERA, 15.0, if st.camera_frame.is_some() { c.good } else { c.text });
+            f.icon(g::CAMERA, 15.0, if st.camera_frame.is_some() { c.accent } else { c.dim });
             f.gap(11.0);
             return;
         }
         Island::PhoneMirror => {
+            let active = !st.adb_devices.is_empty() || st.wins.iter().any(|w| w.title.contains("Phone Mirroring"));
             f.x = 0.0;
             f.gap(11.0);
-            f.icon(g::PHONE, 15.0, if st.adb_devices.is_empty() { c.dim } else { c.accent });
+            f.icon(g::PHONE, 15.0, if active { c.accent } else { c.dim });
             if st.adb_devices.len() > 1 {
                 f.gap(6.0);
                 f.text(&st.adb_devices.len().to_string(), 12.5, 600, c.accent);
@@ -995,12 +1017,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             return;
         }
         Island::KeepAwake => {
+            let col = if st.keep_awake { c.accent } else { c.dim };
             f.x = 0.0;
             f.gap(11.0);
-            f.icon(g::SUN, 15.0, if st.keep_awake { c.accent } else { c.dim });
-            if st.keep_awake {
+            f.add(18.0, |ui, r| draw_plug_icon(ui.p, r.center(17.0, 17.0), col, st.keep_awake));
+            if let Some(left) = keep_awake_left_text(st) {
                 f.gap(6.0);
-                f.text(tr("Awake"), 12.5, 600, c.accent);
+                f.text(&left, 12.0, 600, col);
+            } else if st.keep_awake {
+                f.gap(6.0);
+                f.text(tr("Awake"), 12.0, 600, col);
+            }
+            f.gap(11.0);
+            return;
+        }
+        Island::Shelf => {
+            let has = !st.shelf.items.is_empty();
+            f.x = 0.0;
+            f.gap(11.0);
+            f.icon(g::FOLDER, 15.0, if has { c.accent } else { c.dim });
+            if has {
+                f.gap(6.0);
+                f.text(&st.shelf.items.len().to_string(), 12.5, 600, c.accent);
             }
             f.gap(11.0);
             return;
@@ -1648,6 +1686,61 @@ fn face(f: &mut Flow, st: &State) {
             f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5 * s, 400, c.dim);
             f.gap((18.0 * s).round());
         }
+    }
+}
+
+/// Crisp vector electrical plug icon for Keep Awake (solid active vs outline off).
+pub fn draw_plug_icon(p: &smooth_compose::Painter, r: Rect, col: Color, plugged: bool) {
+    let s = r.w.min(r.h);
+    let cx = r.cx();
+    let top = r.cy() - s * 0.46;
+    let prong_w = (s * 0.12).max(1.6);
+    let prong_h = s * 0.25;
+    let prong_dx = s * 0.18;
+    // Two prongs
+    p.fill(rect(cx - prong_dx - prong_w / 2.0, top, prong_w, prong_h), prong_w / 2.0, col);
+    p.fill(rect(cx + prong_dx - prong_w / 2.0, top, prong_w, prong_h), prong_w / 2.0, col);
+    // Plug body
+    let body = rect(cx - s * 0.34, top + prong_h - 0.5, s * 0.68, s * 0.42);
+    if plugged {
+        p.fill(body, s * 0.16, col);
+    } else {
+        p.stroke(body, s * 0.16, (s * 0.10).max(1.3), col);
+    }
+    // Cord stem at the bottom
+    let cord_w = (s * 0.13).max(1.6);
+    p.fill(rect(cx - cord_w / 2.0, body.bottom() - 0.5, cord_w, s * 0.24), cord_w / 2.0, col);
+}
+
+/// Remaining formatted duration for a timed Keep Awake session (`MM:SS` or `1h05`).
+pub fn keep_awake_left_text(st: &State) -> Option<String> {
+    if !st.keep_awake {
+        return None;
+    }
+    let until = st.keep_awake_until?;
+    let secs = until.saturating_duration_since(std::time::Instant::now()).as_secs();
+    if secs >= 3600 {
+        Some(format!("{}h{:02}", secs / 3600, (secs % 3600) / 60))
+    } else {
+        Some(format!("{}:{:02}", secs / 60, secs % 60))
+    }
+}
+
+/// Draining perimeter progress stroke around the Main Pill body for Shutdown or timed Keep Awake.
+fn draw_pill_timer_border(ui: &mut Ui, a: Rect, round: f32) {
+    let st = ui.st;
+    let (frac, col) = if let Some(s) = &st.shutdown {
+        let f = smooth_core::shelf::timer_ring_fraction(s.left().as_secs_f32(), s.total.max(1) as u64);
+        (f, ui.c.warn)
+    } else if let (true, Some(until)) = (st.keep_awake, st.keep_awake_until) {
+        let left = until.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+        let f = smooth_core::shelf::timer_ring_fraction(left, st.keep_awake_total.max(1));
+        (f, ui.c.accent)
+    } else {
+        return;
+    };
+    if frac > 0.002 {
+        ui.p.pill_progress(a.inset(1.25, 1.25), (round - 1.25).max(0.0), 2.5, frac, col, col.alpha(0.18));
     }
 }
 

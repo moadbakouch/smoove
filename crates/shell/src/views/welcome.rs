@@ -12,7 +12,6 @@ const STEPS: u8 = 4;
 
 /// Optional bar islands offered in Step 2 ("What do you want on your bar?").
 const BAR_CHOICES: [Island; 14] = [
-    Island::Pill,
     Island::Notifications,
     Island::Spaces,
     Island::Folders,
@@ -20,6 +19,7 @@ const BAR_CHOICES: [Island; 14] = [
     Island::Camera,
     Island::PhoneMirror,
     Island::KeepAwake,
+    Island::Shelf,
     Island::Memory,
     Island::Cpu,
     Island::Network,

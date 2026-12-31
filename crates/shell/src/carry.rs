@@ -451,6 +451,20 @@ impl App {
     }
 
     pub fn dropped(&mut self, files: Vec<String>, text: Option<String>) {
+        // Native Explorer drag-and-drop directly into the BoringNotch File Shelf when Shelf is open.
+        let on_shelf = self.panel() == Some(&What::Widget(Island::Shelf)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::Shelf);
+        if on_shelf && !files.is_empty() {
+            let c = self.carry.take().unwrap_or_default();
+            self.back_to(c.order);
+            self.carry_end(c.unfolded);
+            let added = self.st.shelf.add_paths(&files, smooth_platform::util::now());
+            if added > 0 {
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 400);
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            return;
+        }
         // Native Explorer drag-and-drop directly into SmooveDrop when the SmooveDrop panel/tab is open.
         let on_smoovedrop = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
         if on_smoovedrop && !files.is_empty() {

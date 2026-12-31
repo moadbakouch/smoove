@@ -11,6 +11,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Settings** (`config.toml`): what you chose, with your name, your town and the addresses of your calendars if you gave them. Kept until you reset them.
 - **To-dos and events** (`todos.json`, `events.json`): what you wrote. Kept until you delete it.
 - **Clipboard history** (`stash.json` and the folder `stash`): the last 150 texts and files and the last 60 pictures that you copied, and what you pinned. What password managers mark as secret is never kept, and login codes only if you pin them. You can switch it off.
+- **File Shelf** (`shelf.json`): file paths you drop onto Smoove's Shelf so you can drag them out later. Kept locally until you remove or clear them.
 - **Notifications** (`notes.json`): the last 200 that apps showed you, for the notification centre. Kept until you clear them.
 - **Screen time** (`screen.json`): how long you used which app, for about two months.
 - **Questions to an AI** (`talks.json`): the last 60 conversations. You can switch it off.

@@ -239,6 +239,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
                 i(g::PICTURE, tr("Preview"), Act::PreviewPath(path.clone())),
                 i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::PIN, tr("Add to Shelf"), Act::ShelfAddPath(path.clone())),
                 i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
             ]
         }
@@ -248,6 +249,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
                 i(g::PICTURE, tr("Preview"), Act::PreviewPath(path.clone())),
                 i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::PIN, tr("Add to Shelf"), Act::ShelfAddPath(path.clone())),
                 i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
                 None,
                 i(if pinned { g::UNPIN } else { g::PIN }, if pinned { tr("Unpin") } else { tr("Pin to recent") }, Act::RecentPin(path.clone())),
@@ -294,11 +296,36 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     st.spaces.iter().take(8).map(|s| i(g::SPACES, &s.name, Act::SpaceOpen(s.id))).chain([None, i(g::SAVE, tr("Save open windows…"), Act::Open(What::Widget(Island::Spaces)))]).collect()
                 }
                 Island::SmooveDrop => {
-                    vec![i(g::REFRESH, tr("Refresh nearby devices"), Act::SmooveDropRefresh), i(g::QR, tr("Get mobile app (QR)"), Act::SmooveDropQr(Some(smooth_core::lanshare::StoreLink::Ios)))]
+                    vec![
+                        i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::SmooveDrop)),
+                        i(g::REFRESH, tr("Refresh nearby devices"), Act::SmooveDropRefresh),
+                        i(g::QR, tr("Get mobile app (QR)"), Act::SmooveDropQr(Some(smooth_core::lanshare::StoreLink::Ios))),
+                    ]
                 }
-                Island::Camera => vec![i(g::FLIP, tr("Mirrored"), Act::CameraFlip), windows(g::SETTINGS, tr("Camera privacy settings"), "privacy-webcam")],
-                Island::PhoneMirror => vec![i(g::REFRESH, tr("Refresh Android devices"), Act::PhoneRefresh)],
-                Island::KeepAwake => vec![i(g::SUN, if st.keep_awake { tr("Turn off Keep awake") } else { tr("Keep screen awake") }, Act::KeepAwakeToggle)],
+                Island::Camera => vec![
+                    i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Camera)),
+                    i(g::FLIP, tr("Mirrored"), Act::CameraFlip),
+                    windows(g::SETTINGS, tr("Camera privacy settings"), "privacy-webcam"),
+                ],
+                Island::PhoneMirror => vec![
+                    i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Phone)),
+                    i(g::PLAY, tr("Mirror now"), Act::PhoneQuickLaunch),
+                    i(g::REFRESH, tr("Refresh Android devices"), Act::PhoneRefresh),
+                ],
+                Island::KeepAwake => vec![
+                    i(g::TIMER, tr("15 min"), Act::KeepAwakeFor(900)),
+                    i(g::TIMER, tr("30 min"), Act::KeepAwakeFor(1800)),
+                    i(g::TIMER, tr("1 hour"), Act::KeepAwakeFor(3600)),
+                    i(g::TIMER, tr("2 hours"), Act::KeepAwakeFor(7200)),
+                    i(g::SUN, tr("Indefinite"), Act::KeepAwakeFor(0)),
+                    None,
+                    i(g::CLOSE, tr("Turn off Keep awake"), Act::KeepAwakeFor(u64::MAX)),
+                ],
+                Island::Shelf => vec![
+                    i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Shelf)),
+                    i(g::ADD, tr("Add files…"), Act::ShelfAdd),
+                    bad(g::DELETE, tr("Clear shelf"), Act::ShelfClear),
+                ],
                 Island::Pill | Island::Status | Island::Folders => vec![],
             };
             v.push(None);
@@ -567,6 +594,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::TEXT, tr("Rename"), Act::FilesRename));
             }
             v.extend([None, i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SEND, tr("Send to app on bar"), Act::Open(What::Menu(Menu::ExplorerSendTo)))]);
+            if let Some(first) = st.explorer_files.first() {
+                v.push(i(g::PIN, tr("Add to Shelf"), Act::ShelfAddPath(first.clone())));
+            }
             if single {
                 v.push(i(g::SETTINGS, tr("Properties"), Act::FilesProperties));
             }

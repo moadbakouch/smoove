@@ -372,6 +372,7 @@ pub enum Field {
 pub enum HomeTab {
     #[default]
     Home,
+    Shelf,
     Camera,
     SmooveDrop,
     Phone,
@@ -439,6 +440,8 @@ pub enum Take {
     /// Something from the list of what is kept.
     Kept(u64),
     File(String),
+    /// One or more files from File Shelf or multi-select Clipboard.
+    Files(Vec<String>),
     /// An app, to be pinned to the bar.
     App(String),
 }
@@ -630,6 +633,17 @@ pub enum Act {
     ConvertFile(String, smooth_core::convert::TargetFormat),
     /// Toggle Amphetamine-style Keep Awake (prevents sleep & display dim).
     KeepAwakeToggle,
+    /// Enable Keep Awake for `secs` (`0` = indefinite; `u64::MAX` = turn off).
+    KeepAwakeFor(u64),
+    /// BoringNotch File Shelf actions.
+    ShelfAdd,
+    ShelfAddPath(String),
+    ShelfRemove(u64),
+    ShelfClear,
+    /// Left-click on Phone Mirroring bar pill: focus open mirror window, launch if connected, or open inside Main Pill.
+    PhoneQuickLaunch,
+    /// Open a specific BoringNotch tab directly inside the Main Pill.
+    OpenInMainPill(HomeTab),
     /// Launch `scrcpy` directly for connected Android device.
     LaunchScrcpy,
     /// Open Windows Camera preview on demand.
@@ -1548,8 +1562,12 @@ pub struct State {
     pub goals: smooth_core::productivity::GoalsStore,
     /// Current Pomodoro cycle phase (Focus / ShortBreak / LongBreak).
     pub pomodoro_phase: smooth_core::productivity::PomodoroPhase,
-    /// Amphetamine-style Keep Awake active flag.
+    /// Amphetamine-style Keep Awake active flag + optional countdown timer.
     pub keep_awake: bool,
+    pub keep_awake_until: Option<Instant>,
+    pub keep_awake_total: u64,
+    /// BoringNotch-style persistent File Shelf (`shelf.json`).
+    pub shelf: smooth_core::shelf::Shelf,
     /// Speaking (TTS) offline Piper voice download state & live speaking flag.
     pub tts_download: VoiceDownload,
     pub tts_ready: bool,
@@ -1811,6 +1829,9 @@ impl State {
             goals: smooth_core::productivity::GoalsStore::default(),
             pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
             keep_awake: false,
+            keep_awake_until: None,
+            keep_awake_total: 0,
+            shelf: smooth_core::shelf::Shelf::default(),
             tts_download: VoiceDownload::default(),
             tts_ready: false,
             tts_speaking: false,
@@ -2636,6 +2657,7 @@ warn = false
         c.general.preview_key = false;
         c.general.shortcuts_v12 = false;
         c.general.tips_enabled = false;
+        c.home.tabs = vec![smooth_core::config::HomeTabId::Home, smooth_core::config::HomeTabId::Phone, smooth_core::config::HomeTabId::Shelf];
         c.home.focus_hide_pills = false;
         c.home.pomodoro = false;
         c.home.pomodoro_break_minutes = 10;

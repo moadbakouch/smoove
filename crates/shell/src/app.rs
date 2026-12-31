@@ -233,6 +233,7 @@ pub struct Unsaved {
     pub habits: bool,
     pub run: bool,
     pub emoji: bool,
+    pub shelf: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -559,6 +560,7 @@ impl App {
         st.screen = store::load(&file("screen.json"));
         st.run_history = store::load(&file("run.json"));
         st.emoji_history = store::load(&file("emoji.json"));
+        st.shelf = store::load(&file("shelf.json"));
         st.battery = power::battery();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -999,10 +1001,11 @@ impl App {
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let awake_timed = self.st.keep_awake && self.st.keep_awake_until.is_some();
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if (home && playing) || awake_timed {
             self.after(Tick::Second, 1000);
         }
         // Seconds cost a picture each, so only while somebody can see them.
@@ -1067,6 +1070,20 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.keep_awake {
+                    if let Some(until) = self.st.keep_awake_until {
+                        if until <= Instant::now() {
+                            self.st.keep_awake = false;
+                            self.st.keep_awake_until = None;
+                            self.st.keep_awake_total = 0;
+                            power::set_keep_awake(false, true);
+                            self.say(tr("Keep Awake finished"), "");
+                            self.dirty |= topic::PILL | topic::VIEW;
+                        } else {
+                            self.dirty |= topic::PILL | topic::VIEW;
+                        }
+                    }
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
@@ -2162,6 +2179,14 @@ impl App {
                         svc.send_files(peer, paths);
                     }
                 }
+            }
+            Msg::ShelfPicked(paths) => {
+                let now = util::now();
+                let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                self.st.shelf.add_paths(&list, now);
+                self.unsaved.shelf = true;
+                self.after(Tick::Save, 500);
+                self.dirty |= topic::VIEW;
             }
             Msg::Camera(ev) => match ev {
                 os::camera::CameraEvent::Devices(devs) => {
@@ -3426,6 +3451,14 @@ impl App {
         if b != self.st.battery {
             self.st.battery = b;
             self.dirty |= topic::POWER;
+        }
+        if self.st.keep_awake && self.st.battery.as_ref().is_some_and(|bat| !bat.plugged && bat.percent <= 15) {
+            self.st.keep_awake = false;
+            self.st.keep_awake_until = None;
+            self.st.keep_awake_total = 0;
+            power::set_keep_awake(false, true);
+            self.say(tr("Keep Awake paused"), tr("Battery is below 15%"));
+            self.dirty |= topic::PILL | topic::VIEW;
         }
         let _ = self.to.power.send(power::Pick::Refresh(self.power_gen));
     }
@@ -5936,6 +5969,9 @@ impl App {
         }
         if u.emoji {
             ok &= store::save(&file("emoji.json"), &st.emoji_history).is_ok();
+        }
+        if u.shelf {
+            ok &= store::save(&file("shelf.json"), &st.shelf).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

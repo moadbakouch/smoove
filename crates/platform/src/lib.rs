@@ -6,6 +6,7 @@ pub mod admin_helper;
 pub mod apps;
 pub mod audio;
 pub mod buttons;
+pub mod camera;
 pub mod captures;
 pub mod child;
 pub mod clipboard;

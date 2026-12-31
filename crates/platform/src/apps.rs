@@ -623,11 +623,18 @@ fn link_target(lnk: &str) -> Option<String> {
 
 /// Put a shortcut to a program in a folder.
 pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
+    write_link_with_icon(at, exe, args, about, None)
+}
+
+pub fn write_link_with_icon(at: &Path, exe: &str, args: &str, about: &str, icon: Option<&str>) -> Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(exe))?;
         l.SetArguments(&HSTRING::from(args))?;
         l.SetDescription(&HSTRING::from(about))?;
+        if let Some(ico) = icon {
+            l.SetIconLocation(&HSTRING::from(ico), 0)?;
+        }
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at.as_os_str()), true)
     }
 }

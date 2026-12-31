@@ -42,12 +42,15 @@ use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIG
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smoove [option]
-  (nothing)     start, or open the settings of the running copy
-  --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
-  --quit        end the running copy
-  --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
-  --uninstall   remove that copy
+  (nothing)              start, or open the settings of the running copy
+  --try                  start beside the Windows taskbar: nothing is hidden, no keys are taken
+  --quit                 end the running copy
+  --restore              bring the Windows taskbar back
+  --install              copy to your programs, with a shortcut
+  --uninstall            remove that copy
+  --phone-mirror         open Phone Mirroring (Android)
+  --install-admin-helper register the one-time silent Admin Helper task (requires elevation)
+  --elevated-task        run a single allowlisted task for the silent Admin Helper
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -70,16 +73,34 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_french(util::system_look().french);
     match first {
-        "" | "--try" | "--tour" => {
+        "" | "--try" | "--tour" | "--phone-mirror" => {
             let trial = first == "--try";
             let open_tour = first == "--tour";
-            if !trial && !open_tour && install::should_auto_install(false) {
+            let open_phone_mirror = first == "--phone-mirror";
+            if open_phone_mirror && win::call(win::Call::PhoneMirror).is_some() {
+                return;
+            }
+            if !trial && !open_tour && !open_phone_mirror && install::should_auto_install(false) {
                 util::migrate_legacy_data();
                 if smooth_core::config::Config::load(&app::file("config.toml")).general.welcomed {
                     return end(install::install());
                 }
             }
-            run(trial, open_tour);
+            run(trial, open_tour, open_phone_mirror);
+        }
+        "--install-admin-helper" => {
+            let target = if install::target_exe().is_file() { install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
+            let cfg = smooth_core::config::Config::load(&app::file("config.toml"));
+            if let Err(e) = smooth_platform::admin_helper::handle_install_subcommand(&target, cfg.lan_share.port) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        "--elevated-task" => {
+            if let Err(e) = smooth_platform::admin_helper::handle_elevated_task() {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
         }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
@@ -123,11 +144,12 @@ fn main() {
     }
 }
 
-fn run(trial: bool, open_tour: bool) {
+fn run(trial: bool, open_tour: bool, open_phone_mirror: bool) {
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.
-        match win::call(win::Call::Show) {
+        let req = if open_phone_mirror { win::Call::PhoneMirror } else { win::Call::Show };
+        match win::call(req) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
             _ if since.elapsed() > Duration::from_secs(5) => return,
             _ => std::thread::sleep(Duration::from_millis(50)),
@@ -140,7 +162,7 @@ fn run(trial: bool, open_tour: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOVE_SCREEN").or_else(|| var("SMOOTH_SCREEN")).map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOVE_TEST").or_else(|| var("SMOOTH_TEST")).is_some(), screens, open_tour };
+    let how = app::Run { trial, hands_off: var("SMOOVE_TEST").or_else(|| var("SMOOTH_TEST")).is_some(), screens, open_tour, open_phone_mirror };
     if !trial {
         // Do NOT restore-then-rehide the taskbar on boot (that used to stall startup for up to 2 seconds).
         // `taskbar.txt` keeps the original pre-Smoove state intact while the guard guarantees restoration on exit/crash.

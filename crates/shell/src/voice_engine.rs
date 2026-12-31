@@ -568,6 +568,7 @@ pub fn synthesize_piper(text: &str) -> Result<Vec<u8>, String> {
     let _guard = TmpGuard(tmp.clone());
 
     let mut child = hidden_cmd(piper_exe_path())
+        .current_dir(tts_dir().join("piper"))
         .args(["--model"])
         .arg(piper_model_path())
         .args(["--output_file"])

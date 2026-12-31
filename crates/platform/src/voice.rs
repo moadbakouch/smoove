@@ -575,8 +575,8 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
         let rms = (chunk_sq / chunk_n as f64).sqrt() as f32;
         let now = Instant::now();
         let in_cooldown = cooldown_until.is_some_and(|u| now < u);
-        let dyn_start = (noise_floor * 2.8).clamp(0.015, 0.055);
-        let dyn_end = (dyn_start * 0.55).clamp(0.009, 0.030);
+        let dyn_start = (noise_floor * 2.1).clamp(0.010, 0.038);
+        let dyn_end = (dyn_start * 0.55).clamp(0.006, 0.022);
 
         if !capturing {
             if rms < dyn_start {
@@ -733,19 +733,45 @@ fn play_wav_sync(wav: &[u8], output_device: &str, stop: &AtomicBool) {
     if block_align == 0 || pcm.is_empty() {
         return;
     }
+    // Downmix to mono i16 and linear-resample to 48 kHz mono 16-bit PCM (matches `play_chime`,
+    // accepted reliably by 100% of Windows WASAPI endpoints via AUTOCONVERTPCM).
+    let in_frames = pcm.len() / block_align as usize;
+    if in_frames == 0 {
+        return;
+    }
+    let mut mono = Vec::with_capacity(in_frames);
+    let ch = channels as usize;
+    for f in 0..in_frames {
+        let mut acc = 0i32;
+        for c in 0..ch {
+            let off = (f * ch + c) * 2;
+            acc += i16::from_le_bytes([pcm[off], pcm[off + 1]]) as i32;
+        }
+        mono.push((acc / ch as i32) as i16);
+    }
+    const OUT_RATE: u32 = 48_000;
+    let out_samples: Vec<i16> = if sample_rate == OUT_RATE {
+        mono
+    } else {
+        let ratio = sample_rate as f64 / OUT_RATE as f64;
+        let out_len = ((mono.len() as f64) / ratio).ceil().max(1.0) as usize;
+        let mut res = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let idx = (pos as usize).min(mono.len() - 1);
+            let next = (idx + 1).min(mono.len() - 1);
+            let frac = (pos - idx as f64) as f32;
+            let s = mono[idx] as f32 * (1.0 - frac) + mono[next] as f32 * frac;
+            res.push(s.clamp(-32767.0, 32767.0).round() as i16);
+        }
+        res
+    };
+
     let _com = ComGuard::init();
     let Ok(e) = enumerator() else { return };
     let Ok(dev) = pick_endpoint(&e, eRender, output_device) else { return };
     let Ok(client) = (unsafe { dev.Activate::<IAudioClient>(CLSCTX_ALL, None) }) else { return };
-    let fmt = WAVEFORMATEX {
-        wFormatTag: WAVE_FORMAT_PCM as u16,
-        nChannels: channels,
-        nSamplesPerSec: sample_rate,
-        nAvgBytesPerSec: sample_rate * block_align as u32,
-        nBlockAlign: block_align,
-        wBitsPerSample: bits,
-        cbSize: 0,
-    };
+    let fmt = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 1, nSamplesPerSec: OUT_RATE, nAvgBytesPerSec: OUT_RATE * 2, nBlockAlign: 2, wBitsPerSample: 16, cbSize: 0 };
     let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     if unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &fmt, None) }.is_err() {
         return;
@@ -756,7 +782,7 @@ fn play_wav_sync(wav: &[u8], output_device: &str, stop: &AtomicBool) {
         return;
     }
 
-    let total_frames = pcm.len() / block_align as usize;
+    let total_frames = out_samples.len();
     let mut written = 0usize;
     while written < total_frames && !stop.load(Relaxed) {
         let pad = unsafe { client.GetCurrentPadding() }.unwrap_or(buf_frames);
@@ -767,10 +793,8 @@ fn play_wav_sync(wav: &[u8], output_device: &str, stop: &AtomicBool) {
         }
         let to_write = avail.min(total_frames - written);
         if let Ok(dst) = unsafe { render.GetBuffer(to_write as u32) } {
-            let byte_off = written * block_align as usize;
-            let byte_len = to_write * block_align as usize;
             unsafe {
-                std::ptr::copy_nonoverlapping(pcm.as_ptr().add(byte_off), dst, byte_len);
+                std::ptr::copy_nonoverlapping(out_samples.as_ptr().add(written) as *const u8, dst, to_write * 2);
                 let _ = render.ReleaseBuffer(to_write as u32, 0);
             }
             written += to_write;

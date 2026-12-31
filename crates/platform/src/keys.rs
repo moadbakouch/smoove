@@ -514,6 +514,15 @@ pub fn send_space() {
         SendInput(&[press(VK_SPACE, false), press(VK_SPACE, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Send a hardware media key (`VK_MEDIA_PLAY_PAUSE = 0xB3`, `VK_MEDIA_NEXT_TRACK = 0xB0`,
+/// `VK_MEDIA_PREV_TRACK = 0xB1`, `VK_MEDIA_STOP = 0xB2`) so third-party media players
+/// (VLC, mpv, browsers, foobar2000, etc.) respond even without Windows SMTC.
+pub fn send_media_key(vk: u16) {
+    let v = VIRTUAL_KEY(vk);
+    unsafe {
+        SendInput(&[press(v, false), press(v, true)], size_of::<INPUT>() as i32);
+    }
+}
 /// Type Unicode text directly into the foreground window without touching the clipboard.
 /// Handles full UTF-16 surrogate pairs (emoji, ZWJ sequences, skin tones, symbols).
 pub fn type_unicode(text: &str) {

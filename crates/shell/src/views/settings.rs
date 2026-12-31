@@ -1436,12 +1436,6 @@ fn rows(l: &mut List, p: Page) {
                     cfg.bar.locked,
                     |c| c.bar.locked ^= true,
                 );
-                l.tags("tray background apps chevron arrow wifi volume pin").toggle(
-                    tr("Show background apps button"),
-                    tr("Shows a compact chevron next to Wi-Fi and Volume when background apps are running. Shift+right-click any tray icon to pin it to the bar"),
-                    cfg.bar.show_tray_chevron,
-                    |c| c.bar.show_tray_chevron ^= true,
-                );
                 l.tags("free position drag move place left middle right anywhere split apart").toggle(
                     tr("Pills stay where you drop them"),
                     tr("Drag each one to its own place along the bar"),
@@ -2018,8 +2012,7 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Taken over from Windows"), |l| {
                 use smooth_core::config::StartKey;
                 let sk = cfg.general.start_key;
-                let is_custom = matches!(sk, StartKey::Custom { .. });
-                let custom_lbl = if is_custom { sk.label() } else { tr("Custom").to_string() };
+                let custom_lbl = sk.label();
                 l.tags("start shortcut hotkey rebind powertoys command palette alt space ctrl space win").pick(
                     tr("Open Smoove Start"),
                     if sk.is_plain_win() { tr("Rebind to Alt + Space or Ctrl + Space to keep the Windows key native") } else { tr("Windows key stays 100% native Windows Start") },

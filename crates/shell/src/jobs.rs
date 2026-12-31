@@ -124,6 +124,10 @@ pub enum Msg {
     VoiceLevel(u64, f32),
     VoiceError(u64, String),
     VoiceTranscribed(u64, Result<String, String>),
+    /// Wake-word VAD detected a short speech burst to check locally for the trigger phrase.
+    VoiceWakeChunk(Vec<i16>),
+    /// Local Whisper result for a wake-word burst (`Some(trailing_cmd)` if matched, `None` otherwise).
+    VoiceWakeResult(Option<String>),
     VoiceDownloadProgress(f32, String),
     VoiceDownloadDone(Result<(), String>),
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),

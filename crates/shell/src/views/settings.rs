@@ -1067,6 +1067,19 @@ fn voice_settings(l: &mut List) {
             ),
         );
         l.tags(VTAGS).toggle(tr("Also allow Alt + Space"), tr("Optional extra shortcut to toggle listening"), v.alt_space, |c| c.voice.alt_space ^= true);
+        l.tags(VTAGS).toggle(tr("Wake word (Hey Smoove)"), tr("Listen offline for a trigger phrase. Pauses automatically when another app uses your mic."), v.wake_word, |c| c.voice.wake_word ^= true);
+        l.tags(VTAGS).pick(
+            tr("Wake phrase"),
+            tr("Say the phrase alone to open voice, or say a full command in one breath"),
+            &[
+                ("Hey Smoove", v.wake_phrase.eq_ignore_ascii_case("Hey Smoove"), Rc::new(|c: &mut Config| c.voice.wake_phrase = "Hey Smoove".into())),
+                ("Smoove", v.wake_phrase.eq_ignore_ascii_case("Smoove"), Rc::new(|c: &mut Config| c.voice.wake_phrase = "Smoove".into())),
+                ("Ok Smoove", v.wake_phrase.eq_ignore_ascii_case("Ok Smoove"), Rc::new(|c: &mut Config| c.voice.wake_phrase = "Ok Smoove".into())),
+            ],
+        );
+        l.tags(VTAGS).toggle(tr("Allow wake word in fullscreen & games"), tr("Run commands like stop music or volume down silently with zero overlay or focus steal"), v.wake_in_fullscreen, |c| {
+            c.voice.wake_in_fullscreen ^= true
+        });
         l.tags(VTAGS).pick(tr("Voice language"), "", picks!(v.language, voice.language; tr("Auto") => VoiceLang::Auto, tr("English") => VoiceLang::En, tr("French") => VoiceLang::Fr));
         l.tags(VTAGS).toggle(tr("Lower music while listening"), tr("Smoothly ducks background audio to 20% and restores it after"), v.duck_media, |c| c.voice.duck_media ^= true);
         l.tags(VTAGS).toggle(tr("Soft start and stop chime"), tr("Respects Do Not Disturb and mute"), v.chime, |c| c.voice.chime ^= true);

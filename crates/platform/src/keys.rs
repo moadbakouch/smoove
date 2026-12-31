@@ -591,7 +591,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     voice_win: VOICE_WIN.load(Relaxed),
                     voice_alt_space: VOICE_ALT_SPACE.load(Relaxed),
                 };
-                if is_win && down && !injected && on.voice_win && !on.win_locked {
+                if ((is_win && down && !injected) || adopted != 0) && on.voice_win && !on.win_locked {
                     let mods_held = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                     let should_arm = !mods_held && STATE.with_borrow(|(m, _)| !m.win);
                     if should_arm {
@@ -692,8 +692,11 @@ pub fn start(post: Post<Key>) {
         }
         STARTING.store(false, Relaxed);
         if keep {
-            while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                let _ = DispatchMessageW(&m);
+            }
         }
+        disarm_voice_timer();
         if let Some(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }

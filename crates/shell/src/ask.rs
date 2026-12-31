@@ -283,18 +283,39 @@ impl App {
     }
     pub fn answered(&mut self, id: u64, h: Heard) {
         let seen = self.panel() == Some(&What::Start) && self.st.chatting && self.st.ask_view == AskView::Talk;
+        let is_voice_agent = self.voice_ai_ask_id == Some(id);
         let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage.busy()) else { return };
+        let mut level2_exec: Option<(Vec<smooth_core::voice::SafeAiAction>, Option<String>)> = None;
         if let Some(said) = c.hear(h) {
             self.asking = None;
+            if is_voice_agent {
+                self.voice_ai_ask_id = None;
+                if c.stage == Asked::Ready {
+                    if let Some((acts, say)) = smooth_core::voice::parse_level2_actions(&said) {
+                        if let Some(last) = c.turns.last_mut() {
+                            last.answer = say.clone().unwrap_or_else(|| tr("Done").into());
+                        }
+                        level2_exec = Some((acts, say));
+                    }
+                }
+            }
             if c.stage == Asked::Ready && self.st.cfg.search.talks {
                 c.id = self.st.talks.keep(c.id, &c.who(), util::now(), &c.turns);
                 self.talks_changed();
             }
-            if seen {
-                crate::uia::announce(self, &said);
-            } else {
-                self.unseen = true;
+            if level2_exec.is_none() {
+                if seen {
+                    crate::uia::announce(self, &said);
+                } else {
+                    self.unseen = true;
+                }
             }
+        }
+        if let Some((acts, say)) = level2_exec {
+            if self.panel() == Some(&What::Start) && !seen {
+                self.close(false);
+            }
+            self.run_level2_actions(acts, say);
         }
         self.dirty |= topic::VIEW;
     }

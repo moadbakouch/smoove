@@ -457,6 +457,9 @@ pub struct App {
     /// Local voice assistant runtime handles.
     pub voice_seq: u64,
     pub voice_recorder: Option<os::voice::Recorder>,
+    pub voice_wake: Option<os::voice::WakeListener>,
+    pub voice_wake_busy: bool,
+    pub voice_ai_ask_id: Option<u64>,
     pub voice_duck: Option<os::voice::MediaDuckGuard>,
     pub voice_last_frame: Option<Instant>,
     pub voice_dl_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -687,6 +690,9 @@ impl App {
             stage_off_for_workspace: false,
             voice_seq: 0,
             voice_recorder: None,
+            voice_wake: None,
+            voice_wake_busy: false,
+            voice_ai_ask_id: None,
             voice_duck: None,
             voice_last_frame: None,
             voice_dl_cancel: None,
@@ -741,6 +747,7 @@ impl App {
         }
         a.arrived();
         a.voice_refresh_status();
+        a.sync_wake_listener();
         a.schedule_hidden_tip();
         if a.waits.is_some() {
             a.open(What::Privacy(false), None, None);
@@ -1746,6 +1753,7 @@ impl App {
             Msg::InUse(v) => {
                 st.in_use = v;
                 self.dirty |= topic::PRIVACY;
+                self.sync_wake_listener();
             }
             Msg::Notes(e) => self.notes(e),
             Msg::NoteActivated(fallback_app, win_id, res) => {
@@ -2007,6 +2015,8 @@ impl App {
             Msg::VoiceLevel(seq, lvl) => self.on_voice_level(seq, lvl),
             Msg::VoiceError(seq, err) => self.on_voice_error(seq, err),
             Msg::VoiceTranscribed(seq, res) => self.on_voice_transcribed(seq, res),
+            Msg::VoiceWakeChunk(samples) => self.on_voice_wake_chunk(samples),
+            Msg::VoiceWakeResult(res) => self.on_voice_wake_result(res),
             Msg::VoiceDownloadProgress(pct, detail) => self.on_voice_download_progress(pct, detail),
             Msg::VoiceDownloadDone(res) => self.on_voice_download_done(res),
             Msg::VoiceDevices(ins, outs) => {
@@ -2945,8 +2955,11 @@ impl App {
             jobs::unload_local_models(&self.link);
             jobs::ai_warm_sleep(&self.link, true);
             self.voice_cancel();
-            crate::voice_engine::unload_warm_whisper();
-            self.st.voice_warm = false;
+            if !(self.st.cfg.voice.enabled && self.st.cfg.voice.wake_word && self.st.cfg.voice.wake_in_fullscreen) {
+                crate::voice_engine::unload_warm_whisper();
+                self.st.voice_warm = false;
+            }
+            self.sync_wake_listener();
             self.close(false);
             self.sync_keys();
             taskbar::set_enforcing(false);
@@ -5385,10 +5398,14 @@ impl App {
                 self.st.voice_ready = crate::voice_engine::is_ready(now.voice.model);
                 self.st.voice_disk_bytes = crate::voice_engine::voice_disk_bytes();
             }
+            if was.voice.input_device != now.voice.input_device {
+                self.voice_wake = None;
+            }
             if !now.voice.enabled && self.st.voice_phase.active() {
                 self.voice_cancel();
             }
             self.sync_voice_keys();
+            self.sync_wake_listener();
         }
         if was.search.local_idle != now.search.local_idle {
             self.ai_manually_unloaded = false;
@@ -5738,6 +5755,7 @@ impl App {
         if let Some(d) = self.voice_duck.take() {
             d.restore_sync();
         }
+        self.voice_wake = None;
         self.voice_cancel();
         crate::voice_engine::unload_warm_whisper();
         self.ask_drop();

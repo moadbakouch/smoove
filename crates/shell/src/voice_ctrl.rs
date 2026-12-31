@@ -5,11 +5,11 @@ use crate::jobs::Msg;
 use crate::state::*;
 use crate::views::topic;
 use crate::voice_engine;
-use smooth_core::config::{StartStyle, VoiceTrigger};
+use smooth_core::config::{Theme, VoiceTrigger};
 use smooth_core::i18n::tr;
-use smooth_core::voice::{is_valid_speech, route_local, LocalIntent};
+use smooth_core::voice::{is_valid_speech, level2_prompt, match_wake_phrase, route_local, LocalIntent, SafeAiAction};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, notify, power};
+use smooth_platform::{audio, keys, media, notify, power, wins};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -231,19 +231,62 @@ impl App {
         }
     }
 
-    pub fn voice_start(&mut self, latched: bool) {
-        if self.st.playing || self.called.is_some() {
+    /// Start or stop the low-CPU offline wake-word listener based on config, mic availability, and game state.
+    pub fn sync_wake_listener(&mut self) {
+        let other_mic = self.st.in_use.microphone.iter().any(|p| !p.to_ascii_lowercase().ends_with("smoove.exe"));
+        let allow_now = !self.st.playing || self.st.cfg.voice.wake_in_fullscreen;
+        let want =
+            self.st.cfg.voice.enabled && self.st.cfg.voice.wake_word && self.st.voice_ready && !self.st.voice_phase.active() && !other_mic && allow_now && !self.run.trial && !self.run.hands_off;
+        if want {
+            if self.voice_wake.is_none() {
+                let link = self.link.clone();
+                let on_speech = Arc::new(move |samples: Vec<i16>| link.send(Msg::VoiceWakeChunk(samples)));
+                self.voice_wake = Some(os::voice::WakeListener::start(self.st.cfg.voice.input_device.clone(), on_speech));
+            }
+        } else {
+            self.voice_wake = None;
+        }
+    }
+
+    pub fn on_voice_wake_chunk(&mut self, samples: Vec<i16>) {
+        if self.voice_wake_busy || self.st.voice_phase.active() || !self.st.cfg.voice.enabled || !self.st.cfg.voice.wake_word {
             return;
         }
-        let target_mon = self.keyboard().monitor;
-        let mon = if self.played.contains(&target_mon) {
-            let Some(free) = self.st.screens.iter().map(|s| s.monitor).find(|m| !self.played.contains(m)) else {
-                return;
-            };
-            free
+        self.voice_wake_busy = true;
+        let model = self.st.cfg.voice.model;
+        let lang = self.st.cfg.voice.language;
+        let warm = self.st.cfg.search.warm || self.st.cfg.voice.wake_word;
+        let phrase = self.st.cfg.voice.wake_phrase.clone();
+        let link = self.link.clone();
+        os::util::thread("voice-wake-stt", move || {
+            let wav = os::voice::encode_wav_16k_mono(&samples);
+            let matched = voice_engine::transcribe(&wav, model, lang, warm).ok().and_then(|raw| smooth_core::voice::clean_transcript(&raw)).and_then(|clean| match_wake_phrase(&clean, &phrase));
+            link.send(Msg::VoiceWakeResult(matched));
+        });
+    }
+
+    pub fn on_voice_wake_result(&mut self, matched: Option<String>) {
+        self.voice_wake_busy = false;
+        let Some(trailing) = matched else { return };
+        if !self.st.cfg.voice.enabled || !self.st.cfg.voice.wake_word || self.st.voice_phase.active() {
+            return;
+        }
+        if trailing.is_empty() {
+            // Wake word alone ("Hey Smoove") -> open hands-free listening (headless if fullscreen/game).
+            self.voice_start(true);
         } else {
-            target_mon
-        };
+            // One-breath command ("Hey Smoove, stop music") -> execute immediately!
+            if self.st.cfg.voice.chime && !self.st.cfg.alerts.do_not_disturb && !self.st.sound.muted {
+                os::voice::play_chime(true, self.st.cfg.voice.output_device.clone());
+            }
+            self.execute_voice_transcript(trailing);
+        }
+    }
+
+    pub fn voice_start(&mut self, latched: bool) {
+        if self.st.playing && !self.st.cfg.voice.wake_in_fullscreen {
+            return;
+        }
         if !self.st.cfg.voice.enabled {
             self.notify_self("voice-setup", tr("Voice is off"), tr("Turn on Local Voice in Settings → AI."), 6, To::VoiceSetup, None);
             return;
@@ -254,7 +297,8 @@ impl App {
             return;
         }
 
-        // Clean up any prior session.
+        // Pause wake listener while actively recording so only one WASAPI capture runs.
+        self.voice_wake = None;
         self.voice_recorder = None;
         self.voice_duck = None;
 
@@ -285,10 +329,21 @@ impl App {
 
         self.maybe_first_use_guide("voice", "Local Voice Assistant", "Hold Win to speak, or hold briefly & release for hands-free. Press Esc anytime to cancel.");
 
-        // If Floating Search is NOT open, show the standalone floating voice pill without stealing focus.
-        let search_open = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start && self.st.start_style() == StartStyle::Pill);
-        if !search_open {
-            self.open_soft(What::Voice, mon, smooth_core::Rect::default());
+        // If AI Chat is already open, glow around AI Chat instead of opening the standalone voice pill.
+        // In fullscreen apps/games, stay 100% headless on fullscreen monitors (never overlay over a game!).
+        let ai_chat_open = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start && self.st.chatting);
+        if !ai_chat_open {
+            let target_mon = self.keyboard().monitor;
+            let blocked = self.st.playing || self.called.is_some() || self.played.contains(&target_mon) || self.covered.contains(&target_mon);
+            let show_mon = if !blocked {
+                Some(target_mon)
+            } else {
+                // On multi-monitor setups, optionally show on a free non-fullscreen monitor; on single fullscreen monitor stay headless!
+                self.st.screens.iter().map(|s| s.monitor).find(|m| !self.played.contains(m) && !self.covered.contains(m))
+            };
+            if let Some(mon) = show_mon {
+                self.open_soft(What::Voice, mon, smooth_core::Rect::default());
+            }
         }
         self.dirty |= topic::VIEW | topic::SEARCH;
         self.later(Tick::VoiceFrame, 16);
@@ -348,6 +403,7 @@ impl App {
                 self.stage_sync_strips();
             }
         }
+        self.sync_wake_listener();
         self.dirty |= topic::VIEW | topic::SEARCH;
     }
 
@@ -465,10 +521,24 @@ impl App {
             }
         }
 
-        // Fallback: hand off cleanly to Smoove Search / AI Assistant.
+        // Fallback: hand off cleanly to Smoove Agentic AI Assistant (or Search).
+        // Never steal focus out of a fullscreen game for non-action chat fallbacks!
+        let in_game = self.st.playing;
+        let in_ai_chat = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start && self.st.chatting);
         self.voice_cancel();
+        if in_game && !in_ai_chat {
+            return;
+        }
         if self.st.answers_usually().is_some() {
-            self.act(Act::AskUsual(text), at);
+            if self.st.cfg.voice.smart_actions && !in_ai_chat {
+                let sp: Vec<&str> = self.st.spaces.iter().map(|s| s.name.as_str()).collect();
+                let fl: Vec<&str> = self.st.folders.iter().map(|f| f.name.as_str()).collect();
+                let prompt = level2_prompt(&text, &sp, &fl);
+                self.act(Act::AskUsual(prompt), at);
+                self.voice_ai_ask_id = Some(self.asked);
+            } else {
+                self.act(Act::AskUsual(text), at);
+            }
         } else {
             self.st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(&text));
             self.act(Act::Open(What::Start), at);
@@ -476,7 +546,76 @@ impl App {
         }
     }
 
+    /// Execute strictly allowlisted Level 2 agentic AI actions returned from `parse_level2_actions`.
+    pub fn run_level2_actions(&mut self, actions: Vec<SafeAiAction>, say: Option<String>) {
+        let at = self.keyboard();
+        for act in actions {
+            match act {
+                SafeAiAction::AddTodo { text } => self.run_local_intent(LocalIntent::AddTodo(text), at),
+                SafeAiAction::AddEvent { title, when } => {
+                    let body = match when {
+                        Some(w) if !w.trim().is_empty() => format!("{title} {w}"),
+                        _ => title.clone(),
+                    };
+                    let today = smooth_core::date::Date::of(self.st.now);
+                    let parsed = smooth_core::quickadd::parse(&body, today, today);
+                    let (t, ts) = match parsed {
+                        Some(ev) if !ev.title.is_empty() => (ev.title, Some(ev.day.at(ev.minutes.unwrap_or(9 * 60)))),
+                        _ => (title, None),
+                    };
+                    self.run_local_intent(LocalIntent::AddEvent { title: t, start_ts: ts }, at);
+                }
+                SafeAiAction::OpenWorkspace { name } => {
+                    let low = name.to_lowercase();
+                    if let Some(id) = self.st.spaces.iter().find(|s| s.name.to_lowercase().contains(&low)).map(|s| s.id) {
+                        self.run_local_intent(LocalIntent::OpenWorkspace(id), at);
+                    }
+                }
+                SafeAiAction::OpenFolder { name } => {
+                    let low = name.to_lowercase();
+                    if let Some(id) = self.st.folders.iter().find(|f| f.name.to_lowercase().contains(&low)).map(|f| f.id) {
+                        self.run_local_intent(LocalIntent::OpenFolder(id), at);
+                    }
+                }
+                SafeAiAction::OpenCalendar => self.run_local_intent(LocalIntent::OpenCalendar, at),
+                SafeAiAction::SetBrightness { percent } => self.run_local_intent(LocalIntent::SetBrightness((percent as f32 / 100.0).clamp(0.05, 1.0)), at),
+                SafeAiAction::AdjustBrightness { delta } => self.run_local_intent(LocalIntent::AdjustBrightness((delta as f32 / 100.0).clamp(-0.5, 0.5)), at),
+                SafeAiAction::SetVolume { percent } => self.run_local_intent(LocalIntent::SetVolume((percent as f32 / 100.0).clamp(0.0, 1.0)), at),
+                SafeAiAction::AdjustVolume { delta } => self.run_local_intent(LocalIntent::AdjustVolume((delta as f32 / 100.0).clamp(-0.5, 0.5)), at),
+                SafeAiAction::SetMute { muted } => self.run_local_intent(LocalIntent::SetMute(muted), at),
+                SafeAiAction::MediaPlayPause => self.run_local_intent(LocalIntent::MediaPlayPause, at),
+                SafeAiAction::MediaPause => self.run_local_intent(LocalIntent::MediaPause, at),
+                SafeAiAction::MediaPlay => self.run_local_intent(LocalIntent::MediaPlay, at),
+                SafeAiAction::MediaNext => self.run_local_intent(LocalIntent::MediaNext, at),
+                SafeAiAction::MediaPrev => self.run_local_intent(LocalIntent::MediaPrev, at),
+                SafeAiAction::ToggleNightLight { on } => self.run_local_intent(LocalIntent::NightLight(on), at),
+                SafeAiAction::ToggleDnd { on } => self.run_local_intent(LocalIntent::Dnd(on), at),
+                SafeAiAction::ToggleStageflow { on } => self.run_local_intent(LocalIntent::StageFlow(on), at),
+                SafeAiAction::StartFocus { minutes } => self.run_local_intent(LocalIntent::Focus(minutes.map(|m| m as i64)), at),
+                SafeAiAction::StartTimer { seconds } => self.run_local_intent(LocalIntent::Timer(seconds.clamp(1, 86400) as i64), at),
+                SafeAiAction::StopTimer => self.run_local_intent(LocalIntent::StopTimer, at),
+                SafeAiAction::SetTheme { dark } => self.run_local_intent(LocalIntent::SetTheme(dark), at),
+                SafeAiAction::ShowDesktop => self.run_local_intent(LocalIntent::ShowDesktop, at),
+                SafeAiAction::OpenApp { name } => {
+                    if let Some(id) =
+                        self.st.apps.iter().filter_map(|a| smooth_core::search::score(&name, &a.name).filter(|&s| s >= 120).map(|s| (a.id.clone(), s))).max_by_key(|&(_, s)| s).map(|(id, _)| id)
+                    {
+                        self.run_local_intent(LocalIntent::LaunchApp(id), at);
+                    }
+                }
+                SafeAiAction::OpenUrl { url } if url.starts_with("https://") => self.run_local_intent(LocalIntent::OpenUrl(url), at),
+                SafeAiAction::OpenUrl { .. } => {}
+            }
+        }
+        if let Some(msg) = say {
+            self.notify_self("voice-act", tr("Local Voice"), msg, 5, To::SelfToggle, None);
+        }
+    }
+
     fn run_local_intent(&mut self, intent: LocalIntent, at: crate::acts::At) {
+        if self.st.playing && !intent.safe_in_game() {
+            return;
+        }
         match intent {
             LocalIntent::Dictate(body) => {
                 os::keys::type_unicode(&body);
@@ -596,6 +735,124 @@ impl App {
             LocalIntent::OpenUrl(url) => {
                 self.act(Act::Url(url), at);
             }
+            LocalIntent::MediaPlayPause => {
+                let _ = self.to.media.send(media::Cmd::Toggle);
+            }
+            LocalIntent::MediaPause => {
+                if self.st.track.as_ref().is_some_and(|m| m.playing) {
+                    let _ = self.to.media.send(media::Cmd::Toggle);
+                }
+            }
+            LocalIntent::MediaPlay => {
+                if self.st.track.as_ref().is_some_and(|m| !m.playing) {
+                    let _ = self.to.media.send(media::Cmd::Toggle);
+                }
+            }
+            LocalIntent::MediaNext => {
+                let _ = self.to.media.send(media::Cmd::Next);
+            }
+            LocalIntent::MediaPrev => {
+                let _ = self.to.media.send(media::Cmd::Prev);
+            }
+            LocalIntent::WhatsPlaying => {
+                let info = self.st.track.as_ref().map(|m| if m.artist.is_empty() { m.title.clone() } else { format!("{} — {}", m.title, m.artist) }).unwrap_or_else(|| tr("Nothing playing").into());
+                self.notify_self("voice-act", tr("Now playing"), info, 5, To::SelfToggle, None);
+            }
+            LocalIntent::AdjustVolume(delta) => {
+                let prev = self.st.sound.volume;
+                let next = (prev + delta).clamp(0.0, 1.0);
+                let _ = self.to.audio.send(audio::Cmd::Volume(next));
+                self.st.voice_undo = Some(VoiceUndo::RestoreVolume(prev));
+                self.notify_self("voice-act", tr("Volume"), format!("{}%", (next * 100.0).round() as u32), 4, To::VoiceUndo, None);
+            }
+            LocalIntent::AdjustBrightness(delta) => {
+                if let Some(s) = self.st.screens.first() {
+                    let next = (s.level + delta).clamp(0.05, 1.0);
+                    let _ = self.to.light.send(power::Cmd::Set(s.monitor, next));
+                    self.notify_self("voice-act", tr("Brightness"), format!("{}%", (next * 100.0).round() as u32), 4, To::SelfToggle, None);
+                }
+            }
+            LocalIntent::WindowClose => {
+                let fg = wins::foreground();
+                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                    wins::close(fg);
+                }
+            }
+            LocalIntent::WindowMinimize => {
+                let fg = wins::foreground();
+                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                    wins::minimize(fg);
+                }
+            }
+            LocalIntent::WindowMaximize => {
+                let fg = wins::foreground();
+                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                    wins::command(fg, wins::Command::Maximize);
+                }
+            }
+            LocalIntent::WindowSnapLeft => {
+                let fg = wins::foreground();
+                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                    let mon = wins::monitor_of(fg);
+                    if let Some(w) = wins::work_area(mon) {
+                        let _ = wins::place_visible_rect(fg, smooth_core::rect(w.x, w.y, (w.w * 0.5).floor(), w.h), false);
+                    }
+                }
+            }
+            LocalIntent::WindowSnapRight => {
+                let fg = wins::foreground();
+                if fg != 0 && !self.screens.iter().any(|s| s.input == fg) {
+                    let mon = wins::monitor_of(fg);
+                    if let Some(w) = wins::work_area(mon) {
+                        let half = (w.w * 0.5).floor();
+                        let _ = wins::place_visible_rect(fg, smooth_core::rect(w.x + half, w.y, w.w - half, w.h), false);
+                    }
+                }
+            }
+            LocalIntent::ShowDesktop => self.act(Act::ShowDesktop, at),
+            LocalIntent::SwitchApp(id) => self.act(Act::App(id), at),
+            LocalIntent::CloseApp(id) => {
+                let wins_list: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == &id)).map(|w| w.hwnd).collect();
+                for h in wins_list {
+                    wins::close(h);
+                }
+            }
+            LocalIntent::StopTimer => self.act(Act::TimerStop, at),
+            LocalIntent::PauseTimer => self.act(Act::TimerPause, at),
+            LocalIntent::TellTime => {
+                let h = (self.st.now / 3600).rem_euclid(24);
+                let m = (self.st.now / 60).rem_euclid(60);
+                self.notify_self("voice-act", tr("Time"), format!("{h:02}:{m:02}"), 4, To::SelfToggle, None);
+            }
+            LocalIntent::TellBattery => {
+                let msg = self.st.battery.as_ref().map(|b| format!("{}%{}", b.percent, if b.plugged { " · Plugged in" } else { "" })).unwrap_or_else(|| tr("No battery").into());
+                self.notify_self("voice-act", tr("Battery"), msg, 5, To::SelfToggle, None);
+            }
+            LocalIntent::OpenWeather => self.act(Act::Open(What::Weather), at),
+            LocalIntent::ClearNotifications => self.act(Act::NotesClear, at),
+            LocalIntent::ClearClipboard => self.act(Act::StashClear, at),
+            LocalIntent::OpenSettings => self.act(Act::Open(What::Settings(Page::General)), at),
+            LocalIntent::OpenKnownFolder(kind) => {
+                if let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+                    let sub = match kind {
+                        "downloads" => "Downloads",
+                        "desktop" => "Desktop",
+                        "documents" => "Documents",
+                        "pictures" => "Pictures",
+                        _ => "",
+                    };
+                    let p = home.join(sub);
+                    if p.is_dir() {
+                        os::util::open(&p.to_string_lossy());
+                    }
+                }
+            }
+            LocalIntent::SetTheme(dark) => {
+                self.set(move |c| c.look.theme = if dark { Theme::Dark } else { Theme::Light });
+            }
+            LocalIntent::SetBarEdge(edge) => {
+                self.set(move |c| c.bar.edge = edge);
+            }
         }
     }
 
@@ -685,6 +942,7 @@ impl App {
                 self.unsaved.config = true;
                 self.later(Tick::Save, 500);
                 self.sync_keys();
+                self.sync_wake_listener();
                 self.notify_self("voice-dl", tr("Local Voice is ready"), tr("Hold Win anytime to speak."), 6, To::SelfToggle, None);
             }
             Err(e) if was_cancelled || e == "Cancelled" => {
@@ -713,6 +971,7 @@ impl App {
         self.unsaved.config = true;
         self.later(Tick::Save, 500);
         self.sync_keys();
+        self.sync_wake_listener();
         self.notify_self("voice-dl", tr("Local Voice data deleted"), "", 4, To::SelfToggle, None);
         self.dirty |= topic::VIEW;
     }

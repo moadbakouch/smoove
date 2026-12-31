@@ -655,6 +655,21 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }));
                 v.push(i(if muted { g::BELL } else { g::MUTE }, if muted { tr("Unmute app") } else { tr("Mute app") }, act));
                 v.push(i(g::DELETE, tr("Clear all from this app"), Act::NotesClearApp(n.app_key())));
+                let cat = smooth_core::notes::classify_category(&n.app, &n.aumid);
+                let cat_lbl = tr(cat.label());
+                let cat_muted = st.cfg.alerts.muted_categories.contains(&cat);
+                v.push(i(
+                    if cat_muted { g::BELL } else { g::MUTE },
+                    &tr(if cat_muted { "Unmute {} notifications" } else { "Mute {} notifications" }).replace("{}", cat_lbl),
+                    Act::Set(Rc::new(move |c| {
+                        if cat_muted {
+                            c.alerts.muted_categories.retain(|x| *x != cat);
+                        } else if !c.alerts.muted_categories.contains(&cat) {
+                            c.alerts.muted_categories.push(cat);
+                        }
+                    })),
+                ));
+                v.push(i(g::DELETE, &tr("Clear all {} notifications").replace("{}", cat_lbl), Act::NotesClearCategory(cat)));
                 v.push(None);
             }
             v.push(bad(g::CLOSE, tr("Dismiss"), Act::NoteDismiss(*uid)));

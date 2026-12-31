@@ -661,6 +661,26 @@ impl App {
                 self.notes_changed();
                 self.save();
             }
+            Act::NotesClearCategory(cat) => {
+                let keys: Vec<String> = self.st.notes.iter().filter(|n| smooth_core::notes::classify_category(&n.app, &n.aumid) == cat).map(|n| n.app_key()).collect();
+                let mut win_ids = Vec::new();
+                for k in keys {
+                    win_ids.extend(self.st.note_store.clear_app(&k, util::now()));
+                }
+                if !win_ids.is_empty() {
+                    let _ = self.to.notes.send(notify::Cmd::RemoveMany(win_ids));
+                }
+                self.st.toasts.retain(|t| smooth_core::notes::classify_category(&t.note.app, &t.note.aumid) != cat);
+                self.st.sync_notes_view();
+                let live_uids: std::collections::HashSet<u64> = self.st.notes.iter().map(|n| n.uid).collect();
+                self.st.drafts.retain(|f, _| !matches!(f, Field::NoteReply(u, _) if !live_uids.contains(u)));
+                self.st.note_picks.retain(|(u, _), _| live_uids.contains(u));
+                if matches!(self.st.field, Some(Field::NoteReply(u, _)) if !live_uids.contains(&u)) {
+                    self.set_field(None);
+                }
+                self.notes_changed();
+                self.save();
+            }
             Act::NotesGroupToggle(key) => {
                 if !self.st.notes_collapsed.remove(&key) {
                     self.st.notes_collapsed.insert(key);

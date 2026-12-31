@@ -10,6 +10,78 @@ const MAX_DISMISSED: usize = 600;
 /// (including sleep/wake or clock adjustments) when matching the same Windows notification `id`.
 const DISMISSED_SKEW: i64 = 86_400;
 
+/// High-level notification category for bulk actions and quick mute/unmute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteCategory {
+    Work,
+    Social,
+    System,
+}
+
+impl NoteCategory {
+    pub const ALL: [NoteCategory; 3] = [NoteCategory::Work, NoteCategory::Social, NoteCategory::System];
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteCategory::Work => "Work",
+            NoteCategory::Social => "Social",
+            NoteCategory::System => "System",
+        }
+    }
+}
+
+/// Auto-classify a notification app/AUMID into Work, Social, or System.
+pub fn classify_category(app: &str, aumid: &str) -> NoteCategory {
+    let s = format!("{} {}", app.to_ascii_lowercase(), aumid.to_ascii_lowercase());
+    if ["slack", "teams", "outlook", "mail", "linear", "notion", "jira", "vscode", "code.exe", "zed", "calendar", "zoom", "meet", "figma", "github"].iter().any(|k| s.contains(k)) {
+        NoteCategory::Work
+    } else if ["discord", "whatsapp", "telegram", "instagram", "twitter", "spotify", "steam", "messenger", "signal", "reddit", "twitch", "tiktok"].iter().any(|k| s.contains(k)) {
+        NoteCategory::Social
+    } else {
+        NoteCategory::System
+    }
+}
+
+/// Scheduled silent hours for a specific app (e.g. silence Slack during Focus blocks or 18:00–09:00).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSilenceRule {
+    pub app: String,
+    pub start_min: u16,
+    pub end_min: u16,
+    pub during_focus: bool,
+}
+
+impl AppSilenceRule {
+    pub fn matches(&self, app: &str, aumid: &str, minute_of_day: u16, focus_active: bool) -> bool {
+        let needle = self.app.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        let target = format!("{} {}", app.to_ascii_lowercase(), aumid.to_ascii_lowercase());
+        if !target.contains(&needle) {
+            return false;
+        }
+        if self.during_focus && focus_active {
+            return true;
+        }
+        if self.start_min == self.end_min {
+            return false;
+        }
+        if self.start_min < self.end_min {
+            minute_of_day >= self.start_min && minute_of_day < self.end_min
+        } else {
+            minute_of_day >= self.start_min || minute_of_day < self.end_min
+        }
+    }
+}
+
+/// True when an app using the microphone/camera is a call or meeting app (for Meeting Auto-DND).
+pub fn is_meeting_app(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    ["discord", "zoom", "teams", "slack", "skype", "webex", "obs", "meet", "facetime"].iter().any(|k| low.contains(k))
+}
+
 /// One notification stored in Smoove's notification centre.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

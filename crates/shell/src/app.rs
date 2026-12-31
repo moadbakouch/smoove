@@ -3130,10 +3130,13 @@ impl App {
             self.shown.banner_monitor = target;
         } else {
             let free = if has_banners { self.free_screens() } else { vec![] };
-            if !self.shown.banner_monitor.is_some_and(|m| free.contains(&m)) {
-                let here = self.here();
-                self.shown.banner_monitor = free.iter().copied().find(|m| *m == here).or(free.first().copied());
-            }
+            let preferred = match self.st.cfg.alerts.monitor {
+                smooth_core::config::AlertMonitor::Primary => self.screens.iter().find(|s| s.m.primary).map(|s| s.m.id).unwrap_or_else(|| self.here()),
+                smooth_core::config::AlertMonitor::Cursor => self.here(),
+            };
+            // Deterministic monitor selection: always prefer the configured monitor when free,
+            // fall back cleanly to the first non-fullscreen monitor if preferred is fullscreen/playing.
+            self.shown.banner_monitor = free.iter().copied().find(|m| *m == preferred).or_else(|| free.first().copied());
         }
         self.ring();
         for n in 0..self.screens.len() {
@@ -4719,7 +4722,9 @@ impl App {
         self.rearm_snooze();
     }
     pub fn quiet(&self) -> bool {
-        self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+        let in_meeting = self.st.cfg.alerts.meeting_auto_dnd
+            && (self.st.in_use.microphone.iter().any(|p| smooth_core::notes::is_meeting_app(p)) || self.st.in_use.camera.iter().any(|p| smooth_core::notes::is_meeting_app(p)));
+        self.st.cfg.alerts.do_not_disturb || in_meeting || self.st.focus_active()
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
@@ -4729,6 +4734,13 @@ impl App {
         let again = smooth_core::toast::suppress_duplicate_toast(self.said.0, &self.said.1, &self.said.2, n.id, &n.aumid, &text, self.said.3.elapsed() < Duration::from_secs(4));
         self.said = (n.id, n.aumid.clone(), text, Instant::now());
         if again || self.told_by_shot(&n.aumid) {
+            return;
+        }
+        // Respect category mutes (Work / Social / System) and per-app scheduled silent hours.
+        let cat = smooth_core::notes::classify_category(&n.app, &n.aumid);
+        let minute_of_day = ((self.st.now / 60).rem_euclid(1440)) as u16;
+        let focus_on = self.st.focus_active();
+        if self.st.cfg.alerts.muted_categories.contains(&cat) || self.st.cfg.alerts.silent_rules.iter().any(|r| r.matches(&n.app, &n.aumid, minute_of_day, focus_on)) {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);

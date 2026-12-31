@@ -52,10 +52,16 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols as f32 * (one.0 + APART) - APART + 2.0 * EDGE, (dl_h + rows * (one.1 + buttons_height(st, ctx.monitor, id) + APART) - APART + 2.0 * EDGE).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (368.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory => (368.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Cpu => {
+                let fan_h = if st.fans.is_empty() { 0.0 } else { 36.0 };
+                (368.0, PAD * 2.0 + 30.0 + 92.0 + fan_h + 34.0 + TOP as f32 * 38.0)
+            }
             Island::Network => {
-                let top_row = if st.net_top.is_some() { 76.0 } else { 0.0 };
-                (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + top_row)
+                let apps_count = network_apps_for_ui(st).len();
+                let admin_banner = if apps_count > 0 && !st.admin_helper { 42.0 } else { 0.0 };
+                let apps_h = if apps_count > 0 { 26.0 + apps_count as f32 * 64.0 + admin_banner } else { 0.0 };
+                (384.0, (PAD * 2.0 + 30.0 + 144.0 + 66.0 + apps_h).min(max).min(640.0))
             }
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -78,6 +84,17 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
 
 pub fn windows<'s>(st: &'s State, monitor: isize, id: &str) -> Vec<&'s Win> {
     st.windows_on(id, monitor)
+}
+
+fn network_apps_for_ui(st: &State) -> Vec<smooth_platform::stats::NetApp> {
+    let mut out = st.net_apps.clone();
+    if let Some(top) = &st.net_top {
+        if !out.iter().any(|a| a.exe.eq_ignore_ascii_case(&top.exe)) {
+            out.insert(0, top.clone());
+        }
+    }
+    out.truncate(5);
+    out
 }
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
@@ -132,11 +149,36 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
+            if !st.fans.is_empty() {
+                let mut fr = a.cut_top(28.0);
+                a.cut_top(8.0);
+                for fan in st.fans.iter().take(3) {
+                    if let Some(rpm) = fan.rpm {
+                        let lbl = format!("{} {} RPM", fan.name, rpm);
+                        let w = (ui.p.measure(&lbl, 11.0, 500) + 16.0).min(fr.w);
+                        let pill = fr.cut_left(w);
+                        ui.p.fill(pill, 10.0, c.well);
+                        ui.center(&lbl, pill, 11.0, 500, c.dim);
+                        fr.cut_left(6.0);
+                    }
+                }
+            }
             top(ui, a, false);
         }
         Island::Network => {
-            title_settings(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, Some(Page::Bar));
-            let r = a.cut_top(138.0);
+            let unit = st.cfg.qos.unit;
+            let right_lbl = match &st.vpn {
+                Some(v) => format!("{} · {}", v.provider, if st.net.name.is_empty() { tr("VPN") } else { &st.net.name }),
+                None => {
+                    if st.net.name.is_empty() {
+                        tr("Not connected").into()
+                    } else {
+                        st.net.name.clone()
+                    }
+                }
+            };
+            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some(Page::General));
+            let r = a.cut_top(132.0);
             a.cut_top(12.0);
             ui.card(r);
             let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
@@ -147,35 +189,82 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 }
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
-            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+            ui.right(&smooth_core::qos::format_live_rate(peak as f64, unit), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
             for (r, (l, v, col)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+                ui.text(&smooth_core::qos::format_live_rate(v, unit), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
-            if let Some(top_app) = &st.net_top {
+            let apps = network_apps_for_ui(st);
+            if !apps.is_empty() {
                 a.cut_top(10.0);
-                let box_r = a.cut_top(66.0);
-                ui.card(box_r);
-                let mut inner = box_r.inset(12.0, 9.0);
-                ui.text(tr("Highest network use"), inner.cut_top(16.0), 11.0, 600, c.dim);
-                inner.cut_top(4.0);
-                ui.picture(&IconRef::App(top_app.exe.clone()), inner.cut_left(24.0).center(22.0, 22.0));
-                inner.cut_left(8.0);
-                let own = std::process::id();
-                let killable = smooth_core::stats::can_end_process_exe(&top_app.exe) && top_app.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
-                if killable {
-                    let kw = end_task_width(ui);
-                    let kr = inner.cut_right(kw).center(kw, 24.0);
-                    end_task_button(ui, kr, &st.app_name(&top_app.exe), top_app.exe.clone(), top_app.pids.clone());
-                    inner.cut_right(8.0);
+                let mut hdr = a.cut_top(16.0);
+                ui.text(tr("Active network apps & speed limits"), hdr.cut_left(hdr.w), 11.0, 600, c.dim);
+                if !st.admin_helper {
+                    a.cut_top(6.0);
+                    let br = a.cut_top(34.0);
+                    ui.button(br, Some(g::SHIELD), tr("Enable Admin Helper (once) for throttling"), Kind::Primary, Act::AdminHelperInstall);
                 }
-                let spd = speed(top_app.rate_bps);
-                let sw = ui.p.measure(&spd, 13.0, 600) + 6.0;
-                ui.right(&spd, inner.cut_right(sw), 13.0, 600, c.accent);
-                ui.text(&st.app_name(&top_app.exe), inner, 13.0, 600, c.text);
+                let own = std::process::id();
+                for app in apps {
+                    a.cut_top(6.0);
+                    let row = a.cut_top(58.0);
+                    ui.card(row);
+                    let mut inner = row.inset(10.0, 7.0);
+                    let mut top_line = inner.cut_top(22.0);
+                    ui.picture(&IconRef::App(app.exe.clone()), top_line.cut_left(20.0).center(18.0, 18.0));
+                    top_line.cut_left(6.0);
+                    let killable = smooth_core::stats::can_end_process_exe(&app.exe) && app.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
+                    if killable {
+                        let kw = end_task_width(ui);
+                        let kr = top_line.cut_right(kw).center(kw, 20.0);
+                        end_task_button(ui, kr, &st.app_name(&app.exe), app.exe.clone(), app.pids.clone());
+                        top_line.cut_right(6.0);
+                    }
+                    if app.rate_bps > 1024.0 {
+                        let spd = smooth_core::qos::format_live_rate(app.rate_bps, unit);
+                        let sw = ui.p.measure(&spd, 11.5, 600) + 6.0;
+                        ui.right(&spd, top_line.cut_right(sw), 11.5, 600, c.accent);
+                    }
+                    ui.text(&st.app_name(&app.exe), top_line, 12.5, 600, c.text);
+
+                    inner.cut_top(4.0);
+                    let mut bot = inner.cut_top(20.0);
+                    if let Some(reason) = smooth_core::qos::deny_reason(&app.exe) {
+                        let badge_lbl = tr("Protected");
+                        let bw = ui.p.measure(badge_lbl, 10.5, 600) + 26.0;
+                        let br = bot.cut_left(bw);
+                        ui.p.fill(br, 8.0, c.well);
+                        ui.p.icon(g::LOCK, rect(br.x + 6.0, br.y, 12.0, br.h), 10.0, c.dim);
+                        ui.text(badge_lbl, rect(br.x + 20.0, br.y, br.w - 22.0, br.h), 10.5, 600, c.dim);
+                        ui.spot(br, reason, 8.0, Act::None).tip = Some(reason.to_string());
+                    } else {
+                        let cur_bps = st.qos_limits.get(&app.exe.to_ascii_lowercase()).copied().unwrap_or(0);
+                        let choices = [
+                            (st.cfg.qos.presets_bps[0], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[0], unit)),
+                            (st.cfg.qos.presets_bps[1], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[1], unit)),
+                            (st.cfg.qos.presets_bps[2], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[2], unit)),
+                            (0u64, tr("Unlimited").into()),
+                        ];
+                        for (bps, lbl) in choices {
+                            let active = cur_bps == bps;
+                            let cw = (ui.p.measure(&lbl, 10.5, 600) + 14.0).min(bot.w);
+                            if cw < 24.0 {
+                                break;
+                            }
+                            let cr = bot.cut_left(cw);
+                            ui.p.fill(cr, 8.0, if active { c.accent.alpha(0.22) } else { c.well });
+                            if active {
+                                ui.p.stroke(cr, 8.0, 1.0, c.accent.alpha(0.6));
+                            }
+                            ui.center(&lbl, cr, 10.5, if active { 600 } else { 400 }, if active { c.accent } else { c.dim });
+                            ui.spot(cr, &lbl, 8.0, Act::QosSet(app.exe.clone(), bps));
+                            bot.cut_left(4.0);
+                        }
+                    }
+                }
             }
         }
         Island::Disk => {

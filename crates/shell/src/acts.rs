@@ -1127,6 +1127,45 @@ impl App {
                     self.say(tr("Camera preview"), &e);
                 }
             }
+            Act::QosSet(exe, bps) => {
+                if let Some(reason) = smooth_core::qos::deny_reason(&exe) {
+                    self.say(tr("Protected"), reason);
+                } else if !self.st.admin_helper && !smooth_platform::system_tools::is_elevated() {
+                    self.say(tr("Admin Helper"), tr("Click Enable Admin Helper once to apply network limits"));
+                } else {
+                    let key = exe.to_ascii_lowercase();
+                    if bps == 0 {
+                        self.st.qos_limits.remove(&key);
+                    } else {
+                        self.st.qos_limits.insert(key, bps);
+                    }
+                    self.qos_pending = Some((exe, bps));
+                    self.later(Tick::QosApply, 400);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::AdminHelperInstall => {
+                let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
+                match smooth_platform::admin_helper::request_install_once(&exe) {
+                    Ok(()) => {
+                        self.say(tr("Admin Helper"), tr("Approve the one-time Windows prompt to finish setup"));
+                        self.later(Tick::AdminCheck, 2200);
+                    }
+                    Err(e) => self.say(tr("Admin Helper"), &e),
+                }
+            }
+            Act::AdminHelperRemove => {
+                let _ = smooth_platform::admin_helper::run_request(&smooth_platform::admin_helper::AdminRequest::ClearAllSmooveQos);
+                self.st.qos_limits.clear();
+                match smooth_platform::admin_helper::uninstall_task() {
+                    Ok(()) => {
+                        self.st.admin_helper = false;
+                        self.say(tr("Admin Helper"), tr("Removed"));
+                        self.dirty |= topic::VIEW;
+                    }
+                    Err(e) => self.say(tr("Admin Helper"), &e),
+                }
+            }
             Act::VoiceDownload => self.voice_start_download(),
             Act::VoiceDownloadCancel => self.voice_cancel_download(),
             Act::TtsDownload => self.tts_start_download(),

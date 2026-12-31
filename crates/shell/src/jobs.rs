@@ -37,7 +37,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Mail(crate::mail::Mail),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Top, Option<os::stats::NetApp>, Option<Vec<os::downloads::ActiveFileDownload>>),
+    Stats(os::stats::Stats, Top, Option<os::stats::NetApp>, Vec<os::stats::NetApp>, Option<Vec<os::downloads::ActiveFileDownload>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -134,6 +134,10 @@ pub enum Msg {
     TtsDownloadDone(Result<(), String>),
     TtsDone,
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
+    AdminHelperReady(bool),
+    QosApplied(String, u64, Result<String, String>),
+    Vpn(Option<os::system_tools::VpnStatus>),
+    Fans(Vec<os::system_tools::FanSensor>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -305,11 +309,43 @@ pub fn stats(link: &Link) -> Sender<StatsReq> {
                 StatsTop::None | StatsTop::Network => Top::Skip,
             };
             let net_top = if req.top == StatsTop::Network || (req.scan_downloads && now.down >= smooth_core::stats::NET_TOP_THRESHOLD_BPS) { s.top_network(now.down, now.up) } else { None };
+            let net_apps = if req.top == StatsTop::Network { s.active_network_apps(now.down, now.up, 5) } else { Vec::new() };
             let files = if req.scan_downloads { Some(dl.scan()) } else { None };
-            link.send(Msg::Stats(now, list, net_top, files));
+            link.send(Msg::Stats(now, list, net_top, net_apps, files));
         }
     });
     tx
+}
+
+pub fn check_admin_helper(link: &Link) {
+    let link = link.clone();
+    thread("admin-check", move || {
+        link.send(Msg::AdminHelperReady(os::admin_helper::is_installed()));
+    });
+}
+
+pub fn apply_qos(link: &Link, exe: String, bps: u64) {
+    let link = link.clone();
+    thread("qos-apply", move || {
+        let policy_name = smooth_core::qos::policy_name_for_exe(&exe);
+        let req = os::admin_helper::AdminRequest::UpsertQos { policy_name, app_path: exe.clone(), bps };
+        let res = os::admin_helper::run_request(&req);
+        link.send(Msg::QosApplied(exe, bps, res));
+    });
+}
+
+pub fn detect_vpn(link: &Link) {
+    let link = link.clone();
+    thread("vpn-detect", move || {
+        link.send(Msg::Vpn(os::system_tools::detect_active_vpn()));
+    });
+}
+
+pub fn read_fans(link: &Link) {
+    let link = link.clone();
+    thread("fan-read", move || {
+        link.send(Msg::Fans(os::system_tools::read_safe_fan_sensors()));
+    });
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);

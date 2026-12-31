@@ -343,6 +343,84 @@ impl Sampler {
             NetApp { exe, pids, rate_bps }
         })
     }
+
+    /// Return up to `max` user apps currently holding active external TCP/UDP sockets,
+    /// ordered by live transfer rate (descending), then executable name.
+    /// Invoked ONLY while the Network pill panel is open (zero idle overhead).
+    pub fn active_network_apps(&mut self, nic_down: f64, nic_up: f64, max: usize) -> Vec<NetApp> {
+        let net_pids = active_external_socket_pids();
+        if net_pids.is_empty() {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let nic_total = (nic_down + nic_up).max(0.0);
+        let dt = self.io_at.map(|at| now.saturating_duration_since(at).as_secs_f64()).filter(|&s| s >= 0.2 && s <= STALE.as_secs_f64());
+
+        let mut by_exe: std::collections::HashMap<String, (String, Vec<(u32, u64)>, f64)> = std::collections::HashMap::new();
+        let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)> = std::collections::HashMap::new();
+
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
+            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut e).is_ok();
+            while more {
+                let pid = e.th32ProcessID;
+                let exe_name = crate::util::text(&e.szExeFile);
+                // Never open a handle to an anti-cheat.
+                if pid > 4 && net_pids.contains(&pid) && !smooth_core::anticheat::is_anticheat(&exe_name) {
+                    if let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                        let (mut a, mut b, mut k, mut u) = Default::default();
+                        let _ = GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u);
+                        let mut io = IO_COUNTERS::default();
+                        let io_ok = GetProcessIoCounters(p, &mut io).is_ok();
+                        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+                        let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
+                        let _ = CloseHandle(p);
+                        if !exe.is_empty() && !smooth_core::stats::is_network_noise(&exe) {
+                            let create = ft(a);
+                            let mut score = 0.0;
+                            if io_ok {
+                                if let (Some(secs), Some(&(c0, r0, w0, ob0, _))) = (dt, self.per_proc_io.get(&pid)) {
+                                    if c0 == create {
+                                        let dr = io.ReadTransferCount.saturating_sub(r0) as f64 / secs;
+                                        let dw = io.WriteTransferCount.saturating_sub(w0) as f64 / secs;
+                                        let dob = io.OtherTransferCount.saturating_sub(ob0) as f64 / secs;
+                                        score = dr.max(dw).max(dob);
+                                    }
+                                }
+                                seen_io.insert(pid, (create, io.ReadTransferCount, io.WriteTransferCount, io.OtherTransferCount, io.OtherOperationCount));
+                            }
+                            let low = exe.to_ascii_lowercase();
+                            let slot = by_exe.entry(low).or_insert_with(|| (exe, Vec::new(), 0.0));
+                            slot.1.push((pid, create));
+                            slot.2 += score;
+                        }
+                    }
+                }
+                more = Process32NextW(snap, &mut e).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+
+        if !seen_io.is_empty() {
+            for (k, v) in seen_io {
+                self.per_proc_io.insert(k, v);
+            }
+            self.io_at = Some(now);
+        }
+
+        let total_score: f64 = by_exe.values().map(|v| v.2).sum();
+        let mut list: Vec<NetApp> = by_exe
+            .into_values()
+            .map(|(exe, pids, score)| {
+                let rate_bps = if total_score > 1024.0 && nic_total > 0.0 { (nic_total * (score / total_score)).min(nic_total) } else { 0.0 };
+                NetApp { exe, pids, rate_bps }
+            })
+            .collect();
+        list.sort_by(|a, b| b.rate_bps.total_cmp(&a.rate_bps).then_with(|| a.exe.to_lowercase().cmp(&b.exe.to_lowercase())));
+        list.truncate(max);
+        list
+    }
 }
 
 /// Collect PIDs that currently hold at least one live non-loopback TCP (`ESTABLISHED`) or UDP socket (IPv4 & IPv6).

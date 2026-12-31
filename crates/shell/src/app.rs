@@ -103,6 +103,10 @@ pub enum Tick {
     Apps,
     Files,
     /// Debounced live folder smart search (Windows Search supplement / AllFiles fallback).
+    /// Debounced per-app QoS throttle apply (400 ms).
+    QosApply,
+    /// Re-check Admin Helper availability shortly after launching one-time UAC prompt.
+    AdminCheck,
     FolderSearch,
     Towns,
     Rescan,
@@ -416,6 +420,8 @@ pub struct App {
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
     stats_warming: bool,
+    /// Pending debounced `(exe_path, bps)` QoS throttle request.
+    pub qos_pending: Option<(String, u64)>,
     /// Snoozed notifications waiting to return.
     pub snoozed: Vec<(Instant, notify::Note)>,
     /// The tour is still to be shown: it waits for the end of a game, or one has closed it.
@@ -660,6 +666,7 @@ impl App {
             reopen_menu: None,
             last_text_click: None,
             stats_warming: false,
+            qos_pending: None,
             snoozed: vec![],
             quit: false,
             drawn_by: (wins::window_manager(), Instant::now()),
@@ -1347,6 +1354,14 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
+            Tick::QosApply => {
+                if let Some((exe, bps)) = self.qos_pending.take() {
+                    jobs::apply_qos(&self.link, exe, bps);
+                }
+            }
+            Tick::AdminCheck => {
+                jobs::check_admin_helper(&self.link);
+            }
             Tick::Desk => self.show_desk(),
             Tick::DeskOpen => {
                 win::cloak(self.st.desk, false);
@@ -1772,6 +1787,7 @@ impl App {
             Msg::Net(n) => {
                 if st.net != n {
                     st.net = n;
+                    jobs::detect_vpn(&self.link);
                     self.dirty |= topic::NET;
                 }
             }
@@ -1828,7 +1844,7 @@ impl App {
                     self.after(Tick::Cover, 150);
                 }
             }
-            Msg::Stats(s, top, net_top, dl_files) => {
+            Msg::Stats(s, top, net_top, net_apps, dl_files) => {
                 let ready = s.ready;
                 if ready {
                     st.cpu.push_back(s.cpu);
@@ -1850,8 +1866,12 @@ impl App {
                 if let Top::Ready(t) = top {
                     st.top = t;
                 }
-                let net_changed = st.net_top != net_top;
+                let net_changed = st.net_top != net_top || st.net_apps != net_apps;
                 st.net_top = net_top;
+                let net_open = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Network));
+                if !net_apps.is_empty() || net_open {
+                    st.net_apps = net_apps;
+                }
                 if let Some(files) = dl_files {
                     if st.active_downloads != files {
                         st.active_downloads = files;
@@ -2064,6 +2084,44 @@ impl App {
             Msg::VoiceDevices(ins, outs) => {
                 self.st.voice_devices = (ins, outs);
                 self.dirty |= topic::VIEW;
+            }
+            Msg::AdminHelperReady(ready) => {
+                if self.st.admin_helper != ready {
+                    self.st.admin_helper = ready;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::QosApplied(exe, bps, res) => {
+                let key = exe.to_ascii_lowercase();
+                match res {
+                    Ok(_) => {
+                        if bps == 0 {
+                            self.st.qos_limits.remove(&key);
+                        } else {
+                            self.st.qos_limits.insert(key, bps);
+                        }
+                        self.st.admin_helper = true;
+                        let lbl = smooth_core::qos::format_limit(bps, self.st.cfg.qos.unit);
+                        self.say(&self.st.app_name(&exe), &lbl);
+                    }
+                    Err(e) => {
+                        self.st.qos_limits.remove(&key);
+                        self.say(tr("Network limit"), &e);
+                    }
+                }
+                self.dirty |= topic::VIEW | topic::STATS;
+            }
+            Msg::Vpn(vpn) => {
+                if self.st.vpn != vpn {
+                    self.st.vpn = vpn;
+                    self.dirty |= topic::NET | topic::VIEW;
+                }
+            }
+            Msg::Fans(fans) => {
+                if self.st.fans != fans {
+                    self.st.fans = fans;
+                    self.dirty |= topic::STATS | topic::VIEW;
+                }
             }
             Msg::AiModels(v) => {
                 // Those that are not running say nothing, and what they had last time still counts.
@@ -3799,6 +3857,12 @@ impl App {
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
+                if matches!(w, What::Widget(Island::Network)) {
+                    jobs::detect_vpn(&self.link);
+                    jobs::check_admin_helper(&self.link);
+                } else if matches!(w, What::Widget(Island::Cpu)) {
+                    jobs::read_fans(&self.link);
+                }
                 self.later(Tick::Stats, 0);
             }
             What::Settings(page) => {
@@ -3807,6 +3871,7 @@ impl App {
                 self.setting_fields();
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                jobs::check_admin_helper(&self.link);
                 jobs::ai_tools(&self.link, &self.st.cfg.search.places);
                 jobs::ai_models(&self.link);
                 if *page == Page::Ai {
@@ -5876,6 +5941,9 @@ impl App {
         self.save();
         if self.st.keep_awake {
             os::power::set_keep_awake(false, false);
+        }
+        if !self.st.qos_limits.is_empty() {
+            let _ = os::admin_helper::run_request(&os::admin_helper::AdminRequest::ClearAllSmooveQos);
         }
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));

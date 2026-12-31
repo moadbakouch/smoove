@@ -522,6 +522,21 @@ pub struct Config {
     pub ai: Ai,
     pub voice: VoiceCfg,
     pub lan_share: crate::lanshare::LanShareCfg,
+    pub qos: crate::qos::QosCfg,
+    pub camera: CameraCfg,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraCfg {
+    pub preferred_device: String,
+    pub mirrored: bool,
+}
+
+impl Default for CameraCfg {
+    fn default() -> Self {
+        Self { preferred_device: String::new(), mirrored: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1359,6 +1374,8 @@ impl Config {
             ai: section(&t, "ai"),
             voice: section(&t, "voice"),
             lan_share: section(&t, "lan_share"),
+            qos: section(&t, "qos"),
+            camera: section(&t, "camera"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1464,6 +1481,7 @@ impl Config {
             }
         }
         self.home.clips_rows = self.home.clips_rows.clamp(1, 6);
+        self.qos.clamp();
         // Clean stale AI settings from older versions so upgrades and fresh installs behave predictably.
         self.search.models.retain(|t, m| t.local() && !m.trim().is_empty());
         self.search.places.retain(|_, p| !p.trim().is_empty());

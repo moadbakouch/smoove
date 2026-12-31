@@ -1255,6 +1255,45 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Power tools & LAN Share"), |l| {
+                l.tags("admin helper uac elevation privilege qos firewall").button(
+                    tr("Admin Helper"),
+                    if st.admin_helper {
+                        tr("Enabled once — runs QoS limits and SmooveDrop firewall silently with no UAC prompts")
+                    } else {
+                        tr("Enable once so QoS throttling and SmooveDrop firewall work silently with no UAC prompts")
+                    },
+                    if st.admin_helper { tr("Remove") } else { tr("Enable once") },
+                    if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
+                );
+                l.tags("network speed unit mb/s mbps throttle qos").pick(
+                    tr("Network speed unit"),
+                    tr("Applies to the Network pill and per-app throttle presets"),
+                    &[
+                        (tr("MB/s"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::MBps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::MBps)),
+                        (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
+                    ],
+                );
+                l.tags("qos throttle preset speed limit").pick(
+                    tr("Throttle presets"),
+                    tr("Quick speed-limit buttons in the Network pill"),
+                    &[
+                        (
+                            tr("Light (500 KB/s · 2 · 10 MB/s)"),
+                            cfg.qos.presets_bps == [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8]),
+                        ),
+                        (
+                            tr("Medium (1 · 5 · 25 MB/s)"),
+                            cfg.qos.presets_bps == [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8]),
+                        ),
+                        (
+                            tr("Fast (2 · 15 · 50 MB/s)"),
+                            cfg.qos.presets_bps == [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8],
+                            Rc::new(|c: &mut Config| c.qos.presets_bps = [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8]),
+                        ),
+                    ],
+                );
                 l.tags("keep awake amphetamine caffeine sleep display screen").switch(
                     tr("Keep awake"),
                     tr("Prevents Windows from sleeping or dimming the screen until turned off"),

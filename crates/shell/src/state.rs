@@ -210,6 +210,8 @@ impl Page {
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
                 to.lan_share = c.lan_share;
+                to.qos = c.qos;
+                to.camera = c.camera;
             }
             Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
             Page::Bar => {
@@ -619,6 +621,12 @@ pub enum Act {
     LaunchScrcpy,
     /// Open Windows Camera preview on demand.
     OpenCameraPreview,
+    /// Apply a debounced per-app Windows QoS outbound throttle (`bps == 0` removes limit).
+    QosSet(String, u64),
+    /// Install the one-time silent Admin Helper Scheduled Task (`SmooveAdminHelper`).
+    AdminHelperInstall,
+    /// Remove the `SmooveAdminHelper` Scheduled Task.
+    AdminHelperRemove,
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
@@ -1210,6 +1218,16 @@ pub struct State {
     pub top: Vec<os::stats::Process>,
     /// Highest-bandwidth non-noise user app (> 1 MB/s sustained), populated while Network flyout is open.
     pub net_top: Option<os::stats::NetApp>,
+    /// Up to 5 active network-using apps, populated while the Network flyout is open.
+    pub net_apps: Vec<os::stats::NetApp>,
+    /// Active Windows VPN tunnel status (event-driven, zero idle polling).
+    pub vpn: Option<os::system_tools::VpnStatus>,
+    /// Safe local fan/thermal sensors (optional LibreHardwareMonitor/FanControl localhost bridge, zero WinRing0).
+    pub fans: Vec<os::system_tools::FanSensor>,
+    /// True when the one-time `SmooveAdminHelper` scheduled task is ready (or running elevated).
+    pub admin_helper: bool,
+    /// Active per-app QoS outbound throttle limits in bits/sec (keyed by lowercase exe path).
+    pub qos_limits: BTreeMap<String, u64>,
     /// Live active partial downloads in the user's Downloads folder (populated only while relevant).
     pub active_downloads: Vec<os::downloads::ActiveFileDownload>,
     /// Smoothed progress velocity per app id for live ETA on any taskbar-progress app.
@@ -1522,6 +1540,11 @@ impl State {
             traffic: Default::default(),
             top: vec![],
             net_top: None,
+            net_apps: vec![],
+            vpn: None,
+            fans: vec![],
+            admin_helper: false,
+            qos_limits: Default::default(),
             active_downloads: vec![],
             progress_vel: Default::default(),
             note_store: Default::default(),
@@ -2563,6 +2586,8 @@ warn = false
         c.lan_share.pin = "1234".into();
         c.lan_share.pause_in_games = false;
         c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Both;
+        c.qos = smooth_core::qos::QosCfg { unit: smooth_core::qos::NetSpeedUnit::Mbps, presets_bps: [1_000_000, 8_000_000, 50_000_000] };
+        c.camera = smooth_core::config::CameraCfg { preferred_device: "USB Cam".into(), mirrored: false };
         c.voice = VoiceCfg {
             enabled: true,
             trigger: VoiceTrigger::WinHold,

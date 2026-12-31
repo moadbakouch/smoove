@@ -242,16 +242,19 @@ impl StageStripHost {
 
             if !spec.visible || spec.cards.is_empty() {
                 if let Some(st) = self.strips.get_mut(&m.id) {
-                    // Disable click interception immediately so desktop/apps behind are clickable right away!
-                    unsafe {
-                        let _ = ShowWindow(hwnd(st.strip_hit_hwnd), SW_HIDE);
-                    }
-                    STRIPS.with_borrow_mut(|map| {
-                        if let Some(h) = map.get_mut(&st.strip_hit_hwnd) {
-                            h.hits.clear();
-                            h.last_hover = None;
+                    // Disable click interception when idle, but never cancel an active drag capture mid-click.
+                    let dragging = STRIPS.with_borrow(|map| map.get(&st.strip_hit_hwnd).is_some_and(|h| h.drag_group.is_some()));
+                    if !dragging && !(spec.visible && spec.keep_shown_if_empty && !spec.edge_peek) {
+                        unsafe {
+                            let _ = ShowWindow(hwnd(st.strip_hit_hwnd), SW_HIDE);
                         }
-                    });
+                        STRIPS.with_borrow_mut(|map| {
+                            if let Some(h) = map.get_mut(&st.strip_hit_hwnd) {
+                                h.hits.clear();
+                                h.last_hover = None;
+                            }
+                        });
+                    }
                     // During a 2-app switch flight (NOT desktop reveal), `spec.cards` is transiently empty while the
                     // outgoing card flies into the strip: keep `strip_shown = true` so the landing card doesn't double-slide!
                     // For desktop reveal (`spec.edge_peek`), let the empty strip clear so the landed card snaps straight
@@ -300,9 +303,9 @@ impl StageStripHost {
             let wh = (wy2 - wy).max(64);
 
             let host = self.ensure_monitor(m, spec.side, spec.bar_hwnd);
-            if host.hide_after.is_some() {
-                // Re-showing mid-slide-out after `last_origin` was cleared: clear old nodes so they never jump!
-                host.strip_scene.clear();
+            if host.hide_after.is_some() && !host.strip_shown {
+                // Re-showing after slide-out cleared `last_origin`: reset origin smoothly without destroying thumbnails.
+                host.last_origin = None;
             }
             let was_shown = host.strip_shown && host.strip_scene.is_shown();
             let window_shift = match host.last_origin {

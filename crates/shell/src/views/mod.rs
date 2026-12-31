@@ -108,7 +108,7 @@ pub fn topics(w: &What) -> u32 {
     match w {
         What::Island(I::Pill) => UPDATE | PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
         What::Island(I::Notifications) => NOTES | VIEW,
-        What::Island(I::Status) => CLOCK | SECONDS | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => CLOCK | SECONDS | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY,
         What::Island(I::Apps) => APPS | ICONS | PILL | MEDIA | TIMER | NOTES | AGENDA | CLOCK | SOUND | LISTS,
         What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,

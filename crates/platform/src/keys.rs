@@ -71,6 +71,8 @@ pub enum Key {
 pub static WIN: AtomicBool = AtomicBool::new(false);
 /// Only the Windows key on its own, and none of its shortcuts: for games.
 pub static START: AtomicBool = AtomicBool::new(false);
+/// Packed custom Start hotkey: `0` = plain Win (default), else `(1 << 24) | (mods << 16) | vk`.
+pub static START_HOTKEY: AtomicU32 = AtomicU32::new(0);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
@@ -162,6 +164,7 @@ struct Verdict {
 struct On {
     win: bool,
     start: bool,
+    start_hotkey: u32,
     alt_tab: bool,
     volume: bool,
     clips: bool,
@@ -287,7 +290,7 @@ impl Machine {
                     if was_voice {
                         out.mask = true;
                         out.key = Some(Key::VoiceUp);
-                    } else if active && (kept || !used && (on.win || on.start)) {
+                    } else if active && (kept || !used && ((on.win && on.start_hotkey == 0) || on.start)) {
                         out.mask = true;
                         if !kept {
                             out.key = Some(Key::Win);
@@ -352,6 +355,24 @@ impl Machine {
         }
         // AltGr is Ctrl and the right Alt to Windows, and writes a letter on many keyboards.
         let left = self.alt && self.down[VK_LMENU.0 as usize] && !self.down[VK_RMENU.0 as usize];
+        if on.start_hotkey != 0 {
+            let want_mods = ((on.start_hotkey >> 16) & 0xFF) as u8;
+            let want_vk = (on.start_hotkey & 0xFFFF) as u16;
+            let want_ctrl = want_mods & 1 != 0;
+            let want_alt = want_mods & 2 != 0;
+            let want_shift = want_mods & 4 != 0;
+            let want_win = want_mods & 8 != 0;
+            let alt_ok = if want_alt { left } else { !self.alt };
+            if vk == want_vk && ctrl == want_ctrl && alt_ok && self.shift == want_shift && self.win == want_win {
+                if want_alt {
+                    self.alt_kept = true;
+                }
+                if want_win {
+                    self.kept = true;
+                }
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
+            }
+        }
         if on.fold && vk == 0x42 && left && !self.win && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Fold) };
@@ -575,6 +596,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let on = On {
                     win: WIN.load(Relaxed),
                     start: START.load(Relaxed),
+                    start_hotkey: START_HOTKEY.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
@@ -732,6 +754,7 @@ mod tests {
     const ALL: On = On {
         win: true,
         start: false,
+        start_hotkey: 0,
         alt_tab: true,
         volume: true,
         clips: true,
@@ -984,6 +1007,7 @@ mod tests {
         const GAME: On = On {
             win: false,
             start: true,
+            start_hotkey: 0,
             alt_tab: false,
             volume: false,
             clips: false,
@@ -1032,6 +1056,7 @@ mod tests {
         const GAME: On = On {
             win: false,
             start: true,
+            start_hotkey: 0,
             alt_tab: false,
             volume: false,
             clips: false,
@@ -1064,6 +1089,7 @@ mod tests {
         const GAME_ALT_TAB: On = On {
             win: false,
             start: true,
+            start_hotkey: 0,
             alt_tab: true,
             volume: false,
             clips: false,

@@ -46,11 +46,83 @@ pub fn apply_tone(entry: &EmojiEntry, tone: u8) -> String {
     format!("{base}{modifier}")
 }
 
-/// Persisted local emoji history (`emoji.json`), cleared by *Delete what is saved*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KaomojiCat {
+    Recent = 0,
+    Happy = 1,
+    Shrug = 2,
+    Love = 3,
+    Cute = 4,
+    Cool = 5,
+    Flip = 6,
+    Sad = 7,
+}
+impl KaomojiCat {
+    pub const ALL: [KaomojiCat; 8] = [Self::Recent, Self::Happy, Self::Shrug, Self::Love, Self::Cute, Self::Cool, Self::Flip, Self::Sad];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent",
+            Self::Happy => "Happy",
+            Self::Shrug => "Shrug",
+            Self::Love => "Love",
+            Self::Cute => "Cute",
+            Self::Cool => "Cool",
+            Self::Flip => "Tableflip",
+            Self::Sad => "Sad",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SymbolCat {
+    Recent = 0,
+    Arrows = 1,
+    Math = 2,
+    Currency = 3,
+    Punctuation = 4,
+    Greek = 5,
+    Shapes = 6,
+    Check = 7,
+}
+impl SymbolCat {
+    pub const ALL: [SymbolCat; 8] = [Self::Recent, Self::Arrows, Self::Math, Self::Currency, Self::Punctuation, Self::Greek, Self::Shapes, Self::Check];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent",
+            Self::Arrows => "Arrows",
+            Self::Math => "Math",
+            Self::Currency => "Currency",
+            Self::Punctuation => "Punctuation",
+            Self::Greek => "Greek",
+            Self::Shapes => "Shapes",
+            Self::Check => "Marks",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KaomojiEntry {
+    pub art: &'static str,
+    pub cat: KaomojiCat,
+    pub name: &'static str,
+    pub keywords: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolEntry {
+    pub glyph: &'static str,
+    pub cat: SymbolCat,
+    pub name: &'static str,
+    pub keywords: &'static str,
+}
+
+/// Persisted local emoji, kaomoji & symbol history (`emoji.json`), cleared by *Delete what is saved*.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EmojiHistory {
     pub recent: Vec<String>,
+    pub recent_kaomoji: Vec<String>,
+    pub recent_symbols: Vec<String>,
     pub tone: u8,
 }
 
@@ -65,8 +137,30 @@ impl EmojiHistory {
         self.recent.truncate(MAX_RECENT);
     }
 
+    pub fn record_kaomoji(&mut self, art: &str) {
+        let g = art.trim();
+        if g.is_empty() {
+            return;
+        }
+        self.recent_kaomoji.retain(|x| x != g);
+        self.recent_kaomoji.insert(0, g.to_string());
+        self.recent_kaomoji.truncate(MAX_RECENT);
+    }
+
+    pub fn record_symbol(&mut self, sym: &str) {
+        let g = sym.trim();
+        if g.is_empty() {
+            return;
+        }
+        self.recent_symbols.retain(|x| x != g);
+        self.recent_symbols.insert(0, g.to_string());
+        self.recent_symbols.truncate(MAX_RECENT);
+    }
+
     pub fn clear(&mut self) {
         self.recent.clear();
+        self.recent_kaomoji.clear();
+        self.recent_symbols.clear();
         self.tone = 0;
     }
 }
@@ -387,6 +481,260 @@ pub const ALL: &[EmojiEntry] = &[
     e!("§", Symbols, "Section", "legal paragraphe"),
 ];
 
+macro_rules! k {
+    ($a:expr, $c:ident, $n:expr, $kw:expr) => {
+        KaomojiEntry { art: $a, cat: KaomojiCat::$c, name: $n, keywords: $kw }
+    };
+}
+
+pub const ALL_KAOMOJI: &[KaomojiEntry] = &[
+    // Happy
+    k!("(⌒‿⌒)", Happy, "Happy smile", "happy joy sourire content"),
+    k!("(＾▽＾)", Happy, "Big grin", "happy laugh rire joie"),
+    k!("(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", Happy, "Sparkle joy", "happy magic sparkle etoile joie"),
+    k!("\\(^o^)/", Happy, "Hooray", "cheer yay youpi bravo"),
+    k!("(≧▽≦)", Happy, "Excited", "happy excited content"),
+    k!("(●'◡'●)", Happy, "Warm smile", "smile cute sourire"),
+    k!("ヽ(>∀<☆)ノ", Happy, "Star cheer", "happy star fete"),
+    k!("( ´ ▽ ` )ﾉ", Happy, "Wave hi", "hello hi wave salut coucou"),
+    k!("(^_^)v", Happy, "Peace sign", "peace victory paix"),
+    k!("(*^▽^*)", Happy, "Blush grin", "happy blush sourire"),
+    // Shrug
+    k!("¯\\_(ツ)_/¯", Shrug, "Shrug", "shrug dunno idk bof hausser epaules"),
+    k!("¯\\_(◉‿◉)_/¯", Shrug, "Wide shrug", "shrug dunno confused"),
+    k!("┐(￣ヘ￣)┌", Shrug, "Whatever", "shrug whatever bof"),
+    k!("╮(╯▽╰)╭", Shrug, "Oh well", "shrug oh well tant pis"),
+    k!("乁( ⁰͡ Ĺ̯ ⁰͡ ) ㄏ", Shrug, "Weird shrug", "shrug funny drole"),
+    k!("(◔_◔)", Shrug, "Eye roll", "eyeroll meh bof"),
+    k!("(ー_ー)!!", Shrug, "Unimpressed", "meh blank blase"),
+    k!("(¬_¬)", Shrug, "Side eye", "suspicious side eye mefiant"),
+    // Love
+    k!("(♡˙︶˙♡)", Love, "Heart smile", "love heart amour coeur"),
+    k!("(づ￣ ³￣)づ", Love, "Hug kiss", "hug kiss love calin bisou"),
+    k!("(｡♥‿♥｡)", Love, "Heart eyes", "love crush amour"),
+    k!("♡(ŐωŐ人)", Love, "Adore", "love cute amour"),
+    k!("( ˘ ³˘)♥", Love, "Blow kiss", "kiss love bisou"),
+    k!("(づ｡◕‿‿◕｡)づ", Love, "Big hug", "hug calin"),
+    k!("(っ´▽`)っ", Love, "Open arms hug", "hug calin"),
+    k!("♥‿♥", Love, "In love", "love coeur"),
+    // Cute
+    k!("(◕‿◕✿)", Cute, "Flower cute", "cute flower kawaii fleur mignon"),
+    k!("(｡•́︿•̀｡)", Cute, "Pout", "cute pout boude"),
+    k!("ʕ•ᴥ•ʔ", Cute, "Bear", "bear cute ours mignon"),
+    k!("(=^･ω･^=)", Cute, "Cat", "cat kitty chat mignon"),
+    k!("(・∀・)", Cute, "Simple cute", "cute simple"),
+    k!("(ง'̀-'́)ง", Cute, "Tiny fight", "fight determined courage"),
+    k!("uwu", Cute, "UwU", "uwu cute mignon"),
+    k!("(⁎˃ᴗ˂⁎)", Cute, "Blush joy", "cute blush mignon"),
+    k!("(つ✧ω✧)つ", Cute, "Sparkle hug", "hug sparkle cute"),
+    k!("ฅ^•ﻌ•^ฅ", Cute, "Kitty paws", "cat paws chat"),
+    // Cool
+    k!("( •_•)>⌐■-■", Cool, "Put on shades", "cool sunglasses lunettes"),
+    k!("(⌐■_■)", Cool, "Deal with it", "cool shades sunglasses classe"),
+    k!("ಠ_ಠ", Cool, "Look of disapproval", "stare disapprove serious regard"),
+    k!("( ͡° ͜ʖ ͡°)", Cool, "Lenny face", "lenny smirk sly malin"),
+    k!("(▀̿Ĺ̯▀̿ ̿)", Cool, "Boss", "cool boss shades"),
+    k!("(☞ﾟヮﾟ)☞", Cool, "Finger guns right", "point ayy cool"),
+    k!("☜(ﾟヮﾟ☜)", Cool, "Finger guns left", "point ayy cool"),
+    k!("( •̀ ω •́ )✧", Cool, "Confident", "confident cool pret"),
+    // Tableflip / Angry
+    k!("(╯°□°)╯︵ ┻━┻", Flip, "Table flip", "flip table angry rage colere"),
+    k!("┬─┬ノ( º _ ºノ)", Flip, "Put table back", "table calm respect poser"),
+    k!("┻━┻ ︵ヽ(`Д´)ﾉ︵ ┻━┻", Flip, "Double table flip", "flip angry rage double"),
+    k!("(ノಠ益ಠ)ノ彡┻━┻", Flip, "Rage flip", "angry flip rage"),
+    k!("(ง •̀_•́)ง", Flip, "Ready to fight", "fight angry pret"),
+    k!("(╬ಠ益ಠ)", Flip, "Furious", "angry mad furieux"),
+    k!("(；一_一)", Flip, "Annoyed", "annoyed agace"),
+    // Sad
+    k!("(╥_╥)", Sad, "Crying", "cry sad pleure triste"),
+    k!("(T_T)", Sad, "Tears", "sad cry triste"),
+    k!("(ಥ﹏ಥ)", Sad, "Sobbing", "cry sad pleure"),
+    k!("(っ- ‸ – ς)", Sad, "Tired sad", "tired sad fatigue triste"),
+    k!("(；′⌒`)", Sad, "Disappointed", "sad disappointed decu"),
+    k!("(×_×)", Sad, "Knocked out", "dead dizzy ko"),
+    k!("(o_O)", Sad, "Confused", "confused shock surpris"),
+    k!("(⊙_⊙;)", Sad, "Shocked", "shock surprised choque"),
+];
+
+macro_rules! s {
+    ($g:expr, $c:ident, $n:expr, $kw:expr) => {
+        SymbolEntry { glyph: $g, cat: SymbolCat::$c, name: $n, keywords: $kw }
+    };
+}
+
+pub const ALL_SYMBOLS: &[SymbolEntry] = &[
+    // Arrows
+    s!("→", Arrows, "Right arrow", "arrow right fleche droite"),
+    s!("←", Arrows, "Left arrow", "arrow left fleche gauche"),
+    s!("↑", Arrows, "Up arrow", "arrow up fleche haut"),
+    s!("↓", Arrows, "Down arrow", "arrow down fleche bas"),
+    s!("↔", Arrows, "Left-right arrow", "arrow both fleche"),
+    s!("↕", Arrows, "Up-down arrow", "arrow vertical fleche"),
+    s!("↗", Arrows, "Up-right arrow", "arrow northeast"),
+    s!("↘", Arrows, "Down-right arrow", "arrow southeast"),
+    s!("↙", Arrows, "Down-left arrow", "arrow southwest"),
+    s!("↖", Arrows, "Up-left arrow", "arrow northwest"),
+    s!("⇒", Arrows, "Double right arrow", "implies arrow"),
+    s!("⇐", Arrows, "Double left arrow", "arrow double"),
+    s!("⇔", Arrows, "Double both arrow", "iff equivalent"),
+    s!("↩", Arrows, "Return arrow", "enter return retour"),
+    s!("↻", Arrows, "Clockwise arrow", "refresh reload"),
+    s!("↺", Arrows, "Counter-clockwise", "undo"),
+    // Math
+    s!("±", Math, "Plus-minus", "math plus minus"),
+    s!("×", Math, "Multiply", "math times mult fois"),
+    s!("÷", Math, "Divide", "math division"),
+    s!("≠", Math, "Not equal", "math diff different"),
+    s!("≈", Math, "Approximately", "math approx environ"),
+    s!("≤", Math, "Less or equal", "math leq"),
+    s!("≥", Math, "Greater or equal", "math geq"),
+    s!("∞", Math, "Infinity", "math infini"),
+    s!("√", Math, "Square root", "math sqrt racine"),
+    s!("∑", Math, "Sum", "math sigma somme"),
+    s!("∏", Math, "Product", "math pi produit"),
+    s!("∫", Math, "Integral", "math integral"),
+    s!("∂", Math, "Partial derivative", "math partial"),
+    s!("°", Math, "Degree", "temp angle degre"),
+    s!("‰", Math, "Per mille", "percent math"),
+    s!("½", Math, "One half", "fraction half demi"),
+    s!("¼", Math, "One quarter", "fraction quarter quart"),
+    s!("¾", Math, "Three quarters", "fraction"),
+    s!("²", Math, "Squared", "power square carre"),
+    s!("³", Math, "Cubed", "power cube"),
+    // Currency
+    s!("€", Currency, "Euro", "currency money euro"),
+    s!("$", Currency, "Dollar", "currency money dollar"),
+    s!("£", Currency, "Pound", "currency money livre"),
+    s!("¥", Currency, "Yen", "currency money yen"),
+    s!("₹", Currency, "Rupee", "currency money rupee"),
+    s!("₩", Currency, "Won", "currency money won"),
+    s!("₿", Currency, "Bitcoin", "crypto btc bitcoin"),
+    s!("¢", Currency, "Cent", "currency cent"),
+    s!("₽", Currency, "Ruble", "currency ruble"),
+    s!("₺", Currency, "Lira", "currency lira"),
+    // Punctuation & Legal
+    s!("—", Punctuation, "Em dash", "dash tiret"),
+    s!("–", Punctuation, "En dash", "dash tiret"),
+    s!("…", Punctuation, "Ellipsis", "dots points"),
+    s!("•", Punctuation, "Bullet", "dot point puce"),
+    s!("·", Punctuation, "Middle dot", "dot point"),
+    s!("«", Punctuation, "Left guillemet", "quote french guillemet"),
+    s!("»", Punctuation, "Right guillemet", "quote french guillemet"),
+    s!("“", Punctuation, "Left double quote", "quote"),
+    s!("”", Punctuation, "Right double quote", "quote"),
+    s!("©", Punctuation, "Copyright", "legal droit"),
+    s!("®", Punctuation, "Registered", "trademark marque"),
+    s!("™", Punctuation, "Trademark", "brand marque"),
+    s!("§", Punctuation, "Section", "legal paragraphe"),
+    s!("¶", Punctuation, "Pilcrow", "paragraph"),
+    s!("†", Punctuation, "Dagger", "footnote"),
+    s!("№", Punctuation, "Numero", "number numero"),
+    // Greek
+    s!("α", Greek, "Alpha", "greek alpha"),
+    s!("β", Greek, "Beta", "greek beta"),
+    s!("γ", Greek, "Gamma", "greek gamma"),
+    s!("δ", Greek, "Delta", "greek delta"),
+    s!("Δ", Greek, "Capital Delta", "greek delta diff"),
+    s!("ε", Greek, "Epsilon", "greek epsilon"),
+    s!("θ", Greek, "Theta", "greek theta angle"),
+    s!("λ", Greek, "Lambda", "greek lambda"),
+    s!("μ", Greek, "Mu / Micro", "greek mu micro"),
+    s!("π", Greek, "Pi", "greek pi math"),
+    s!("σ", Greek, "Sigma", "greek sigma"),
+    s!("τ", Greek, "Tau", "greek tau"),
+    s!("φ", Greek, "Phi", "greek phi"),
+    s!("ω", Greek, "Omega", "greek omega"),
+    s!("Ω", Greek, "Ohm / Omega", "greek omega ohm"),
+    // Shapes & Box
+    s!("■", Shapes, "Black square", "square box carre"),
+    s!("□", Shapes, "White square", "square box carre"),
+    s!("●", Shapes, "Black circle", "circle dot rond"),
+    s!("○", Shapes, "White circle", "circle rond"),
+    s!("▲", Shapes, "Up triangle", "triangle"),
+    s!("▼", Shapes, "Down triangle", "triangle"),
+    s!("◆", Shapes, "Black diamond", "diamond losange"),
+    s!("◇", Shapes, "White diamond", "diamond losange"),
+    s!("★", Shapes, "Black star", "star etoile"),
+    s!("☆", Shapes, "White star", "star etoile"),
+    s!("♠", Shapes, "Spade", "card pique"),
+    s!("♣", Shapes, "Club", "card trefle"),
+    s!("♥", Shapes, "Heart", "card coeur"),
+    s!("♦", Shapes, "Diamond suit", "card carreau"),
+    s!("♪", Shapes, "Music note", "music note musique"),
+    s!("♫", Shapes, "Beamed notes", "music note musique"),
+    // Check & Marks
+    s!("✓", Check, "Check mark", "check ok oui valide"),
+    s!("✔", Check, "Heavy check", "check ok valide"),
+    s!("✕", Check, "Cross", "x close no croix"),
+    s!("✖", Check, "Heavy cross", "x close no croix"),
+    s!("⚠", Check, "Warning", "warn alert attention"),
+    s!("⚡", Check, "Lightning", "fast bolt eclair"),
+    s!("⌘", Check, "Command key", "mac cmd command"),
+    s!("⌥", Check, "Option key", "mac alt option"),
+    s!("⇧", Check, "Shift key", "shift maj"),
+    s!("⌃", Check, "Control key", "ctrl control"),
+    s!("⏎", Check, "Return symbol", "enter return"),
+    s!("⌫", Check, "Backspace", "delete backspace"),
+];
+
+pub fn search_kaomoji(query: &str, cat: KaomojiCat, history: &EmojiHistory) -> Vec<EmojiHit> {
+    let q = query.trim().to_ascii_lowercase();
+    if !q.is_empty() {
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        return ALL_KAOMOJI
+            .iter()
+            .filter(|e| {
+                let hay = format!("{} {}", e.name.to_ascii_lowercase(), e.keywords);
+                tokens.iter().all(|t| hay.contains(t))
+            })
+            .map(|e| EmojiHit { glyph: e.art.to_string(), name: e.name.to_string() })
+            .collect();
+    }
+    if cat == KaomojiCat::Recent {
+        if !history.recent_kaomoji.is_empty() {
+            return history
+                .recent_kaomoji
+                .iter()
+                .map(|g| {
+                    let name = ALL_KAOMOJI.iter().find(|e| e.art == g).map(|e| e.name).unwrap_or("Kaomoji");
+                    EmojiHit { glyph: g.clone(), name: name.to_string() }
+                })
+                .collect();
+        }
+        return ALL_KAOMOJI.iter().map(|e| EmojiHit { glyph: e.art.to_string(), name: e.name.to_string() }).collect();
+    }
+    ALL_KAOMOJI.iter().filter(|e| e.cat == cat).map(|e| EmojiHit { glyph: e.art.to_string(), name: e.name.to_string() }).collect()
+}
+
+pub fn search_symbols(query: &str, cat: SymbolCat, history: &EmojiHistory) -> Vec<EmojiHit> {
+    let q = query.trim().to_ascii_lowercase();
+    if !q.is_empty() {
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        return ALL_SYMBOLS
+            .iter()
+            .filter(|e| {
+                let hay = format!("{} {}", e.name.to_ascii_lowercase(), e.keywords);
+                tokens.iter().all(|t| hay.contains(t))
+            })
+            .map(|e| EmojiHit { glyph: e.glyph.to_string(), name: e.name.to_string() })
+            .collect();
+    }
+    if cat == SymbolCat::Recent {
+        if !history.recent_symbols.is_empty() {
+            return history
+                .recent_symbols
+                .iter()
+                .map(|g| {
+                    let name = ALL_SYMBOLS.iter().find(|e| e.glyph == g).map(|e| e.name).unwrap_or("Symbol");
+                    EmojiHit { glyph: g.clone(), name: name.to_string() }
+                })
+                .collect();
+        }
+        return ALL_SYMBOLS.iter().map(|e| EmojiHit { glyph: e.glyph.to_string(), name: e.name.to_string() }).collect();
+    }
+    ALL_SYMBOLS.iter().filter(|e| e.cat == cat).map(|e| EmojiHit { glyph: e.glyph.to_string(), name: e.name.to_string() }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +767,14 @@ mod tests {
         h.record("e30");
         assert_eq!(h.recent[0], "e30");
         assert_eq!(h.recent.iter().filter(|x| x.as_str() == "e30").count(), 1);
+    }
+
+    #[test]
+    fn searches_kaomoji_and_symbols() {
+        let h = EmojiHistory::default();
+        assert!(search_kaomoji("shrug", KaomojiCat::Recent, &h).iter().any(|x| x.glyph.contains("ツ")));
+        assert!(search_kaomoji("table", KaomojiCat::Recent, &h).iter().any(|x| x.glyph.contains("┻━┻")));
+        assert!(search_symbols("euro", SymbolCat::Recent, &h).iter().any(|x| x.glyph == "€"));
+        assert!(search_symbols("infinity", SymbolCat::Recent, &h).iter().any(|x| x.glyph == "∞"));
     }
 }

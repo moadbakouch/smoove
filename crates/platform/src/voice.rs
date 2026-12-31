@@ -260,8 +260,45 @@ fn capture_loop(input_device: String, stop: Arc<AtomicBool>, on_level: Post<f32>
     CapturedAudio { samples, duration_ms, peak_rms }
 }
 
-/// Encode 16 kHz mono 16-bit PCM samples into an in-memory WAV byte buffer.
+/// Lightweight PCM preprocessing for sharper Whisper transcription:
+/// 1) Removes DC offset.
+/// 2) Trims long leading/trailing silence (leaving ~120 ms padding so Whisper doesn't clip first/last phonemes).
+/// 3) Gently boosts quiet microphones toward ~-6 dBFS without clipping.
+pub fn preprocess_pcm_16k(samples: &[i16]) -> Vec<i16> {
+    if samples.len() < 640 {
+        return samples.to_vec();
+    }
+    let mean = samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64;
+    let mut centered: Vec<f32> = samples.iter().map(|&s| (s as f64 - mean) as f32).collect();
+
+    let win = 320usize; // 20 ms at 16 kHz
+    let pad = 1920usize; // 120 ms safety margin
+    let mut first = 0usize;
+    let mut last = centered.len();
+    let mut found_voice = false;
+    for (idx, chunk) in centered.chunks(win).enumerate() {
+        let rms = (chunk.iter().map(|&x| (x / 32768.0).powi(2)).sum::<f32>() / chunk.len().max(1) as f32).sqrt();
+        if rms > 0.008 {
+            if !found_voice {
+                first = (idx * win).saturating_sub(pad);
+                found_voice = true;
+            }
+            last = ((idx + 1) * win + pad).min(centered.len());
+        }
+    }
+    if found_voice && last > first + win * 4 {
+        centered = centered[first..last].to_vec();
+    }
+
+    let peak = centered.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+    let gain = if peak > 120.0 && peak < 18000.0 { (18000.0 / peak).min(4.0) } else { 1.0 };
+    centered.into_iter().map(|x| (x * gain).clamp(-32767.0, 32767.0).round() as i16).collect()
+}
+
+/// Encode 16 kHz mono 16-bit PCM samples into an in-memory WAV byte buffer (with preprocessing).
 pub fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
+    let clean = preprocess_pcm_16k(samples);
+    let samples = clean.as_slice();
     let data_bytes = (samples.len() * 2) as u32;
     let riff_size = 36 + data_bytes;
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
@@ -459,8 +496,6 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
     const PRE_ROLL: usize = (SAMPLE_RATE as usize * 4) / 10; // 0.4 s pre-roll so "Hey" is never clipped
     const MIN_BURST: usize = (SAMPLE_RATE as usize * 45) / 100; // 0.45 s minimum speech burst
     const MAX_BURST: usize = (SAMPLE_RATE as usize * 28) / 10; // 2.8 s max burst (fits "Hey Smoove, stop music")
-    const START_RMS: f32 = 0.022;
-    const END_RMS: f32 = 0.012;
 
     let _com = ComGuard::init();
     let Ok(e) = enumerator() else { return };
@@ -495,6 +530,7 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
     let mut capturing = false;
     let mut quiet_since: Option<Instant> = None;
     let mut cooldown_until: Option<Instant> = None;
+    let mut noise_floor: f32 = 0.006;
 
     while !stop.load(Relaxed) {
         let _ = unsafe { WaitForSingleObject(evt, 60) };
@@ -539,15 +575,20 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
         let rms = (chunk_sq / chunk_n as f64).sqrt() as f32;
         let now = Instant::now();
         let in_cooldown = cooldown_until.is_some_and(|u| now < u);
+        let dyn_start = (noise_floor * 2.8).clamp(0.015, 0.055);
+        let dyn_end = (dyn_start * 0.55).clamp(0.009, 0.030);
 
         if !capturing {
+            if rms < dyn_start {
+                noise_floor = (noise_floor * 0.96 + rms * 0.04).clamp(0.002, 0.025);
+            }
             for &s in &chunk_buf {
                 if pre.len() >= PRE_ROLL {
                     pre.pop_front();
                 }
                 pre.push_back(s);
             }
-            if !in_cooldown && rms >= START_RMS {
+            if !in_cooldown && rms >= dyn_start {
                 capturing = true;
                 quiet_since = None;
                 burst.clear();
@@ -557,7 +598,7 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
             let room = MAX_BURST.saturating_sub(burst.len());
             let take_n = room.min(chunk_buf.len());
             burst.extend_from_slice(&chunk_buf[..take_n]);
-            if rms < END_RMS {
+            if rms < dyn_end {
                 quiet_since.get_or_insert(now);
             } else {
                 quiet_since = None;
@@ -575,6 +616,176 @@ fn wake_loop(input_device: String, stop: Arc<AtomicBool>, on_speech: Post<Vec<i1
                 pre.clear();
             }
         }
+    }
+    let _ = unsafe { client.Stop() };
+}
+
+/// Handle to an active background TTS playback (drop or call `stop()` for instant cancellation).
+pub struct TtsHandle {
+    stop: Arc<AtomicBool>,
+}
+
+impl TtsHandle {
+    pub fn from_stop(stop: Arc<AtomicBool>) -> Self {
+        Self { stop }
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+impl Drop for TtsHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+pub fn speak_windows_with_stop(text: String, output_device: String, duck: bool, stop: Arc<AtomicBool>, on_done: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("voice-tts-win".into()).spawn(move || {
+        let _duck = if duck { Some(MediaDuckGuard::start(output_device.clone())) } else { None };
+        if let Some(wav) = synthesize_windows_wav(&text) {
+            if !stop.load(Relaxed) {
+                play_wav_sync(&wav, &output_device, &stop);
+            }
+        }
+        if let Some(d) = _duck {
+            d.restore_sync();
+        }
+        on_done();
+    });
+}
+
+/// Synthesize `text` using Windows' built-in WinRT SpeechSynthesizer (0 MB download)
+/// and stream the resulting PCM audio to `output_device` via WASAPI.
+pub fn speak_windows(text: String, output_device: String, duck: bool, on_done: impl FnOnce() + Send + 'static) -> TtsHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    speak_windows_with_stop(text, output_device, duck, stop.clone(), on_done);
+    TtsHandle { stop }
+}
+
+/// Play an already-synthesized WAV byte buffer (e.g. from offline Piper TTS) on `output_device` with an external stop flag.
+pub fn play_wav_bytes_with_stop(wav: Vec<u8>, output_device: String, duck: bool, stop: Arc<AtomicBool>, on_done: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("voice-tts-play".into()).spawn(move || {
+        let _duck = if duck { Some(MediaDuckGuard::start(output_device.clone())) } else { None };
+        if !stop.load(Relaxed) {
+            play_wav_sync(&wav, &output_device, &stop);
+        }
+        if let Some(d) = _duck {
+            d.restore_sync();
+        }
+        on_done();
+    });
+}
+
+fn synthesize_windows_wav(text: &str) -> Option<Vec<u8>> {
+    use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+    use windows::Storage::Streams::DataReader;
+    let _com = ComGuard::init();
+    let synth = SpeechSynthesizer::new().ok()?;
+    let op = synth.SynthesizeTextToStreamAsync(&windows::core::HSTRING::from(text)).ok()?;
+    let stream = op.join().ok()?;
+    let size = stream.Size().ok()?.min(32 * 1024 * 1024) as u32;
+    if size < 44 {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    let _ = reader.LoadAsync(size).ok()?.join().ok()?;
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn parse_wav_pcm(wav: &[u8]) -> Option<(u16, u32, u16, &[u8])> {
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut channels = 1u16;
+    let mut sample_rate = 16000u32;
+    let mut bits = 16u16;
+    let mut data: Option<&[u8]> = None;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let len = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(len).min(wav.len());
+        if id == b"fmt " && body_end >= body_start + 16 {
+            channels = u16::from_le_bytes([wav[body_start + 2], wav[body_start + 3]]);
+            sample_rate = u32::from_le_bytes(wav[body_start + 4..body_start + 8].try_into().ok()?);
+            bits = u16::from_le_bytes([wav[body_start + 14], wav[body_start + 15]]);
+        } else if id == b"data" {
+            data = Some(&wav[body_start..body_end]);
+            break;
+        }
+        pos = body_end + (len & 1);
+    }
+    let pcm = data?;
+    if channels == 0 || sample_rate == 0 || bits != 16 {
+        return None;
+    }
+    Some((channels, sample_rate, bits, pcm))
+}
+
+fn play_wav_sync(wav: &[u8], output_device: &str, stop: &AtomicBool) {
+    let Some((channels, sample_rate, bits, pcm)) = parse_wav_pcm(wav) else { return };
+    let block_align = channels * (bits / 8);
+    if block_align == 0 || pcm.is_empty() {
+        return;
+    }
+    let _com = ComGuard::init();
+    let Ok(e) = enumerator() else { return };
+    let Ok(dev) = pick_endpoint(&e, eRender, output_device) else { return };
+    let Ok(client) = (unsafe { dev.Activate::<IAudioClient>(CLSCTX_ALL, None) }) else { return };
+    let fmt = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: channels,
+        nSamplesPerSec: sample_rate,
+        nAvgBytesPerSec: sample_rate * block_align as u32,
+        nBlockAlign: block_align,
+        wBitsPerSample: bits,
+        cbSize: 0,
+    };
+    let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &fmt, None) }.is_err() {
+        return;
+    }
+    let Ok(buf_frames) = (unsafe { client.GetBufferSize() }) else { return };
+    let Ok(render) = (unsafe { client.GetService::<IAudioRenderClient>() }) else { return };
+    if unsafe { client.Start() }.is_err() {
+        return;
+    }
+
+    let total_frames = pcm.len() / block_align as usize;
+    let mut written = 0usize;
+    while written < total_frames && !stop.load(Relaxed) {
+        let pad = unsafe { client.GetCurrentPadding() }.unwrap_or(buf_frames);
+        let avail = buf_frames.saturating_sub(pad) as usize;
+        if avail == 0 {
+            std::thread::sleep(Duration::from_millis(12));
+            continue;
+        }
+        let to_write = avail.min(total_frames - written);
+        if let Ok(dst) = unsafe { render.GetBuffer(to_write as u32) } {
+            let byte_off = written * block_align as usize;
+            let byte_len = to_write * block_align as usize;
+            unsafe {
+                std::ptr::copy_nonoverlapping(pcm.as_ptr().add(byte_off), dst, byte_len);
+                let _ = render.ReleaseBuffer(to_write as u32, 0);
+            }
+            written += to_write;
+        } else {
+            break;
+        }
+    }
+    // Drain tail cleanly unless stopped early.
+    let drain_deadline = Instant::now() + Duration::from_millis(450);
+    while !stop.load(Relaxed) && Instant::now() < drain_deadline {
+        let pad = unsafe { client.GetCurrentPadding() }.unwrap_or(0);
+        if pad == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
     let _ = unsafe { client.Stop() };
 }

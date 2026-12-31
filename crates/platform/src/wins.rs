@@ -237,6 +237,9 @@ pub fn pid(h: HWND) -> u32 {
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
 }
+pub fn pid_of(h: isize) -> u32 {
+    pid(hwnd(h))
+}
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
@@ -746,6 +749,20 @@ pub fn sync_stage_transitions(hwnds: &[isize], active: bool) {
         if !already {
             let _ = set_transitions_disabled(h, true);
         }
+    }
+}
+
+static STAGE_DWM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Bump the StageFlow DWM-transition generation so any delayed reset from an earlier disengage becomes a no-op.
+pub fn bump_stage_dwm_gen() -> u64 {
+    STAGE_DWM_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst).wrapping_add(1)
+}
+
+/// Reset `DWMWA_TRANSITIONS_FORCEDISABLED` back to `FALSE` ONLY if no newer StageFlow engage/disengage happened.
+pub fn reset_tracked_stage_transitions_if_gen(expected: u64) {
+    if STAGE_DWM_GEN.load(std::sync::atomic::Ordering::SeqCst) == expected {
+        reset_tracked_stage_transitions();
     }
 }
 

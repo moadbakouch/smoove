@@ -21,7 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub struct Icon {
     pub hwnd: isize,
     pub uid: u32,
-    guid: u128,
+    pub guid: u128,
+    /// Lowercase executable filename (e.g. `discord.exe`) cached when added, used as a stable pin key fallback.
+    pub exe: String,
     pub tip: String,
     pub image: Option<std::sync::Arc<Pixels>>,
     pub hidden: bool,
@@ -33,6 +35,17 @@ impl Icon {
     /// Volume, network, battery and notifications, which Windows itself puts there.
     pub fn of_windows(&self) -> bool {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
+    }
+
+    /// Stable identifier for pinning this tray icon across restarts.
+    pub fn pin_key(&self) -> String {
+        if self.guid != 0 {
+            format!("guid:{:032x}", self.guid)
+        } else if !self.exe.is_empty() {
+            format!("{}|{}", self.exe, self.uid)
+        } else {
+            format!("tip:{}|{}", self.tip.trim().to_ascii_lowercase(), self.uid)
+        }
     }
 
     fn matches(&self, guid: u128, hwnd: isize, uid: u32) -> bool {
@@ -129,7 +142,12 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
                 return None;
             }
             let i = at.unwrap_or_else(|| {
-                list.push(Icon { hwnd: r.hwnd, uid: r.uid, guid, tip: String::new(), image: None, hidden: false, callback: 0, version: 0 });
+                let exe = if r.hwnd != 0 {
+                    crate::wins::process_exe_for_window(r.hwnd).map(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                list.push(Icon { hwnd: r.hwnd, uid: r.uid, guid, exe, tip: String::new(), image: None, hidden: false, callback: 0, version: 0 });
                 list.len() - 1
             });
             let before = list[i].clone();
@@ -702,7 +720,7 @@ mod tests {
         assert_eq!((l.len(), l[0].hwnd, l[0].hidden), (1, 67296, false));
     }
     fn blank() -> Icon {
-        Icon { hwnd: 0, uid: 0, guid: 0, tip: String::new(), image: None, hidden: false, callback: 0, version: 0 }
+        Icon { hwnd: 0, uid: 0, guid: 0, exe: String::new(), tip: String::new(), image: None, hidden: false, callback: 0, version: 0 }
     }
     #[test]
     fn ask_once_for_an_icon_that_went_to_explorer() {

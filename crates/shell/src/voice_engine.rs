@@ -22,6 +22,9 @@ const WHISPER_RELEASES_API: &str = "https://api.github.com/repos/ggml-org/whispe
 const WHISPER_BIN_FALLBACK_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
 const MODEL_FAST_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin";
 const MODEL_ACCURATE_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
+const PIPER_BIN_URL: &str = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
+const PIPER_VOICE_ONNX_URL: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx";
+const PIPER_VOICE_JSON_URL: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json";
 
 /// Find the newest `whisper-bin-x64.zip` release asset on GitHub (skipping source-only tags),
 /// falling back to the verified `b5907` build asset if the API is rate-limited.
@@ -286,16 +289,16 @@ fn lang_code(lang: VoiceLang) -> &'static str {
 /// Transcribe an in-memory 16 kHz mono WAV buffer using local Whisper.
 /// Uses the warm `127.0.0.1` `whisper-server` when `warm` is true (zero disk write for audio),
 /// falling back to one-shot hidden `whisper-cli.exe` with immediate temp-file deletion.
-pub fn transcribe(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang, warm: bool) -> Result<String, String> {
+pub fn transcribe(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang, warm: bool, prompt: &str) -> Result<String, String> {
     if !is_ready(model) {
         return Err("Local voice model is not downloaded yet".into());
     }
     if warm && server_path().is_file() {
-        if let Ok(text) = transcribe_via_warm_server(wav_bytes, model, lang) {
+        if let Ok(text) = transcribe_via_warm_server(wav_bytes, model, lang, prompt) {
             return Ok(text);
         }
     }
-    transcribe_via_cli(wav_bytes, model, lang)
+    transcribe_via_cli(wav_bytes, model, lang, prompt)
 }
 
 fn ensure_warm_server(model: VoiceModel) -> Result<u16, String> {
@@ -374,12 +377,16 @@ fn decode_http_body(headers: &str, body: &str) -> String {
     body.to_string()
 }
 
-fn transcribe_via_warm_server(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> Result<String, String> {
+fn transcribe_via_warm_server(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang, prompt: &str) -> Result<String, String> {
     let port = ensure_warm_server(model)?;
     let boundary = "----SmooveVoiceBoundary7f9a";
-    let mut body = Vec::with_capacity(wav_bytes.len() + 512);
+    let mut body = Vec::with_capacity(wav_bytes.len() + 768);
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n").as_bytes());
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{}\r\n", lang_code(lang)).as_bytes());
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"temperature\"\r\n\r\n0.0\r\n").as_bytes());
+    if !prompt.is_empty() {
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{prompt}\r\n").as_bytes());
+    }
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
     body.extend_from_slice(wav_bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -405,7 +412,7 @@ fn transcribe_via_warm_server(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLa
     Ok(text)
 }
 
-fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> Result<String, String> {
+fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang, prompt: &str) -> Result<String, String> {
     let seq = TMP_WAV_SEQ.fetch_add(1, Relaxed);
     let tmp = std::env::temp_dir().join(format!("smoove-voice-{}-{seq}.wav", std::process::id()));
     struct TmpGuard(PathBuf);
@@ -417,16 +424,12 @@ fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> R
     std::fs::write(&tmp, wav_bytes).map_err(|e| format!("Could not buffer audio: {e}"))?;
     let _guard = TmpGuard(tmp.clone());
 
-    let mut child = hidden_cmd(cli_path())
-        .args(["-m"])
-        .arg(model_path(model))
-        .args(["-l", lang_code(lang), "--no-timestamps", "-nt", "-np", "-t", "4", "-f"])
-        .arg(&tmp)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Could not run local voice engine: {e}"))?;
+    let mut cmd = hidden_cmd(cli_path());
+    cmd.args(["-m"]).arg(model_path(model)).args(["-l", lang_code(lang), "--no-timestamps", "-np", "-t", "4", "-tp", "0.0", "--suppress-nst"]);
+    if !prompt.is_empty() {
+        cmd.args(["--prompt", prompt]);
+    }
+    let mut child = cmd.arg("-f").arg(&tmp).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Could not run local voice engine: {e}"))?;
 
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
@@ -467,4 +470,131 @@ fn transcribe_via_cli(wav_bytes: &[u8], model: VoiceModel, lang: VoiceLang) -> R
     }
     let text = String::from_utf8_lossy(&stdout).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
     Ok(text)
+}
+
+/// Directory for optional offline Piper neural TTS engine & voice model.
+pub fn tts_dir() -> PathBuf {
+    voice_dir().join("tts")
+}
+
+pub fn piper_exe_path() -> PathBuf {
+    tts_dir().join("piper").join("piper.exe")
+}
+
+pub fn piper_model_path() -> PathBuf {
+    tts_dir().join("en_US-lessac-medium.onnx")
+}
+
+pub fn tts_ready() -> bool {
+    piper_exe_path().is_file() && piper_model_path().is_file() && tts_dir().join("en_US-lessac-medium.onnx.json").is_file()
+}
+
+/// Delete optional offline Piper TTS files.
+pub fn delete_tts_assets() -> Result<(), String> {
+    let dir = tts_dir();
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete TTS files: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Download Piper Windows x64 binary + `en_US-lessac-medium` ONNX neural voice (~60 MB).
+pub fn download_tts_assets(cancel: Arc<AtomicBool>, mut on_progress: impl FnMut(f32, String)) -> Result<(), String> {
+    let dir = tts_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create TTS folder: {e}"))?;
+
+    if !piper_exe_path().is_file() {
+        on_progress(0.05, "Downloading offline voice engine…".into());
+        let zip_bytes = os::web::fetch_cancellable(PIPER_BIN_URL, 60_000_000, &cancel, |got| {
+            let frac = (got as f32 / 18_000_000.0).clamp(0.0, 1.0);
+            on_progress(0.05 + frac * 0.30, format!("Downloading voice engine ({:.1} MB)…", got as f32 / 1_000_000.0));
+        })
+        .map_err(|e| format!("Could not download voice engine: {e}"))?;
+        if cancel.load(Relaxed) {
+            return Err("Cancelled".into());
+        }
+        on_progress(0.36, "Extracting voice engine…".into());
+        let zip_path = dir.join("piper.zip");
+        std::fs::write(&zip_path, &zip_bytes).map_err(|e| format!("Could not save voice zip: {e}"))?;
+        let status = hidden_cmd("tar").args(["-xf"]).arg(&zip_path).arg("-C").arg(&dir).status().map_err(|e| format!("Could not extract voice engine: {e}"))?;
+        let _ = std::fs::remove_file(&zip_path);
+        if !status.success() || !piper_exe_path().is_file() {
+            return Err("Voice engine archive did not contain piper.exe".into());
+        }
+    }
+
+    let onnx = piper_model_path();
+    if !onnx.is_file() {
+        on_progress(0.40, "Downloading natural neural voice…".into());
+        let bytes = os::web::fetch_cancellable(PIPER_VOICE_ONNX_URL, 120_000_000, &cancel, |got| {
+            let frac = (got as f32 / 63_000_000.0).clamp(0.0, 1.0);
+            on_progress(0.40 + frac * 0.55, format!("Downloading voice ({:.1} MB)…", got as f32 / 1_000_000.0));
+        })
+        .map_err(|e| format!("Could not download neural voice: {e}"))?;
+        if cancel.load(Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let part = onnx.with_extension("onnx.part");
+        std::fs::write(&part, &bytes).map_err(|e| format!("Could not save voice model: {e}"))?;
+        std::fs::rename(&part, &onnx).map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            format!("Could not finalize voice model: {e}")
+        })?;
+    }
+
+    let json_path = dir.join("en_US-lessac-medium.onnx.json");
+    if !json_path.is_file() {
+        let bytes = os::web::fetch_cancellable(PIPER_VOICE_JSON_URL, 2_000_000, &cancel, |_| {}).map_err(|e| format!("Could not download voice config: {e}"))?;
+        std::fs::write(&json_path, &bytes).map_err(|e| format!("Could not save voice config: {e}"))?;
+    }
+
+    on_progress(1.0, "Offline speaking voice is ready".into());
+    Ok(())
+}
+
+/// Synthesize `text` to WAV bytes using offline Piper neural voice.
+pub fn synthesize_piper(text: &str) -> Result<Vec<u8>, String> {
+    if !tts_ready() {
+        return Err("Offline speaking voice is not downloaded".into());
+    }
+    let seq = TMP_WAV_SEQ.fetch_add(1, Relaxed);
+    let tmp = std::env::temp_dir().join(format!("smoove-tts-{}-{seq}.wav", std::process::id()));
+    struct TmpGuard(PathBuf);
+    impl Drop for TmpGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = TmpGuard(tmp.clone());
+
+    let mut child = hidden_cmd(piper_exe_path())
+        .args(["--model"])
+        .arg(piper_model_path())
+        .args(["--output_file"])
+        .arg(&tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not run piper: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("Offline voice timed out".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => break Err(format!("Offline voice error: {e}")),
+        }
+    }?;
+    if !status.success() {
+        return Err("Offline voice synthesis failed".into());
+    }
+    std::fs::read(&tmp).map_err(|e| format!("Could not read synthesized audio: {e}"))
 }

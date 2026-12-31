@@ -177,11 +177,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
                 (10.0 + top.max(1) as f32 * 38.0).min(240.0)
             }
             Island::Status => {
-                if st.battery.is_some() {
-                    152.0
-                } else {
-                    128.0
-                }
+                let pinned_n = pinned_tray_indices(st).len().min(8);
+                let has_unpinned = has_unpinned_tray(st);
+                let tray_h = if pinned_n > 0 { pinned_n as f32 * 28.0 + 6.0 } else { 0.0 } + if st.cfg.bar.show_tray_chevron && has_unpinned { 22.0 } else { 0.0 };
+                tray_h + if st.battery.is_some() { 152.0 } else { 128.0 }
             }
             Island::Pill => {
                 let nat = match st.pill() {
@@ -367,6 +366,28 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
         }
         Island::Status => {
             a.cut_top(8.0);
+            let pinned = pinned_tray_indices(st);
+            if !pinned.is_empty() || (st.cfg.bar.show_tray_chevron && has_unpinned_tray(st)) {
+                if st.cfg.bar.show_tray_chevron && has_unpinned_tray(st) {
+                    let ch = a.cut_top(22.0);
+                    let s = ui.spot(ch.inset(4.0, 1.0), tr("In the background"), 8.0, Act::Toggle(What::Quick(Quick::Main)));
+                    s.tip = Some(tr("In the background").into());
+                    ui.p.icon(g::UP, ch, 10.0, c.dim);
+                }
+                for idx in pinned.into_iter().take(8) {
+                    let row = a.cut_top(28.0);
+                    let t = &st.tray[idx];
+                    let name = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
+                    let s = ui.spot(row.center(30.0, 26.0), &name, 8.0, Act::Tray(idx));
+                    s.alt = Act::TrayMenu(idx);
+                    s.tip = Some(name);
+                    ui.picture(&IconRef::File(format!("tray:{idx}")), row.center(16.0, 16.0));
+                }
+                a.cut_top(4.0);
+                let div = a.cut_top(1.0);
+                ui.p.fill(rect(div.x + 10.0, div.y, (div.w - 20.0).max(0.0), 1.0), 0.5, c.line);
+                a.cut_top(2.0);
+            }
             let icons_h = if st.battery.is_some() { 66.0 } else { 44.0 };
             let mut top_r = a.cut_top(icons_h);
             let s_quick = ui.spot(top_r, tr("Quick settings"), 10.0, Act::Toggle(What::Quick(Quick::Main)));
@@ -709,6 +730,31 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 chunk(f, tr("Keyboard language"), full, Act::Open(What::Menu(Menu::Keyboard)), Menu::Keyboard, &mut |f| {
                     f.text(&code, 12.5, 600, c.text);
                 });
+            }
+            let pinned = pinned_tray_indices(st);
+            let has_unpinned = st.cfg.bar.show_tray_chevron && has_unpinned_tray(st);
+            if has_unpinned {
+                f.add(24.0, |ui, r| {
+                    let q = r.center(24.0, 28.0);
+                    let s = ui.spot(q, tr("In the background"), 10.0, Act::Toggle(What::Quick(Quick::Main)));
+                    s.tip = Some(tr("In the background").into());
+                    ui.p.icon(g::UP, q, 10.0, c.dim);
+                });
+                f.gap(2.0);
+            }
+            for idx in pinned.into_iter().take(12) {
+                f.add(28.0, |ui, r| {
+                    let t = &st.tray[idx];
+                    let name = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
+                    let q = r.center(26.0, 30.0);
+                    let s = ui.spot(q, &name, 10.0, Act::Tray(idx));
+                    s.alt = Act::TrayMenu(idx);
+                    s.tip = Some(name);
+                    ui.picture(&IconRef::File(format!("tray:{idx}")), q.center(16.0, 16.0));
+                });
+            }
+            if has_unpinned || !st.cfg.bar.pinned_tray.is_empty() {
+                f.gap(2.0);
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), Menu::Quick, &mut |f| {
@@ -1483,6 +1529,23 @@ fn face(f: &mut Flow, st: &State) {
             f.gap((18.0 * s).round());
         }
     }
+}
+
+/// Indices of live visible tray icons pinned by the user, ordered by `cfg.bar.pinned_tray`.
+fn pinned_tray_indices(st: &State) -> Vec<usize> {
+    let mut out = Vec::new();
+    for key in &st.cfg.bar.pinned_tray {
+        if let Some(idx) = st.tray.iter().position(|t| !t.hidden && !t.of_windows() && t.image.is_some() && t.pin_key() == *key) {
+            if !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+fn has_unpinned_tray(st: &State) -> bool {
+    st.tray.iter().any(|t| !t.hidden && !t.of_windows() && t.image.is_some() && !st.cfg.bar.pinned_tray.contains(&t.pin_key()))
 }
 
 /// `482913` → `482 913`.

@@ -463,6 +463,13 @@ pub struct App {
     pub voice_duck: Option<os::voice::MediaDuckGuard>,
     pub voice_last_frame: Option<Instant>,
     pub voice_dl_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Last non-Smoove foreground window captured when Voice starts (for "maximize it" / "close it" / "snap it left").
+    pub voice_target_hwnd: isize,
+    /// Clean spoken user text to display in AI chat instead of the internal `level2_prompt` JSON wrapper.
+    pub voice_display_prompt: Option<String>,
+    /// Active TTS playback handle & offline Piper download cancel token.
+    pub tts_handle: Option<os::voice::TtsHandle>,
+    pub tts_dl_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     stage_reveal_left: Option<Instant>,
     stage_dwell: Option<(isize, Instant)>,
     stage_dragging: Option<(isize, u64)>,
@@ -481,6 +488,10 @@ pub struct App {
     stage_focus_guard: Option<Instant>,
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
     stage_snapshots: HashMap<isize, Rc<Bitmap>>,
+    /// Timestamp of each window's most recent `restore_silent` so rapid re-tucks don't BitBlt a half-painted frame.
+    stage_last_restore: HashMap<isize, Instant>,
+    /// Last StageFlow switch `(monitor, group_id, at)` to coalesce insane rapid duplicate clicks.
+    stage_last_switch: Option<(isize, u64, Instant)>,
     /// Unfiltered StageFlow stages captured when Alt+Tab opened in StageFlow mode.
     pub switch_stages_all: Vec<SwitchStage>,
     /// Set briefly when StageFlow is turned off automatically by opening a saved Workspace.
@@ -686,6 +697,8 @@ impl App {
             stage_pending_tuck: Vec::new(),
             stage_focus_guard: None,
             stage_snapshots: HashMap::new(),
+            stage_last_restore: HashMap::new(),
+            stage_last_switch: None,
             switch_stages_all: Vec::new(),
             stage_off_for_workspace: false,
             voice_seq: 0,
@@ -696,6 +709,10 @@ impl App {
             voice_duck: None,
             voice_last_frame: None,
             voice_dl_cancel: None,
+            voice_target_hwnd: 0,
+            voice_display_prompt: None,
+            tts_handle: None,
+            tts_dl_cancel: None,
             tour_due: false,
             privacy_due: false,
             coach: crate::coach::Coach::new(store::load(&file("habits.json"))),
@@ -2002,6 +2019,9 @@ impl App {
                     }
                 }
                 if done {
+                    if tool == smooth_core::ask::Tool::Claude && !self.st.claude_ready && crate::install::claude_setup().is_ok() {
+                        self.st.claude_ready = true;
+                    }
                     jobs::limits(&self.link, &self.st.cfg.ai, true);
                 }
                 self.dirty |= topic::VIEW;
@@ -2019,6 +2039,13 @@ impl App {
             Msg::VoiceWakeResult(res) => self.on_voice_wake_result(res),
             Msg::VoiceDownloadProgress(pct, detail) => self.on_voice_download_progress(pct, detail),
             Msg::VoiceDownloadDone(res) => self.on_voice_download_done(res),
+            Msg::TtsDownloadProgress(pct, detail) => self.on_tts_download_progress(pct, detail),
+            Msg::TtsDownloadDone(res) => self.on_tts_download_done(res),
+            Msg::TtsDone => {
+                self.tts_handle = None;
+                self.st.tts_speaking = false;
+                self.dirty |= topic::VIEW;
+            }
             Msg::VoiceDevices(ins, outs) => {
                 self.st.voice_devices = (ins, outs);
                 self.dirty |= topic::VIEW;
@@ -2482,12 +2509,16 @@ impl App {
         keys::WIN_LOCKED.store(locked, Relaxed);
         keys::WIN_LOCK_KEY.store(on && games.win_lock_key, Relaxed);
         // The key on its own is asked for at Windows as well, for when the hook does not get to see it.
-        winkey::want(on && (locked || g.win_key && (!self.game || games.start_key)), self.link.post(Msg::Key));
+        let plain_win_start = g.start_key.is_plain_win();
+        let custom_start_pack = g.start_key.pack();
+        winkey::want(on && (locked || g.win_key && plain_win_start && (!self.game || games.start_key)), self.link.post(Msg::Key));
         if self.game {
-            // While a game is focused, keep desktop hotkeys off except for the Windows key and Alt+Tab if enabled.
-            let start = on && g.win_key && games.start_key && !locked;
+            // While a game is focused, keep desktop hotkeys off except for the Start key and Alt+Tab if enabled.
+            let start = on && g.win_key && plain_win_start && games.start_key && !locked;
+            let custom_game_start = if on && !plain_win_start && games.start_key && !locked { custom_start_pack } else { 0 };
             let alt_tab = on && g.alt_tab && games.alt_tab;
             keys::START.store(start, Relaxed);
+            keys::START_HOTKEY.store(custom_game_start, Relaxed);
             keys::WIN.store(false, Relaxed);
             keys::ALT_TAB.store(alt_tab, Relaxed);
             keys::VOLUME.store(false, Relaxed);
@@ -2501,13 +2532,14 @@ impl App {
             keys::STAGE_KEY.store(false, Relaxed);
             keys::VOICE_WIN.store(false, Relaxed);
             keys::VOICE_ALT_SPACE.store(false, Relaxed);
-            if start || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
+            if start || custom_game_start != 0 || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
                 keys::start(self.link.post(Msg::Key));
             } else {
                 keys::stop();
             }
         } else {
             keys::START.store(false, Relaxed);
+            keys::START_HOTKEY.store(if on { custom_start_pack } else { 0 }, Relaxed);
             keys::WIN.store(on && g.win_key, Relaxed);
             keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
             keys::VOLUME.store(on && g.media_keys, Relaxed);
@@ -2522,12 +2554,13 @@ impl App {
             let stage_key = self.st.cfg.bar.stage.shortcut;
             keys::STAGE_KEY.store(on && stage_key, Relaxed);
             let voice_win = self.st.cfg.voice.enabled;
-            let voice_alt = self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space;
+            let voice_alt = self.st.cfg.voice.enabled && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
             keys::VOICE_WIN.store(on && voice_win, Relaxed);
             keys::VOICE_ALT_SPACE.store(on && voice_alt, Relaxed);
             if on
                 && (fold
                     || g.win_key
+                    || custom_start_pack != 0
                     || g.alt_tab
                     || g.media_keys
                     || clips
@@ -3958,12 +3991,20 @@ impl App {
             self.dirty |= topic::VIEW;
         }
     }
-    /// C3: Insert an emoji/symbol directly into the previously focused window without touching the clipboard.
+    /// C3: Insert an emoji/kaomoji/symbol directly into the previously focused window without touching the clipboard.
     pub fn insert_emoji(&mut self, glyph: String) {
         if glyph.is_empty() {
             return;
         }
-        self.st.emoji_history.record(&glyph);
+        if self.panel() == Some(&What::Clips) && self.st.cfg.general.clips_extras {
+            match self.st.clips_tab {
+                ClipsTab::Kaomoji => self.st.emoji_history.record_kaomoji(&glyph),
+                ClipsTab::Symbols => self.st.emoji_history.record_symbol(&glyph),
+                _ => self.st.emoji_history.record(&glyph),
+            }
+        } else {
+            self.st.emoji_history.record(&glyph);
+        }
         self.unsaved.emoji = true;
         self.after(Tick::Save, 500);
         let to = self.before;
@@ -5480,7 +5521,8 @@ impl App {
                     let fx = self.stage_mgr.regroup_current_desktop(&snap, &scfg, &work);
                     self.stage_animate_and_execute(fx, None, None);
                 } else {
-                    self.stage_mgr.sync_windows(&snap, &now.bar.stage.excluded, now.bar.stage.grouping);
+                    let (pr, pt) = self.stage_pending_lists();
+                    self.stage_mgr.sync_windows_with_pending(&snap, &now.bar.stage.excluded, now.bar.stage.grouping, &pr, &pt);
                     wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
                     self.stage_sync_strips();
                 }
@@ -5953,6 +5995,7 @@ impl App {
     }
 
     fn stage_engage(&mut self) {
+        wins::bump_stage_dwm_gen();
         if self.bringing.is_some() {
             self.space_cancel();
         }
@@ -6011,13 +6054,21 @@ impl App {
             let _ = store::save(&file("stage_sizes.json"), self.stage_mgr.app_stage_memory());
         }
         (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover, self.stage_dragging) = (None, None, None, None, None);
+        self.stage_last_switch = None;
         self.cancel(Tick::StageLaunch);
+        self.cancel(Tick::StageFinish);
+        self.cancel(Tick::StageWaitReady);
+        self.cancel(Tick::StageCleanup);
         self.stage_launch = None;
+        self.stage_anim = None;
+        self.stage_wait = None;
+        self.stage_in_flight.clear();
         self.stage_flying_out.clear();
+        self.stage_just_landed.clear();
         self.stage_pending_restore.clear();
         self.stage_pending_tuck.clear();
         self.stage_snapshots.clear();
-        self.stage_finish_pending();
+        self.stage_last_restore.clear();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
         let (tucked, saved) = self.stage_mgr.disengage(remember_sizes);
@@ -6038,10 +6089,12 @@ impl App {
             wins::activate(self.st.active);
         }
         // Delay re-enabling DWM transitions slightly so async `restore_silent` messages execute
-        // without triggering Windows' native bottom-taskbar zoom animation.
-        util::thread("stage-reset-dwm", || {
+        // without triggering Windows' native bottom-taskbar zoom animation. Guarded by generation token
+        // so rapid OFF->ON toggles never clobber freshly re-engaged DWM attributes.
+        let dwm_gen = wins::bump_stage_dwm_gen();
+        util::thread("stage-reset-dwm", move || {
             std::thread::sleep(Duration::from_millis(260));
-            wins::reset_tracked_stage_transitions();
+            wins::reset_tracked_stage_transitions_if_gen(dwm_gen);
         });
     }
 
@@ -6115,22 +6168,28 @@ impl App {
     fn stage_interrupt_pending(&mut self, incoming_tucks: &[isize], mon_hint: Option<isize>) {
         self.cancel(Tick::StageLaunch);
         self.cancel(Tick::StageFinish);
+        self.cancel(Tick::StageWaitReady);
+        self.cancel(Tick::StageCleanup);
         self.stage_launch = None;
-        if mon_hint.is_none() || self.stage_wait.as_ref().is_some_and(|w| Some(w.monitor) == mon_hint) {
-            self.cancel(Tick::StageWaitReady);
-            self.cancel(Tick::StageCleanup);
-            self.stage_wait = None;
+        if let Some(w) = self.stage_wait.take() {
+            if Some(w.monitor) != mon_hint {
+                self.stage_host.finish_flights(Some(w.monitor));
+            }
         }
         self.stage_flying_out.clear();
         self.stage_just_landed.clear();
         self.stage_host.finish_flights(mon_hint);
         if let Some(mut p) = self.stage_anim.take() {
+            if Some(p.monitor) != mon_hint {
+                self.stage_host.finish_flights(Some(p.monitor));
+            }
             p.restore.retain(|h| !incoming_tucks.contains(h));
             p.place.retain(|(h, _)| !incoming_tucks.contains(h));
             if p.focus.is_some_and(|f| incoming_tucks.contains(&f)) {
                 p.focus = None;
             }
-            let until = Instant::now() + Duration::from_millis(450);
+            let now = Instant::now();
+            let until = now + Duration::from_millis(450);
             for h in p.restore {
                 let geom = self.stage_mgr.remembered_geometry(h);
                 let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
@@ -6138,6 +6197,7 @@ impl App {
                 let insets = geom.map(|g| g.insets);
                 let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
                 let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
+                self.stage_last_restore.insert(h, now);
                 self.stage_pending_tuck.retain(|&(x, _)| x != h);
                 self.stage_pending_restore.retain(|&(x, _)| x != h);
                 self.stage_pending_restore.push((h, until));
@@ -6218,12 +6278,13 @@ impl App {
                 let revealed_tuck = target_mon.is_some_and(|mid| self.stage_mgr.is_desktop_revealed(mid));
                 // Note: clicking empty desktop focuses Explorer before `DesktopLeft` fires, so `self.st.active` may
                 // have already shifted away from the tucked window; during desktop reveal it is still unobstructed!
+                let recently_restored = self.stage_last_restore.get(&h).is_some_and(|t| t.elapsed() < Duration::from_millis(160));
                 let unobstructed = fx.tuck.len() == 1 && !overlaps_strip && !overlaps_topmost && (h == self.st.active || revealed_tuck);
-                if unobstructed {
+                if unobstructed && !recently_restored {
                     if let Some(px) = wins::capture_screen_rect(vis_r, 1600) {
                         self.stage_snapshots.insert(h, Bitmap::new(px.w, px.h, px.bgra));
                     }
-                } else {
+                } else if !recently_restored {
                     self.stage_snapshots.remove(&h);
                 }
             }
@@ -6808,6 +6869,16 @@ impl App {
         if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
             return;
         }
+        // Coalesce mad rapid duplicate clicks on the same card within 110 ms or when already active.
+        if let Some((lm, lg, at)) = self.stage_last_switch {
+            if lm == monitor && lg == group_id && at.elapsed() < Duration::from_millis(110) && focus_hwnd.is_none() {
+                return;
+            }
+        }
+        if self.stage_mgr.active_group_id(monitor) == Some(group_id) && !self.stage_mgr.is_desktop_revealed(monitor) && focus_hwnd.is_none() {
+            return;
+        }
+        self.stage_last_switch = Some((monitor, group_id, Instant::now()));
         self.stage_hover = None;
         self.stage_reveal = None;
         self.stage_reveal_left = None;

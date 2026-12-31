@@ -260,6 +260,11 @@ impl App {
         self.dirty |= topic::EDIT | topic::VIEW;
         let Some(c) = self.st.chat.as_mut().filter(|_| !question.is_empty()) else { return };
         let q = c.begin(question);
+        if let Some(clean) = self.voice_display_prompt.take() {
+            if let Some(last) = c.turns.last_mut() {
+                last.question = clean;
+            }
+        }
         self.asked += 1;
         // Once for each of them, and not again for one that has answered before.
         let (tool, name) = (c.tool, format!("{:?}", c.tool));
@@ -286,6 +291,7 @@ impl App {
         let is_voice_agent = self.voice_ai_ask_id == Some(id);
         let Some(c) = self.st.chat.as_mut().filter(|c| id == self.asked && c.stage.busy()) else { return };
         let mut level2_exec: Option<(Vec<smooth_core::voice::SafeAiAction>, Option<String>)> = None;
+        let mut speak_answer: Option<String> = None;
         if let Some(said) = c.hear(h) {
             self.asking = None;
             if is_voice_agent {
@@ -296,6 +302,9 @@ impl App {
                             last.answer = say.clone().unwrap_or_else(|| tr("Done").into());
                         }
                         level2_exec = Some((acts, say));
+                    } else {
+                        // General question answered by AI — prepare to show & read aloud!
+                        speak_answer = Some(said.clone());
                     }
                 }
             }
@@ -316,6 +325,17 @@ impl App {
                 self.close(false);
             }
             self.run_level2_actions(acts, say);
+        } else if let Some(answer) = speak_answer {
+            // Show the AI answer panel when not in a fullscreen game, and read it aloud if enabled!
+            if !self.st.playing && self.panel() != Some(&What::Start) {
+                self.open(What::Start, None, None);
+            }
+            if self.st.cfg.voice.read_answers {
+                let spoken = smooth_core::voice::clean_for_speech(&answer);
+                if !spoken.is_empty() {
+                    self.tts_speak_text(&spoken);
+                }
+            }
         }
         self.dirty |= topic::VIEW;
     }

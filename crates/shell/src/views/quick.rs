@@ -597,11 +597,16 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                     for (i, cell) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
                         let t = &st.tray[*i];
                         let q = cell.center(38.0, 38.0);
-                        let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
-                        let s = ui.spot(q, &tip, 11.0, Act::Tray(*i));
+                        let pinned = st.cfg.bar.pinned_tray.contains(&t.pin_key());
+                        let name = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
+                        let tip = if pinned { format!("{name} · {}", tr("Pinned to bar (Shift+right-click to unpin)")) } else { format!("{name} · {}", tr("Shift+right-click to pin to bar")) };
+                        let s = ui.spot(q, &name, 11.0, Act::Tray(*i));
                         s.alt = Act::TrayMenu(*i);
                         s.tip = Some(tip);
                         ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+                        if pinned {
+                            ui.p.circle(q.cx(), q.bottom() - 4.0, 2.2, c.accent);
+                        }
                     }
                 }
             } else {

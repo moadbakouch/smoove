@@ -2735,7 +2735,11 @@ impl App {
                 self.peek.hide();
             }
         }
-        let mut pins = st.pins().to_vec();
+        let mut pins = {
+            let day = st.today();
+            let min = ((st.now / 60).rem_euclid(1440)) as u16;
+            st.cfg.home.modes.active_pins(day.weekday() as u8, min).map(|s| s.to_vec()).unwrap_or_else(|| st.pins().to_vec())
+        };
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
@@ -3259,7 +3263,11 @@ impl App {
         self.used.1 = now;
         if self.visible && (1..=300).contains(&secs) && util::idle_seconds() < 180 && !self.used.0.is_empty() {
             let id = self.used.0.clone();
-            self.st.screen.add(self.st.today(), &id, secs);
+            let today = self.st.today();
+            self.st.screen.add(today, &id, secs);
+            if self.st.focus_active() {
+                self.st.focus_time.add(today, &id, secs);
+            }
             self.unsaved.screen = true;
             self.after(Tick::Save, 60_000);
             self.dirty |= topic::SCREEN;
@@ -5264,8 +5272,23 @@ impl App {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
         let len = smooth_core::date::exact(t.total);
+        if t.focus && self.st.cfg.home.pomodoro {
+            let step =
+                smooth_core::productivity::next_pomodoro(self.st.pomodoro_phase, self.st.goals.pomodoro_cycles_today, self.st.cfg.home.focus_minutes, self.st.cfg.home.pomodoro_break_minutes, 15);
+            self.st.pomodoro_phase = step.phase;
+            self.st.goals.pomodoro_cycles_today = step.completed_focus_cycles;
+            let (title, next_focus) = match step.phase {
+                smooth_core::productivity::PomodoroPhase::ShortBreak => (tr("Focus done — 5 min break"), false),
+                smooth_core::productivity::PomodoroPhase::LongBreak => (tr("4 cycles done — 15 min break"), false),
+                smooth_core::productivity::PomodoroPhase::Focus => (tr("Break over — back to focus"), true),
+            };
+            self.say(title, &len);
+            self.st.timer = Some(Timer { total: step.duration_secs, ends: Instant::now() + Duration::from_secs(step.duration_secs.max(1) as u64), paused: None, focus: next_focus });
+            self.dirty |= topic::TIMER | topic::VIEW;
+            return;
+        }
         self.say(if t.focus { tr("Focus is over") } else { tr("Time is up") }, &len);
-        self.dirty |= topic::TIMER;
+        self.dirty |= topic::TIMER | topic::VIEW;
     }
 
     fn shutdown_comes(&mut self) {

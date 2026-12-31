@@ -1594,6 +1594,41 @@ fn rows(l: &mut List, p: Page) {
                     }
                 }
             });
+            l.group(tr("Focus, Goals & Modes"), |l| {
+                use smooth_core::productivity::DayMode;
+                l.tags("focus mode hide pills distraction pomodoro timer").toggle(
+                    tr("Hide non-task pills in Focus Mode"),
+                    tr("Keeps only the Pill, Apps, and Status visible while Focus is running"),
+                    cfg.home.focus_hide_pills,
+                    |c| c.home.focus_hide_pills ^= true,
+                );
+                l.tags("pomodoro timer focus break 25 5 cycle").toggle(
+                    tr("Built-in Pomodoro (25/5 cycles)"),
+                    tr("Automatically alternates Focus sessions with 5 min breaks (15 min after 4 cycles)"),
+                    cfg.home.pomodoro,
+                    |c| c.home.pomodoro ^= true,
+                );
+                l.tags("deadlines countdown timer goals")
+                    .toggle(tr("Countdown timer to deadlines"), tr("Show upcoming deadline countdowns in Home and Calendar"), cfg.home.show_deadlines, |c| c.home.show_deadlines ^= true);
+                l.tags("work personal mode schedule time of day app grouping").toggle(
+                    tr("Work vs Personal mode"),
+                    tr("Automatically switch pinned app groups by time of day (Mon–Fri 09:00–17:00)"),
+                    cfg.home.modes.enabled,
+                    |c| c.home.modes.enabled ^= true,
+                );
+                if cfg.home.modes.enabled {
+                    let cur_mode = cfg.home.modes.override_mode;
+                    l.tags("work personal auto mode override").pick(
+                        tr("Current mode"),
+                        tr("Auto follows the clock, or pick Work / Personal manually"),
+                        &[
+                            (tr("Auto"), cur_mode == DayMode::Auto, Rc::new(|c: &mut Config| c.home.modes.override_mode = DayMode::Auto)),
+                            (tr("Work"), cur_mode == DayMode::Work, Rc::new(|c: &mut Config| c.home.modes.override_mode = DayMode::Work)),
+                            (tr("Personal"), cur_mode == DayMode::Personal, Rc::new(|c: &mut Config| c.home.modes.override_mode = DayMode::Personal)),
+                        ],
+                    );
+                }
+            });
             l.group(tr("Layout backup"), |l| {
                 l.tags("export import layout config backup share bar theme folders workspaces").button(
                     tr("Export layout…"),

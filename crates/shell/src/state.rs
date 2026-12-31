@@ -1451,6 +1451,12 @@ pub struct State {
     pub clips_extra_sel: usize,
     /// Live hotkey capture mode for `general.start_key` in Settings -> Keys.
     pub capturing_start_key: bool,
+    /// Real-time per-app Focus Time tracking (`focus_time.json`).
+    pub focus_time: smooth_core::productivity::FocusTime,
+    /// Goal tracking & deadline countdowns (`goals.json`).
+    pub goals: smooth_core::productivity::GoalsStore,
+    /// Current Pomodoro cycle phase (Focus / ShortBreak / LongBreak).
+    pub pomodoro_phase: smooth_core::productivity::PomodoroPhase,
     /// Speaking (TTS) offline Piper voice download state & live speaking flag.
     pub tts_download: VoiceDownload,
     pub tts_ready: bool,
@@ -1686,6 +1692,9 @@ impl State {
             symbol_cat: smooth_core::emoji::SymbolCat::Recent,
             clips_extra_sel: 0,
             capturing_start_key: false,
+            focus_time: smooth_core::productivity::FocusTime::default(),
+            goals: smooth_core::productivity::GoalsStore::default(),
+            pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
             tts_download: VoiceDownload::default(),
             tts_ready: false,
             tts_speaking: false,
@@ -1783,6 +1792,10 @@ impl State {
             Clock::H24 => true,
             Clock::H12 => false,
         }
+    }
+    /// True while a Focus / Pomodoro focus session is actively running (not paused).
+    pub fn focus_active(&self) -> bool {
+        self.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
     /// The time in the other places, with the day where it is another one.
     pub fn elsewhere(&self) -> Vec<(String, String)> {
@@ -2505,6 +2518,12 @@ warn = false
         c.general.preview_key = false;
         c.general.shortcuts_v12 = false;
         c.general.tips_enabled = false;
+        c.home.focus_hide_pills = false;
+        c.home.pomodoro = false;
+        c.home.pomodoro_break_minutes = 10;
+        c.home.show_deadlines = false;
+        c.home.modes.enabled = true;
+        c.home.modes.override_mode = smooth_core::productivity::DayMode::Work;
         c.general.start_key = StartKey::AltSpace;
         c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;

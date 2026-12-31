@@ -25,6 +25,7 @@ pub mod pairs;
 pub mod peek;
 pub mod preview;
 pub mod privacy;
+pub mod productivity;
 pub mod quickadd;
 pub mod quiet;
 pub mod release;

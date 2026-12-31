@@ -266,6 +266,8 @@ pub struct Run {
     pub screens: u32,
     /// Open the introduction immediately after handing over from first-run install.
     pub open_tour: bool,
+    /// Open Phone Mirroring panel immediately on launch (`--phone-mirror`).
+    pub open_phone_mirror: bool,
 }
 
 pub struct App {
@@ -775,6 +777,8 @@ impl App {
             a.open(What::Welcome(0), None, None);
         } else if run.open_tour {
             a.open(What::Tour(0), None, None);
+        } else if run.open_phone_mirror {
+            a.open(What::Home, None, None);
         } else if asks && !known {
             // The bar works all the while; nobody is kept from it by a text.
             a.privacy_due = true;
@@ -1536,6 +1540,9 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::PhoneMirror) => {
+                self.open(What::Home, None, None);
+            }
             Ev::Drop(files, text) => self.dropped(files, text),
             Ev::Carries(files) => self.carries(files),
             Ev::Rehearse(k, n) if self.run.hands_off => {

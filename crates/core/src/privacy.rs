@@ -134,6 +134,7 @@ mod tests {
             ("localsend.org", "LAN Share"),
             // The name of a format, not a place.
             ("www.microsoft.com", ""),
+            ("schemas.microsoft.com", ""),
         ];
         let words = text(false).into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n");
         let mut seen = 0;

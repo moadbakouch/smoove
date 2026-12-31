@@ -606,6 +606,61 @@ pub fn folder_ico(accent_rgb: u32, dark: bool) -> Vec<u8> {
     encode_icon_or_cursor(&buf, size, false, 0, 0)
 }
 
+/// Generate a crisp 64×64 smartphone + wireless remote cast `.ico` for Smoove's Phone Mirroring shortcut.
+pub fn phone_mirror_ico() -> Vec<u8> {
+    let size = 64u32;
+    let mut buf = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let idx = ((y * size + x) * 4) as usize;
+            let mut pix = [0u8; 4];
+            // Rounded app tile backdrop (deep slate-blue gradient)
+            let d_bg = sd_round_box(px, py, 32.0, 32.0, 28.0, 28.0, 12.0);
+            let bga = (0.7 - d_bg).clamp(0.0, 1.0);
+            if bga > 0.0 {
+                let t = (py / 64.0).clamp(0.0, 1.0);
+                let r = (24.0 * (1.0 - t) + 18.0 * t) as u8;
+                let g = (38.0 * (1.0 - t) + 26.0 * t) as u8;
+                let b = (66.0 * (1.0 - t) + 48.0 * t) as u8;
+                blend(&mut pix, [r, g, b, (bga * 255.0) as u8]);
+            }
+            // Phone bezel (left-center)
+            let d_phone = sd_round_box(px, py, 24.5, 34.0, 12.5, 20.5, 4.5);
+            let pa = (0.7 - d_phone).clamp(0.0, 1.0);
+            if pa > 0.0 {
+                blend(&mut pix, [235, 242, 255, (pa * 255.0) as u8]);
+            }
+            // Glowing screen inside phone
+            let d_scr = sd_round_box(px, py, 24.5, 34.0, 9.8, 16.2, 2.6);
+            let sa = (0.7 - d_scr).clamp(0.0, 1.0);
+            if sa > 0.0 {
+                let t = ((py - 18.0) / 32.0).clamp(0.0, 1.0);
+                let r = (88.0 * (1.0 - t) + 56.0 * t) as u8;
+                let g = (196.0 * (1.0 - t) + 124.0 * t) as u8;
+                let b = (255.0 * (1.0 - t) + 246.0 * t) as u8;
+                blend(&mut pix, [r, g, b, (sa * 255.0) as u8]);
+            }
+            // Wireless remote waves radiating to the right of the phone
+            let (ox, oy) = (37.5f32, 29.0f32);
+            let dx = px - ox;
+            let dy = py - oy;
+            if dx > 0.0 && dy.abs() <= dx * 1.15 {
+                let dist = (dx * dx + dy * dy).sqrt();
+                for radius in [6.5f32, 12.0, 17.5] {
+                    let ring = (dist - radius).abs() - 1.35;
+                    let wa = (0.7 - ring).clamp(0.0, 1.0);
+                    if wa > 0.0 {
+                        blend(&mut pix, [110, 231, 183, (wa * 255.0) as u8]);
+                    }
+                }
+            }
+            buf[idx..idx + 4].copy_from_slice(&pix);
+        }
+    }
+    encode_icon_or_cursor(&buf, size, false, 0, 0)
+}
+
 /// Whether `folder_path` looks like a Git repo or cloud-synced folder (never write `desktop.ini` there automatically).
 pub fn is_sensitive_folder(folder_path: &str, has_git_dir: bool) -> bool {
     if has_git_dir {
@@ -650,6 +705,8 @@ mod tests {
         assert_eq!(&bmp[0..2], b"BM");
         let ico = folder_ico(0x7AA2F7, true);
         assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
+        let pm_ico = phone_mirror_ico();
+        assert_eq!(&pm_ico[0..4], &[0, 0, 1, 0]);
         assert!(is_sensitive_folder(r"C:\Users\Me\OneDrive\Docs", false));
         assert!(is_sensitive_folder(r"C:\Code\Repo", true));
         assert!(!is_sensitive_folder(r"C:\Users\Me\Downloads", false));

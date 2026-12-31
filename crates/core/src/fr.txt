@@ -1810,3 +1810,4 @@ Launch = Lancer
 Android screen mirror started = Miroir d’écran Android démarré
 Camera preview = Aperçu caméra
 Opens a quick camera check without keeping your webcam active in the background = Ouvre un aperçu rapide sans garder la webcam active en arrière-plan
+Mirror your Android phone screen (Smoove) = Recopier l’écran de votre téléphone Android (Smoove)

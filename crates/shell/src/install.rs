@@ -67,6 +67,12 @@ pub fn target_exe() -> PathBuf {
 fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smoove.lnk")
 }
+fn phone_mirror_shortcut() -> PathBuf {
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Phone Mirroring.lnk")
+}
+fn phone_mirror_icon() -> PathBuf {
+    home().join("phone-mirror.ico")
+}
 fn test_env() -> bool {
     ["SMOOVE_TEST", "SMOOTH_TEST", "SMOOVE_HOME", "SMOOTH_HOME"].iter().any(|k| std::env::var_os(k).is_some())
 }
@@ -137,9 +143,21 @@ fn copy_binary(from: &Path, to: &Path) -> Done {
     Ok(())
 }
 
+fn ensure_phone_mirror_shortcut(to: &Path) {
+    let ico = phone_mirror_icon();
+    if let Some(parent) = ico.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&ico, smooth_core::assets::phone_mirror_ico());
+    let path = to.to_string_lossy();
+    let ico_str = ico.to_string_lossy();
+    let _ = apps::write_link_with_icon(&phone_mirror_shortcut(), &path, "--phone-mirror", tr("Mirror your Android phone screen (Smoove)"), Some(&ico_str));
+}
+
 fn register_install(to: &Path) -> Done {
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    ensure_phone_mirror_shortcut(to);
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -211,6 +229,8 @@ pub fn refresh() {
     if !same_path(&exe(), &to) || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
+    let _com = util::ComGuard::sta();
+    ensure_phone_mirror_shortcut(&to);
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     let _ = util::reg_set_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion", env!("CARGO_PKG_VERSION"));
     let _ = util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, "EstimatedSize", size);
@@ -234,8 +254,11 @@ pub fn uninstall() -> Done {
     taskbar::restore();
     smooth_platform::quiet::undo_now();
     let _ = claude_undo();
+    let _ = smooth_platform::admin_helper::uninstall_task();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
+    let _ = std::fs::remove_file(phone_mirror_shortcut());
+    let _ = std::fs::remove_file(phone_mirror_icon());
     let is_self = same_path(&exe(), &to);
     if is_self {
         crate::update::clean();

@@ -1,6 +1,16 @@
 /target/
 *.pdb
 /out/
+/crates/platform/assets/phone_mirror.zip
+
+# Private planning and AI-agent notes; keep public project documentation tracked.
+/AGENTS.md
+/CLAUDE.md
+/CODEX.md
+/COPILOT.md
+/GEMINI.md
+/HANDOFF.md
+/PLAN*.md
 
 # The key that reads the reports, and what belongs to the account they are kept on.
 owner.key

@@ -31,6 +31,11 @@ jobs:
           echo "SMOOVE_PATCH=$n" >> "$GITHUB_ENV"
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
+      - name: Fetch verified Android Phone Mirroring bundle
+        run: |
+          mkdir -p crates/platform/assets
+          curl -fsSL -o crates/platform/assets/phone_mirror.zip https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-win64-v5.2.zip
+          echo "f5f70ed1f7fa09577f1b6d79743623bfd52f325c5e4d3c37eec6771d8234e0fa  crates/platform/assets/phone_mirror.zip" | sha256sum -c -
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
         run: test "$(target/release/smoove.exe --version | tr -d '\r')" = "Smoove $NAME"

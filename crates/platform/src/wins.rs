@@ -322,27 +322,59 @@ pub fn restore_pair(a: isize, rect_a: Rect, b: isize, rect_b: Rect, focus: isize
     bring_stack_to_front(&[back, front]);
 }
 pub fn activate(h: isize) {
+    activate_inner(h, false);
+}
+/// Switch to `h` from Alt+Tab or window switcher. Uses Windows' own Alt+Tab path (`SwitchToThisWindow`)
+/// whenever `h` is minimized, `SetForegroundWindow` did not actually move focus, or we are leaving a
+/// fullscreen/topmost game.
+pub fn switch_to(h: isize, from_game: bool) {
+    activate_inner(h, from_game);
+}
+fn needs_alt_tab_switch(set_ok: bool, fg_matches: bool, iconic: bool, from_game: bool, prev_over: bool) -> bool {
+    !(set_ok && fg_matches) || iconic || from_game || prev_over
+}
+fn activate_inner(h: isize, from_game: bool) {
     unsafe {
         let w = hwnd(h);
-        // Windows refuses this for programs that run as administrator, but lets us switch to them,
-        // which brings them back as well.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-            crate::util::earn_foreground();
-            SwitchToThisWindow(w, true);
+        if !IsWindow(Some(w)).as_bool() {
+            return;
         }
+        let prev = id(GetForegroundWindow());
+        let prev_over = prev != 0 && prev != h && (is_topmost(prev) || fullscreen(prev).is_some());
+        let iconic = IsIconic(w).as_bool();
+        if iconic {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        front_inner(h, iconic, from_game, prev_over);
     }
-    front(h);
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
+    let prev = unsafe { id(GetForegroundWindow()) };
+    let prev_over = prev != 0 && prev != h && (is_topmost(prev) || fullscreen(prev).is_some());
+    front_inner(h, false, false, prev_over);
+}
+fn front_inner(h: isize, iconic: bool, from_game: bool, prev_over: bool) {
     crate::util::earn_foreground();
     unsafe {
         let w = hwnd(h);
         let target = GetLastActivePopup(w);
-        if !SetForegroundWindow(target).as_bool() {
-            // Fast Alt+Tab (< 90 ms) without an active overlay can hit Windows' foreground lock;
-            // SwitchToThisWindow reliably brings the target window forward.
-            SwitchToThisWindow(target, true);
+        let target_pid = pid(target);
+        if target_pid != 0 {
+            let _ = AllowSetForegroundWindow(target_pid);
+        }
+        let _ = BringWindowToTop(target);
+        let set_ok = SetForegroundWindow(target).as_bool();
+        let fg_matches = GetForegroundWindow() == target;
+        if needs_alt_tab_switch(set_ok, fg_matches, iconic, from_game, prev_over) {
+            // Fast Alt+Tab (< 90 ms), minimized windows (async SW_RESTORE), or leaving a fullscreen/topmost
+            // game can leave SetForegroundWindow unable to yield the game; SwitchToThisWindow is Windows' own
+            // Alt+Tab path and atomically restores and brings `target` forward.
+            let switch_target = if iconic { w } else { target };
+            SwitchToThisWindow(switch_target, true);
+            if iconic && target != w {
+                let _ = SetForegroundWindow(target);
+            }
         }
     }
 }
@@ -2103,5 +2135,19 @@ mod tests {
             let _ = DestroyWindow(b);
             let _ = DestroyWindow(a);
         }
+    }
+    #[test]
+    fn alt_tab_switch_fallback_triggers_for_games_minimized_and_unmoved_focus() {
+        // Normal desktop switch where SetForegroundWindow moved foreground cleanly does not need SwitchToThisWindow.
+        assert!(!needs_alt_tab_switch(true, true, false, false, false));
+        // SetForegroundWindow returned true, yet foreground never moved (common with fullscreen games) -> must switch.
+        assert!(needs_alt_tab_switch(true, false, false, false, false));
+        // SetForegroundWindow failed -> must switch.
+        assert!(needs_alt_tab_switch(false, false, false, false, false));
+        // Minimized target (async SW_RESTORE) -> must switch so Windows restores + activates atomically.
+        assert!(needs_alt_tab_switch(true, true, true, false, false));
+        // Leaving a game or fullscreen/topmost window -> must run Windows' Alt+Tab switch path so the game yields.
+        assert!(needs_alt_tab_switch(true, true, false, true, false));
+        assert!(needs_alt_tab_switch(true, true, false, false, true));
     }
 }

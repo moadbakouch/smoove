@@ -1531,6 +1531,9 @@ impl Overlay {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
         }
     }
+    pub fn is_vanished(&self) -> bool {
+        self.vanished
+    }
     /// Hide both show and input windows completely (`SW_HIDE`) so fullscreen apps/games get untouched
     /// DirectFlip/MPO, VRR, and mouse input — matching the native Windows taskbar.
     pub fn vanish(&mut self, gone: bool) {

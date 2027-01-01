@@ -392,8 +392,13 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
                 }
             }
         }
-        // With nothing to look after, it sleeps until somebody wants something.
-        let wait = if taken.is_empty() { INFINITE } else { BEAT };
+        // With nothing wanted, it sleeps until somebody wants something. A fan that is not there now may come back.
+        let wanted = plan.rules.iter().any(|r| r.preset != Default::default());
+        let wait = match (taken.is_empty(), wanted) {
+            (false, _) => BEAT,
+            (true, true) => BEAT * 3,
+            _ => INFINITE,
+        };
         if unsafe { WaitForMultipleObjects(&[parent, changed], false, wait) } == WAIT_OBJECT_0 {
             break 0;
         }
@@ -420,7 +425,9 @@ pub fn run_guard(of: u32, dir: &str) {
         }
     }
     let sensor = Sensor::open();
-    let cards = sensor.nvidia.iter().flat_map(|n| n.cards.iter().filter(|c| c.3 > 0).map(|c| c.1.clone()));
+    // Without the rights, the other one could not touch a card either.
+    let admin = crate::system_tools::is_elevated();
+    let cards = sensor.nvidia.iter().filter(|_| admin).flat_map(|n| n.cards.iter().filter(|c| c.3 > 0).map(|c| c.1.clone()));
     let others = read_plan(dir).rules.into_iter().map(|r| r.id).filter(|id| !id.starts_with(NV));
     for id in cards.chain(others) {
         let _ = sensor.order(&id, Order::Auto) || sensor.order(&id, Order::Auto);

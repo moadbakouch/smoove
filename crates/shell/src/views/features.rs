@@ -382,7 +382,7 @@ pub fn all(st: &State) -> Vec<Feature> {
             tr("Open the wallpaper pill and click a video of your folder. A right click on the pill pauses it, and it rests while you play."),
             Scene::Open(false),
         )
-        .since(smooth_core::release::Version(1, 5, 0))
+        .since(smooth_core::release::Version(2, 0, 0))
         .page(Page::Look),
         f(
             "match-windows",

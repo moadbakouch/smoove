@@ -198,7 +198,7 @@ pub fn crash_place(note: &str, own: Version) -> Option<String> {
 }
 
 /// Version whose post-update interactive feature tour is shown once after updating.
-pub const TOUR_VERSION: Version = Version(1, 0, 0);
+pub const TOUR_VERSION: Version = Version(2, 0, 0);
 
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -422,22 +422,26 @@ mod tests {
     }
     #[test]
     fn the_tour_comes_once_with_its_version() {
+        let own = TOUR_VERSION;
+        let patch = Version(own.0, own.1, own.2 + 1);
         // Whoever has seen the one before sees this one too, and so does whoever never saw any.
-        for toured in ["0.7.0", "0.6.5", ""] {
-            let mut m = Memory { ran: "0.7.0".into(), toured: toured.into(), ..Default::default() };
-            assert!(!m.needs_tour(Version(0, 7, 0)));
-            assert_eq!(m.begin(Version(1, 0, 0)), Some(News::Updated));
-            assert!(m.needs_tour(Version(1, 0, 0)));
-            assert!(m.mark_toured(Version(1, 0, 0)));
-            assert!(!m.needs_tour(Version(1, 0, 0)) && !m.needs_tour(Version(1, 0, 1)));
-            assert!(!m.mark_toured(Version(1, 0, 0)));
+        for toured in ["1.0.0", "0.7.0", ""] {
+            let mut m = Memory { ran: "1.4.0".into(), toured: toured.into(), ..Default::default() };
+            assert!(!m.needs_tour(Version(1, 4, 0)));
+            assert_eq!(m.begin(own), Some(News::Updated));
+            assert!(m.needs_tour(own));
+            assert!(m.mark_toured(own));
+            assert!(!m.needs_tour(own) && !m.needs_tour(patch));
+            assert!(!m.mark_toured(own));
         }
     }
     #[test]
     fn a_big_version_shows_its_changes_even_after_a_restart() {
-        let own = Version(1, 0, 0);
-        for ran in ["0.7.0", "0.6.5", "0.5.1"] {
-            let mut m = Memory { ran: ran.into(), toured: "0.7.0".into(), ..Default::default() };
+        let own = TOUR_VERSION;
+        let patch = Version(own.0, own.1, own.2 + 1);
+        let own_s = own.to_string();
+        for ran in ["1.4.0", "1.0.0", "0.7.0"] {
+            let mut m = Memory { ran: ran.into(), toured: "1.0.0".into(), ..Default::default() };
             assert_eq!(m.begin(own), Some(News::Updated));
             assert!(m.has_notes(own) && m.needs_tour(own));
             // The PC was turned off before anybody saw it.
@@ -445,7 +449,7 @@ mod tests {
             m.mark_toured(own);
             assert!(m.begin(own).is_none() && m.has_notes(own) && !m.needs_tour(own));
         }
-        for (ran, now) in [("", own), ("1.0.0", Version(1, 0, 1)), ("1.0.0", own)] {
+        for (ran, now) in [("", own), (own_s.as_str(), patch), (own_s.as_str(), own)] {
             let mut m = Memory { ran: ran.into(), ..Default::default() };
             m.begin(now);
             assert!(!m.has_notes(now), "{ran}");

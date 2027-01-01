@@ -217,7 +217,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     if searching {
         let hits = collect_hits(ui, &query);
         head.cut_right(6.0);
-        let cw = ui.p.measure(tr("Clear search"), 12.5, 600) + 24.0;
+        let cw = ui.button_width(false, tr("Clear search"));
         ui.button(head.cut_right(cw).center(cw, 30.0), None, tr("Clear search"), Kind::Normal, Act::SettingsQuery(String::new()));
         head.cut_right(8.0);
 
@@ -965,7 +965,7 @@ fn assistants(l: &mut List) {
             if t == Tool::GeminiCli {
                 continue;
             }
-            let sub = tr("Installs the official {} CLI (separate from the desktop app) and opens browser sign-in").replace("{}", t.product());
+            let sub = tr("Installs the official {} CLI (separate from the desktop app) and opens browser sign-in").replace("{}", t.product().trim_end_matches(" CLI"));
             l.tags(TAGS).button(tool_label(t), &sub, tr("Install CLI & sign in"), Act::AskInstall(t));
         }
         if crate::voice_ctrl::voice_unlocked(st) {
@@ -1313,7 +1313,7 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Phone Mirroring (Android only)"), |l| {
                 l.tags("scrcpy android phone mirror usb wireless screen").button(
                     tr("Phone Mirroring"),
-                    tr("Bundled inside Smoove — mirrors over USB or Wi-Fi with lockscreen PIN unlock, live controls, and zero extra installs"),
+                    tr("Built into Smoove: mirrors over USB or Wi-Fi with lock screen PIN, live controls, and nothing else to install"),
                     tr("Open"),
                     Act::OpenInMainPill(HomeTab::Phone),
                 );
@@ -1399,7 +1399,7 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("admin helper uac elevation privilege firewall scrcpy bcu").button(
                     tr("Admin Helper"),
                     if st.admin_helper {
-                        tr("Enabled once — runs SmooveDrop firewall rules, USB drivers, and Deep Uninstall silently with no UAC prompts")
+                        tr("Enabled once: runs SmooveDrop firewall rules, USB drivers, and Deep Uninstall silently with no UAC prompts")
                     } else {
                         tr("Approve once so SmooveDrop firewall rules and Deep Uninstall work silently with no future UAC prompts")
                     },
@@ -1436,7 +1436,7 @@ fn rows(l: &mut List, p: Page) {
                 l.note(if installed {
                     tr("Bulk Crap Uninstaller (Apache 2.0) is privately installed inside Smoove and ready for Deep uninstall from any app menu.")
                 } else {
-                    tr("Bulk Crap Uninstaller (Apache 2.0) downloads privately inside Smoove on first Deep uninstall — hidden from Windows Search.")
+                    tr("Bulk Crap Uninstaller (Apache 2.0) downloads privately inside Smoove on first Deep uninstall. It stays hidden from Windows Search.")
                 });
             });
         }
@@ -2483,7 +2483,7 @@ fn rows(l: &mut List, p: Page) {
             assistants(l);
             if !crate::voice_ctrl::voice_unlocked(st) {
                 l.group(tr("Voice AI"), |l| {
-                    l.note(tr("Coming soon — hands-free voice commands, wake word, and agentic actions are in development. AI text search and limits remain fully active."));
+                    l.note(tr("Coming soon: hands-free voice commands, wake word, and agentic actions are in development. AI text search and limits remain fully active."));
                 });
             } else {
                 voice_settings(l);

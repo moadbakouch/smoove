@@ -6,23 +6,23 @@ use crate::ui::*;
 use smooth_core::i18n::tr;
 use smooth_core::Rect;
 
-pub const PANEL_H: f32 = 286.0;
+pub const PANEL_H: f32 = 290.0;
 
 pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
 
     // Header row: green live dot + active camera name + Flip + Switch camera
-    let mut head = a.cut_top(30.0);
+    let mut head = a.cut_top(34.0);
     let live = st.camera_frame.is_some();
     ui.p.circle(head.x + 7.0, head.cy(), 4.5, if live { c.good } else { c.dim });
     head.cut_left(18.0);
 
     let flip_lbl = if st.cfg.camera.mirrored { tr("Mirrored") } else { tr("Natural") };
-    let fw = ui.p.measure(flip_lbl, 11.5, 600) + 32.0;
-    ui.button(head.cut_right(fw).center(fw, 26.0), Some(g::FLIP), flip_lbl, Kind::Normal, Act::CameraFlip);
+    let fw = ui.button_width(true, flip_lbl);
+    ui.button(head.cut_right(fw).center(fw, 32.0), Some(g::FLIP), flip_lbl, Kind::Normal, Act::CameraFlip);
     if st.camera_devices.len() > 1 {
         head.cut_right(6.0);
-        ui.icon_button(head.cut_right(28.0).center(26.0, 26.0), g::REFRESH, tr("Switch camera"), Act::CameraNext);
+        ui.icon_button(head.cut_right(32.0).center(32.0, 32.0), g::REFRESH, tr("Switch camera"), Act::CameraNext);
     }
 
     let cam_name = st.camera_devices.get(st.camera_index).map(|d| d.name.as_str()).unwrap_or_else(|| tr("Camera Mirror"));

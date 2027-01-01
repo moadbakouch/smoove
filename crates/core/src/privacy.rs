@@ -75,6 +75,21 @@ mod tests {
         assert!(v.len() > 60);
         v
     }
+    /// People read those as written by a machine. A comma, a colon or two sentences do as well.
+    #[test]
+    fn nothing_on_screen_has_a_long_dash() {
+        for l in include_str!("fr.txt").lines() {
+            assert!(!l.contains('—'), "{l}");
+        }
+        // Here it is looked for in the titles of other programs, or is a letter to choose.
+        let may = ["downloads.rs", "emoji.rs", "preview.rs"];
+        for (name, text) in sources().into_iter().filter(|s| !may.contains(&s.0.as_str())) {
+            for l in text.lines() {
+                let code = l.split("//").next().unwrap_or(l);
+                assert!(!code.contains('—') && !code.contains(r"\u{2014}"), "{name}: {l}");
+            }
+        }
+    }
     #[test]
     fn both_languages_say_the_same() {
         let (en, fr) = (text(false), text(true));

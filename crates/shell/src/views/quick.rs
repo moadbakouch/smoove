@@ -313,7 +313,7 @@ fn main_chrome(ui: &mut Ui) {
         let done_w = ui.p.measure(tr("Done"), 13.0, 600) + 28.0;
         ui.button(foot.cut_right(done_w).center(done_w, 32.0), None, tr("Done"), Kind::Primary, Act::QuickEdit(false));
         foot.cut_right(6.0);
-        let reset_w = ui.p.measure(tr("Reset"), 12.5, 600) + 20.0;
+        let reset_w = ui.button_width(false, tr("Reset"));
         ui.button(foot.cut_right(reset_w).center(reset_w, 32.0), None, tr("Reset"), Kind::Quiet, Act::QuickReset);
         foot.cut_right(6.0);
         ui.button(foot.center(foot.w, 32.0), Some(g::ADD), tr("Add a Control"), Kind::Normal, Act::Open(What::Quick(Quick::Add)));
@@ -788,7 +788,7 @@ fn add_controls(ui: &mut Ui, mut a: Rect) {
     a.cut_top(12.0);
     ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
     h.cut_left(8.0);
-    let done_w = ui.p.measure(tr("Done"), 12.5, 600) + 22.0;
+    let done_w = ui.button_width(false, tr("Done"));
     ui.button(h.cut_right(done_w).center(done_w, 28.0), None, tr("Done"), Kind::Primary, Act::Open(What::Quick(Quick::Main)));
     ui.text(tr("Add a Control"), h, 15.0, 600, ui.c.text);
 

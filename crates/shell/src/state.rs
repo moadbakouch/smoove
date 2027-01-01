@@ -1510,6 +1510,8 @@ pub struct State {
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
+    /// Which of them is on the desktop.
+    pub wallpaper_now: String,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
     pub shutdown: Option<Shutdown>,
@@ -1834,6 +1836,7 @@ impl State {
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
+            wallpaper_now: String::new(),
             recent: vec![],
             timer: None,
             shutdown: None,
@@ -2241,8 +2244,13 @@ impl State {
             _ => None,
         }
     }
+    /// A bar on the side has no room for words, so messages meant for the pill are banners there.
+    pub fn bannered(&self) -> bool {
+        let a = self.cfg.alerts.place;
+        a.is_banner() || a == smooth_core::config::AlertPlace::Pill && self.cfg.bar.edge.vertical()
+    }
     pub fn pill_toast(&self) -> Option<&Toast> {
-        if self.cfg.alerts.place.is_banner() || self.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
+        if self.bannered() || self.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
             return None;
         }
         let now = Instant::now();
@@ -2252,7 +2260,7 @@ impl State {
     pub fn banner_ids(&self, now: Instant) -> Vec<u64> {
         // The card of what is being tried (and the one-time bar prompt) are never in the pill.
         // Clip-saved alerts during a game also show as a banner on the active game screen even when desktop alerts use the pill.
-        let here = |t: &Toast| self.cfg.alerts.place.is_banner() || matches!(t.to, To::Try | To::BarPrompt) || (self.playing && matches!(t.to, To::Clip(_)));
+        let here = |t: &Toast| self.bannered() || matches!(t.to, To::Try | To::BarPrompt) || (self.playing && matches!(t.to, To::Clip(_)));
         // Only what the player asked for is worth showing beside a game.
         self.toasts.iter().filter(|t| t.until > now && here(t) && (!self.playing || matches!(t.to, To::Clip(_)))).map(|t| t.seq).collect()
     }

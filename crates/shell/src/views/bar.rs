@@ -146,16 +146,23 @@ pub fn natural_vertical_apps_len(st: &State, monitor: isize, count: usize) -> f3
     10.0 + app_slots(st, monitor, count) as f32 * SLOT
 }
 
+/// How long the pill is on the side of the screen.
+fn side_len(p: &Pill) -> f32 {
+    match p {
+        Pill::Volume => 132.0,
+        Pill::Media => 108.0,
+        Pill::Code => 96.0,
+        Pill::Timer | Pill::Shutdown | Pill::Next(_) | Pill::Lock => 76.0,
+        Pill::Shot => 60.0,
+        Pill::Idle | Pill::Toast => 54.0,
+    }
+}
 /// Natural vertical length of a resizable island (`Apps` or `Pill`), ignoring manual `apps_width`/`pill_width`
 /// so edge-resize snapping never feeds back into itself.
 pub fn natural_vertical_len(st: &State, ctx: Ctx, i: Island) -> f32 {
     match i {
         Island::Apps => natural_vertical_apps_len(st, ctx.monitor, st.dock_on(ctx.monitor).len()),
-        Island::Pill => match st.pill() {
-            Pill::Media => 108.0,
-            Pill::Timer => 76.0,
-            _ => 54.0,
-        },
+        Island::Pill => side_len(&st.pill()),
         _ => 52.0,
     }
 }
@@ -175,11 +182,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
                 tray_h + if st.battery.is_some() { 152.0 } else { 128.0 }
             }
             Island::Pill => {
-                let nat = match st.pill() {
-                    Pill::Media => 108.0,
-                    Pill::Timer => 76.0,
-                    _ => 54.0,
-                };
+                let nat = side_len(&st.pill());
                 if st.cfg.bar.pill_width > 0.0 {
                     st.cfg.bar.pill_width.clamp(54.0, 260.0).max(nat)
                 } else {
@@ -255,6 +258,80 @@ pub fn draw(ui: &mut Ui, i: Island) {
     };
     let slot = SLOT;
     island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
+}
+
+/// What the pill tells on the side of the screen, in a narrow column. `false`: nothing at the moment.
+fn side_pill(ui: &mut Ui, mut a: Rect) -> bool {
+    let (st, c) = (ui.st, ui.c);
+    let a_ring = |ui: &mut Ui, a: &mut Rect, v: f32, glyph: char| {
+        let r = a.cut_top(30.0);
+        ui.p.ring(r.cx(), r.cy(), 13.0, 2.6, v, c.accent, c.track);
+        ui.p.icon(glyph, r, 11.0, c.dim);
+    };
+    a = a.center(a.w - 4.0, side_len(&st.pill()) - 16.0);
+    match st.pill() {
+        Pill::Timer => {
+            let Some(t) = &st.timer else { return false };
+            let secs = t.left().as_secs() as i64;
+            a_ring(ui, &mut a, t.left().as_secs_f32() / t.total.max(1) as f32, if t.focus { g::FOCUS } else { g::TIMER });
+            a.cut_top(6.0);
+            ui.center(&format!("{}:{:02}", secs / 60, secs % 60), a.cut_top(20.0), 12.0, 600, if t.focus { c.accent } else { c.text });
+        }
+        Pill::Shutdown => {
+            let Some(t) = &st.shutdown else { return false };
+            a_ring(ui, &mut a, t.left().as_secs_f32() / t.total.max(1) as f32, g::POWER);
+            a.cut_top(6.0);
+            ui.center(&super::shutdown::left(t), a.cut_top(20.0), 12.0, 600, c.warn);
+        }
+        Pill::Volume => {
+            let v = if st.sound.muted { 0.0 } else { st.sound.volume.clamp(0.0, 1.0) };
+            ui.p.icon(volume_glyph(st), a.cut_top(20.0), 15.0, c.text);
+            ui.center(&percent(v), a.cut_bottom(18.0), 11.0, 600, c.text);
+            let r = a.inset(0.0, 6.0);
+            let b = r.center(6.0, r.h);
+            ui.p.fill(b, 3.0, c.track);
+            ui.p.fill(rect(b.x, b.bottom() - b.h * v, b.w, b.h * v), 3.0, c.accent);
+        }
+        Pill::Lock => {
+            let Some((caps, on, _)) = st.lock_pill else { return false };
+            ui.p.icon(g::LOCK, a.cut_top(24.0), 15.0, if on { c.accent } else { c.dim });
+            ui.center(if caps { "Caps" } else { "Num" }, a.cut_top(18.0), 11.0, 600, c.text);
+            ui.center(if on { tr("On") } else { tr("Off") }, a.cut_top(18.0), 11.0, 600, if on { c.accent } else { c.dim });
+        }
+        Pill::Code => {
+            let Some(k) = &st.code else { return false };
+            ui.p.icon(g::KEY, a.cut_top(20.0), 13.0, c.dim);
+            let n = k.digits.chars().count();
+            let (one, two): (String, String) = (k.digits.chars().take(n.div_ceil(2)).collect(), k.digits.chars().skip(n.div_ceil(2)).collect());
+            ui.center(&one, a.cut_top(20.0), 14.0, 600, c.text);
+            ui.center(&two, a.cut_top(20.0), 14.0, 600, c.text);
+            ui.p.icon(if k.copied { g::CHECK } else { g::COPY }, a.cut_top(20.0), 12.0, if k.copied { c.good } else { c.dim });
+        }
+        Pill::Shot => {
+            let r = a.center(36.0, 36.0);
+            let big = st.shot.and_then(|s| st.stash.get(s.id)).and_then(|i| st.icon(&format!("{}{}", crate::icons::BIG, i.face()?)));
+            match big {
+                Some(b) => {
+                    ui.p.image(&b, r, SHOT_ROUND, 1.0);
+                    ui.p.stroke(r, SHOT_ROUND, 1.0, c.line);
+                }
+                None => ui.p.icon(g::PICTURE, r, 16.0, c.dim),
+            }
+        }
+        Pill::Next(i) => {
+            let min = (st.events[i].start - st.now + 59) / 60;
+            ui.p.icon(g::CALENDAR, a.cut_top(26.0), 15.0, c.accent);
+            if min > 0 {
+                ui.center(&min.to_string(), a.cut_top(18.0), 13.0, 600, c.text);
+                ui.center("min", a.cut_top(14.0), 10.5, 400, c.dim);
+            } else {
+                ui.center(tr("now"), a.cut_top(20.0), 11.0, 600, c.text);
+            }
+        }
+        // Words do not fit in here: a message shows as a banner.
+        Pill::Toast | Pill::Media | Pill::Idle => return false,
+    }
+    true
 }
 
 /// Vertical stack renderer for all islands when the bar sits on `Edge::Left` or `Edge::Right`.
@@ -443,17 +520,15 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 if st.timer.is_some() {
                     ui.p.circle(a.cx(), a.bottom() - 7.0, 3.0, c.accent);
                 }
-            } else if let Some(tm) = &st.timer {
-                a.cut_top(8.0);
-                let col = if tm.focus { c.accent } else { c.text };
-                ui.p.icon(if tm.focus { g::FOCUS } else { g::TIMER }, a.cut_top(22.0), 15.0, col);
-                let secs = tm.left().as_secs() as i64;
-                let lbl = format!("{}:{:02}", secs / 60, secs % 60);
-                ui.center(&lbl, a.cut_top(18.0), 11.0, 600, col);
-            } else {
-                let icon = a.center(26.0, 26.0);
-                house(ui.p, &c, icon);
-                door(ui.p, &c, doorway(icon));
+            } else if !side_pill(ui, a) {
+                // Start has the house already, if it is there.
+                if st.cfg.bar.order.contains(&Island::Apps) {
+                    ui.p.circle(a.cx(), a.cy(), 4.5, c.accent);
+                } else {
+                    let icon = a.center(26.0, 26.0);
+                    house(ui.p, &c, icon);
+                    door(ui.p, &c, doorway(icon));
+                }
                 if st.unread() > 0 {
                     ui.p.circle(a.cx(), a.bottom() - 8.0, 3.0, c.warn);
                 }
@@ -518,7 +593,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 }
                 Island::Network => (net_glyph(st), smooth_core::qos::format_live_rate(st.stats.down.max(st.stats.up), st.cfg.qos.unit), c.accent),
                 Island::Ai => {
-                    let pct = on_bar(st).next().map(|(_, w)| limit(&st.cfg.ai, w.used)).unwrap_or_else(|| "AI".into());
+                    let pct = on_bar(st).next().map(|(_, w)| percent(st.cfg.ai.shown(w.used / 100.0))).unwrap_or_else(|| "AI".into());
                     (g::BOLT, pct, c.accent)
                 }
                 Island::ScreenTime => (g::CLOCK, span(st.screen.total(Date::of(st.now))), c.text),
@@ -605,7 +680,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             }
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
-            Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Media => (st.track.as_ref().map(|t| format!("{} · {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             Pill::Shutdown => (tr("Shuts down in {}").replace("{}", &super::shutdown::left(st.shutdown.as_ref()?)), Act::Toggle(What::Shutdown)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
@@ -971,10 +1046,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Wallpaper => {
             f.x = 5.0;
             f.add(74.0, |ui, r| {
+                // Its corners run along those of the pill around it.
+                let (k, outer) = (st.cfg.look.corners.max(0.01), super::radius(st, &What::Island(Island::Wallpaper), r.h));
                 let r = r.inset(0.0, 5.0);
+                let round = ((outer - 5.0) / k).clamp(0.0, r.h / 2.0);
                 match &st.wallpaper {
-                    Some(b) => ui.p.image(b, r, r.h / 2.0, 1.0),
-                    None => ui.p.fill(r, r.h / 2.0, c.track),
+                    Some(b) => ui.p.image(b, r, round, 1.0),
+                    None => ui.p.fill(r, round, c.track),
                 }
             });
             f.gap(5.0);

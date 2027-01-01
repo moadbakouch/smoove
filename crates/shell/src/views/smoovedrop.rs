@@ -7,7 +7,7 @@ use crate::state::*;
 use crate::ui::{bytes, *};
 use smooth_compose::painter::Painter;
 use smooth_core::color::Color;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{plural, tr};
 use smooth_core::lanshare::{encode_qr_v4_l, StoreLink, TransferDirection, TransferStatus, LOCALSEND_ATTRIBUTION};
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -64,10 +64,10 @@ pub fn panel_height(st: &State) -> f32 {
     }
     let mut h = 92.0; // header + drop hint + footer
     if st.lan_offer.is_some() {
-        h += 92.0;
+        h += 104.0;
     }
     if st.lan_transfer.is_some() {
-        h += 82.0;
+        h += 90.0;
     }
     if !st.lan_error.is_empty() {
         h += 42.0;
@@ -77,7 +77,7 @@ pub fn panel_height(st: &State) -> f32 {
     } else {
         h += (st.lan_peers.len().min(4) as f32) * 58.0 + 26.0;
     }
-    h.clamp(240.0, 500.0)
+    h.max(240.0)
 }
 
 pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
@@ -104,7 +104,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
 
     if st.lan_renaming {
         let mut edit_r = head.inset(2.0, 1.0);
-        ui.button(edit_r.cut_right(54.0), None, tr("Save"), Kind::Primary, Act::Submit(Field::SmooveDropAlias));
+        ui.button(edit_r.cut_right(ui.button_width(false, tr("Save"))), None, tr("Save"), Kind::Primary, Act::Submit(Field::SmooveDropAlias));
         edit_r.cut_right(4.0);
         ui.field(edit_r, Field::SmooveDropAlias, tr("Device name"), None, 13.0);
     } else {
@@ -147,9 +147,9 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         let h = ui.para(tr("Send and receive photos, files, and clipboard text with LocalSend on iPhone, Android, Mac, and Windows."), q, 12.0, c.dim);
         q.cut_top(h + 12.0);
         let mut btns = q.cut_top(34.0);
-        ui.button(btns.cut_left(170.0), Some(g::SEND), tr("Turn on SmooveDrop"), Kind::Primary, Act::Set(Rc::new(|c| c.lan_share.enabled = true)));
+        ui.button(btns.cut_left(ui.button_width(true, tr("Turn on SmooveDrop"))), Some(g::SEND), tr("Turn on SmooveDrop"), Kind::Primary, Act::Set(Rc::new(|c| c.lan_share.enabled = true)));
         btns.cut_left(8.0);
-        ui.button(btns.cut_left(130.0), Some(g::QR), tr("Mobile QR"), Kind::Normal, Act::SmooveDropQr(Some(StoreLink::Ios)));
+        ui.button(btns.cut_left(ui.button_width(true, tr("Mobile QR"))), Some(g::QR), tr("Mobile QR"), Kind::Normal, Act::SmooveDropQr(Some(StoreLink::Ios)));
         a.cut_top(8.0);
         ui.text(LOCALSEND_ATTRIBUTION, a.cut_bottom(16.0), 10.5, 400, c.faint);
         return;
@@ -165,25 +165,26 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
 
     // Incoming transfer Accept / Decline card
     if let Some(offer) = &st.lan_offer {
-        let card = a.cut_top(84.0);
+        let card = a.cut_top(96.0);
         ui.p.fill(card, 14.0, c.accent.alpha(0.14));
         ui.p.stroke(card, 14.0, 1.0, c.accent.alpha(0.45));
         let mut q = card.inset(12.0, 10.0);
-        let summary = format!("{} · {} ({})", offer.sender_alias, offer.files.len(), bytes(offer.total_bytes));
+        let summary = format!("{} · {} ({})", offer.sender_alias, plural(offer.files.len() as u64, "file", "files", ["fichier", "fichiers"]), bytes(offer.total_bytes));
         ui.text(&summary, q.cut_top(20.0), 13.0, 600, c.text);
         let first_name = offer.files.first().map(|f| f.name.as_str()).unwrap_or("");
         ui.text(first_name, q.cut_top(16.0), 11.5, 400, c.dim);
         q.cut_top(6.0);
-        let mut btns = q.cut_top(26.0);
-        ui.button(btns.cut_left(96.0), Some(g::CHECK), tr("Accept"), Kind::Primary, Act::SmooveDropOfferRespond(offer.session_id.clone(), true));
+        let mut btns = q.cut_top(32.0);
+        let w = ui.button_width(true, tr("Accept")).max(ui.button_width(true, tr("Decline")));
+        ui.button(btns.cut_left(w), Some(g::CHECK), tr("Accept"), Kind::Primary, Act::SmooveDropOfferRespond(offer.session_id.clone(), true));
         btns.cut_left(8.0);
-        ui.button(btns.cut_left(96.0), Some(g::CLOSE), tr("Decline"), Kind::Normal, Act::SmooveDropOfferRespond(offer.session_id.clone(), false));
+        ui.button(btns.cut_left(w), Some(g::CLOSE), tr("Decline"), Kind::Normal, Act::SmooveDropOfferRespond(offer.session_id.clone(), false));
         a.cut_top(8.0);
     }
 
     // Active / Completed Transfer progress card
     if let Some(tr_state) = &st.lan_transfer {
-        let card = a.cut_top(74.0);
+        let card = a.cut_top(82.0);
         ui.card(card);
         let mut q = card.inset(12.0, 9.0);
         let mut top = q.cut_top(20.0);
@@ -208,11 +209,11 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         let fill_w = (bar.w * tr_state.fraction()).max(6.0);
         ui.p.fill(rect(bar.x, bar.y, fill_w, bar.h), 3.0, if tr_state.status == TransferStatus::Done { c.good } else { c.accent });
         q.cut_top(6.0);
-        let mut bot = q.cut_top(22.0);
+        let mut bot = q.cut_top(30.0);
         if tr_state.status == TransferStatus::Active || tr_state.status == TransferStatus::PendingAccept {
-            ui.button(bot.cut_right(74.0), None, tr("Cancel"), Kind::Quiet, Act::SmooveDropCancel(tr_state.session_id.clone()));
+            ui.button(bot.cut_right(ui.button_width(false, tr("Cancel"))), None, tr("Cancel"), Kind::Quiet, Act::SmooveDropCancel(tr_state.session_id.clone()));
         } else if tr_state.status == TransferStatus::Done && !tr_state.saved_dir.is_empty() {
-            ui.button(bot.cut_right(96.0), None, tr("Open folder"), Kind::Normal, Act::SmooveDropOpenFolder(tr_state.saved_dir.clone()));
+            ui.button(bot.cut_right(ui.button_width(false, tr("Open folder"))), None, tr("Open folder"), Kind::Normal, Act::SmooveDropOpenFolder(tr_state.saved_dir.clone()));
         }
         ui.text(&tr_state.current_file, bot, 11.0, 400, c.dim);
         a.cut_top(8.0);
@@ -234,15 +235,16 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         q.cut_top(10.0);
         let row = q.cut_top(32.0);
         if !st.admin_helper {
-            ui.button(row.center(230.0, 32.0), Some(g::SHIELD), tr("Open Windows Firewall (once)"), Kind::Normal, Act::AdminHelperInstall);
+            ui.button(row.center(ui.button_width(true, tr("Open Windows Firewall (once)")), 32.0), Some(g::SHIELD), tr("Open Windows Firewall (once)"), Kind::Normal, Act::AdminHelperInstall);
         } else {
-            let mut btns = row.center(310.0, 32.0);
-            ui.button(btns.cut_left(130.0), Some(g::REFRESH), tr("Scan again"), Kind::Normal, Act::SmooveDropRefresh);
+            let (x, y) = (ui.button_width(true, tr("Scan again")), ui.button_width(true, tr("Fix Public Wi-Fi")));
+            let mut btns = row.center(x + 8.0 + y, 32.0);
+            ui.button(btns.cut_left(x), Some(g::REFRESH), tr("Scan again"), Kind::Normal, Act::SmooveDropRefresh);
             btns.cut_left(8.0);
             ui.button(btns, Some(g::SHIELD), tr("Fix Public Wi-Fi"), Kind::Normal, Act::SmooveDropFixFirewall);
         }
     } else {
-        ui.text(tr("Nearby devices — drop files or click Send"), a.cut_top(18.0), 11.0, 600, c.dim);
+        ui.text(tr("Nearby devices: drop files or click Send"), a.cut_top(18.0), 11.0, 600, c.dim);
         a.cut_top(4.0);
         for peer in st.lan_peers.iter().take(4) {
             let r = a.cut_top(52.0);
@@ -254,9 +256,10 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
             ui.p.icon(glyph, ico_r, 14.0, c.accent);
             q.cut_left(8.0);
 
-            ui.button(q.cut_right(68.0).center(68.0, 28.0), Some(g::SEND), tr("Send"), Kind::Primary, Act::SmooveDropSendPick(peer.fingerprint.clone()));
+            let w = ui.button_width(true, tr("Send"));
+            ui.button(q.cut_right(w).center(w, 32.0), Some(g::SEND), tr("Send"), Kind::Primary, Act::SmooveDropSendPick(peer.fingerprint.clone()));
             q.cut_right(5.0);
-            ui.icon_button(q.cut_right(28.0).center(28.0, 28.0), g::STASH, tr("Send clipboard"), Act::SmooveDropSendClipboard(peer.fingerprint.clone()));
+            ui.icon_button(q.cut_right(32.0).center(32.0, 32.0), g::STASH, tr("Send clipboard"), Act::SmooveDropSendClipboard(peer.fingerprint.clone()));
             q.cut_right(6.0);
 
             ui.text(&peer.alias, rect(q.x, q.y + 1.0, q.w, 18.0), 13.0, 600, c.text);

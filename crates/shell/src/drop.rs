@@ -14,14 +14,17 @@ use windows::Win32::UI::Shell::*;
 thread_local! {
     /// What letting go right now would do; the pointer shows it. Judged by the app after each step of the drag.
     static TAKES: Cell<bool> = const { Cell::new(false) };
+    /// It would stay with us, and not go on to another program.
+    static KEEPS: Cell<bool> = const { Cell::new(false) };
     /// It wants to know which files they are.
     static WANTS: Cell<bool> = const { Cell::new(false) };
     /// For tests: the targets by window, and whether the button is down.
     static TARGETS: RefCell<Vec<(isize, IDropTarget)>> = const { RefCell::new(vec![]) };
     static HELD: Cell<bool> = const { Cell::new(false) };
 }
-pub fn verdict(takes: bool) {
+pub fn verdict(takes: bool, keeps: bool) {
     TAKES.set(takes);
+    KEEPS.set(keeps);
 }
 pub fn want() {
     WANTS.set(true);
@@ -38,9 +41,15 @@ struct Target {
 }
 
 impl Target {
-    fn effect(&self) -> DROPEFFECT {
+    /// `may`: what the other program allows. Some only let their things be linked to.
+    fn effect(&self, may: *mut DROPEFFECT) -> DROPEFFECT {
+        let may = if may.is_null() { DROPEFFECT_COPY } else { unsafe { *may } };
         if self.good.get() && TAKES.get() {
-            DROPEFFECT_COPY
+            if may.contains(DROPEFFECT_LINK) && !may.contains(DROPEFFECT_COPY) {
+                DROPEFFECT_LINK
+            } else {
+                DROPEFFECT_COPY
+            }
         } else {
             DROPEFFECT_NONE
         }
@@ -52,14 +61,16 @@ impl IDropTarget_Impl for Target_Impl {
             let ok = crate::take::APP.load(Relaxed) || d.as_ref().is_some_and(incoming::useful);
             self.good.set(ok);
             // Until it is judged: what is ours is not kept again, anything else is.
-            TAKES.set(!crate::take::OURS.load(Relaxed));
+            let new = !crate::take::OURS.load(Relaxed);
+            verdict(new, new);
             WANTS.set(false);
             *self.data.borrow_mut() = d.cloned().filter(|_| ok);
+            let effect = self.effect(out);
             if !out.is_null() {
-                *out = self.effect();
+                *out = effect;
             }
             if let (Some(h), Some(d)) = (&self.helper, d.as_ref()) {
-                let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, self.effect());
+                let _ = h.DragEnter(hwnd(self.win), d, &POINT { x: pt.x, y: pt.y }, effect);
             }
         }
         if self.good.get() {
@@ -75,11 +86,12 @@ impl IDropTarget_Impl for Target_Impl {
             }
         }
         unsafe {
+            let effect = self.effect(out);
             if !out.is_null() {
-                *out = self.effect();
+                *out = effect;
             }
             if let Some(h) = &self.helper {
-                let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, self.effect());
+                let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, effect);
             }
         }
         if self.good.get() {
@@ -100,20 +112,19 @@ impl IDropTarget_Impl for Target_Impl {
         Ok(())
     }
     fn Drop(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, out: *mut DROPEFFECT) -> Result<()> {
-        unsafe {
-            if !out.is_null() {
-                *out = self.effect();
-            }
+        let effect = self.effect(out);
+        if !out.is_null() {
+            unsafe { *out = effect };
         }
         self.data.take();
         if let Some(d) = d.as_ref().filter(|_| self.good.get()) {
             if let Some(h) = &self.helper {
                 unsafe {
-                    let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, self.effect());
+                    let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, effect);
                 }
             }
             // Read before the answer: after it, the other program may forget what it had.
-            push(Ev::Drop(incoming::take(d, self.effect() != DROPEFFECT_NONE)));
+            push(Ev::Drop(incoming::take(d, effect != DROPEFFECT_NONE && KEEPS.get())));
         }
         Ok(())
     }

@@ -237,6 +237,8 @@ pub struct Ui<'a, 'p> {
     pub ctx: Ctx,
     /// Everything is painted here, also what would move on its own.
     pub plain: bool,
+    /// Lines that end in dots. Pointing at them shows all of it.
+    short: std::cell::RefCell<Vec<(Rect, String)>>,
 }
 
 /// What depends on the screen the view is on.
@@ -268,18 +270,45 @@ fn level_pieces(r: Rect, all: Rect, fill: Rect, track: Color, col: Color, knob: 
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx, plain: st.flat }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, plain: st.flat, short: Default::default() }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
     }
+    fn fits(&self, s: &str, r: Rect, size: f32, weight: u16) {
+        if r.w > 0.0 && self.p.sees(r) && self.p.measure(s, size, weight) > r.w + 0.5 {
+            self.short.borrow_mut().push((r, s.chars().take(400).collect()));
+        }
+    }
+    /// When everything is drawn: what was too long for its place is shown in full when pointed at.
+    pub fn settle(&mut self) {
+        let mut mine: Vec<usize> = vec![];
+        for (r, s) in self.short.take() {
+            match self.out.spots.iter().rposition(|p| p.r.contains(r.cx(), r.cy())) {
+                Some(i) if mine.contains(&i) => {
+                    let t = self.out.spots[i].tip.get_or_insert_default();
+                    if !t.contains(&s) {
+                        *t = format!("{t}\n{s}");
+                    }
+                }
+                Some(i) if self.out.spots[i].tip.is_none() => {
+                    self.out.spots[i].tip = Some(s);
+                    mine.push(i);
+                }
+                _ => {}
+            }
+        }
+    }
     pub fn text(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        self.fits(s, r, size, weight);
         self.p.text(s, r, Self::style(size, weight, color, Align::Left));
     }
     pub fn center(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        self.fits(s, r, size, weight);
         self.p.text(s, r, Self::style(size, weight, color, Align::Center));
     }
     pub fn right(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        self.fits(s, r, size, weight);
         self.p.text(s, r, Self::style(size, weight, color, Align::Right));
     }
     /// A name in the middle, on a second line if it needs one. File names have no spaces to break at, so it breaks where it must.
@@ -291,6 +320,23 @@ impl<'a, 'p> Ui<'a, 'p> {
         let (one, two) = break_at(s, wide);
         self.center(one, rect(r.x, r.y, r.w, h), size, weight, color);
         self.center(two, rect(r.x, r.y + h, r.w, h), size, weight, color);
+    }
+    /// On the left, in the middle of `r`, and on a second line if it needs one.
+    pub fn lines(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        if !self.p.sees(r) {
+            return;
+        }
+        let (one, two) = break_at(s, |t| self.p.measure(t, size, weight) <= r.w);
+        if two.is_empty() {
+            return self.text(one, r, size, weight, color);
+        }
+        let h = (size * 1.35).ceil();
+        self.text(one, rect(r.x, r.cy() - h, r.w, h), size, weight, color);
+        self.text(two, rect(r.x, r.cy(), r.w, h), size, weight, color);
+    }
+    /// Wrapped text, each line in the middle.
+    pub fn middle(&self, s: &str, r: Rect, size: f32, color: Color) {
+        self.p.text(s, r, TextStyle { size, weight: 400, align: Align::Center, color, wrap: true });
     }
     /// Wrapped text. Returns its height.
     pub fn para(&self, s: &str, r: Rect, size: f32, color: Color) -> f32 {
@@ -335,6 +381,10 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn icon_button(&mut self, r: Rect, glyph: char, label: &str, act: Act) -> &mut Spot {
         self.p.icon(glyph, r, 15.0, self.c.dim);
         self.spot(r, label, r.h / 2.0, act)
+    }
+    /// What `button` needs to show all of its label.
+    pub fn button_width(&self, glyph: bool, label: &str) -> f32 {
+        (self.p.measure(label, 13.0, 600) + if glyph { 48.0 } else { 26.0 }).ceil()
     }
     pub fn button(&mut self, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &mut Spot {
         let (bg, fg) = match kind {
@@ -562,6 +612,21 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
+/// Which of `spots` is meant. Small ones take a little of the room around them, but nothing from a neighbour, only from a
+/// larger one they lie in.
+pub fn pick(spots: &[Spot], x: f32, y: f32) -> Option<usize> {
+    const LEAST: f32 = 32.0;
+    let on = spots.iter().rposition(|s| s.r.contains(x, y));
+    let holds = |a: Rect, b: Rect| a.x <= b.x && a.y <= b.y && a.right() >= b.right() && a.bottom() >= b.bottom();
+    let near = |s: &Spot| {
+        let (w, h) = (s.r.w.max(LEAST), s.r.h.max(LEAST));
+        (w > s.r.w || h > s.r.h) && !matches!(s.act, Act::None) && s.r.center(w, h).contains(x, y)
+    };
+    let far = |s: &Spot| (s.r.cx() - x).powi(2) + (s.r.cy() - y).powi(2);
+    let small = spots.iter().enumerate().filter(|(i, s)| near(s) && on.is_none_or(|o| o != *i && holds(spots[o].r, s.r)));
+    small.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|s| s.0).or(on)
+}
+
 /// As much as fits on the first line, and the rest.
 pub fn break_at(s: &str, fits: impl Fn(&str) -> bool) -> (&str, &str) {
     let s = s.trim();
@@ -686,7 +751,30 @@ pub fn icon_for_folder_item(item: &smooth_core::folders::FolderItem) -> IconRef 
 
 #[cfg(test)]
 mod name_tests {
-    use super::break_at;
+    use super::*;
+
+    #[test]
+    fn a_small_button_is_easy_to_hit_and_takes_nothing_from_its_neighbour() {
+        let spot = |r: Rect| Spot {
+            r,
+            act: Act::CopyCode,
+            alt: Act::None,
+            label: String::new(),
+            detail: String::new(),
+            role: Role::Button,
+            glow: None,
+            value: 0.0,
+            tip: None,
+            drag: None,
+            take: None,
+            pic: None,
+        };
+        // A row, a small cross in it, and a button beside the cross.
+        let v = [spot(rect(0.0, 0.0, 200.0, 50.0)), spot(rect(150.0, 15.0, 20.0, 20.0)), spot(rect(172.0, 10.0, 28.0, 30.0))];
+        let at = |x, y| pick(&v, x, y);
+        assert_eq!((at(160.0, 25.0), at(146.0, 25.0), at(160.0, 11.0)), (Some(1), Some(1), Some(1)));
+        assert_eq!((at(174.0, 25.0), at(140.0, 25.0), at(160.0, 5.0), at(300.0, 5.0)), (Some(2), Some(0), Some(0), None));
+    }
 
     #[test]
     fn a_long_name_goes_on_below() {

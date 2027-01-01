@@ -119,7 +119,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
         2 => {
-            head(ui, &mut a, tr("What do you want on your bar?"), tr("Click any preset or pill — your bar updates live."));
+            head(ui, &mut a, tr("What do you want on your bar?"), tr("Click any preset or pill. Your bar updates live."));
             let order = &st.cfg.bar.order;
             let has_folders = !st.folders.is_empty();
             let set_preset = |p: Preset| {

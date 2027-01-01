@@ -787,6 +787,15 @@ impl App {
                 jobs::update_local_idle(&a.link, smooth_core::config::LocalIdle::Always, Some(model));
             }
         }
+        if !a.run.trial && !a.run.hands_off && !a.st.shelf.items.is_empty() {
+            let used: Vec<String> = a.st.shelf.items.iter().map(|i| i.path.clone()).collect();
+            util::thread_sta("shelf-tidy", move || {
+                let left = crate::incoming::orphans(&used);
+                if !left.is_empty() {
+                    smooth_platform::shell_menu::recycle_quietly(&left);
+                }
+            });
+        }
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -2192,15 +2201,16 @@ impl App {
                 let list = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 self.shelve(crate::incoming::Fell { files: list, ..Default::default() }, None);
             }
-            Msg::CameIn(files, send) => {
+            Msg::CameIn(files, lost, send) => {
                 self.st.shelf_waits = self.st.shelf_waits.saturating_sub(1);
                 self.dirty |= topic::VIEW;
                 if files.is_empty() {
                     self.say(tr("File Shelf"), tr("The other program did not hand over its files"));
                 } else if send {
                     self.beam(files);
+                    self.missed(lost);
                 } else {
-                    self.shelve(crate::incoming::Fell { files, ..Default::default() }, None);
+                    self.shelve(crate::incoming::Fell { files, lost, ..Default::default() }, None);
                 }
             }
             Msg::Camera(ev) => match ev {
@@ -2417,8 +2427,8 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::Wallpapers(v) => {
-                st.wallpapers = v;
+            Msg::Wallpapers(v, now) => {
+                (st.wallpapers, st.wallpaper_now) = (v, now);
                 self.dirty |= topic::WALL;
             }
             Msg::ChosenIcon(id, path) => self.set(|c| {
@@ -3599,8 +3609,8 @@ impl App {
             let (w, h) = self.desk_size(&m);
             let (x, y) = self.desk_at.filter(|(x, y)| util::monitor_at(x + w / 2, y + 40) == m.id).unwrap_or((m.x + (m.w - w) / 2, m.y + (m.h - h) * 2 / 5));
             let title = match desk {
-                Desk::Settings(_) => format!("{} – {}", tr("Settings"), smooth_core::APP),
-                Desk::Folders => format!("{} – {}", tr("App folders"), smooth_core::APP),
+                Desk::Settings(_) => format!("{} - {}", tr("Settings"), smooth_core::APP),
+                Desk::Folders => format!("{} - {}", tr("App folders"), smooth_core::APP),
             };
             let Ok(win) = win::desk(&title, x, y, w, h, self.st.pal.dark) else { return };
             let at = util::Monitor { id: win, x, y, w, h, ..m };
@@ -5624,9 +5634,9 @@ impl App {
             self.st.pomodoro_phase = step.phase;
             self.st.goals.pomodoro_cycles_today = step.completed_focus_cycles;
             let (title, next_focus) = match step.phase {
-                smooth_core::productivity::PomodoroPhase::ShortBreak => (tr("Focus done — 5 min break"), false),
-                smooth_core::productivity::PomodoroPhase::LongBreak => (tr("4 cycles done — 15 min break"), false),
-                smooth_core::productivity::PomodoroPhase::Focus => (tr("Break over — back to focus"), true),
+                smooth_core::productivity::PomodoroPhase::ShortBreak => (tr("Focus done, 5 min break"), false),
+                smooth_core::productivity::PomodoroPhase::LongBreak => (tr("4 cycles done, 15 min break"), false),
+                smooth_core::productivity::PomodoroPhase::Focus => (tr("Break over, back to focus"), true),
             };
             self.say(title, &len);
             self.st.timer = Some(Timer { total: step.duration_secs, ends: Instant::now() + Duration::from_secs(step.duration_secs.max(1) as u64), paused: None, focus: next_focus });

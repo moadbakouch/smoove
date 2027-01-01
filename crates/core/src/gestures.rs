@@ -266,6 +266,11 @@ impl Watcher {
                 }
                 return None;
             }
+            // In the middle of sliding, one more finger came there by accident.
+            if self.phase != Phase::Watching {
+                self.phase = Phase::Done;
+                return None;
+            }
             self.most = now.len();
             (self.from, self.since) = (now, at);
             return None;
@@ -381,6 +386,30 @@ mod tests {
         // It went silent in the middle of it, so what comes next is something new.
         assert_eq!(w.see(&hand(3, 50.0, 30.0, 18.0), 2000, &c), None);
         assert_eq!(w.see(&[], 2050, &c), Some(Event::Did(Gesture::Tap(3))));
+    }
+    #[test]
+    fn a_fourth_finger_does_not_turn_the_volume_back() {
+        let c = GestureConfig { slide: true, ..Default::default() };
+        let (mut w, mut t) = (Watcher::default(), 0);
+        let mut sum = 0;
+        let mut see = |f: &[Finger], t: &mut u32| {
+            if let Some(Event::Sound(n)) = w.see(f, *t, &c) {
+                sum += n;
+            }
+            *t += 8;
+            sum
+        };
+        for _ in 0..40 {
+            see(&hand(3, 50.0, 30.0, 18.0), &mut t);
+        }
+        for i in 0..=30 {
+            see(&hand(3, 50.0 + i as f32, 30.0, 18.0), &mut t);
+        }
+        let before = see(&hand(3, 80.0, 30.0, 18.0), &mut t);
+        assert!(before > 3);
+        for _ in 0..10 {
+            assert_eq!(see(&hand(4, 80.0, 30.0, 18.0), &mut t), before);
+        }
     }
     #[test]
     fn three_resting_fingers_slide() {

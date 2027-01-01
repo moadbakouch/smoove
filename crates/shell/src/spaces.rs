@@ -37,6 +37,8 @@ pub struct Bringing {
     suppressed: HashSet<isize>,
     /// Initial snapshot of windows present when `space_open` began so `space_hide_others` never minimizes newly opened user apps.
     initial_wins: HashSet<isize>,
+    /// Small on the side of StageFlow, which is open all the same.
+    strip: HashSet<isize>,
     refused: Vec<String>,
     failed_launch: HashSet<String>,
     hid_others: u8,
@@ -294,10 +296,17 @@ impl App {
         if sure {
             if self.bringing.as_ref().is_some_and(|b| b.space.id == id) {
                 self.space_cancel();
+                self.stage_unfinished();
             }
             self.st.spaces.retain(|s| s.id != id);
             self.st.space_now = self.st.space_now.filter(|n| *n != id);
             self.spaces_changed();
+        }
+    }
+    /// StageFlow was turned on for a workspace that did not come to arranging it.
+    pub(crate) fn stage_unfinished(&mut self) {
+        if self.st.cfg.bar.stage.enabled && !self.stage_mgr.is_current_desktop_engaged() {
+            self.stage_engage();
         }
     }
     /// Cancel an in-progress workspace restore immediately.
@@ -324,6 +333,9 @@ impl App {
             return self.say(&space.name, tr("This workspace has no saved windows"));
         }
         let want_stage = space.stage.as_ref().is_some_and(|s| s.enabled);
+        // Before StageFlow is turned off or arranged anew.
+        let strip: HashSet<isize> = self.stage_mgr.managed_hwnds().into_iter().filter(|h| self.stage_mgr.is_tucked(*h)).collect();
+        let was_stage = !want_stage && self.st.cfg.bar.stage.enabled;
         if want_stage {
             if !self.st.cfg.bar.stage.enabled {
                 self.stage_for_workspace = true;
@@ -352,17 +364,19 @@ impl App {
             settling: HashMap::new(),
             suppressed: HashSet::new(),
             initial_wins,
+            strip,
             refused: vec![],
             failed_launch: HashSet::new(),
-            hid_others: if self.stage_off_for_workspace { 2 } else { 1 },
+            hid_others: if was_stage { 2 } else { 1 },
             closing: None,
             raised_open: false,
             until: Instant::now() + PATIENCE,
         });
         self.bring();
     }
-    /// Ask the apps that have no part in the workspace to close, the way their own X does. What is a game, fills a screen or
-    /// stays on top is left alone, and with StageFlow also what its rules leave out. Apps in the tray have no window here.
+    /// Ask the apps that have no part in the workspace to close, the way their own X does. What is a game, fills a screen,
+    /// stays on top, is minimized or stands on a screen the workspace does not use is left alone, and with StageFlow also
+    /// what its rules leave out. Apps in the tray have no window here.
     fn space_close_strangers(&self, b: &Bringing) -> HashSet<isize> {
         let stage = &self.st.cfg.bar.stage;
         let monitors = util::monitors();
@@ -371,15 +385,19 @@ impl App {
                 && (stage.excluded.iter().any(|e| e.eq_ignore_ascii_case(app) || e.eq_ignore_ascii_case(&w.exe))
                     || monitors.iter().find(|m| m.id == w.monitor).is_some_and(|m| stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name))))
         };
+        let all = screens();
+        let used: HashSet<&str> = b.space.windows.iter().filter_map(|k| k.target_screen(&all)).map(|s| s.name.as_str()).collect();
+        let here = |w: &wins::Win| monitors.iter().find(|m| m.id == w.monitor).is_none_or(|m| used.contains(m.name.as_str()));
         let owner = |w: &wins::Win| self.st.owner.get(&w.hwnd).map(|s| s.as_str()).unwrap_or("");
         let open: Vec<(isize, &str, &str)> = self
             .st
             .wins
             .iter()
             .filter(|w| b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !b.got.contains(&Some(w.hwnd)) && !ruled_out(w, owner(w)))
+            .filter(|w| here(w) && (!w.minimized || b.strip.contains(&w.hwnd)))
             .filter(|w| {
                 let full = wins::fullscreen(w.hwnd).is_some();
-                !full && !wins::is_topmost(w.hwnd) && !smooth_core::anticheat::is_anticheat(&w.exe) && !self.plays(w.hwnd, full).2
+                !full && !wins::listed_game(&w.exe.to_lowercase()) && !wins::is_topmost(w.hwnd) && !smooth_core::anticheat::is_anticheat(&w.exe) && !self.plays(w.hwnd, full).2
             })
             .map(|w| (w.hwnd, owner(w), w.exe.as_str()))
             .collect();
@@ -592,6 +610,9 @@ impl App {
                 let stack: Vec<isize> = got.iter().flatten().rev().copied().collect();
                 wins::bring_stack_to_front(&stack);
             }
+            // Asked to close, or opened in the meantime: not for the workspace to put away.
+            let mut apart = b.closing.take().unwrap_or_default();
+            apart.extend(self.st.wins.iter().map(|w| w.hwnd).filter(|h| !b.initial_wins.contains(h) && !got.contains(&Some(*h))));
             // Drop `b` now so its `Drop` impl restores `DWMWA_TRANSITIONS_FORCEDISABLED` cleanly.
             drop(b);
             if let Some(stage_snap) = stage_snap {
@@ -607,7 +628,7 @@ impl App {
                             Some(smooth_core::stage::WindowGeometry { rect: geom_r, insets, maximized: k.maximized })
                         })
                         .collect();
-                    self.apply_workspace_stage_actions(&stage_snap, &got, &target_geoms);
+                    self.apply_workspace_stage_actions(&stage_snap, &got, &target_geoms, &apart);
                 }
             } else {
                 // Refresh window list and split-pair tracking after workspace settle completes.

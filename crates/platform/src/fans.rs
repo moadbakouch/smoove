@@ -4,7 +4,7 @@
 //! Setting the speed of a fan happens in a program of its own (`smoove.exe --fans`), because Windows wants an administrator
 //! for it. It gives every fan back when Smoove ends, however it ends, and a second one does the same should it end itself.
 use smooth_core::fans::{decide, monitor, Chip, Fan, Heat, Hold, Order, Plan, Reading};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -256,15 +256,27 @@ pub struct Sensor {
     amd: Option<Amd>,
     monitor: bool,
     looked: Option<Instant>,
+    /// The fans of the board that turned at some time. The other places have none.
+    seen: HashSet<String>,
+    /// How often in a row the cards did not answer, and when they were opened again.
+    silent: u8,
+    opened: Instant,
 }
 impl Sensor {
     pub fn open() -> Self {
-        Self { nvidia: Nvidia::open(), amd: Amd::open(), monitor: false, looked: None }
+        Self { nvidia: Nvidia::open(), amd: Amd::open(), monitor: false, looked: None, seen: HashSet::new(), silent: 0, opened: Instant::now() }
     }
     pub fn read(&mut self) -> Reading {
         let mut out = Reading::default();
         if let Some(n) = &self.nvidia {
             n.read(&mut out);
+            self.silent = if out.heats.is_empty() && !n.cards.is_empty() { self.silent.saturating_add(1) } else { 0 };
+        }
+        // A new driver knows nothing of what the old one was asked.
+        if self.silent >= 5 && self.opened.elapsed() > Duration::from_secs(20) {
+            self.nvidia = None;
+            self.nvidia = Nvidia::open();
+            (self.silent, self.opened) = (if self.nvidia.is_some() { 0 } else { 5 }, Instant::now());
         }
         if let Some(a) = &self.amd {
             a.read(&mut out);
@@ -280,7 +292,8 @@ impl Sensor {
                     out.heats.retain(|h| h.chip == Chip::Gpu);
                 }
                 out.heats.extend(r.heats);
-                out.fans.extend(r.fans);
+                self.seen.extend(r.fans.iter().filter(|f| f.rpm.iter().any(|r| *r > 0)).map(|f| f.id.clone()));
+                out.fans.extend(r.fans.into_iter().filter(|f| self.seen.contains(&f.id)));
             }
         }
         out
@@ -352,41 +365,51 @@ pub fn work(admin: bool, began: impl FnOnce()) -> Option<u32> {
 pub fn run_worker(parent: u32, dir: &str) -> u32 {
     let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent) }) else { return 1 };
     let Ok(changed) = (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, CHANGED) }) else { return 1 };
-    let (mut sensor, mut guard, mut taken) = (Sensor::open(), false, HashMap::<String, Hold>::new());
+    // Before anything else: somebody has to be there to give the fans back, and the program is still the one that was allowed.
+    if !start_guard("--fans-guard", std::process::id(), dir) {
+        return 1;
+    }
+    let mut sensor = Sensor::open();
+    let (mut taken, mut freed, mut failed) = (HashMap::<String, Hold>::new(), HashSet::<String>::new(), HashMap::<String, u8>::new());
     let admin = crate::system_tools::is_elevated();
     let code = loop {
-        let plan = read_plan(dir);
-        if !admin && plan.rules.iter().any(|r| r.id.starts_with(NV) && r.preset != Default::default()) {
+        let read = read_plan(dir);
+        let broken = read.is_none();
+        let plan = read.unwrap_or_default();
+        if !admin && plan.admin {
             break NEEDS_ADMIN;
         }
-        let mut refused = false;
         if !plan.rules.is_empty() || !taken.is_empty() {
             let now = sensor.read();
             let mut mine: Vec<String> = vec![];
             for fan in &now.fans {
-                let Some(rule) = plan.rule(&fan.id) else { continue };
-                let hold = taken.get(&fan.id).copied();
-                let mut next = hold.unwrap_or_default();
-                if let Order::Percent(p) = decide(rule, fan, plan.guard, &mut next) {
-                    if hold.is_none() {
-                        // Somebody has to be there to give it back, or it is not touched.
+                let Some(rule) = plan.rule(&fan.id).filter(|r| admin || !r.id.starts_with(NV)) else { continue };
+                let mut next = taken.get(&fan.id).copied().unwrap_or_default();
+                match decide(rule, fan, plan.guard, &mut next) {
+                    Order::Percent(p) => {
                         taken.insert(fan.id.clone(), next);
-                        guard = guard || start_guard(dir);
+                        if sensor.order(&fan.id, Order::Percent(p)) {
+                            failed.remove(&fan.id);
+                            mine.push(fan.id.clone());
+                        } else {
+                            // It goes back at once, and is tried again the next time.
+                            *failed.entry(fan.id.clone()).or_default() += 1;
+                        }
                     }
-                    if !guard || !sensor.order(&fan.id, Order::Percent(p)) {
-                        refused = true;
-                        break;
+                    // The monitor remembers what it was told, also from another day.
+                    Order::Auto if !taken.contains_key(&fan.id) && !fan.id.starts_with(NV) && !freed.contains(&fan.id) => {
+                        if sensor.order(&fan.id, Order::Auto) {
+                            freed.insert(fan.id.clone());
+                        }
                     }
-                    taken.insert(fan.id.clone(), next);
-                    mine.push(fan.id.clone());
+                    Order::Auto => {}
                 }
             }
-            if refused {
+            if failed.values().any(|n| *n >= 5) {
                 break REFUSED;
             }
             let back: Vec<String> = taken.keys().filter(|k| !mine.contains(k)).cloned().collect();
             for id in &back {
-                // One that cannot be given back now is tried again the next time.
                 if sensor.order(id, Order::Auto) {
                     taken.remove(id);
                 }
@@ -396,6 +419,7 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
         let wanted = plan.rules.iter().any(|r| r.preset != Default::default());
         let wait = match (taken.is_empty(), wanted) {
             (false, _) => BEAT,
+            _ if broken => BEAT,
             (true, true) => BEAT * 3,
             _ => INFINITE,
         };
@@ -409,12 +433,17 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
     code
 }
 /// Another one that only waits for this one to end.
-fn start_guard(dir: &str) -> bool {
+fn start_guard(how: &str, of: u32, dir: &str) -> bool {
     use std::os::windows::process::CommandExt;
     let Ok(me) = std::env::current_exe() else { return false };
-    std::process::Command::new(me).args(["--fans-guard", &std::process::id().to_string(), dir]).creation_flags(0x0800_0000).spawn().is_ok()
+    // Without a window, and in a group of its own.
+    std::process::Command::new(me).args([how, &of.to_string(), dir]).creation_flags(0x0800_0000 | 0x0000_0200).spawn().is_ok()
 }
-/// `--fans-guard <pid> <folder>`: give back what that one may have had. Doing so twice changes nothing.
+/// `--fans-guard <pid> <folder>`: ends at once. The guard then belongs to nobody, and "End process tree" does not reach it.
+pub fn detach_guard(of: u32, dir: &str) {
+    start_guard("--fans-watch", of, dir);
+}
+/// `--fans-watch <pid> <folder>`: give back what that one may have had. Doing so twice changes nothing.
 ///
 /// Neither of the two ever writes a file: they may be administrators, and the folders belong to everybody.
 pub fn run_guard(of: u32, dir: &str) {
@@ -428,18 +457,18 @@ pub fn run_guard(of: u32, dir: &str) {
     // Without the rights, the other one could not touch a card either.
     let admin = crate::system_tools::is_elevated();
     let cards = sensor.nvidia.iter().filter(|_| admin).flat_map(|n| n.cards.iter().filter(|c| c.3 > 0).map(|c| c.1.clone()));
-    let others = read_plan(dir).rules.into_iter().map(|r| r.id).filter(|id| !id.starts_with(NV));
+    let others = read_plan(dir).unwrap_or_default().rules.into_iter().map(|r| r.id).filter(|id| !id.starts_with(NV));
     for id in cards.chain(others) {
         let _ = sensor.order(&id, Order::Auto) || sensor.order(&id, Order::Auto);
     }
 }
 /// Half a file is no plan: everything goes back until there is a whole one.
-fn read_plan(dir: &str) -> Plan {
+fn read_plan(dir: &str) -> Option<Plan> {
     let text = std::fs::File::open(plan_file(Path::new(dir))).and_then(|f| {
         let mut s = String::new();
         f.take(1 << 16).read_to_string(&mut s).map(|_| s)
     });
-    text.ok().and_then(|s| Plan::read(&s)).unwrap_or_default()
+    Plan::read(&text.ok()?)
 }
 
 #[cfg(test)]

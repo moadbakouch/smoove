@@ -444,6 +444,10 @@ impl StageManager {
     }
 
     /// Mark an elevated/UIPI-protected window as unmanaged so Stage Manager never creates a phantom strip card.
+    /// Put away by StageFlow, and not by the user.
+    pub fn is_tucked(&self, hwnd: isize) -> bool {
+        self.tucked_by_us.contains(&hwnd)
+    }
     pub fn mark_unmanaged(&mut self, hwnd: isize) {
         self.unmanaged.insert(hwnd);
         for d in self.desktops.values_mut() {
@@ -1537,6 +1541,8 @@ impl StageManager {
             let mut seen_m = HashSet::new();
             self.desk().map(|d| d.groups.iter().map(|g| g.monitor).filter(|m| seen_m.insert(*m)).collect()).unwrap_or_default()
         };
+        // What the user minimized stays that way. Better no stage on a screen than one nobody asked for.
+        let open: HashSet<isize> = wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).chain(claimed.iter().copied()).chain(self.tucked_by_us.iter().copied()).collect();
         for mon in mons {
             let d = self.desk_mut();
             if d.active.contains_key(&mon) {
@@ -1545,9 +1551,9 @@ impl StageManager {
             let fallback_gid = d
                 .groups
                 .iter()
-                .filter(|g| g.monitor == mon && !d.parked_to_bar.contains(&g.id) && !g.windows.is_empty())
+                .filter(|g| g.monitor == mon && !d.parked_to_bar.contains(&g.id) && g.windows.iter().any(|h| open.contains(h)))
                 .max_by_key(|g| (g.last_used, g.id))
-                .or_else(|| d.groups.iter().filter(|g| g.monitor == mon && !g.windows.is_empty()).max_by_key(|g| (g.last_used, g.id)))
+                .or_else(|| d.groups.iter().filter(|g| g.monitor == mon && g.windows.iter().any(|h| open.contains(h))).max_by_key(|g| (g.last_used, g.id)))
                 .map(|g| g.id);
             if let Some(gid) = fallback_gid {
                 d.parked_to_bar.remove(&gid);
@@ -2808,6 +2814,17 @@ mod tests {
         assert_eq!(stack_behind_pairs(&[10, 20, 30], 20), vec![(30, 20), (10, 30)]);
     }
 
+    #[test]
+    fn a_workspace_leaves_minimized_windows_of_other_screens_alone() {
+        let c = cfg();
+        let work = HashMap::from([(1, (rect(0.0, 0.0, 1920.0, 1040.0), 1.0)), (2, (rect(1920.0, 0.0, 1920.0, 1040.0), 1.0))]);
+        let stage =
+            crate::spaces::SpaceStage { enabled: true, groups: vec![crate::spaces::SpaceStageGroup { windows: vec![0], active_window: Some(0), active: true, last_used: 9, parked_to_bar: false }] };
+        let wins = vec![win(1, "code", 1, false), win(2, "spotify", 2, true)];
+        let mut m = StageManager::new();
+        let fx = m.apply_workspace_stage(&stage, &[Some(1)], &[None], &wins, &c, &work, true);
+        assert!(!fx.restore.contains(&2) && m.active_group(2).is_none(), "{fx:?}");
+    }
     #[test]
     fn apply_workspace_stage_never_leaves_empty_center_stage_when_groups_empty_or_active_missing() {
         use crate::spaces::{SpaceStage, SpaceStageGroup};

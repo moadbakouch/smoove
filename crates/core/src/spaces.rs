@@ -182,7 +182,7 @@ impl Kept {
     /// 2. Same Windows device name (`\\.\DISPLAYn`)
     /// 3. Same sorted monitor slot (e.g. swapped secondary monitor)
     /// 4. Primary screen (when its original monitor was removed), or first available.
-    fn target_screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+    pub fn target_screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
         if !self.monitor_id.is_empty() {
             if let Some(s) = screens.iter().find(|s| !s.device_id.is_empty() && s.device_id.eq_ignore_ascii_case(&self.monitor_id)) {
                 return Some(s);

@@ -159,6 +159,10 @@ fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
 impl App {
     /// Wait for new keys, or stop that.
     pub fn record_keys(&mut self, r: Option<Recording>) {
+        if r.is_some() {
+            // Only one of them can wait for keys.
+            self.st.gesture_keys = None;
+        }
         let was = std::mem::replace(&mut self.st.recording, r);
         if was.is_some() != r.is_some() {
             self.sync_keys();

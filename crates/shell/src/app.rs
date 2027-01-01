@@ -42,6 +42,10 @@ pub enum Tick {
     /// How fast the VPN is, while its panel is open.
     Vpn,
     VpnAddress,
+    /// Tunnels take a moment after the app said that it is done.
+    VpnLook(u8),
+    /// The plan for the fans could not be written.
+    FanPlan,
     Minute,
     Second,
     /// The time until the PC shuts down.
@@ -188,6 +192,8 @@ struct PendingStageLaunch {
 /// A still picture of each screen stays in front while the windows behind it get their sizes.
 struct StageStill {
     screens: Vec<isize>,
+    /// What was asked of them. Slow apps are not that size yet when they are looked at.
+    sized: std::collections::HashMap<isize, Rect>,
     /// What is done once the windows are ready.
     then: smooth_core::stage::StageActions,
     drawn: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1544,6 +1550,8 @@ impl App {
             }
             Tick::Heat => self.heat_tick(),
             Tick::Vpn => self.vpn_tick(),
+            Tick::VpnLook(n) => self.vpn_look(n),
+            Tick::FanPlan => self.sync_fans(false),
             Tick::VpnAddress => self.vpn_look_up_later(),
             Tick::VoiceFrame => self.voice_tick(),
             Tick::HiddenTip => self.fire_hidden_tip(),
@@ -1940,9 +1948,9 @@ impl App {
                 }
             }
             Msg::Net(n) => {
+                crate::vpn::detect(&self.link);
                 if st.net != n {
                     st.net = n;
-                    crate::vpn::detect(&self.link);
                     self.dirty |= topic::NET;
                 }
             }
@@ -6735,7 +6743,7 @@ impl App {
         smooth_core::stage::layout_strip_cards(s.m.w as f32, s.m.h as f32, s.scale, cfg.side, &items, hovered, reduce)
     }
 
-    fn stage_engage(&mut self) {
+    pub(crate) fn stage_engage(&mut self) {
         wins::bump_stage_dwm_gen();
         if self.bringing.is_some() {
             self.space_cancel();
@@ -6756,12 +6764,23 @@ impl App {
         self.stage_animate_and_execute(fx, active_mon, None);
     }
 
-    pub(crate) fn apply_workspace_stage_actions(&mut self, stage: &smooth_core::spaces::SpaceStage, got: &[Option<isize>], target_geoms: &[Option<smooth_core::stage::WindowGeometry>]) {
-        let snap = self.stage_snapshot();
+    pub(crate) fn apply_workspace_stage_actions(
+        &mut self,
+        stage: &smooth_core::spaces::SpaceStage,
+        got: &[Option<isize>],
+        target_geoms: &[Option<smooth_core::stage::WindowGeometry>],
+        apart: &std::collections::HashSet<isize>,
+    ) {
+        let mut snap = self.stage_snapshot();
+        // They are taken in by the next look, like any window that is new.
+        snap.retain(|w| !apart.contains(&w.hwnd));
         let work = self.stage_work_areas();
         let cfg = self.stage_config();
         let hide_others = self.st.cfg.bar.space_hide_others;
-        let fx = self.stage_mgr.apply_workspace_stage(stage, got, target_geoms, &snap, &cfg, &work, hide_others);
+        let mut fx = self.stage_mgr.apply_workspace_stage(stage, got, target_geoms, &snap, &cfg, &work, hide_others);
+        if apart.contains(&wins::foreground()) {
+            fx.focus = None;
+        }
         wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
 
         // Keep Windows' `rcNormalPosition` aligned with saved pre-tuck rects for already-minimized parked windows.
@@ -6871,13 +6890,15 @@ impl App {
     /// `quitting`: nobody is left to take a picture away again.
     fn stage_disengage(&mut self, quitting: bool) {
         self.cancel(Tick::StageStill);
-        if self.stage_still.take().is_some() {
+        let mut unfinished = std::collections::HashMap::new();
+        if let Some(s) = self.stage_still.take() {
             self.stage_host.finish_flights(None);
+            unfinished = s.sized;
         }
         // Snapshot live StageFlow geometry of currently visible managed windows before restoring pre-StageFlow rects,
         // so `remember_sizes = true` remembers every window's chosen windowed/maximized state across toggles & restarts.
         let work_areas = self.stage_work_areas();
-        for h in self.stage_mgr.managed_hwnds() {
+        for h in self.stage_mgr.managed_hwnds().into_iter().filter(|h| !unfinished.contains_key(h)) {
             if let Some((vis_r, maximized)) = wins::frame_info(h) {
                 let insets = wins::visible_source_insets(h).unwrap_or((7, 0, 7, 7));
                 self.stage_mgr.remember_geometry(h, vis_r, insets, maximized);
@@ -6947,7 +6968,7 @@ impl App {
         }
         if still {
             let drawn = wins::when_drawn(&back, &[], Duration::from_millis(700));
-            self.stage_still = Some(StageStill { screens, then: Default::default(), drawn, since: Instant::now(), done: None });
+            self.stage_still = Some(StageStill { screens, sized: Default::default(), then: Default::default(), drawn, since: Instant::now(), done: None });
             self.later(Tick::StageStill, 16);
         }
         // Delay re-enabling DWM transitions slightly so async `restore_silent` messages execute
@@ -7150,7 +7171,7 @@ impl App {
         self.stage_in_flight = all;
         let others: Vec<isize> = sized.iter().map(|s| s.0).filter(|h| !front.contains(h)).collect();
         let drawn = wins::when_drawn(&front, &others, Duration::from_millis(700));
-        self.stage_still = Some(StageStill { screens, then: fx, drawn, since: Instant::now(), done: None });
+        self.stage_still = Some(StageStill { screens, sized: sized.iter().copied().collect(), then: fx, drawn, since: Instant::now(), done: None });
         self.later(Tick::StageStill, 16);
     }
     fn stage_still_ready(&mut self) {
@@ -7185,10 +7206,12 @@ impl App {
     /// Something else begins: do what is left at once, and take the picture away.
     fn stage_still_end(&mut self) {
         self.cancel(Tick::StageStill);
-        let Some(s) = self.stage_still.take() else { return };
-        if s.done.is_none() && !s.then.is_empty() {
-            self.stage_execute(s.then, None, None, true);
+        let Some(s) = &mut self.stage_still else { return };
+        let then = std::mem::take(&mut s.then);
+        if s.done.is_none() && !then.is_empty() {
+            self.stage_execute(then, None, None, true);
         }
+        let Some(s) = self.stage_still.take() else { return };
         for m in s.screens {
             self.stage_host.finish_flights(Some(m));
         }
@@ -7253,7 +7276,8 @@ impl App {
             if wins::is_stage_tucked(h) {
                 continue;
             }
-            if let Some((vis_r, maximized)) = wins::frame_info(h) {
+            let asked = self.stage_still.as_ref().filter(|_| covered).and_then(|s| s.sized.get(&h)).map(|r| (*r, false));
+            if let Some((vis_r, maximized)) = asked.or_else(|| wins::frame_info(h)) {
                 if vis_r.w < 40.0 || vis_r.h < 40.0 || vis_r.x < -16000.0 || vis_r.y < -16000.0 {
                     continue;
                 }

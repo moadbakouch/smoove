@@ -4,7 +4,7 @@ use crate::jobs::{Link, Msg};
 use crate::state::*;
 use crate::views::topic;
 use smooth_core::config::{Config, Island};
-use smooth_core::fans::{bend, Chip, Fan, Plan, Preset, Reading, GUARD, HEAT};
+use smooth_core::fans::{bend, Chip, Fan, Plan, Preset, Reading, Rule, GUARD, HEAT};
 use smooth_core::i18n::tr;
 use smooth_platform::{fans, util};
 use std::collections::VecDeque;
@@ -34,6 +34,9 @@ pub struct Fans {
     pub ask: Option<(String, Preset)>,
     /// The fan whose curve is open.
     pub open: Option<String>,
+    /// The one that runs has no more rights than Smoove, so the cards wait.
+    pub small: bool,
+    again: bool,
     told: Option<Instant>,
     /// How often in a row it was too hot.
     hot: u8,
@@ -148,34 +151,32 @@ impl App {
             return;
         }
         let c = &self.st.cfg.fans;
-        let plan = Plan { rules: if c.active() { c.rules.iter().filter(|r| r.preset != Preset::Auto).cloned().collect() } else { vec![] }, guard: c.guard };
-        let wanted = !plan.rules.is_empty();
-        if self.st.fans.work == Work::On {
+        let card = |r: &Rule| r.id.starts_with("nv:");
+        // The monitor is also told which fans are its own again.
+        let rules: Vec<Rule> = if c.accepted { c.rules.iter().filter(|r| r.preset != Preset::Auto || !card(r)).cloned().collect() } else { vec![] };
+        let set = |r: &&Rule| r.preset != Preset::Auto;
+        let (cards, others) = (rules.iter().filter(set).any(card), rules.iter().filter(set).any(|r| !card(r)));
+        let mut plan = Plan { admin: false, rules, guard: c.guard };
+        if matches!(self.st.fans.work, Work::On | Work::Asking) {
             // It stays for the next change, asleep. That way Windows asks only once.
-            self.fan_plan(&plan);
-            return;
-        }
-        if !wanted {
-            if self.st.fans.work != Work::Asking {
-                self.st.fans.work = Work::Off;
+            if self.st.fans.small && cards && clicked {
+                // Another one with more rights takes its place as soon as it is gone.
+                (plan.admin, self.st.fans.again) = (true, true);
             }
             self.fan_plan(&plan);
             return;
         }
-        if self.st.fans.work == Work::Asking {
+        let admin = cards && clicked;
+        if !admin && !others {
+            self.st.fans.work = if cards { Work::Waits } else { Work::Off };
             self.fan_plan(&plan);
-            return;
-        }
-        let admin = plan.rules.iter().any(|r| r.id.starts_with("nv:"));
-        if admin && !clicked {
-            self.st.fans.work = Work::Waits;
             return;
         }
         if !self.fan_plan(&plan) {
             self.st.fans.work = Work::Refused;
             return;
         }
-        self.st.fans.work = Work::Asking;
+        (self.st.fans.work, self.st.fans.small) = (Work::Asking, !admin);
         let link = self.link.clone();
         util::thread("fan-work", move || {
             let code = fans::work(admin, || link.send(Msg::FanWork(Work::On)));
@@ -193,10 +194,24 @@ impl App {
             }
             self.fan_line = fans::Line::open();
         }
-        self.fan_line.as_ref().is_some_and(|l| l.plan(p))
+        let ok = self.fan_line.as_ref().is_some_and(|l| l.plan(p));
+        self.cancel(Tick::FanPlan);
+        if !ok {
+            self.after(Tick::FanPlan, 2000);
+        }
+        ok
     }
     pub fn fan_work(&mut self, w: Work) {
         self.st.fans.work = w;
+        if w != Work::On {
+            let small = std::mem::take(&mut self.st.fans.small);
+            if std::mem::take(&mut self.st.fans.again) {
+                self.sync_fans(true);
+            } else if w == Work::Waits && !small {
+                // Not allowed. What needs no permission goes on.
+                self.sync_fans(false);
+            }
+        }
         self.dirty |= topic::VIEW | topic::STATS;
     }
     pub fn fan(&mut self, a: FanAct) {
@@ -204,7 +219,7 @@ impl App {
             FanAct::Preset(id, p) if p != Preset::Auto && !self.st.cfg.fans.accepted => self.st.fans.ask = Some((id, p)),
             FanAct::Preset(id, p) => {
                 self.set(move |c| c.fans.change(&id, |r| r.preset = p));
-                if self.st.fans.work != Work::On {
+                if self.st.fans.work != Work::On || self.st.fans.small {
                     self.sync_fans(true);
                 }
             }
@@ -217,7 +232,7 @@ impl App {
             }
             FanAct::Decline => self.st.fans.ask = None,
             FanAct::Start => self.sync_fans(true),
-            FanAct::AllAuto => self.set(|c| c.fans.rules.clear()),
+            FanAct::AllAuto => self.set(|c| c.fans.rules.iter_mut().for_each(|r| r.preset = Preset::Auto)),
             FanAct::Curve(id) => {
                 let open = self.st.fans.open.as_ref() == Some(&id);
                 self.st.fans.open = (!open).then(|| id.clone());
@@ -232,7 +247,7 @@ impl App {
         let between = |(a, b): (u8, u8)| (a as f32 + (b - a) as f32 * v).round() as u8;
         match s {
             Slide::FanSpeed(i) => {
-                let Some(f) = self.st.fans.now.fans.get(i as usize).cloned() else { return };
+                let Some(f) = self.st.fans.now.fans.iter().find(|f| f.key() == i).cloned() else { return };
                 if !self.st.cfg.fans.accepted {
                     return self.fan(FanAct::Preset(f.id, Preset::Manual));
                 }

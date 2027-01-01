@@ -140,6 +140,11 @@ impl App {
         if self.game || self.run.hands_off || !self.st.cfg.gestures.enabled {
             return;
         }
+        // Smoove may stay in games if somebody wants that, but the fingers belong to the game.
+        let front = smooth_platform::wins::foreground();
+        if !self.st.cfg.games.step_aside && self.plays(front, smooth_platform::wins::fullscreen(front).is_some()).2 {
+            return;
+        }
         match e {
             Event::Did(x) => self.deed(self.st.cfg.gestures.deeds.of(x)),
             Event::Sound(n) => self.volume(n * 2),

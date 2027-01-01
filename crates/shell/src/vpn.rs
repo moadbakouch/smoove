@@ -124,7 +124,7 @@ pub fn folder() -> PathBuf {
 /// Which there are and which are up. Cheap: no app is asked anything.
 pub fn detect(link: &Link) {
     let link = link.clone();
-    util::thread("vpn-detect", move || link.send(Msg::Vpn(VpnNews::Here(vpn::installed(), vpn::tunnels()))));
+    util::thread("vpn-detect", move || link.send(Msg::Vpn(VpnNews::Here(vpn::installed(), vpn::tunnels(&folder())))));
 }
 
 impl App {
@@ -152,6 +152,14 @@ impl App {
         detect(&self.link);
         self.vpn_ask();
         self.later(Tick::Vpn, 0);
+    }
+    /// Look now, and three more times.
+    pub fn vpn_look(&mut self, n: u8) {
+        detect(&self.link);
+        self.vpn_ask();
+        if let Some(ms) = [1000, 2500, 5000].get(n as usize) {
+            self.after(Tick::VpnLook(n + 1), *ms);
+        }
     }
     /// How fast the tunnel is, for as long as somebody looks.
     pub fn vpn_tick(&mut self) {
@@ -182,7 +190,8 @@ impl App {
         if let vpn::Order::Connect(to) = &what {
             self.st.vpn.last = Some((app.kind, to.clone()));
         }
-        (self.st.vpn.busy, self.st.vpn.error) = (true, String::new());
+        // Another server has another address.
+        (self.st.vpn.busy, self.st.vpn.error, self.st.vpn.address) = (true, String::new(), None);
         self.dirty |= topic::VIEW | topic::NET;
         let (link, now) = (self.link.clone(), self.st.vpn.tunnels.clone());
         util::thread("vpn-order", move || link.send(Msg::Vpn(VpnNews::Done(vpn::order(&app, &what, &now, &folder())))));
@@ -250,8 +259,12 @@ impl App {
                         self.after(Tick::VpnAddress, 1500);
                     }
                 }
+                if was != now {
+                    // It was true of the other one.
+                    self.st.vpn.said = None;
+                }
                 let seen = self.st.cfg.bar.order.contains(&Island::Vpn) || self.panel() == Some(&What::Widget(Island::Vpn));
-                if seen && (was != now || first) {
+                if (seen || self.st.cfg.bar.order.contains(&Island::Network)) && (was != now || first) {
                     self.vpn_ask();
                 }
                 if same {
@@ -269,8 +282,10 @@ impl App {
                 if let Err(e) = r {
                     self.st.vpn.error = if e.is_empty() { tr("That did not work. Try it in the app itself.").into() } else { e };
                 }
-                detect(&self.link);
-                self.vpn_ask();
+                self.vpn_look(0);
+                if self.st.cfg.vpn.look_up {
+                    self.later(Tick::VpnAddress, 2500);
+                }
             }
             VpnNews::Address(a) => {
                 self.st.vpn.looking = false;

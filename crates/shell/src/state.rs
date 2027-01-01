@@ -462,8 +462,8 @@ pub enum Slide {
     FilmX,
     FilmY,
     FilmVolume,
-    /// The speed of a fan, by its place in the list.
-    FanSpeed(u8),
+    /// The speed of a fan, by its key.
+    FanSpeed(u32),
     CurveHeat(u8),
     CurveSpeed(u8),
     FanGuard,

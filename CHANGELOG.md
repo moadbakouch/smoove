@@ -12,7 +12,7 @@ those who use Smoove: what they will notice, in plain words.
 - **A warning when it gets too hot**, at temperatures you choose.
 - **A VPN pill**: connect, disconnect, pick a country or a server, keep favourites, and see how fast it is. NordVPN, Mullvad, Tailscale, Cloudflare WARP, Private Internet Access, WireGuard, OpenVPN and the VPNs of Windows do what you click. Proton VPN, Surfshark and ExpressVPN take no commands from other apps, so Smoove shows how they stand and opens them.
 - **Download and upload for every app** in the Network pill, each with its own number. They are estimates, because Windows keeps the exact ones to administrators.
-- **Workspaces can close other apps**: switch it on under *Settings → Windows → Workspaces*, and apps that are not part of the workspace are asked to close. What sits in the tray stays there, and an app with unsaved work can still ask you first.
+- **Workspaces can close other apps**: switch it on under *Settings → Windows → Workspaces*, and apps that are not part of the workspace are asked to close. What is minimized, sits in the tray or is on a screen the workspace does not use stays, and an app with unsaved work can still ask you first.
 - **Workspaces remember StageFlow**: a saved workspace brings its stages back, groups included.
 - **Both right-click menus of Windows**: *Show more options* opens the classic menu, and the one of Windows 11 is a click away too.
 

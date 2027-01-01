@@ -1758,7 +1758,10 @@ impl App {
                 self.st.space_doomed = None;
                 self.dirty |= topic::VIEW;
             }
-            Act::SpaceCancel => self.space_cancel(),
+            Act::SpaceCancel => {
+                self.space_cancel();
+                self.stage_unfinished();
+            }
             Act::SpacesShowOnBar => {
                 self.set(|c| {
                     if !c.bar.order.contains(&smooth_core::config::Island::Spaces) {

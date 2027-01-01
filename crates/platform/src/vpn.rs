@@ -11,7 +11,7 @@ use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, CREATE_NO_WINDOW};
-use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -103,8 +103,9 @@ fn own_tunnels(dir: &Path) -> Vec<String> {
     all.filter(|p| p.extension().is_some_and(|e| e == "conf")).filter_map(|p| Some(p.file_stem()?.to_str()?.to_string())).collect()
 }
 
-/// All VPN connections that are up. Asks Windows once.
-pub fn tunnels() -> Vec<Tunnel> {
+/// All VPN connections that are up. Asks Windows once. `dir` holds the tunnels Smoove set up, which have any name.
+pub fn tunnels(dir: &Path) -> Vec<Tunnel> {
+    let own = own_tunnels(dir);
     let mut size = 16384u32;
     let mut buf: Vec<u64> = vec![];
     for _ in 0..3 {
@@ -122,8 +123,15 @@ pub fn tunnels() -> Vec<Tunnel> {
     while let Some(a) = unsafe { at.as_ref() } {
         if a.OperStatus == IfOperStatusUp {
             let (name, about) = unsafe { (a.FriendlyName.to_string().unwrap_or_default(), a.Description.to_string().unwrap_or_default()) };
-            // The VPNs of Windows come as a dialled connection with the name the user gave them.
-            let kind = Kind::of_adapter(&name, &about).or((a.IfType == 23).then_some(Kind::Windows));
+            // The VPNs of Windows come as a dialled connection with the name the user gave them, and a tunnel has the name of
+            // its file. Only then does a name say which app it belongs to.
+            let kind = if a.IfType == 23 {
+                Some(Kind::Windows)
+            } else if own.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
+                Some(Kind::WireGuard)
+            } else {
+                Kind::of_adapter(&name, &about)
+            };
             if let Some(kind) = kind {
                 out.push(Tunnel { kind, name, luid: unsafe { a.Luid.Value } });
             }
@@ -142,13 +150,15 @@ pub fn octets(luid: u64) -> Option<(u64, u64)> {
 fn run(exe: &Path, args: &[&str], most: Duration) -> std::result::Result<String, String> {
     let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(|e| e.to_string())?;
     let reader = |r: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut v = vec![];
             if let Some(r) = r {
                 let _ = r.take(4 << 20).read_to_end(&mut v);
             }
-            String::from_utf8_lossy(&v).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&v).into_owned());
+        });
+        rx
     };
     let (out, err) = (reader(c.stdout.take().map(|r| Box::new(r) as _)), reader(c.stderr.take().map(|r| Box::new(r) as _)));
     let began = Instant::now();
@@ -163,12 +173,28 @@ fn run(exe: &Path, args: &[&str], most: Duration) -> std::result::Result<String,
             }
         }
     };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // What it started may keep the line open for ever.
+    let said = |r: std::sync::mpsc::Receiver<String>| r.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    let (out, err) = (said(out), said(err));
     if code.success() {
         return Ok(out);
     }
     let first = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(160).collect::<String>());
     Err(first(&err).or(first(&out)).unwrap_or_default())
+}
+
+/// For a program that may turn out to be the app itself: it is never ended, and says nothing.
+fn hand_over(exe: &Path, args: &[&str]) -> std::result::Result<(), String> {
+    let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(8) {
+        match c.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(Some(code)) if !code.success() => return Err(String::new()),
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 const SHORT: Duration = Duration::from_secs(6);
@@ -218,9 +244,9 @@ pub fn order(app: &App, what: &Order, now: &[Tunnel], dir: &Path) -> std::result
             go(&["connect"])
         }
         (Kind::Mullvad | Kind::Warp | Kind::Pia, Order::Disconnect) => go(&["disconnect"]),
-        (Kind::Nord, Order::Connect(_)) if to.is_empty() => go(&["-c"]),
-        (Kind::Nord, Order::Connect(_)) => go(&["-c", "-g", to]),
-        (Kind::Nord, Order::Disconnect) => go(&["-d"]),
+        (Kind::Nord, Order::Connect(_)) if to.is_empty() => hand_over(&app.cli, &["-c"]),
+        (Kind::Nord, Order::Connect(_)) => hand_over(&app.cli, &["-c", "-g", to]),
+        (Kind::Nord, Order::Disconnect) => hand_over(&app.cli, &["-d"]),
         (Kind::Tailscale, Order::Connect(_)) => {
             go(&["up"])?;
             match to {
@@ -295,8 +321,14 @@ fn elevated(dir: &Path, to: &str) -> std::result::Result<(), String> {
 }
 /// The copy with the rights of an administrator: take down the tunnels Smoove may have set up, then set up this one.
 pub fn run_tunnel(file: &str) -> bool {
-    let Some(wg) = std::env::var_os("ProgramFiles").map(|d| Path::new(&d).join(r"WireGuard\wireguard.exe")).filter(|p| p.is_file()) else { return false };
-    for t in tunnels().iter().filter(|t| t.kind == Kind::WireGuard) {
+    // Not by the environment, which every program of the user can change.
+    let folder = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.map(crate::util::take).unwrap_or_default();
+    let wg = Path::new(&folder).join(r"WireGuard\wireguard.exe");
+    if folder.is_empty() || !wg.is_file() {
+        return false;
+    }
+    let dir = Path::new(&folder).join(r"WireGuard\Data\Smoove");
+    for t in tunnels(&dir).iter().filter(|t| t.kind == Kind::WireGuard) {
         let _ = run(&wg, &["/uninstalltunnelservice", &t.name], LONG);
     }
     if file.is_empty() {
@@ -307,7 +339,6 @@ pub fn run_tunnel(file: &str) -> bool {
     if !vpn::good_tunnel(&text) {
         return false;
     }
-    let Some(dir) = std::env::var_os("ProgramFiles").map(|d| Path::new(&d).join(r"WireGuard\Data\Smoove")) else { return false };
     let at = dir.join(format!("{}.conf", vpn::tunnel_name(file)));
     if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&at, &text).is_err() {
         return false;
@@ -354,7 +385,7 @@ mod tests {
     }
     #[test]
     fn looks_without_harm() {
-        for t in tunnels() {
+        for t in tunnels(Path::new("")) {
             assert!(octets(t.luid).is_some());
         }
         installed();

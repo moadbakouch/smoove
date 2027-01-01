@@ -33,9 +33,11 @@ fn trouble(st: &State) -> Option<(&'static str, &'static str)> {
     if !st.cfg.fans.active() {
         return None;
     }
+    let card = |r: &smooth_core::fans::Rule| r.id.starts_with("nv:") && r.preset != Preset::Auto;
     match st.fans.work {
+        Work::On if st.fans.small && st.cfg.fans.rules.iter().any(card) => Some((tr("Your fan settings wait. Windows has to allow them once after each start."), tr("Allow"))),
         Work::Waits | Work::Off => Some((tr("Your fan settings wait. Windows has to allow them once after each start."), tr("Allow"))),
-        Work::Refused => Some((tr("The graphics card did not take it, so its fans are on automatic."), tr("Try again"))),
+        Work::Refused => Some((tr("The fans did not take it, so they are on automatic."), tr("Try again"))),
         _ => None,
     }
 }
@@ -146,13 +148,13 @@ fn name(p: Preset) -> &'static str {
 pub fn body(ui: &mut Ui) {
     let st = ui.st;
     let mut a = ui.p.area();
-    for (i, f) in st.fans.now.fans.iter().enumerate() {
+    for f in &st.fans.now.fans {
         let r = a.cut_top(fan_height(st, f));
         a.cut_top(GAP);
-        fan(ui, r, i as u8, f);
+        fan(ui, r, f);
     }
 }
-fn fan(ui: &mut Ui, r: Rect, i: u8, f: &Fan) {
+fn fan(ui: &mut Ui, r: Rect, f: &Fan) {
     let (st, c) = (ui.st, ui.c);
     let rule = st.cfg.fans.rule(&f.id);
     ui.card(r);
@@ -181,7 +183,7 @@ fn fan(ui: &mut Ui, r: Rect, i: u8, f: &Fan) {
     line.cut_right(6.0);
     let v = now.unwrap_or_default() as f32 / 100.0;
     if f.obeys {
-        ui.slider(line.center(line.w, 24.0), v, None, tr("Fan speed"), Slide::FanSpeed(i));
+        ui.slider(line.center(line.w, 24.0), v, None, tr("Fan speed"), Slide::FanSpeed(f.key()));
     } else {
         let b = line.center(line.w, 8.0);
         ui.p.fill(b, 4.0, c.track);

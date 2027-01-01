@@ -168,6 +168,10 @@ impl Fan {
         let n = self.name.to_lowercase();
         ["pump", "aio", "w_pump", "water"].iter().any(|w| n.contains(w))
     }
+    /// A short name for it that stays the same when others come and go.
+    pub fn key(&self) -> u32 {
+        self.id.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+    }
     pub fn slowest(&self) -> u8 {
         self.min.max(if self.pump() { SLOWEST_PUMP } else { SLOWEST }).min(100)
     }
@@ -240,6 +244,8 @@ pub fn risk(r: &Rule) -> Option<Risk> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Plan {
+    /// Somebody with more rights takes over.
+    pub admin: bool,
     pub rules: Vec<Rule>,
     pub guard: u8,
 }
@@ -249,7 +255,7 @@ impl Plan {
         let p: Self = serde_json::from_str(s).ok()?;
         let mut c = FanCfg { rules: p.rules, guard: p.guard, ..FanCfg::default() };
         c.repair();
-        Some(Self { rules: c.rules, guard: c.guard })
+        Some(Self { admin: p.admin, rules: c.rules, guard: c.guard })
     }
     pub fn rule(&self, id: &str) -> Option<&Rule> {
         self.rules.iter().find(|r| r.id == id)
@@ -281,8 +287,8 @@ pub fn monitor(json: &str) -> Reading {
             let control = id.replace("/fan/", "/control/");
             let turn = all.iter().find(|x| x.0 == control);
             let rpm = number(v)?.max(0.0) as u32;
-            // Most boards have more places for fans than fans.
-            (rpm > 0).then(|| Fan {
+            // One that stands still is there too: most boards have more places than fans, but a slow fan may stop.
+            Some(Fan {
                 id: control.clone(),
                 name: name.clone(),
                 rpm: vec![rpm],
@@ -375,7 +381,7 @@ mod tests {
             {"Text":"AMD","Children":[{"Text":"Core (Tctl/Tdie)","SensorId":"/amdcpu/0/temperature/2","Value":"61,3 °C"},{"Text":"Distance to TjMax","SensorId":"/amdcpu/0/temperature/9","Value":"99,0 °C"}]}]}]}"#,
         );
         assert_eq!(r.of(Chip::Cpu), Some(61.3));
-        assert_eq!(r.fans.len(), 1);
+        assert_eq!((r.fans.len(), r.fans[1].rpm[0]), (2, 0));
         let f = &r.fans[0];
         assert_eq!((f.id.as_str(), f.rpm[0], f.percent, f.obeys), ("/lpc/nct6687d/0/control/0", 1420, Some(43), true));
         assert_eq!(monitor("<html>"), Reading::default());

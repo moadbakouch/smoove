@@ -97,7 +97,6 @@ impl SmooveDropService {
             TcpListener::bind(("0.0.0.0", bind_port)).map_err(|_| format!("Port {bind_port} is already in use (another LocalSend app may be running). Change the SmooveDrop port in Settings."))?;
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(bind_port);
         cfg.port = actual_port;
-        let _ = listener.set_nonblocking(true);
 
         let shared = Arc::new(Shared {
             cfg: Mutex::new(cfg.clone()),
@@ -217,7 +216,13 @@ impl SmooveDropService {
 
     /// Stop background loops cleanly.
     pub fn stop(&self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
+        if self.shared.stop.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Both loops sleep until something arrives, so something does.
+        let me = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, self.actual_port));
+        let _ = TcpStream::connect_timeout(&me, Duration::from_millis(300));
+        let _ = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.send_to(b"-", me));
         let mut offers = self.shared.pending_offers.lock().unwrap_or_else(|e| e.into_inner());
         for (_, tx) in offers.drain() {
             let _ = tx.send(false);
@@ -525,7 +530,6 @@ fn udp_discovery_loop(shared: Arc<Shared>) {
         (shared.post)(SmooveDropEvent::Error("Could not bind SmooveDrop UDP discovery port".into()));
         return;
     };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
 
     // Immediate startup announcement so nearby iPhones/Androids see this PC right away.
     if !shared.paused.load(Ordering::Relaxed) {
@@ -534,7 +538,10 @@ fn udp_discovery_loop(shared: Arc<Shared>) {
 
     let mut buf = [0u8; 8192];
     let mut last_prune = Instant::now();
-    while !shared.stop.load(Ordering::Relaxed) {
+    while !shared.stop.load(Ordering::SeqCst) {
+        // Only somebody who was seen can be gone. The long one is for a wake-up that another program got.
+        let alone = shared.peers.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        let _ = sock.set_read_timeout(Some(Duration::from_secs(if alone { 300 } else { 15 })));
         if let Ok((n, src)) = sock.recv_from(&mut buf) {
             if shared.paused.load(Ordering::Relaxed) {
                 continue;
@@ -608,20 +615,20 @@ fn reply_to_peer_announcement(shared: &Shared, peer: &Peer) {
 // ---------------------------------------------------------------------------
 
 fn http_accept_loop(listener: TcpListener, shared: Arc<Shared>) {
-    while !shared.stop.load(Ordering::Relaxed) {
-        match listener.accept() {
+    loop {
+        // Sleeps until somebody comes, who can also be `stop`.
+        let came = listener.accept();
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match came {
             Ok((stream, addr)) => {
                 let s = Arc::clone(&shared);
                 let _ = std::thread::Builder::new().name("smoovedrop-conn".into()).spawn(move || {
                     handle_connection(stream, addr, s);
                 });
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(40));
-            }
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     }
 }
@@ -1466,6 +1473,27 @@ mod tests {
     #[test]
     fn sha256_matches_standard_vector() {
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn it_lets_go_of_its_port_at_once() {
+        let tmp = std::env::temp_dir().join(format!("smoovedrop-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg = LanShareCfg { port: 0, ..Default::default() };
+        let s = SmooveDropService::start_with_cert_path(cfg, tmp.join("c.pem"), true, Arc::new(|_| {})).unwrap();
+        let port = s.port();
+        assert!(check_port_available(port).is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        let shared = Arc::downgrade(&s.shared);
+        drop(s);
+        let since = Instant::now();
+        // Both loops have ended when nobody holds it any more.
+        while shared.upgrade().is_some() && since.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(since.elapsed() < Duration::from_secs(1), "{:?}", since.elapsed());
+        assert!(check_port_available(port).is_ok());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

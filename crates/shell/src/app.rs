@@ -1997,6 +1997,9 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::MouseMenu(hit) => self.handle_mouse_menu(hit),
+            Msg::ShellMenuReady { kind, hwnd, px, py, files, dir, verbs, open_with, desktop_state } => {
+                self.finish_shell_menu(kind, hwnd, px, py, files, dir, verbs, open_with, desktop_state);
+            }
             Msg::PreviewReady(seq, payload, pixels) => {
                 if seq == self.preview_seq && self.panel() == Some(&What::Preview) {
                     let media_start = match &payload.content {
@@ -2831,12 +2834,18 @@ impl App {
             self.end_zones();
         }
         let d_menu = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.general.desktop_menu;
+        let d_icons = self.st.cfg.general.desktop_icons;
         let f_menu = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.general.file_menu;
+        let f_normal = self.st.cfg.general.explorer_normal_click;
+        let t_menu = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.general.titlebar_menu;
         let s_desk = !self.run.trial && !self.game && !self.run.hands_off && self.st.cfg.bar.stage.enabled && self.st.cfg.bar.stage.desktop_click;
         os::shell_menu::DESKTOP_MENU.store(d_menu, Relaxed);
+        os::shell_menu::DESKTOP_ICONS.store(d_icons, Relaxed);
         os::shell_menu::FILE_MENU.store(f_menu, Relaxed);
+        os::shell_menu::EXPLORER_NORMAL_CLICK.store(f_normal, Relaxed);
+        os::shell_menu::TITLEBAR_MENU.store(t_menu, Relaxed);
         os::shell_menu::STAGE_DESKTOP_CLICK.store(s_desk, Relaxed);
-        if d_menu || f_menu || s_desk {
+        if d_menu || f_menu || t_menu || s_desk {
             os::shell_menu::start_hook(self.link.post(Msg::MouseMenu));
         } else {
             os::shell_menu::stop_hook();
@@ -4840,7 +4849,7 @@ impl App {
             }
         }
     }
-    /// B2/B3: Handle an intercepted desktop right-click or Explorer Ctrl+right-click.
+    /// B2/B3/Titlebar: Handle an intercepted desktop, Explorer, or titlebar right-click.
     fn handle_mouse_menu(&mut self, hit: os::shell_menu::MouseHit) {
         if self.game || self.run.trial || self.run.hands_off {
             return;
@@ -4851,19 +4860,32 @@ impl App {
         };
         match hit {
             os::shell_menu::MouseHit::Desktop(px, py) => {
-                // On a desktop icon -> pass straight to Windows' own icon menu (Rule 5).
-                if os::shell_menu::desktop_point_has_icon(px, py) {
-                    util::thread("desktop-icon-menu", move || os::shell_menu::send_windows_right_click(px, py));
+                if find_mon(px, py).is_none() {
+                    util::thread("desktop-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
                     return;
                 }
-                self.st.desktop_state = os::shell_menu::desktop_state();
-                self.st.desktop_click = (px, py);
-                if let Some((mon, x, y)) = find_mon(px, py) {
-                    self.open_menu(What::Menu(Menu::Desktop), mon, x, y);
-                } else {
-                    // Secondary monitor when `bar.all_screens == false`: forward native menu instead of swallowing click!
-                    util::thread("desktop-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
-                }
+                let desktop_icons = self.st.cfg.general.desktop_icons;
+                let link = self.link.clone();
+                util::thread_sta("shell-desktop-probe", move || {
+                    match os::shell_menu::desktop_item_at(px, py) {
+                        Some(Some(path)) if desktop_icons => {
+                            let files = vec![path.clone()];
+                            let verbs = os::shell_verbs::verbs_for_paths(&files);
+                            let open_with = os::shell_verbs::open_with_apps(&path);
+                            link.send(Msg::ShellMenuReady { kind: jobs::ShellMenuKind::DesktopIcon, hwnd: 0, px, py, files, dir: String::new(), verbs, open_with, desktop_state: None });
+                        }
+                        Some(_) => {
+                            // Virtual shell icon (Recycle Bin / This PC) or desktop_icons off -> native Windows menu.
+                            os::shell_menu::send_windows_right_click(px, py);
+                        }
+                        None => {
+                            let ds = os::shell_menu::desktop_state();
+                            let verbs = os::shell_verbs::verbs_for_background();
+                            let dir = os::shell_menu::desktop_path();
+                            link.send(Msg::ShellMenuReady { kind: jobs::ShellMenuKind::DesktopBg, hwnd: 0, px, py, files: Vec::new(), dir, verbs, open_with: Vec::new(), desktop_state: Some(ds) });
+                        }
+                    }
+                });
             }
             os::shell_menu::MouseHit::DesktopLeft(px, py) => {
                 // Never tuck the active stage when the user clicked empty desktop merely to dismiss an open Smoove panel/menu,
@@ -4896,21 +4918,87 @@ impl App {
                 }
             }
             os::shell_menu::MouseHit::Explorer(hwnd, px, py) => {
-                let files = os::shell_menu::selected_files(hwnd);
-                if files.is_empty() {
-                    // Nothing selected -> forward to Windows.
+                if find_mon(px, py).is_none() {
                     util::thread("explorer-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
                     return;
                 }
-                self.st.explorer_files = files;
-                self.st.explorer_hwnd = hwnd;
+                let normal_click = self.st.cfg.general.explorer_normal_click;
+                let link = self.link.clone();
+                util::thread_sta("shell-explorer-probe", move || {
+                    let mut files = os::shell_menu::selected_files(hwnd);
+                    // On normal right-click with 0 or 1 item selected, click once at `(px, py)` so an unselected file gets
+                    // selected (and blank space clears selection), matching native Windows Explorer without disturbing multi-select.
+                    if normal_click && files.len() <= 1 {
+                        os::shell_menu::send_windows_left_click(px, py);
+                        std::thread::sleep(Duration::from_millis(25));
+                        files = os::shell_menu::selected_files(hwnd);
+                    }
+                    let dir = os::shell_menu::explorer_folder_path(hwnd).unwrap_or_default();
+                    if !files.is_empty() {
+                        let verbs = os::shell_verbs::verbs_for_paths(&files);
+                        let open_with = if files.len() == 1 { os::shell_verbs::open_with_apps(&files[0]) } else { Vec::new() };
+                        link.send(Msg::ShellMenuReady { kind: jobs::ShellMenuKind::ExplorerFiles, hwnd, px, py, files, dir, verbs, open_with, desktop_state: None });
+                    } else if !dir.is_empty() {
+                        let verbs = os::shell_verbs::verbs_for_background();
+                        link.send(Msg::ShellMenuReady { kind: jobs::ShellMenuKind::ExplorerBg, hwnd, px, py, files: Vec::new(), dir, verbs, open_with: Vec::new(), desktop_state: None });
+                    } else {
+                        // Virtual Explorer folder (This PC / Quick Access / Recycle Bin) -> forward native Windows menu.
+                        os::shell_menu::send_windows_right_click(px, py);
+                    }
+                });
+            }
+            os::shell_menu::MouseHit::Titlebar(hwnd, px, py) => {
                 if let Some((mon, x, y)) = find_mon(px, py) {
-                    self.open_menu(What::Menu(Menu::ExplorerFiles), mon, x, y);
+                    self.st.shell_click = (px, py);
+                    self.st.titlebar_topmost = os::shell_menu::is_window_topmost(hwnd);
+                    self.open_menu(What::Menu(Menu::Titlebar(hwnd)), mon, x, y);
                 } else {
-                    util::thread("explorer-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
+                    util::thread("titlebar-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_shell_menu(
+        &mut self,
+        kind: jobs::ShellMenuKind,
+        hwnd: isize,
+        px: i32,
+        py: i32,
+        files: Vec<String>,
+        dir: String,
+        verbs: Vec<smooth_core::shell_verbs::ShellVerb>,
+        open_with: Vec<smooth_core::shell_verbs::OpenWithApp>,
+        desktop_state: Option<os::shell_menu::DesktopState>,
+    ) {
+        if self.game || self.run.trial || self.run.hands_off {
+            return;
+        }
+        let Some((mon, x, y)) =
+            self.screens.iter().find(|s| px >= s.m.x && px < s.m.x + s.m.w && py >= s.m.y && py < s.m.y + s.m.h).map(|s| (s.m.id, (px - s.m.x) as f32 / s.scale, (py - s.m.y) as f32 / s.scale))
+        else {
+            util::thread("shell-win-menu", move || os::shell_menu::send_windows_right_click(px, py));
+            return;
+        };
+        self.st.desktop_click = (px, py);
+        self.st.shell_click = (px, py);
+        self.st.explorer_files = files;
+        self.st.explorer_dir = dir;
+        self.st.explorer_hwnd = hwnd;
+        self.st.shell_verbs = verbs;
+        self.st.open_with_apps = open_with;
+        self.st.desktop_icon_selected = matches!(kind, jobs::ShellMenuKind::DesktopIcon);
+        if let Some(ds) = desktop_state {
+            self.st.desktop_state = ds;
+        }
+        let menu = match kind {
+            jobs::ShellMenuKind::DesktopBg => Menu::Desktop,
+            jobs::ShellMenuKind::DesktopIcon => Menu::DesktopIcon,
+            jobs::ShellMenuKind::ExplorerFiles => Menu::ExplorerFiles,
+            jobs::ShellMenuKind::ExplorerBg => Menu::ExplorerBg,
+        };
+        self.open_menu(What::Menu(menu), mon, x, y);
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
@@ -6244,7 +6332,7 @@ impl App {
         self.dirty |= topic::VIEW;
     }
 
-    /// Synchronize DWM borders (A3) and title bars (A4) on open non-Smoove windows. Off during games.
+    /// Synchronize DWM borders (A3), title bars (A4), window corners, and Win11 backdrop on open non-Smoove windows. Off during games.
     pub fn sync_match_dwm(&mut self) {
         if self.run.trial || self.run.hands_off {
             return;
@@ -6259,11 +6347,16 @@ impl App {
                 .map(|c| smooth_core::match_win::pack_rgb((c.r * 255.0).round().clamp(0.0, 255.0) as u8, (c.g * 255.0).round().clamp(0.0, 255.0) as u8, (c.b * 255.0).round().clamp(0.0, 255.0) as u8));
             smooth_core::match_win::caption_bgr(self.effective_dark(), glass_rgb)
         });
-        if self.game || (borders.is_none() && caption.is_none()) {
-            os::match_win::sync_dwm(&[], self.st.active, None, None, self.game);
+        let corners = (mw.enabled && mw.corners).then(|| os::match_win::corner_pref(self.st.cfg.look.corners));
+        let backdrop = (mw.enabled && mw.backdrop).then(|| {
+            let glass_on = self.st.cfg.look.glass != smooth_core::config::Glass::Solid;
+            os::match_win::backdrop_pref(glass_on)
+        });
+        if self.game || (borders.is_none() && caption.is_none() && corners.is_none() && backdrop.is_none()) {
+            os::match_win::sync_dwm(&[], self.st.active, None, None, None, None, self.game);
             return;
         }
-        // Never apply DWM borders/titlebars onto any game window or fullscreen window (even on Monitor 1 while Monitor 2 has focus!).
+        // Never apply DWM attributes onto any game window or fullscreen window (even on Monitor 1 while Monitor 2 has focus!).
         let hwnds: Vec<isize> = self
             .st
             .wins
@@ -6274,7 +6367,7 @@ impl App {
             })
             .map(|w| w.hwnd)
             .collect();
-        os::match_win::sync_dwm(&hwnds, self.st.active, borders, caption, self.game);
+        os::match_win::sync_dwm(&hwnds, self.st.active, borders, caption, corners, backdrop, self.game);
     }
 
     pub fn start_match_try(&mut self) {

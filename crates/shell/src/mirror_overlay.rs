@@ -15,8 +15,6 @@ use smooth_platform::scrcpy::{self, MirrorSize};
 use smooth_platform::util::hwnd;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -205,7 +203,6 @@ struct Frame {
     pin: String,
     drawer_open: bool,
     topmost: bool,
-    locked: Arc<AtomicBool>,
     /// The PIN is not wanted while the phone stays locked this time.
     dismissed: bool,
     forced: bool,
@@ -213,12 +210,9 @@ struct Frame {
     hover_burger: bool,
     hover_drawer: Option<usize>,
     hover_unlock: Option<usize>,
-    /// Ends the thread that asks whether the phone is locked.
-    ended: Arc<AtomicBool>,
 }
 impl Drop for Frame {
     fn drop(&mut self) {
-        self.ended.store(true, Relaxed);
         wipe(&mut self.pin);
     }
 }
@@ -348,14 +342,12 @@ pub fn open(gfx: &Rc<Gfx>, skin: Skin, serial: String, mirror: isize) {
             pin: String::with_capacity(MOST * 4),
             drawer_open: false,
             topmost: false,
-            locked: Default::default(),
             dismissed: false,
             forced: false,
             unlock_shown: false,
             hover_burger: false,
             hover_drawer: None,
             hover_unlock: None,
-            ended: Default::default(),
             serial: serial.clone(),
         })
     })();
@@ -369,20 +361,6 @@ pub fn open(gfx: &Rc<Gfx>, skin: Skin, serial: String, mirror: isize) {
     }
     s.scale = scale_at(&r);
     s.restyle();
-    if !serial.is_empty() {
-        let (locked, ended) = (s.locked.clone(), s.ended.clone());
-        smooth_platform::util::thread("mirror-lock-watch", move || {
-            while !ended.load(Relaxed) {
-                locked.store(scrcpy::is_device_locked(&serial), Relaxed);
-                for _ in 0..12 {
-                    if ended.load(Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        });
-    }
     let burger = hwnd(s.burger.win);
     STATE.set(Some(s));
     unsafe {
@@ -439,9 +417,8 @@ fn sync_positions() {
             };
             (x, r.top.min(bottom - gap - h).max(top + gap))
         });
-        let locked = s.locked.load(Relaxed);
-        s.dismissed &= locked;
-        let want = (locked && !s.dismissed) || s.forced;
+        // Never auto-steal focus over a visible phone lockscreen; only open the PIN card when requested from the drawer.
+        let want = s.forced;
         let was = std::mem::replace(&mut s.unlock_shown, want);
         let unlock = match want {
             true => {

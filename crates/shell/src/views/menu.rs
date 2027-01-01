@@ -4,23 +4,37 @@ use crate::state::*;
 use crate::ui::*;
 use crate::views::settings;
 use smooth_compose::painter::Shared;
+use smooth_compose::Bitmap;
 use smooth_core::config::{Island, NotesPlace, Units};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
+use smooth_core::shell_verbs::{is_runnable_as_admin, is_shortcut};
 use smooth_core::stash::StashKind;
 use smooth_platform::media::Cmd;
 use std::rc::Rc;
 
 struct Item {
     glyph: char,
+    /// Optional real full-color app/file icon (used for third-party shell verbs, Open with, Send to bar, Desktop icons).
+    icon: Option<Rc<Bitmap>>,
     label: String,
     act: Act,
     bad: bool,
     /// It cannot be done right now, and is only there so that the others keep their places.
     off: bool,
+    /// Show a subtle right chevron indicating this opens a morphing submenu.
+    sub: bool,
     /// Optional compact inline action buttons on the right of the row: `(glyph, label, act, accent)`.
     extra: Vec<(char, &'static str, Act, bool)>,
+}
+impl Item {
+    fn new(glyph: char, label: impl Into<String>, act: Act) -> Self {
+        Self { glyph, icon: None, label: label.into(), act, bad: false, off: false, sub: false, extra: vec![] }
+    }
+    fn with_icon(glyph: char, icon: Option<Rc<Bitmap>>, label: impl Into<String>, act: Act) -> Self {
+        Self { glyph, icon, label: label.into(), act, bad: false, off: false, sub: false, extra: vec![] }
+    }
 }
 const ROW: f32 = 34.0;
 const HEAD_ROW: f32 = 24.0;
@@ -69,10 +83,24 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     v
 }
 fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
-    let page = |label: &str, p| Some(Item { glyph: g::SETTINGS, label: label.into(), act: Act::Open(What::Settings(p)), bad: false, off: false, extra: vec![] });
-    let focus = || Some(Item { glyph: g::FOCUS, label: format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), act: Act::Focus, bad: false, off: false, extra: vec![] });
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, off: false, extra: vec![] });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, off: false, extra: vec![] });
+    let page = |label: &str, p| Some(Item::new(g::SETTINGS, label, Act::Open(What::Settings(p))));
+    let focus = || Some(Item::new(g::FOCUS, format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), Act::Focus));
+    let i = |glyph, label: &str, act| Some(Item::new(glyph, label, act));
+    let sub = |glyph, label: &str, menu: Menu| {
+        let mut item = Item::new(glyph, label, Act::Open(What::Menu(menu)));
+        item.sub = true;
+        Some(item)
+    };
+    let back = |menu: Menu| Some(Item::new(g::BACK, tr("Back"), Act::Open(What::Menu(menu))));
+    let bad = |glyph, label: &str, act| {
+        let mut item = Item::new(glyph, label, act);
+        item.bad = true;
+        Some(item)
+    };
+    let bmp_row = |glyph, icon_key: Option<&str>, label: &str, act| {
+        let icon = icon_key.and_then(|k| st.icon(k));
+        Some(Item::with_icon(glyph, icon, label, act))
+    };
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -87,7 +115,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                             continue;
                         }
                         let is_folder_cat = cat.name.to_ascii_lowercase().contains("folder");
-                        v.push(Some(Item { glyph: HEADER, label: cat.name.clone(), act: Act::None, bad: false, off: false, extra: vec![] }));
+                        v.push(Some(Item::new(HEADER, cat.name.clone(), Act::None)));
                         for item in cat.items.iter().take(smooth_core::jump::MAX_CATEGORY_ITEMS) {
                             let is_web = item.args.contains("http://") || item.args.contains("https://");
                             let is_music = item.args.contains("spotify:");
@@ -128,14 +156,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                         .unwrap_or_else(|| !path.starts_with("\\\\") && std::path::Path::new(path).extension().is_none() && path.ends_with('\\'));
                     let glyph = if is_dir { g::FOLDER } else { g::FILE };
                     let (pin_gl, pin_lbl) = if *pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Pin")) };
-                    v.push(Some(Item {
-                        glyph,
-                        label: name.clone(),
-                        act: Act::OpenWith(id.clone(), path.clone()),
-                        bad: false,
-                        off: false,
-                        extra: vec![(pin_gl, pin_lbl, Act::AppRecentPin(id.clone(), path.clone()), *pinned), (g::CLOSE, tr("Remove"), Act::AppRecentRemove(id.clone(), path.clone()), false)],
-                    }));
+                    let mut item = Item::new(glyph, name.clone(), Act::OpenWith(id.clone(), path.clone()));
+                    item.extra = vec![(pin_gl, pin_lbl, Act::AppRecentPin(id.clone(), path.clone()), *pinned), (g::CLOSE, tr("Remove"), Act::AppRecentRemove(id.clone(), path.clone()), false)];
+                    v.push(Some(item));
                 }
                 if !files.is_empty() {
                     v.push(None);
@@ -174,7 +197,9 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let of: Vec<Allows> = all.iter().map(|h| allows(*h)).collect();
             let row = |glyph, label: &str, c: Command, may: fn(&Allows) -> bool| {
                 let v: Vec<isize> = all.iter().zip(&of).filter(|(_, a)| may(a)).map(|(h, _)| *h).collect();
-                Some(Item { glyph, label: label.into(), off: v.is_empty(), act: if v.is_empty() { Act::None } else { Act::Command(v, c) }, bad: false, extra: vec![] })
+                let mut item = Item::new(glyph, label, if v.is_empty() { Act::None } else { Act::Command(v.clone(), c) });
+                item.off = v.is_empty();
+                Some(item)
             };
             if all.len() > 1 {
                 let mut v = vec![row(g::WINDOW, tr("Restore all windows"), Command::Restore, |a| a.restore), row(g::MINIMIZE, tr("Minimise all windows"), Command::Minimize, |a| a.minimize), None];
@@ -231,7 +256,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, off: false, extra: vec![] };
+            let first = Item::new(QUESTION, question(st, id), Act::None);
             vec![
                 Some(first),
                 None,
@@ -567,28 +592,79 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::Desktop => {
-            vec![
-                i(g::APPS, tr("View"), Act::Open(What::Menu(Menu::DesktopView))),
-                i(g::SWITCH, tr("Sort by"), Act::Open(What::Menu(Menu::DesktopSort))),
+            let mut v = vec![
+                sub(g::APPS, tr("View"), Menu::DesktopView),
+                sub(g::SWITCH, tr("Sort by"), Menu::DesktopSort),
                 i(g::RESTART, tr("Refresh"), Act::DesktopRefresh),
                 None,
                 i(g::PASTE, tr("Paste"), Act::DesktopPaste),
-                i(g::ADD, tr("New"), Act::Open(What::Menu(Menu::DesktopNew))),
+                sub(g::ADD, tr("New"), Menu::DesktopNew),
                 None,
                 i(g::SCREEN, tr("Display settings"), Act::Url("ms-settings:display".into())),
                 i(g::BRUSH, tr("Personalise"), Act::Url("ms-settings:personalization".into())),
                 i(g::TERMINAL, tr("Open in Terminal"), Act::Url("wt.exe".into())),
                 i(g::PICTURE, tr("Next wallpaper"), Act::DesktopNextWallpaper),
                 i(g::SETTINGS, tr("Smoove settings"), Act::Open(What::Settings(Page::General))),
+            ];
+            if !st.shell_verbs.is_empty() {
+                v.push(None);
+                for verb in &st.shell_verbs {
+                    v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
+                }
+            }
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v
+        }
+        Menu::DesktopIcon => {
+            let first = st.explorer_files.first().cloned().unwrap_or_default();
+            let title = std::path::Path::new(&first).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| first.clone());
+            let mut v = vec![];
+            if !title.is_empty() {
+                v.push(Some(Item::new(HEADER, title, Act::None)));
+            }
+            v.push(bmp_row(g::WINDOW, (!first.is_empty()).then_some(first.as_str()), tr("Open"), Act::FilesOpen));
+            if is_runnable_as_admin(&first) {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::FilesRunAsAdmin));
+            }
+            if is_shortcut(&first) {
+                v.push(i(g::FOLDER, tr("Open file location"), Act::FilesOpenLocation));
+            }
+            if !st.open_with_apps.is_empty() {
+                v.push(sub(g::APPS, tr("Open with"), Menu::OpenWith));
+            } else if !first.is_empty() && !std::path::Path::new(&first).is_dir() {
+                v.push(i(g::APPS, tr("Open with…"), Act::FilesOpenWith));
+            }
+            if !st.shell_verbs.is_empty() {
+                v.push(None);
+                for verb in &st.shell_verbs {
+                    v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::FilesInvokeVerb(verb.command.clone())));
+                }
+            }
+            v.extend([
                 None,
-                i(g::WINDOW, tr("Show Windows menu"), Act::DesktopWindowsMenu),
-            ]
+                i(g::COPY, tr("Copy"), Act::FilesCopy(false)),
+                i(g::LINK, tr("Copy path"), Act::FilesCopyPath),
+                i(g::EDIT, tr("Cut"), Act::FilesCopy(true)),
+                i(g::TEXT, tr("Rename"), Act::FilesRename),
+            ]);
+            v.push(None);
+            if is_runnable_as_admin(&first) {
+                v.push(i(g::PIN, tr("Pin to the bar"), Act::FilesPinToBar));
+            }
+            if !first.is_empty() {
+                v.push(i(g::STASH, tr("Add to Shelf"), Act::ShelfAddPath(first.clone())));
+            }
+            v.extend([i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SETTINGS, tr("Properties"), Act::FilesProperties)]);
+            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v
         }
         Menu::DesktopView => {
             use smooth_platform::shell_menu::DesktopIconSize;
             let ds = st.desktop_state;
             let mark = |on| if on { g::CHECK } else { g::APPS };
             vec![
+                back(Menu::Desktop),
+                None,
                 i(mark(ds.icon_size >= 80), tr("Large icons"), Act::DesktopView(DesktopIconSize::Large)),
                 i(mark(ds.icon_size >= 40 && ds.icon_size < 80), tr("Medium icons"), Act::DesktopView(DesktopIconSize::Medium)),
                 i(mark(ds.icon_size > 0 && ds.icon_size < 40), tr("Small icons"), Act::DesktopView(DesktopIconSize::Small)),
@@ -600,6 +676,8 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         Menu::DesktopSort => {
             use smooth_platform::shell_menu::DesktopSort;
             vec![
+                back(Menu::Desktop),
+                None,
                 i(g::SWITCH, tr("Name"), Act::DesktopSort(DesktopSort::Name)),
                 i(g::SWITCH, tr("Size"), Act::DesktopSort(DesktopSort::Size)),
                 i(g::SWITCH, tr("Item type"), Act::DesktopSort(DesktopSort::Type)),
@@ -608,32 +686,125 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::DesktopNew => {
             use smooth_platform::shell_menu::NewItemKind;
-            vec![i(g::FOLDER, tr("New folder"), Act::DesktopNew(NewItemKind::Folder)), i(g::FILE, tr("New text document"), Act::DesktopNew(NewItemKind::TextFile))]
+            vec![back(Menu::Desktop), None, i(g::FOLDER, tr("New folder"), Act::DesktopNew(NewItemKind::Folder)), i(g::FILE, tr("New text document"), Act::DesktopNew(NewItemKind::TextFile))]
         }
         Menu::ExplorerFiles => {
             let single = st.explorer_files.len() == 1;
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::FilesOpen)];
+            let first = st.explorer_files.first().cloned().unwrap_or_default();
+            let mut v = vec![bmp_row(g::WINDOW, (single && !first.is_empty()).then_some(first.as_str()), tr("Open"), Act::FilesOpen)];
+            if single && is_runnable_as_admin(&first) {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::FilesRunAsAdmin));
+            }
+            if single && is_shortcut(&first) {
+                v.push(i(g::FOLDER, tr("Open file location"), Act::FilesOpenLocation));
+            }
             if single {
-                v.push(i(g::APPS, tr("Open with…"), Act::FilesOpenWith));
+                if !st.open_with_apps.is_empty() {
+                    v.push(sub(g::APPS, tr("Open with"), Menu::OpenWith));
+                } else {
+                    v.push(i(g::APPS, tr("Open with…"), Act::FilesOpenWith));
+                }
+            }
+            if !st.shell_verbs.is_empty() {
+                v.push(None);
+                for verb in &st.shell_verbs {
+                    v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::FilesInvokeVerb(verb.command.clone())));
+                }
             }
             v.extend([None, i(g::COPY, tr("Copy"), Act::FilesCopy(false)), i(g::LINK, tr("Copy path"), Act::FilesCopyPath), i(g::EDIT, tr("Cut"), Act::FilesCopy(true))]);
             if single {
                 v.push(i(g::TEXT, tr("Rename"), Act::FilesRename));
             }
-            v.extend([None, i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SEND, tr("Send to app on bar"), Act::Open(What::Menu(Menu::ExplorerSendTo)))]);
-            if let Some(first) = st.explorer_files.first() {
-                v.push(i(g::PIN, tr("Add to Shelf"), Act::ShelfAddPath(first.clone())));
+            v.extend([None, i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), sub(g::SEND, tr("Send to app on bar"), Menu::ExplorerSendTo)]);
+            if !first.is_empty() {
+                v.push(i(g::STASH, tr("Add to Shelf"), Act::ShelfAddPath(first)));
             }
             if single {
                 v.push(i(g::SETTINGS, tr("Properties"), Act::FilesProperties));
             }
-            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle)]);
+            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
             v
         }
+        Menu::ExplorerBg => {
+            let mut v = vec![
+                sub(g::ADD, tr("New"), Menu::ExplorerBgNew),
+                i(g::PASTE, tr("Paste"), Act::BgPaste),
+                i(g::RESTART, tr("Refresh"), Act::BgRefresh),
+                None,
+                i(g::TERMINAL, tr("Open in Terminal"), Act::BgTerminal),
+                i(g::SETTINGS, tr("Properties"), Act::BgProperties),
+            ];
+            if !st.shell_verbs.is_empty() {
+                v.push(None);
+                for verb in &st.shell_verbs {
+                    v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
+                }
+            }
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v
+        }
+        Menu::ExplorerBgNew => {
+            use smooth_platform::shell_menu::NewItemKind;
+            vec![back(Menu::ExplorerBg), None, i(g::FOLDER, tr("New folder"), Act::BgNew(NewItemKind::Folder)), i(g::FILE, tr("New text document"), Act::BgNew(NewItemKind::TextFile))]
+        }
         Menu::ExplorerSendTo => {
-            let mut v: Vec<Option<Item>> = st.dock().into_iter().take(12).map(|t| i(g::WINDOW, &st.app_name(&t.id), Act::FilesSendTo(t.id.clone()))).collect();
-            if v.is_empty() {
+            let mut v: Vec<Option<Item>> = vec![back(Menu::ExplorerFiles), None];
+            let apps: Vec<Option<Item>> = st.dock().into_iter().take(12).map(|t| bmp_row(g::WINDOW, Some(&t.id), &st.app_name(&t.id), Act::FilesSendTo(t.id.clone()))).collect();
+            if apps.is_empty() {
                 v.push(i(g::APPS, tr("Open"), Act::FilesOpen));
+            } else {
+                v.extend(apps);
+            }
+            v
+        }
+        Menu::OpenWith => {
+            let parent = if st.desktop_icon_selected { Menu::DesktopIcon } else { Menu::ExplorerFiles };
+            let mut v: Vec<Option<Item>> = vec![back(parent), None];
+            for app in &st.open_with_apps {
+                v.push(bmp_row(g::APPS, Some(&app.icon_path), &app.name, Act::FilesOpenWithCmd(app.command.clone())));
+            }
+            v.extend([None, i(g::APPS, tr("Choose another app…"), Act::FilesOpenWith)]);
+            v
+        }
+        Menu::Titlebar(h) => {
+            use smooth_platform::wins::{allows, Command};
+            let a = allows(*h);
+            let mut v = vec![];
+            if a.restore {
+                v.push(i(g::WINDOW, tr("Restore"), Act::Command(vec![*h], Command::Restore)));
+            }
+            if a.maximize {
+                v.push(i(g::SCREEN, tr("Maximise"), Act::Command(vec![*h], Command::Maximize)));
+            }
+            if a.minimize {
+                v.push(i(g::MINIMIZE, tr("Minimise"), Act::Command(vec![*h], Command::Minimize)));
+            }
+            v.extend([None, i(if st.titlebar_topmost { g::CHECK } else { g::PIN }, tr("Always on top"), Act::TitlebarTopmost(*h)), sub(g::COLUMNS, tr("Snap to"), Menu::TitlebarSnap(*h))]);
+            if st.monitors.len() > 1 {
+                v.push(sub(g::SCREEN, tr("Move to screen"), Menu::TitlebarMove(*h)));
+            }
+            v.extend([None, bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v
+        }
+        Menu::TitlebarSnap(h) => {
+            use smooth_platform::shell_menu::SnapHalf;
+            vec![
+                back(Menu::Titlebar(*h)),
+                None,
+                i(g::LEFT, tr("Left half"), Act::TitlebarSnap(*h, SnapHalf::Left)),
+                i(g::RIGHT, tr("Right half"), Act::TitlebarSnap(*h, SnapHalf::Right)),
+                None,
+                i(g::COLUMNS, tr("Top left"), Act::TitlebarSnap(*h, SnapHalf::TopLeft)),
+                i(g::COLUMNS, tr("Top right"), Act::TitlebarSnap(*h, SnapHalf::TopRight)),
+                i(g::COLUMNS, tr("Bottom left"), Act::TitlebarSnap(*h, SnapHalf::BottomLeft)),
+                i(g::COLUMNS, tr("Bottom right"), Act::TitlebarSnap(*h, SnapHalf::BottomRight)),
+            ]
+        }
+        Menu::TitlebarMove(h) => {
+            let mut v = vec![back(Menu::Titlebar(*h)), None];
+            for (idx, m) in st.monitors.iter().enumerate() {
+                let name = if m.primary { format!("{} {} ({})", tr("Screen"), idx + 1, tr("Main")) } else { format!("{} {}", tr("Screen"), idx + 1) };
+                v.push(i(g::SCREEN, &name, Act::TitlebarMove(*h, m.id)));
             }
             v
         }
@@ -773,21 +944,14 @@ fn notes(st: &State) -> Vec<Option<Item>> {
     let quiet = st.cfg.alerts.do_not_disturb;
     let mut v = vec![];
     if st.unread() > 0 {
-        v.push(Some(Item { glyph: g::DELETE, label: tr("Clear all notifications").into(), act: Act::NotesClear, bad: false, off: false, extra: vec![] }));
+        v.push(Some(Item::new(g::DELETE, tr("Clear all notifications"), Act::NotesClear)));
     }
-    v.push(Some(Item {
-        glyph: if quiet { g::CHECK } else { g::MOON },
-        label: tr("Do not disturb").into(),
-        act: Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)),
-        bad: false,
-        off: false,
-        extra: vec![],
-    }));
+    v.push(Some(Item::new(if quiet { g::CHECK } else { g::MOON }, tr("Do not disturb"), Act::Set(Rc::new(move |c| c.alerts.do_not_disturb = !quiet)))));
     v
 }
 fn mute(st: &State) -> Option<Item> {
     let (glyph, label) = if st.sound.muted { (g::VOLUME[3], tr("Unmute")) } else { (g::MUTE, tr("Mute")) };
-    Some(Item { glyph, label: label.into(), act: Act::Mute, bad: false, off: false, extra: vec![] })
+    Some(Item::new(glyph, label, Act::Mute))
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
@@ -798,7 +962,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
         } else {
             sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 }
         };
-        base + if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 }
+        let extra_w = if i.extra.is_empty() { 0.0 } else { i.extra.len() as f32 * 26.0 + 6.0 };
+        let sub_w = if i.sub { 18.0 } else { 0.0 };
+        base + extra_w + sub_w
     });
     let w = w.fold(120.0, f32::max).min(340.0);
     let h = items_height(&v);
@@ -810,15 +976,17 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
 fn films(st: &State, monitor: isize) -> Vec<Option<Item>> {
     use crate::live::Reel;
     use smooth_core::live::Fit;
-    let i = |glyph, label: &str, r| Some(Item { glyph, label: label.into(), act: Act::Film(r), bad: false, off: false, extra: vec![] });
+    let i = |glyph, label: &str, r| Some(Item::new(glyph, label, Act::Film(r)));
     let folder = i(g::FOLDER, tr("Choose folder…"), Reel::Folder);
     let Some(f) = st.film(monitor) else {
-        return vec![Some(Item { glyph: g::NEXT, label: tr("Next wallpaper").into(), act: Act::DesktopNextWallpaper, bad: false, off: false, extra: vec![] }), folder];
+        return vec![Some(Item::new(g::NEXT, tr("Next wallpaper"), Act::DesktopNextWallpaper)), folder];
     };
     // Back and on again, beside what they are about.
     let skip = |label: &str, n: i32, back: &'static str, on: &'static str| {
         let to = |n| Act::Film(Reel::Step(n));
-        Some(Item { glyph: g::TIMER, label: label.into(), act: to(n), bad: false, off: false, extra: vec![(g::LEFT, back, to(-n), false), (g::RIGHT, on, to(n), false)] })
+        let mut item = Item::new(g::TIMER, label, to(n));
+        item.extra = vec![(g::LEFT, back, to(-n), false), (g::RIGHT, on, to(n), false)];
+        Some(item)
     };
     let fit = |label: &str, x: Fit| i(if f.fit == x { g::CHECK } else { '\u{a0}' }, label, Reel::Fit(x));
     vec![
@@ -868,6 +1036,8 @@ pub fn body(ui: &mut Ui, m: &Menu) {
 
 fn draw_items(ui: &mut Ui, mut a: smooth_core::Rect, v: Vec<Option<Item>>) {
     let c = ui.c;
+    let row_r = (11.0 * ui.st.cfg.look.corners).max(3.0);
+    let icon_r = 4.0 * ui.st.cfg.look.corners;
     for i in v {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
@@ -885,15 +1055,18 @@ fn draw_items(ui: &mut Ui, mut a: smooth_core::Rect, v: Vec<Option<Item>>) {
             continue;
         }
         if !i.off {
-            ui.spot(r, &i.label, 11.0, i.act);
+            ui.spot(r, &i.label, row_r, i.act);
         }
         let mut q = r.inset(11.0, 0.0);
         if !i.extra.is_empty() {
             for (gl, label, act, accent) in i.extra.into_iter().rev() {
                 let b = q.cut_right(26.0).center(24.0, 24.0);
                 ui.p.icon(gl, b, 12.0, if accent { c.accent } else { c.dim });
-                ui.spot(b, label, 12.0, act).tip = Some(label.into());
+                ui.spot(b, label, (10.0 * ui.st.cfg.look.corners).max(3.0), act).tip = Some(label.into());
             }
+            q.cut_right(4.0);
+        } else if i.sub {
+            ui.p.icon(g::RIGHT, q.cut_right(14.0), 11.0, c.faint);
             q.cut_right(4.0);
         }
         let col = if i.off {
@@ -903,19 +1076,24 @@ fn draw_items(ui: &mut Ui, mut a: smooth_core::Rect, v: Vec<Option<Item>>) {
         } else {
             c.text
         };
-        ui.p.icon(
-            i.glyph,
-            q.cut_left(16.0),
-            14.0,
-            if i.off {
-                c.faint
-            } else if i.bad {
-                c.bad
-            } else {
-                c.dim
-            },
-        );
-        q.cut_left(12.0);
+        let slot = q.cut_left(18.0);
+        if let Some(bmp) = &i.icon {
+            ui.p.image(bmp, slot.center(16.0, 16.0), icon_r, if i.off { 0.45 } else { 1.0 });
+        } else {
+            ui.p.icon(
+                i.glyph,
+                slot,
+                14.0,
+                if i.off {
+                    c.faint
+                } else if i.bad {
+                    c.bad
+                } else {
+                    c.dim
+                },
+            );
+        }
+        q.cut_left(10.0);
         ui.text(&i.label, q, 13.0, 400, col);
     }
 }
@@ -1055,5 +1233,27 @@ mod tests {
         // Open File Explorer shows "Open File Explorer".
         let explorer = words(&st, &Menu::App(smooth_core::tasks::EXPLORER.into()));
         assert!(explorer.iter().any(|x| x == "Open File Explorer"), "Explorer should show Open File Explorer: {explorer:?}");
+    }
+
+    #[test]
+    fn shell_menus_include_third_party_verbs_and_show_more_options() {
+        let mut st = state();
+        st.explorer_files = vec![r"C:\Users\Desktop\Discord.lnk".into()];
+        st.explorer_dir = r"C:\Projects".into();
+        st.shell_verbs = vec![smooth_core::shell_verbs::ShellVerb { label: "Open with Code".into(), command: r#""C:\Code.exe" "%1""#.into(), icon_path: Some(r"C:\Code.exe".into()) }];
+        st.open_with_apps = vec![smooth_core::shell_verbs::OpenWithApp { name: "Notepad++".into(), command: r#""C:\npp.exe" "%1""#.into(), icon_path: r"C:\npp.exe".into() }];
+        for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg, Menu::Titlebar(123)] {
+            let w = words(&st, &m);
+            assert!(w.iter().any(|x| x == "Show more options"), "{m:?} missing Show more options: {w:?}");
+        }
+        let desk_icon = words(&st, &Menu::DesktopIcon);
+        assert!(desk_icon.iter().any(|x| x == "Run as administrator"));
+        assert!(desk_icon.iter().any(|x| x == "Open file location"));
+        assert!(desk_icon.iter().any(|x| x == "Open with Code"));
+        assert!(desk_icon.iter().any(|x| x == "Pin to the bar"));
+
+        let open_with = words(&st, &Menu::OpenWith);
+        assert!(open_with.iter().any(|x| x == "Notepad++"));
+        assert!(open_with.iter().any(|x| x == "Choose another app…"));
     }
 }

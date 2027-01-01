@@ -35,8 +35,8 @@ impl App {
                 _ => {}
             }
         }
-        // A menu is gone once something was chosen from it (except inline pin/remove toggles inside a menu).
-        if at.slot == Slot::Menu && !matches!(&a, Act::AppRecentPin(..) | Act::AppRecentRemove(..)) && !matches!(&a, Act::Film(r) if r.stays()) {
+        // A menu is gone once something was chosen from it (except inline pin/remove toggles, live-wallpaper controls that stay open, and submenu navigation which morphs in place).
+        if at.slot == Slot::Menu && !matches!(&a, Act::AppRecentPin(..) | Act::AppRecentRemove(..) | Act::Open(What::Menu(_))) && !matches!(&a, Act::Film(r) if r.stays()) {
             self.close_menu();
         }
         match a {
@@ -46,9 +46,11 @@ impl App {
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
+                // Preserve the open menu's anchor when morphing into a submenu or going back so the glass box glides cleanly in place.
+                let (mx, my) = if at.slot == Slot::Menu { self.shown.menu.as_ref().filter(|p| p.monitor == at.monitor).map_or((at.x, at.y), |p| (p.from.x, p.from.y)) } else { (at.x, at.y) };
                 match m {
-                    Menu::App(id) => self.open_app_menu(id, at.monitor, at.x, at.y),
-                    other => self.open_menu(What::Menu(other), at.monitor, at.x, at.y),
+                    Menu::App(id) => self.open_app_menu(id, at.monitor, mx, my),
+                    other => self.open_menu(What::Menu(other), at.monitor, mx, my),
                 }
             }
             // It must not take the keyboard from whatever the screenshot is for.
@@ -228,10 +230,10 @@ impl App {
             Act::DesktopNextWallpaper => {
                 self.next_wall(at.monitor);
             }
-            Act::DesktopWindowsMenu => {
-                let (x, y) = self.st.desktop_click;
+            Act::DesktopWindowsMenu | Act::ShellWindowsMenu => {
+                let (x, y) = if self.st.shell_click != (0, 0) { self.st.shell_click } else { self.st.desktop_click };
                 self.close_menu();
-                util::thread("desktop-win-menu", move || {
+                util::thread("shell-win-menu", move || {
                     std::thread::sleep(Duration::from_millis(35));
                     smooth_platform::shell_menu::send_windows_right_click(x, y);
                 });
@@ -241,9 +243,35 @@ impl App {
                     self.act(Act::Url(p), at);
                 }
             }
+            Act::FilesRunAsAdmin => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    util::thread_sta("file-run-admin", move || {
+                        let _ = smooth_platform::shell_verbs::run_as_admin(&p);
+                    });
+                }
+            }
+            Act::FilesOpenLocation => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    util::thread_sta("file-open-loc", move || smooth_platform::shell_verbs::open_file_location(&p));
+                }
+            }
+            Act::FilesPinToBar => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    let target = smooth_platform::shell_verbs::resolve_shortcut_target(&p).unwrap_or(p);
+                    let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&target)).map(|a| a.id.clone()).unwrap_or(target);
+                    self.act(Act::Pin(id), at);
+                }
+            }
             Act::FilesOpenWith => {
                 if let Some(p) = self.st.explorer_files.first().cloned() {
                     util::thread_sta("file-open-with", move || smooth_platform::shell_menu::open_with_dialog(&p));
+                }
+            }
+            Act::FilesOpenWithCmd(cmd) | Act::FilesInvokeVerb(cmd) => {
+                if let Some(p) = self.st.explorer_files.first().cloned() {
+                    util::thread_sta("shell-verb-run", move || {
+                        let _ = smooth_platform::shell_verbs::invoke_verb(&cmd, &p);
+                    });
                 }
             }
             Act::FilesCopy(cut) => {
@@ -258,7 +286,13 @@ impl App {
                 }
             }
             Act::FilesRename => {
-                smooth_platform::shell_menu::rename_in_explorer(self.st.explorer_hwnd);
+                if self.st.desktop_icon_selected {
+                    if let Some(p) = self.st.explorer_files.first().cloned() {
+                        util::thread_sta("desktop-rename", move || smooth_platform::shell_menu::desktop_rename_item(&p));
+                    }
+                } else {
+                    smooth_platform::shell_menu::rename_in_explorer(self.st.explorer_hwnd);
+                }
             }
             Act::FilesZip => {
                 let files = self.st.explorer_files.clone();
@@ -285,6 +319,63 @@ impl App {
                 util::thread_sta("file-recycle", move || {
                     let _ = smooth_platform::shell_menu::recycle_files(&files);
                 });
+            }
+            Act::BgPaste => {
+                let dir = std::path::PathBuf::from(&self.st.explorer_dir);
+                let hwnd = self.st.explorer_hwnd;
+                let owner = self.link_host();
+                util::thread_sta("bg-paste", move || {
+                    if smooth_platform::shell_menu::folder_paste(owner, &dir) {
+                        smooth_platform::shell_menu::folder_refresh(hwnd);
+                    }
+                });
+            }
+            Act::BgNew(kind) => {
+                let dir = std::path::PathBuf::from(&self.st.explorer_dir);
+                let hwnd = self.st.explorer_hwnd;
+                let base = match kind {
+                    smooth_platform::shell_menu::NewItemKind::Folder => tr("New folder").to_string(),
+                    smooth_platform::shell_menu::NewItemKind::TextFile => tr("New Text Document").to_string(),
+                };
+                util::thread_sta("bg-new", move || {
+                    if smooth_platform::shell_menu::folder_create_new(&dir, kind, &base).is_some() {
+                        smooth_platform::shell_menu::folder_refresh(hwnd);
+                    }
+                });
+            }
+            Act::BgRefresh => {
+                let hwnd = self.st.explorer_hwnd;
+                util::thread_sta("bg-refresh", move || smooth_platform::shell_menu::folder_refresh(hwnd));
+            }
+            Act::BgTerminal => {
+                let dir = self.st.explorer_dir.clone();
+                if !dir.is_empty() {
+                    util::thread_sta("bg-term", move || smooth_platform::shell_menu::open_terminal_in(&dir));
+                }
+            }
+            Act::BgProperties => {
+                let dir = self.st.explorer_dir.clone();
+                if !dir.is_empty() {
+                    util::thread_sta("bg-props", move || {
+                        smooth_platform::shell_menu::show_properties(&dir);
+                        std::thread::sleep(Duration::from_secs(3));
+                    });
+                }
+            }
+            Act::BgInvokeVerb(cmd) => {
+                let dir = self.st.explorer_dir.clone();
+                util::thread_sta("bg-verb", move || {
+                    let _ = smooth_platform::shell_verbs::invoke_verb(&cmd, &dir);
+                });
+            }
+            Act::TitlebarTopmost(h) => {
+                smooth_platform::shell_menu::toggle_window_topmost(h);
+            }
+            Act::TitlebarSnap(h, half) => {
+                smooth_platform::shell_menu::snap_window_to(h, at.monitor, half);
+            }
+            Act::TitlebarMove(h, mon) => {
+                smooth_platform::shell_menu::move_window_to_monitor(h, mon);
             }
             Act::PreviewOpen => {
                 if let Some(p) = self.st.preview.as_ref().map(|pv| pv.path.clone()) {

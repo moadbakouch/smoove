@@ -40,6 +40,7 @@ pub mod run;
 pub mod search;
 pub mod search_tools;
 pub mod shelf;
+pub mod shell_verbs;
 pub mod shortcuts;
 pub mod shutdown;
 pub mod snap_zones;

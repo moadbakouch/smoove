@@ -148,12 +148,20 @@ pub enum Menu {
     WinX,
     /// B2: Right-click menu on the empty desktop (and its View / Sort / New submenus).
     Desktop,
+    DesktopIcon,
     DesktopView,
     DesktopSort,
     DesktopNew,
-    /// B3: Ctrl + right-click menu on selected files in Explorer (and Send-to-bar submenu).
+    /// B3: Right-click menu on selected files/folders or empty folder background in Explorer.
     ExplorerFiles,
+    ExplorerBg,
+    ExplorerBgNew,
     ExplorerSendTo,
+    OpenWith,
+    /// Optional right-click menu on a normal window's titlebar.
+    Titlebar(isize),
+    TitlebarSnap(isize),
+    TitlebarMove(isize),
     /// StageFlow: right-click context menu on a side-strip card `(monitor, group_id, app_id, is_multi_window_group)`.
     StageGroup(isize, u64, String, bool),
     Power,
@@ -284,7 +292,8 @@ impl Page {
                 (to.general.media_keys, to.general.clips_key, to.general.clips_extras, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.clips_extras, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 to.general.emoji_key = c.general.emoji_key;
-                (to.general.desktop_menu, to.general.file_menu) = (c.general.desktop_menu, c.general.file_menu);
+                (to.general.desktop_menu, to.general.desktop_icons, to.general.file_menu, to.general.explorer_normal_click, to.general.titlebar_menu) =
+                    (c.general.desktop_menu, c.general.desktop_icons, c.general.file_menu, c.general.explorer_normal_click, c.general.titlebar_menu);
                 (to.general.preview_key, to.general.shortcuts_v12) = (c.general.preview_key, c.general.shortcuts_v12);
             }
             Page::Games => to.games = c.games,
@@ -555,9 +564,16 @@ pub enum Act {
     DesktopNew(os::shell_menu::NewItemKind),
     DesktopNextWallpaper,
     DesktopWindowsMenu,
-    /// B3: Explorer selected-file context menu actions.
+    /// Close Smoove's shell menu and open Windows' native right-click menu at the same cursor spot.
+    ShellWindowsMenu,
+    /// B3: Explorer / Desktop icon file context menu actions.
     FilesOpen,
+    FilesRunAsAdmin,
+    FilesOpenLocation,
+    FilesPinToBar,
     FilesOpenWith,
+    FilesOpenWithCmd(String),
+    FilesInvokeVerb(String),
     FilesCopy(bool),
     FilesCopyPath,
     FilesRename,
@@ -565,6 +581,17 @@ pub enum Act {
     FilesSendTo(String),
     FilesProperties,
     FilesRecycle,
+    /// Explorer empty folder background actions.
+    BgPaste,
+    BgNew(os::shell_menu::NewItemKind),
+    BgRefresh,
+    BgTerminal,
+    BgProperties,
+    BgInvokeVerb(String),
+    /// Titlebar window menu actions.
+    TitlebarTopmost(isize),
+    TitlebarSnap(isize, os::shell_menu::SnapHalf),
+    TitlebarMove(isize, isize),
     /// C4: Smoove Preview actions.
     PreviewOpen,
     PreviewPath(String),
@@ -1435,9 +1462,15 @@ pub struct State {
     /// B2: Last desktop view state & raw screen click point `(x, y)` for *Show Windows menu*.
     pub desktop_state: os::shell_menu::DesktopState,
     pub desktop_click: (i32, i32),
-    /// B3: Selected files and Explorer window handle for the Explorer file menu.
+    pub shell_click: (i32, i32),
+    /// B3: Selected files, current folder, Explorer handle, and discovered third-party verbs/apps for shell menus.
     pub explorer_files: Vec<String>,
+    pub explorer_dir: String,
     pub explorer_hwnd: isize,
+    pub shell_verbs: Vec<smooth_core::shell_verbs::ShellVerb>,
+    pub open_with_apps: Vec<smooth_core::shell_verbs::OpenWithApp>,
+    pub desktop_icon_selected: bool,
+    pub titlebar_topmost: bool,
     /// C4: Smoove Preview active file payload, decoded bitmap, file list, zoom, pin, audio playback, QuickLook conflict status.
     pub preview: Option<smooth_core::preview::PreviewPayload>,
     pub preview_image: Option<Rc<Bitmap>>,
@@ -1787,8 +1820,14 @@ impl State {
             emoji_selected: 0,
             desktop_state: Default::default(),
             desktop_click: (0, 0),
+            shell_click: (0, 0),
             explorer_files: Vec::new(),
+            explorer_dir: String::new(),
             explorer_hwnd: 0,
+            shell_verbs: Vec::new(),
+            open_with_apps: Vec::new(),
+            desktop_icon_selected: false,
+            titlebar_topmost: false,
             preview: None,
             preview_image: None,
             preview_list: Vec::new(),
@@ -2791,6 +2830,8 @@ warn = false
         c.look.match_win.theme = true;
         c.look.match_win.borders = true;
         c.look.match_win.title_bars = true;
+        c.look.match_win.corners = true;
+        c.look.match_win.backdrop = true;
         c.look.widgets.enabled = true;
         c.look.widgets.clock.x = 120.0;
         c.look.reduce_motion = true;
@@ -2802,7 +2843,10 @@ warn = false
         c.general.lock_keys = false;
         c.general.emoji_key = false;
         c.general.desktop_menu = false;
+        c.general.desktop_icons = false;
         c.general.file_menu = false;
+        c.general.explorer_normal_click = false;
+        c.general.titlebar_menu = true;
         c.general.preview_key = false;
         c.general.shortcuts_v12 = false;
         c.general.tips_enabled = false;

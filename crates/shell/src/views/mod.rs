@@ -266,8 +266,25 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-/// Where one page of the settings lies from another: 1 below it, -1 above.
+/// Where one page or submenu lies from another: 1 forward/below, -1 back/above.
 pub fn toward(a: &What, b: &What) -> f32 {
+    use crate::state::Menu;
+    let menu_depth = |m: &Menu| -> u8 {
+        match m {
+            Menu::DesktopView
+            | Menu::DesktopSort
+            | Menu::DesktopNew
+            | Menu::ExplorerBgNew
+            | Menu::ExplorerSendTo
+            | Menu::OpenWith
+            | Menu::TitlebarSnap(_)
+            | Menu::TitlebarMove(_)
+            | Menu::SwitchPill(_)
+            | Menu::FolderInto(_)
+            | Menu::Power => 1,
+            _ => 0,
+        }
+    };
     match (a, b) {
         (What::Settings(a), What::Settings(b)) if a != b => {
             let at = |p: &crate::state::Page| settings::order(*p);
@@ -275,6 +292,16 @@ pub fn toward(a: &What, b: &What) -> f32 {
                 1.0
             } else {
                 -1.0
+            }
+        }
+        (What::Menu(a), What::Menu(b)) if a != b => {
+            let (da, db) = (menu_depth(a), menu_depth(b));
+            if db > da {
+                1.0
+            } else if db < da {
+                -1.0
+            } else {
+                0.0
             }
         }
         _ => 0.0,

@@ -48,7 +48,7 @@ pub fn round(st: &State, r: Round) -> Vec<&'static str> {
 /// What page `n` of the round is about; 0 is the start, which is about nothing.
 pub fn page(st: &State, n: u8) -> Option<Feature> {
     let id = st.tour.get((n as usize).checked_sub(1)?)?;
-    all(st).into_iter().find(|f| f.id == *id).or_else(|| stageflow_guide().into_iter().find(|f| f.id == *id))
+    all(st).into_iter().find(|f| f.id == *id).or_else(|| super::features::with_keys(st, stageflow_guide()).into_iter().find(|f| f.id == *id))
 }
 /// Why this cannot be tried right now, if it cannot.
 pub fn missing(st: &State, f: &Feature) -> Option<&'static str> {
@@ -239,7 +239,7 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
 
     // Title + keycap shortcut badge when present.
     let mut title_row = a.cut_top(30.0);
-    if let Some(first_key) = f.keys.first().map(|k| ui.st.keyed(k)) {
+    if let Some(first_key) = f.keys.iter().map(|k| ui.st.keyed(k)).find(|k| !k.is_empty()) {
         let first_key = &first_key;
         let kw = ui.p.measure(first_key, 11.5, 600) + 18.0;
         let kr = title_row.cut_right(kw).center(kw, 24.0);

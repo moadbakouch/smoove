@@ -27,6 +27,8 @@ pub enum No {
     Programs,
     /// Here the key has to be a number.
     Number,
+    /// Ctrl, Alt and Win together lock the Windows key, while that is switched on.
+    Lock,
 }
 
 /// What can have other keys.
@@ -207,7 +209,9 @@ impl Combo {
             0x14 => m & MOD_ALT != 0,
             _ => false,
         };
-        if windows {
+        // Shift more walks through the apps backwards, and that must not be anything of Windows either.
+        let back = a == Action::Tasks && m & MOD_SHIFT == 0 && Combo::new(m | MOD_SHIFT, self.vk).refused(a) == Some(No::Windows);
+        if windows || back {
             return Some(No::Windows);
         }
         if m == MOD_CTRL && matches!(self.vk, 0x30..=0x5A | TAB | 0x0D | 0x08 | 0x2E | 0x25..=0x28) {
@@ -305,7 +309,7 @@ impl Action {
         }
         match self {
             Start => !g.start_key.is_plain_win(),
-            Search | Quick | Tray | Tasks | App | AppNew | AppLast | AppMenu | AppAdmin => g.win_key || self.of(c).mods & MOD_WIN == 0,
+            _ if self.follows_win() => g.win_key || self.of(c).mods & MOD_WIN == 0,
             Clips => g.clips_key && c.feeds.clipboard,
             Emoji => g.emoji_key,
             Run => g.run_key,
@@ -314,7 +318,13 @@ impl Action {
             Fold => g.fold_key && now.floating,
             Stage => c.bar.stage.shortcut,
             Voice => now.voice && c.voice.enabled && c.voice.alt_space,
+            _ => true,
         }
+    }
+    /// With the Windows key in them, they are off when that belongs to Windows.
+    pub fn follows_win(self) -> bool {
+        use Action::*;
+        matches!(self, Search | Quick | Tray | Tasks | App | AppNew | AppLast | AppMenu | AppAdmin)
     }
 }
 
@@ -403,15 +413,17 @@ pub fn table(c: &Config, now: Now) -> Vec<(Combo, Action)> {
     }
     v
 }
-/// Which of them is pressed. `shift` more than it should be counts for the apps on the bar: backwards.
+/// Which of them is pressed. Shift more than there should be counts for walking through apps and windows: backwards.
 pub fn find(table: impl Iterator<Item = (Combo, Action)> + Clone, k: Combo) -> Option<Action> {
     let hit = |x: &(Combo, Action), mods: u8| x.0.mods == mods && (x.0.vk == k.vk || x.1.numbered() && is_number(k.vk));
     let back = (k.mods & MOD_SHIFT != 0).then_some(k.mods & !MOD_SHIFT);
-    table.clone().find(|x| hit(x, k.mods)).or_else(|| table.clone().find(|x| x.1 == Action::Tasks && back.is_some_and(|m| hit(x, m)))).map(|x| x.1)
+    table.clone().find(|x| hit(x, k.mods)).or_else(|| table.clone().find(|x| matches!(x.1, Action::Tasks | Action::SwitchStay) && back.is_some_and(|m| hit(x, m)))).map(|x| x.1)
 }
 
-/// A text that names the usual keys, with the ones they are now. `none` stands where there are none.
-pub fn reworded<'a>(c: &Config, text: &'a str, none: &str) -> Cow<'a, str> {
+/// Stands for keys that are not there any more, until the sentence is gone.
+const GONE: char = '\u{0}';
+/// A text that names the usual keys, with the ones they are now. A sentence about keys that are gone is left out.
+pub fn reworded<'a>(c: &Config, text: &'a str) -> Cow<'a, str> {
     let usual = |a: Action| match a {
         Action::Emoji => "Win + .".to_string(),
         _ => a.usual().label(),
@@ -420,7 +432,7 @@ pub fn reworded<'a>(c: &Config, text: &'a str, none: &str) -> Cow<'a, str> {
         .map(|a| (usual(a), a.of(c)))
         .filter(|(was, k)| *was != k.label())
         .flat_map(|(was, k)| {
-            let now = if k.is_none() { none.to_string() } else { k.label() };
+            let now = if k.is_none() { GONE.to_string() } else { k.label() };
             [(was.replace(' ', ""), now.replace(" + ", "+")), (was, now)]
         })
         .collect();
@@ -439,7 +451,24 @@ pub fn reworded<'a>(c: &Config, text: &'a str, none: &str) -> Cow<'a, str> {
             rest = &rest[first.len_utf8()..];
         }
     }
+    if out.contains(GONE) {
+        out = without_gone(&out.replace(&format!(" ({GONE})"), ""));
+    }
     Cow::Owned(out)
+}
+fn without_gone(text: &str) -> String {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let (mut kept, mut from) = (vec![], 0);
+    for w in chars.windows(4) {
+        // The dot of `Win + .` ends no sentence.
+        if !w[0].1.is_whitespace() && matches!(w[1].1, '.' | '!' | '?') && w[2].1 == ' ' && (w[3].1.is_uppercase() || w[3].1 == GONE) {
+            kept.push(&text[from..w[2].0]);
+            from = w[3].0;
+        }
+    }
+    kept.push(&text[from..]);
+    kept.retain(|s| !s.contains(GONE));
+    kept.join(" ")
 }
 
 #[cfg(test)]
@@ -447,6 +476,19 @@ mod tests {
     use super::*;
     fn k(s: &str) -> Combo {
         Combo::parse(s).unwrap()
+    }
+    #[test]
+    fn walking_backwards_never_takes_what_belongs_to_windows() {
+        assert_eq!((k("win+s").refused(Action::Tasks), k("ctrl+esc").refused(Action::Tasks), k("win+s").refused(Action::Quick)), (Some(No::Windows), Some(No::Windows), None));
+        let t = table(&Config::default(), Now::default());
+        assert_eq!(find(t.iter().copied(), k("ctrl+alt+shift+tab")), Some(Action::SwitchStay));
+    }
+    #[test]
+    fn a_start_key_chosen_long_ago_stays() {
+        for s in ["ctrl+k", "ctrl+e", "ctrl+enter", "shift+space"] {
+            assert_eq!(StartKey::parse(s).combo(), k(s), "{s}");
+        }
+        assert_eq!((StartKey::parse("win+l"), StartKey::parse("k"), StartKey::parse("")), (StartKey::Win, StartKey::Win, StartKey::Win));
     }
     #[test]
     fn keys_are_kept_as_they_are() {
@@ -546,14 +588,16 @@ mod tests {
     #[test]
     fn texts_name_the_keys_there_are() {
         let mut c = Config::default();
-        assert!(matches!(reworded(&c, "Press Win + V", "?"), Cow::Borrowed(_)));
+        assert!(matches!(reworded(&c, "Press Win + V"), Cow::Borrowed(_)));
         give(&mut c, Action::Clips, k("win+x"));
         give(&mut c, Action::WinX, k("win+v"));
         give(&mut c, Action::App, k("ctrl+alt+1"));
         give(&mut c, Action::Tasks, Combo::NONE);
-        let say = |s: &str| reworded(&c, s, "(nothing)").into_owned();
+        let say = |s: &str| reworded(&c, s).into_owned();
         assert_eq!(say("Win + V, Win+X; Win + Volume"), "Win + X, Win+V; Win + Volume");
         assert_eq!(say("Win + 1…9 and Win + 1 to 9, Win + Shift + 1…9"), "Ctrl + Alt + 1…9 and Ctrl + Alt + 1 to 9, Win + Shift + 1…9");
-        assert_eq!(say("Win + T, never Win + Tab"), "(nothing), never Win + Tab");
+        assert_eq!(say("Win + T, never Win + Tab"), "");
+        assert_eq!(say("Walk (Win + T)"), "Walk");
+        assert_eq!(say("Emoji on Win + . or Win + Tab. Win + T walks. Écrire."), "Emoji on Win + . or Win + Tab. Écrire.");
     }
 }

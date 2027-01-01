@@ -76,6 +76,8 @@ pub enum Key {
 
 /// The Windows key on its own.
 pub static START: AtomicBool = AtomicBool::new(false);
+/// A game is in front, and its Windows key opens Smoove.
+pub static IN_GAME: AtomicBool = AtomicBool::new(false);
 /// The shortcuts that count now: `(action + 1) << 16 | mods << 8 | vk`, and 0 behind the last one. Read for every key, so
 /// without a lock.
 static TABLE: [AtomicU32; SHORTCUTS] = [const { AtomicU32::new(0) }; SHORTCUTS];
@@ -156,6 +158,8 @@ struct Machine {
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
+    /// The last one that was pressed while the settings waited for keys.
+    recorded: u16,
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -172,6 +176,7 @@ impl Default for Machine {
             alt_kept: false,
             down: [false; 256],
             eaten: [false; 256],
+            recorded: 0,
         }
     }
 }
@@ -272,8 +277,14 @@ impl Machine {
         }
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on, now);
+        if !was && down {
+            self.recorded = if on.record && out.swallow { vk } else { 0 };
+        }
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
+        } else if was && self.recorded == vk {
+            // Pressed for the settings: none of it is for anybody else, however long the finger stays.
+            out.swallow = true;
         } else if !out.swallow {
             self.eaten[i] = false;
         } else if !was {
@@ -287,7 +298,7 @@ impl Machine {
         match v {
             VK_LWIN | VK_RWIN => {
                 let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
-                if on.win_lock_key && ctrl && self.alt && !self.shift {
+                if on.win_lock_key && !on.record && ctrl && self.alt && !self.shift {
                     self.win = false;
                     self.alt_kept = true;
                     return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::WinLock(!on.win_locked)) };
@@ -350,6 +361,8 @@ impl Machine {
         if on.record {
             self.kept |= self.win;
             self.alt_kept |= self.alt;
+            // With AltGr it would be kept as Ctrl + Alt, which AltGr never is when it is pressed again.
+            let pressed = if writes { Combo::new(pressed.mods & MOD_SHIFT, vk) } else { pressed };
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Recorded(pressed)) };
         }
         // What is typed while the switcher is open belongs to it.
@@ -1326,6 +1339,19 @@ mod tests {
         let v = go(&[(ALT, true), (TAB, true), (TAB, false), (ALT, false)]);
         assert_eq!((v[1].key, v[3].mask), (Some(Key::Recorded(Combo::new(MOD_ALT, TAB))), true));
         assert_eq!(go(&[(VK_ESCAPE.0, true)])[0].key, Some(Key::Recorded(Combo::new(0, VK_ESCAPE.0))));
+        // AltGr + E is no Ctrl + Alt + E when it is pressed again.
+        let v = go(&[(VK_LCONTROL.0, true), (VK_RMENU.0, true), (0x45, true)]);
+        assert_eq!(v[2].key, Some(Key::Recorded(Combo::new(0, 0x45))));
+        // The keys that lock Win do not lock it here.
+        let lock = On { record: true, win_lock_key: true, ..ALL.on() };
+        let mut m = Machine::default();
+        let v: Vec<_> = [VK_LCONTROL.0, ALT, LWIN, 0x4B].iter().map(|k| m.step(*k, true, &lock, 0, false)).collect();
+        assert_eq!((v[2].key, v[3].key), (None, Some(Key::Recorded(Combo::new(MOD_CTRL | MOD_ALT | MOD_WIN, 0x4B)))));
+        // Held until after it was taken: Windows hears nothing of it.
+        let mut m = Machine::default();
+        let _ = (m.step(LWIN, true, &on, 0, false), m.step(0x44, true, &on, 0, false));
+        let after = ALL.with(&[]);
+        assert!(m.step(0x44, true, &after, 0, false).swallow && m.step(0x44, false, &after, 0, false).swallow);
     }
     #[test]
     fn there_is_room_for_all_of_them() {

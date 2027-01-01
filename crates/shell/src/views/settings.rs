@@ -10,7 +10,7 @@ use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::search::settings_score;
-use smooth_core::shortcuts::{self, Action, No};
+use smooth_core::shortcuts::{self, Action, Combo, No};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -874,12 +874,13 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         };
         let label = if label.is_empty() { tr("None").to_string() } else { label };
         let g = &st.cfg.general;
-        let asleep = !g.win_key && !matches!(a, Action::Start) && switch.is_none() && shortcuts::of(&st.cfg, a).mods & MOD_WIN != 0;
+        let asleep = !g.win_key && a.follows_win() && shortcuts::of(&st.cfg, a).mods & MOD_WIN != 0;
         let sub: std::borrow::Cow<str> = match about {
             Some((k, Trouble::Taken(b))) => tr("{} belongs to “{}”").replacen("{}", &k.label(), 1).replacen("{}", keys_name(b), 1).into(),
             Some((_, Trouble::Refused(No::Alone))) => tr("Hold Ctrl, Alt or the Windows key with it").into(),
             Some((k, Trouble::Refused(No::Windows))) => tr("Windows keeps {} for itself").replace("{}", &k.label()).into(),
             Some((k, Trouble::Refused(No::Programs))) => tr("Your programs need {}").replace("{}", &k.label()).into(),
+            Some((k, Trouble::Refused(No::Lock))) => tr("{} locks the Windows key").replace("{}", &Combo::new(k.mods, 0x5B).label()).into(),
             Some((_, Trouble::Refused(No::Number))) => tr("Press it with a number from 1 to 9").into(),
             None if waiting.is_some() && a == Action::Start => tr("Press the new keys, or Esc to cancel").into(),
             None if waiting.is_some() => tr("Press the new keys. Esc cancels, and Delete leaves it without any").into(),
@@ -1930,7 +1931,7 @@ fn rows(l: &mut List, p: Page) {
                         .tags("workarea reserve space maximized windows overlap")
                         .toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                     Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
-                    Hide::Floating => l.note(&st.keyed(if cfg.general.fold_key {
+                    Hide::Floating => l.note(&st.keyed(if cfg.general.fold_key && !shortcuts::of(cfg, Action::Fold).is_none() {
                         tr("Stays on top of your apps without taking room from them. The house button or Ctrl + Alt + B hides it and brings it back.")
                     } else {
                         tr("Stays on top of your apps without taking room from them. The arrow on the pill hides it, and the house button brings it back.")

@@ -1024,9 +1024,9 @@ impl Wipe {
     pub const EACH: [Wipe; 9] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults, Wipe::Habits, Wipe::Voice];
 }
 impl State {
-    /// A text that names shortcuts, with the keys they have now.
+    /// A text that names shortcuts, with the keys they have now. Empty if it was only about keys that are gone.
     pub fn keyed<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        shortcuts::reworded(&self.cfg, text, tr("(no keys)"))
+        shortcuts::reworded(&self.cfg, text)
     }
     /// Whether the text that is in this version was accepted.
     pub fn privacy_known(&self) -> bool {

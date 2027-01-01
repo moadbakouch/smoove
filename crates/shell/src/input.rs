@@ -14,7 +14,7 @@ use smooth_core::config::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{pin, pull};
-use smooth_core::shortcuts::{self, Action, Combo};
+use smooth_core::shortcuts::{self, Action, Combo, No};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -177,7 +177,8 @@ impl App {
             (0, VK_BACK | VK_DELETE) => Combo::NONE,
             _ => k,
         };
-        let trouble = k.refused(action).map(Trouble::Refused).or_else(|| shortcuts::taken(&self.st.cfg, action, k).map(Trouble::Taken));
+        let lock = self.st.cfg.games.win_lock_key && k.mods == MOD_CTRL | MOD_ALT | MOD_WIN;
+        let trouble = k.refused(action).or(lock.then_some(No::Lock)).map(Trouble::Refused).or_else(|| shortcuts::taken(&self.st.cfg, action, k).map(Trouble::Taken));
         if let Some(t) = trouble {
             return self.record_keys(Some(Recording { action, about: Some((k, t)) }));
         }
@@ -1854,6 +1855,7 @@ impl App {
         self.commit_field();
         self.st.field = f;
         if let Some(f) = f {
+            self.record_keys(None);
             self.st.drafts.entry(f).or_default();
         }
         self.dirty |= topic::EDIT;

@@ -1,7 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
-use crate::shortcuts::{Action, Combo};
+use crate::shortcuts::{Action, Combo, No};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -139,7 +139,11 @@ impl StartKey {
         self.combo().label()
     }
     pub fn parse(s: &str) -> Self {
-        Combo::parse(s).map_or(Self::Win, Self::of)
+        // Chosen long ago, when programs were not asked whether they need it: it stays.
+        match Combo::parse(s) {
+            Some(k) if k.mods != 0 && k.refused(Action::Start).is_some_and(|n| n != No::Windows) && !crate::shortcuts::is_modifier(k.vk) => Self::Custom { mods: k.mods, vk: k.vk },
+            k => k.map_or(Self::Win, Self::of),
+        }
     }
     pub fn serialize_str(self) -> String {
         match self {

@@ -91,7 +91,11 @@ impl App {
         let idx = self.st.tip_idx % HIDDEN_TIPS.len();
         self.st.tip_idx = (idx + 1) % HIDDEN_TIPS.len();
         let tip = &HIDDEN_TIPS[idx];
-        self.notify_self("smoove-tip", tr(tip.title), self.st.keyed(tr(tip.body)), 12, To::Tip(idx), None);
+        let body = self.st.keyed(tr(tip.body));
+        if body.is_empty() {
+            return;
+        }
+        self.notify_self("smoove-tip", tr(tip.title), body, 12, To::Tip(idx), None);
     }
 
     pub fn open_hidden_tip(&mut self, idx: usize) {

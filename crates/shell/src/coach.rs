@@ -130,6 +130,9 @@ impl App {
             return self.later(Tick::Hint, 2000);
         }
         self.coach.hint = None;
+        if self.st.keyed(features::quicker(h)).is_empty() {
+            return;
+        }
         let today = self.today();
         self.coach.habits.told(h, today);
         self.unsaved.habits = true;

@@ -2060,5 +2060,5 @@ Off together with “Windows key” at the top of this page = Inactif avec « To
 Use it here = Utiliser ici
 Change the keys = Changer les touches
 Back to {} = Revenir à {}
-(no keys) = (aucune touche)
+{} locks the Windows key = {} verrouille la touche Windows
 None = Aucun

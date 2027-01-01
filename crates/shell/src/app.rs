@@ -1527,6 +1527,7 @@ impl App {
             Ev::Active(h, on) if h == self.st.desk => {
                 self.desk_active = on;
                 if !on {
+                    self.record_keys(None);
                     if self.shown.menu.as_ref().is_some_and(|p| p.monitor == self.st.desk) {
                         self.close_menu();
                     }
@@ -2775,7 +2776,8 @@ impl App {
         winkey::want(on && locked || start, self.link.post(Msg::Key));
         let voice_on = crate::voice_ctrl::voice_unlocked(&self.st) && self.st.cfg.voice.enabled;
         let now = shortcuts::Now { game, floating: self.st.floating(), voice: voice_on };
-        let list = if on && !(game && locked) { shortcuts::table(&self.st.cfg, now) } else { vec![] };
+        let mut list = if on { shortcuts::table(&self.st.cfg, now) } else { vec![] };
+        list.retain(|x| x.1 != shortcuts::Action::Start || !(game && locked));
         // While a game is focused, all of these stay off except for the Start key and Alt+Tab if enabled.
         let desk = on && !game;
         let alt_tab = on && g.alt_tab && (!game || games.alt_tab);
@@ -2783,6 +2785,7 @@ impl App {
         let lock = on && (games.win_lock_key || locked || game && games.auto_win_lock);
         keys::set_table(&list);
         keys::START.store(start && !(game && locked), Relaxed);
+        keys::IN_GAME.store(start && game && !locked, Relaxed);
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(volume, Relaxed);
         keys::LOCK_KEYS.store(lock_keys, Relaxed);
@@ -3188,6 +3191,7 @@ impl App {
     fn play(&mut self, game: bool) {
         self.game = game;
         self.st.playing = game;
+        self.record_keys(None);
         self.sync_camera();
         if let Some(svc) = &self.smoovedrop {
             svc.set_paused(game && self.st.cfg.lan_share.pause_in_games);

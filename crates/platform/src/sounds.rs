@@ -141,9 +141,6 @@ fn targets(dir: &Path, s: &Sounds, quiet: bool) -> Vec<RegTarget> {
         let now = RegValue::String(f.to_string_lossy().into_owned());
         all.extend(e.places().map(|key| RegTarget { key, name: String::new(), now: now.clone() }));
     }
-    if !all.is_empty() {
-        all.push(RegTarget { key: r"AppEvents\Schemes".into(), name: String::new(), now: RegValue::String(".Modified".into()) });
-    }
     all
 }
 
@@ -257,11 +254,8 @@ mod tests {
         assert!(targets(&d, &s, false).is_empty());
         // Nobody has chosen anything, but does not want to be disturbed.
         let t = targets(&d, &s, true);
-        let scheme = t.iter().find(|x| x.key == r"AppEvents\Schemes").expect("sets modified scheme");
-        assert_eq!(scheme.now, RegValue::String(".Modified".into()));
-        let events: Vec<_> = t.iter().filter(|x| x.key != r"AppEvents\Schemes").collect();
-        assert_eq!(events.len(), 9);
-        assert!(events.iter().all(|t| t.now == RegValue::String(String::new())));
+        assert_eq!(t.len(), 9);
+        assert!(t.iter().all(|t| t.now == RegValue::String(String::new())));
         s.set = SoundSet::Calm;
         s.choose(SoundEvent::Error, Some(Choice::Set(SoundSet::Windows)));
         s.choose(SoundEvent::Mail, Some(Choice::Own("own-00000001-gone.wav".into())));

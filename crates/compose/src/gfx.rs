@@ -25,6 +25,8 @@ pub struct Gfx {
     pub shared: Rc<Shared>,
     /// Bumped when the graphics device is replaced; every surface must be painted again.
     generation: Cell<u64>,
+    /// Drawings in colour, by where they are in memory.
+    pub(crate) drawings: RefCell<std::collections::HashMap<usize, (u64, ID2D1SvgDocument)>>,
 }
 
 /// Painting happens on the processor: a page is a few milliseconds of work, once, and every
@@ -53,7 +55,16 @@ impl Gfx {
             let d3d = d3d_device()?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            Ok(Rc::new(Gfx {
+                compositor,
+                shared: Rc::new(Shared::new(&factory)?),
+                factory,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
+                surfaces,
+                generation: Cell::new(1),
+                drawings: Default::default(),
+            }))
         }
     }
     /// Only what is needed to measure text.

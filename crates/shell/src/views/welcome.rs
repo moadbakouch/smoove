@@ -166,12 +166,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 ui.p.stroke(r, 10.0, 1.0, border);
                 ui.spot(r, name, 10.0, act).role = Role::Toggle(on);
                 let mut q = r.inset(10.0, 0.0);
-                if island == Island::SmooveDrop {
-                    let ico = q.cut_left(20.0).center(16.0, 16.0);
-                    super::smoovedrop::draw_smoovedrop_icon(ui.p, ico, if on { c.accent } else { c.dim }, None);
-                } else {
-                    ui.p.icon(island_icon(island), q.cut_left(20.0), 14.0, if on { c.accent } else { c.dim });
-                }
+                ui.p.icon(island_icon(island), q.cut_left(20.0), 14.0, if on { c.accent } else { c.dim });
                 q.cut_left(7.0);
                 if on {
                     ui.p.icon(g::CHECK, q.cut_right(16.0), 12.0, c.accent);

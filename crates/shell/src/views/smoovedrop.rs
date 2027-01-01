@@ -12,30 +12,6 @@ use smooth_core::lanshare::{encode_qr_v4_l, StoreLink, TransferDirection, Transf
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-/// Custom left-to-right concentric wave icon for SmooveDrop (distinct from Apple's bottom-to-top AirDrop).
-pub fn draw_smoovedrop_icon(p: &Painter, r: Rect, col: Color, progress: Option<f32>) {
-    let s = r.w.min(r.h);
-    let cy = r.cy();
-    let ox = r.x + s * 0.22;
-    let stroke = (s * 0.095).clamp(1.3, 2.4);
-    p.circle(ox, cy, (s * 0.11).max(1.8), col);
-    for (idx, mult) in [0.27f32, 0.48, 0.69].into_iter().enumerate() {
-        let alpha = match progress {
-            Some(v) => {
-                let threshold = (idx as f32 + 1.0) / 3.0;
-                if v >= threshold - 0.25 {
-                    1.0
-                } else {
-                    0.35
-                }
-            }
-            None => 1.0 - idx as f32 * 0.14,
-        };
-        // 0.12..0.38 turns clockwise from 12 o'clock = cleanly radiating left -> right!
-        p.arc(ox, cy, s * mult, stroke, 0.12, 0.38, col.alpha(alpha));
-    }
-}
-
 /// Render a scannable offline QR matrix inside a crisp white rounded card with quiet zone.
 pub fn draw_qr(p: &Painter, r: Rect, link: StoreLink) {
     let Some(qr) = encode_qr_v4_l(link.url()) else { return };
@@ -86,7 +62,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     // Header: custom left-to-right icon + PC alias (inline rename) + Refresh + Mobile QR
     let mut head = a.cut_top(34.0);
     let ico = head.cut_left(26.0).center(22.0, 22.0);
-    draw_smoovedrop_icon(ui.p, ico, if st.cfg.lan_share.enabled { c.accent } else { c.dim }, st.lan_transfer.as_ref().filter(|t| t.status == TransferStatus::Active).map(|t| t.fraction()));
+    ui.p.icon(g::DROP, ico, 17.0, if st.cfg.lan_share.enabled { c.accent } else { c.dim });
     head.cut_left(6.0);
 
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Devices)));

@@ -332,12 +332,7 @@ pub fn manage_draw(ui: &mut Ui) {
         let w = ui.p.measure(label, 13.0, 600) + 28.0;
         ui.button(head.cut_right(w).center(w, 32.0), None, label, Kind::Primary, Act::FoldersShowOnBar);
     }
-    let badge = head.cut_left(36.0).center(34.0, 34.0);
-    ui.p.fill(badge, 10.0, c.accent.alpha(0.16));
-    ui.p.icon(g::FOLDER, badge, 16.0, c.accent);
-    head.cut_left(12.0);
-    ui.text(tr("App folders"), rect(head.x, head.y + 4.0, head.w, 22.0), 17.5, 600, c.text);
-    ui.text(tr("Group apps, shortcuts, and links into bar menus"), rect(head.x, head.y + 26.0, head.w, 16.0), 11.5, 400, c.faint);
+    super::settings::title(ui, head, Some(Page::Apps), tr("App folders"), tr("Group apps, shortcuts, and links into bar menus"));
 
     a.cut_top(12.0);
     let side_w = (a.w * 0.28).clamp(SIDEBAR_MIN, SIDEBAR_MAX);

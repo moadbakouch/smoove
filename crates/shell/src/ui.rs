@@ -8,7 +8,7 @@ use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
 pub mod g {
-    //! Glyphs of Segoe Fluent Icons.
+    //! Places in `icons.ttf`; what is there stands in `tools/icons.py`.
     pub const SETTINGS: char = '\u{E713}';
     pub const MENU: char = '\u{E700}';
     pub const SEARCH: char = '\u{E721}';
@@ -105,7 +105,46 @@ pub mod g {
     pub const PHONE: char = '\u{E8EA}';
     pub const REFRESH: char = '\u{E72C}';
     pub const QR: char = '\u{ED14}';
-    pub const FLIP: char = '\u{E8AB}';
+    pub const FLIP: char = '\u{E89E}';
+    pub const PLUG: [char; 2] = ['\u{E8CD}', '\u{E8CE}'];
+    pub const DROP: char = '\u{EC05}';
+    pub const GAME_FULL: char = '\u{F8F1}';
+    pub const KEYBOARD_FULL: char = '\u{F8F2}';
+    pub const INFO_FULL: char = '\u{F8F3}';
+    pub const EYE: char = '\u{F700}';
+    pub const PALETTE: char = '\u{F701}';
+    pub const SHAPES: char = '\u{F702}';
+    pub const BLUR: char = '\u{F703}';
+    pub const RESIZE: char = '\u{F704}';
+    pub const TITLE_BAR: char = '\u{F705}';
+    pub const CURSOR: char = '\u{F706}';
+    pub const MOTION: char = '\u{F707}';
+    pub const WIDTH: char = '\u{F708}';
+    pub const LIST: char = '\u{F709}';
+    pub const EMOJI: char = '\u{F70A}';
+    pub const ZOOM: char = '\u{F70B}';
+    pub const CHAT: char = '\u{F70C}';
+    pub const QUIET: char = '\u{F70D}';
+    pub const SCREENSHOT: char = '\u{F70E}';
+    pub const CLIP: char = '\u{F70F}';
+    pub const DEGREES: char = '\u{F711}';
+    pub const IMPORT: char = '\u{F712}';
+    pub const EXPORT: char = '\u{F713}';
+    pub const TAP: char = '\u{F714}';
+    pub const PEOPLE: char = '\u{F715}';
+    pub const WORK: char = '\u{F716}';
+    pub const BORDER: char = '\u{F717}';
+    pub const HOURGLASS: char = '\u{F718}';
+    pub const SORT: char = '\u{F719}';
+    pub const NUMBER: char = '\u{F71A}';
+    pub const QUESTION: char = '\u{F71B}';
+    pub const COLUMNS: char = '\u{F71C}';
+    pub const PANEL: char = '\u{F71D}';
+    pub const SWIPE: char = '\u{F71E}';
+    pub const SHARE_OF: char = '\u{F71F}';
+    pub const DRAG: char = '\u{F720}';
+    pub const LICENCE: char = '\u{F721}';
+    pub const PAINTING: char = '\u{F722}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -754,6 +793,16 @@ pub fn icon_for_folder_item(item: &smooth_core::folders::FolderItem) -> IconRef 
 mod name_tests {
     use super::*;
 
+    #[test]
+    fn every_icon_is_in_the_font() {
+        let src = include_str!("ui.rs");
+        let list = &src[src.find("pub mod g {").unwrap()..src.find("pub enum Role").unwrap()];
+        let all: Vec<char> = list.split("'\\u{").skip(1).filter_map(|t| char::from_u32(u32::from_str_radix(t.split('}').next()?, 16).ok()?)).collect();
+        assert!(all.len() > 120);
+        let fonts = smooth_compose::Gfx::fonts().unwrap();
+        let missing: Vec<_> = all.iter().filter(|c| !fonts.has_icon(**c)).map(|c| format!("{:X}", *c as u32)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
     #[test]
     fn a_small_button_is_easy_to_hit_and_takes_nothing_from_its_neighbour() {
         let spot = |r: Rect| Spot {

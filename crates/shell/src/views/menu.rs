@@ -342,7 +342,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                         i(g::TIMER, tr("30 min"), Act::KeepAwakeFor(1800)),
                         i(g::TIMER, tr("1 hour"), Act::KeepAwakeFor(3600)),
                         i(g::TIMER, tr("2 hours"), Act::KeepAwakeFor(7200)),
-                        i(g::SUN, if st.keep_awake && st.keep_awake_until.is_none() { tr("Indefinite (On)") } else { tr("Indefinite") }, Act::KeepAwakeFor(u64::MAX)),
+                        i(g::PLUG[1], if st.keep_awake && st.keep_awake_until.is_none() { tr("Indefinite (On)") } else { tr("Indefinite") }, Act::KeepAwakeFor(u64::MAX)),
                     ];
                     if st.keep_awake {
                         m.push(None);

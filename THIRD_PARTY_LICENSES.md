@@ -8,6 +8,35 @@ In addition to the Rust crates listed in *Settings → About*, Smoove includes o
 - **License:** Apache License 2.0
 - **Usage:** SmooveDrop implements the LocalSend v2 LAN discovery and HTTPS/HTTP transfer protocol so Windows PCs can exchange files and text directly with the official LocalSend apps on iOS, Android, macOS, Linux, and Windows.
 
+## Fluent UI System Icons
+- **Project:** Fluent UI System Icons (`https://github.com/microsoft/fluentui-system-icons`)
+- **License:** MIT License
+- **Usage:** The icons of Smoove. `crates/compose/assets/icons.ttf` holds the ones in use (made by `tools/icons.py`), and `crates/shell/assets/settings/` the coloured ones of Settings.
+
+```text
+MIT License
+
+Copyright (c) 2020 Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Bundled Android Phone Mirroring
 - **scrcpy** (`https://github.com/Genymobile/scrcpy`) — Apache License 2.0
 - **Android Debug Bridge (`adb`)** — Apache License 2.0

@@ -310,7 +310,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     (left / st.keep_awake_total.max(1) as f32).clamp(0.0, 1.0)
                 });
                 ui.p.ring(ring.cx(), ring.cy(), 12.0, 3.0, frac, c.accent, c.track);
-                super::bar::draw_plug_icon(ui.p, ring.center(13.0, 13.0), c.accent, true);
+                ui.p.icon(g::PLUG[1], ring, 11.5, c.accent);
                 q.cut_left(10.0);
                 let sw = ui.p.measure(tr("Stop"), 13.0, 600) + 28.0;
                 ui.button(q.cut_right(sw).center(sw, 32.0), None, tr("Stop"), Kind::Normal, Act::KeepAwakeFor(0));

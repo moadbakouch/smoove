@@ -344,7 +344,7 @@ mod tests {
             y: 99_999,
             w: 240,
             h: 110,
-            skin: Skin { pal, corners: 1.0, solid: false },
+            skin: Skin { pal, corners: 1.0, solid: false, font: 0 },
             title: String::new(),
             subtitle: String::new(),
             detail: String::new(),

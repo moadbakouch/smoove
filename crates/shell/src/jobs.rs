@@ -445,7 +445,7 @@ pub fn phone_push_pick(link: &Link, serial: String) {
 pub fn phone_resize(link: &Link, preset: os::scrcpy::MirrorSize) {
     let link = link.clone();
     thread("phone-resize", move || {
-        if let Err(e) = os::scrcpy::resize_mirror_window(preset) {
+        if let Err(e) = os::scrcpy::find_mirror_hwnd().ok_or("Phone Mirroring window is not open".to_string()).and_then(|h| os::scrcpy::resize_mirror_window(h, preset)) {
             link.send(Msg::PhoneResult(Err(e)));
         }
     });

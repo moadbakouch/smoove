@@ -41,6 +41,7 @@ pub struct Shared {
     dwrite: IDWriteFactory,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
+    typeface: Cell<u32>,
     round: ID2D1StrokeStyle,
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
@@ -75,6 +76,7 @@ impl Shared {
                 corners: Cell::new(1.0),
                 cuts: Default::default(),
                 formats: Default::default(),
+                typeface: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
             })
@@ -82,10 +84,15 @@ impl Shared {
     }
     /// Empty name: the system's own typeface.
     pub fn set_family(&self, name: &str) {
+        self.typeface.set(self.typeface.get() + 1);
         let sys = name.is_empty() || !self.has_family(name);
         *self.family.borrow_mut() = if sys { ("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into()) } else { (name.into(), name.into()) };
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
+    }
+    /// Changes with every `set_family`.
+    pub fn typeface(&self) -> u32 {
+        self.typeface.get()
     }
     fn has_family(&self, name: &str) -> bool {
         unsafe {

@@ -2560,15 +2560,15 @@ impl App {
         self.st.pal = Palette::with_glass(dark, accent, glass, cfg.look.tint);
         crate::mirror_overlay::restyle(self.skin());
     }
-    /// Whether the shelf is really what was kept. An empty one may be a list that could not be read, and then the copies
+    /// Whether the shelf is really all that was kept. It may have begun anew after a list that could not be read, and then the copies
     /// that seem to belong to nobody are the only thing left of it.
     fn shelf_known(&self) -> bool {
         let list = smooth_platform::util::data_dir().join("shelf.json");
-        !self.st.shelf.items.is_empty() || !list.with_extension("bad").exists() && (!list.exists() || std::fs::read(&list).is_ok())
+        !list.with_extension("bad").exists() && (!self.st.shelf.items.is_empty() || !list.exists() || std::fs::read(&list).is_ok())
     }
     /// The look, for windows that are not one of the screens.
     pub fn skin(&self) -> crate::skin::Skin {
-        crate::skin::Skin { pal: self.st.pal, corners: self.st.cfg.look.corners, solid: self.solid() || !util::win11() }
+        crate::skin::Skin { pal: self.st.pal, corners: self.st.cfg.look.corners, solid: self.solid() || !util::win11(), font: self.gfx.shared.typeface() }
     }
     /// The button, the panel and the place for the PIN go along with the window of a mirrored phone.
     pub fn attach_mirror_overlay(&self, serial: String) {

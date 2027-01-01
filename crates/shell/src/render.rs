@@ -107,7 +107,7 @@ fn live(gfx: &Rc<Gfx>, st: &State, at: &str) -> Result<()> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::*;
     let (x, y) = at.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))).unwrap_or((0, 0));
-    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false };
+    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false, font: 0 };
     unsafe {
         let phone = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), windows::core::w!("stand-in"), WS_POPUP | WS_VISIBLE, x, y, 300, 560, None, None, None, None)?;
         crate::mirror_overlay::open(gfx, skin, String::new(), phone.0 as isize);
@@ -134,7 +134,7 @@ fn live(gfx: &Rc<Gfx>, st: &State, at: &str) -> Result<()> {
 /// What has windows of its own, all on one picture: the frame of a phone, widgets on the desktop, zones.
 fn own(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     use crate::desktop_widgets::{self as desk, WidgetKind, WidgetSpec};
-    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false };
+    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false, font: 0 };
     let (w, h) = (1240.0, 620.0);
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let widget =

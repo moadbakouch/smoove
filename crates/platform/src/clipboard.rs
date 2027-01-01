@@ -113,6 +113,14 @@ pub fn read(owner: isize) -> Option<Clip> {
     read_changed(owner, &mut 0)
 }
 
+/// Text that somebody pastes by hand. What a program marks as not for a history, such as a password, counts too.
+pub fn paste(owner: isize) -> Option<String> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0))
+    }
+}
+
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {

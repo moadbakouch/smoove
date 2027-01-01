@@ -232,10 +232,14 @@ thread_local! {
 fn with<R>(f: impl FnOnce(&mut Frame) -> R) -> Option<R> {
     STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
 }
+/// Nothing stays behind, not even what was taken back with the Backspace key.
 fn wipe(s: &mut String) {
-    // Zeros are still text.
-    unsafe { s.as_bytes_mut() }.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
     s.clear();
+    wipe_rest(s);
+}
+fn wipe_rest(s: &mut String) {
+    let room = unsafe { s.as_mut_vec() }.spare_capacity_mut();
+    room.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, std::mem::MaybeUninit::new(0)) });
 }
 
 impl Frame {
@@ -301,7 +305,7 @@ pub fn wait(link: &Link, serial: String) {
 fn look_for_it(link: Link, serial: String) {
     smooth_platform::util::thread("mirror-wait", move || {
         for _ in 0..45 {
-            if let Some(h) = scrcpy::find_mirror_hwnd() {
+            if let Some(h) = scrcpy::find_mirror_of(&serial) {
                 return link.send(Msg::Mirror(serial, h));
             }
             std::thread::sleep(Duration::from_millis(120));
@@ -309,8 +313,11 @@ fn look_for_it(link: Link, serial: String) {
     });
 }
 
-/// It is there.
+/// It is there. `serial` is a guess if the window was not started by this Smoove; empty: nobody knows.
 pub fn open(gfx: &Rc<Gfx>, skin: Skin, serial: String, mirror: isize) {
+    // Keys, files and the PIN must never go to another phone than the one in the window.
+    let before = with(|s| (s.mirror == hwnd(mirror) && !s.serial.is_empty()).then(|| s.serial.clone())).flatten();
+    let serial = scrcpy::serial_of(mirror).filter(|s| !s.is_empty()).or(before).unwrap_or(serial);
     let same = with(|s| {
         let same = s.mirror == hwnd(mirror) && s.serial == serial;
         if same {
@@ -406,10 +413,14 @@ fn sync_positions() {
         let mut r = RECT::default();
         if minimized || (!ours && !s.topmost && !s.drawer_open && !s.unlock_shown) || GetWindowRect(s.mirror, &mut r).is_err() {
             s.unlock_shown &= !minimized;
+            if minimized && !s.pin.is_empty() {
+                wipe(&mut s.pin);
+                s.paint_unlock();
+            }
             return Ok(Plan { wins, burger: None, drawer: None, unlock: minimized.then_some(None), opened: false });
         }
         let scale = scale_at(&r);
-        if scale != s.scale || s.burger.stale() {
+        if scale != s.scale || [&s.burger, &s.drawer, &s.unlock].iter().any(|p| p.stale()) {
             s.scale = scale;
             s.restyle();
         }
@@ -540,7 +551,7 @@ fn run(act: Do) {
     match act {
         Do::Close | Do::Unlock => {}
         Do::Topmost => {
-            scrcpy::set_mirror_topmost(topmost);
+            scrcpy::set_mirror_topmost(mirror, topmost);
         }
         Do::Key(code) => phone(|s, code| drop(scrcpy::send_keyevent(s, code)), code),
         Do::Notifications => phone(|s, _| drop(scrcpy::expand_notifications(s)), 0),
@@ -552,10 +563,10 @@ fn run(act: Do) {
             }
         }),
         Do::Resize(size) => {
-            let _ = scrcpy::resize_mirror_window(size);
+            let _ = scrcpy::resize_mirror_window(mirror, size);
         }
         Do::Shortcut(vk, shift) => smooth_platform::util::thread("mirror-key", move || {
-            scrcpy::send_scrcpy_shortcut(vk, shift);
+            scrcpy::send_scrcpy_shortcut(mirror, vk, shift);
             unsafe {
                 let _ = SetForegroundWindow(hwnd(mirror));
             }
@@ -657,25 +668,44 @@ unsafe extern "system" fn unlock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => dismiss(),
         WM_CHAR => {
             let c = w.0 as u32;
-            let pasted = match c {
+            let mut pasted = match c {
                 // From a password manager, for example.
-                CTRL_V => match clipboard::read(h.0 as isize) {
-                    Some(clipboard::Clip::Text(s)) => s,
-                    _ => return LRESULT(0),
+                CTRL_V => match clipboard::paste(h.0 as isize) {
+                    Some(s) => s,
+                    None => return LRESULT(0),
                 },
                 _ => char::from_u32(c).filter(|c| !c.is_control()).map_or(String::new(), |c| c.to_string()),
             };
             with(|s| {
                 if c == VK_BACK.0 as u32 {
                     s.pin.pop();
+                    wipe_rest(&mut s.pin);
                 }
                 let room = MOST.saturating_sub(s.pin.len());
                 s.pin.extend(pasted.trim_end_matches(['\r', '\n']).chars().filter(|c| !c.is_control()).take(room));
                 s.paint_unlock();
             });
+            wipe(&mut pasted);
         }
         WM_CLOSE => dismiss(),
         _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_left_of_a_pin() {
+        let mut pin = String::with_capacity(16);
+        pin.extend("4711".chars());
+        pin.pop();
+        wipe_rest(&mut pin);
+        let all = |s: &String| unsafe { std::slice::from_raw_parts(s.as_ptr(), 4) }.to_vec();
+        assert_eq!(all(&pin), b"471\0");
+        wipe(&mut pin);
+        assert!(pin.is_empty() && pin.capacity() >= 16 && all(&pin) == [0; 4]);
+    }
 }

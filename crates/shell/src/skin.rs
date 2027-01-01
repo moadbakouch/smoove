@@ -21,6 +21,8 @@ pub struct Skin {
     pub corners: f32,
     /// Nothing shines through, because Windows or the user wants it so.
     pub solid: bool,
+    /// Which typeface, as a number that changes with it.
+    pub font: u32,
 }
 
 /// A window that is one piece of glass. It goes away with this.

@@ -208,6 +208,16 @@ pub fn undo_theme() -> bool {
     changed
 }
 
+/// Write these values and remember what was there before.
+pub fn apply_part(part: Part, targets: &[RegTarget]) -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    apply_reg_part_in(&ledger_path(), HKEY_CURRENT_USER, part, targets)
+}
+pub fn undo_part(part: Part) -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    undo_part_in(&ledger_path(), HKEY_CURRENT_USER, part)
+}
+
 /// Whether `part` currently has an active backup in `match_windows.json`.
 pub fn is_part_active(part: Part) -> bool {
     let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());

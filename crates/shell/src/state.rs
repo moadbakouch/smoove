@@ -296,6 +296,7 @@ impl Page {
                 (to.general.desktop_menu, to.general.desktop_icons, to.general.file_menu, to.general.explorer_normal_click, to.general.titlebar_menu) =
                     (c.general.desktop_menu, c.general.desktop_icons, c.general.file_menu, c.general.explorer_normal_click, c.general.titlebar_menu);
                 (to.general.preview_key, to.general.shortcuts_v12) = (c.general.preview_key, c.general.shortcuts_v12);
+                to.gestures = c.gestures;
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -457,6 +458,8 @@ pub enum Slide {
     FilmX,
     FilmY,
     FilmVolume,
+    GestureDistance,
+    GestureTap,
     PillSize,
     Corners,
     Tint,
@@ -721,6 +724,11 @@ pub enum Act {
     KeysRecord(Action),
     /// Take these, if nothing speaks against it.
     KeysTry(Action, Combo),
+    /// Show what a gesture can do, or hide that.
+    GestureOpen(smooth_core::gestures::Gesture),
+    GestureRecord(smooth_core::gestures::Gesture),
+    /// Only show what the fingers do, without doing it.
+    GestureTry,
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
@@ -1712,6 +1720,12 @@ pub struct State {
     pub clips_extra_sel: usize,
     /// The settings wait for new keys.
     pub recording: Option<Recording>,
+    /// There is a touchpad that tells where the fingers are.
+    pub touchpad: bool,
+    /// The gesture whose list is open in the settings, and the one that waits for keys.
+    pub gesture_open: Option<smooth_core::gestures::Gesture>,
+    pub gesture_keys: Option<smooth_core::gestures::Gesture>,
+    pub pad_try: Option<crate::gestures::PadTry>,
     /// Real-time per-app Focus Time tracking (`focus_time.json`).
     pub focus_time: smooth_core::productivity::FocusTime,
     /// Goal tracking & deadline countdowns (`goals.json`).
@@ -2015,6 +2029,10 @@ impl State {
             symbol_cat: smooth_core::emoji::SymbolCat::Recent,
             clips_extra_sel: 0,
             recording: None,
+            touchpad: false,
+            gesture_open: None,
+            gesture_keys: None,
+            pad_try: None,
             focus_time: smooth_core::productivity::FocusTime::default(),
             goals: smooth_core::productivity::GoalsStore::default(),
             pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
@@ -2687,6 +2705,15 @@ mod tests {
 folder = "D:/Wall"
 [[wallpaper.films]]
 path = "D:/Wall/sea.mp4"
+[gestures]
+enabled = true
+quiet_windows = false
+distance = 20.0
+tap = 300
+reversed = true
+slide = true
+[gestures.deeds]
+3-tap = "mute"
 [general]
 language = "fr"
 name = "Ola"
@@ -2917,7 +2944,7 @@ warn = false
         c.lan_share.pin = "1234".into();
         c.lan_share.pause_in_games = false;
         c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Both;
-        c.qos = smooth_core::qos::QosCfg { unit: smooth_core::qos::NetSpeedUnit::Mbps, presets_bps: [1_000_000, 8_000_000, 50_000_000] };
+        c.qos = smooth_core::qos::QosCfg { unit: smooth_core::qos::NetSpeedUnit::Mbps, presets_bps: [1_000_000, 8_000_000, 50_000_000], two_lines: true };
         c.camera = smooth_core::config::CameraCfg { preferred_device: "USB Cam".into(), mirrored: false };
         c.voice = VoiceCfg {
             enabled: true,

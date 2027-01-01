@@ -129,6 +129,25 @@ pub fn ordered_network_apps(st: &State) -> Vec<smooth_platform::stats::NetApp> {
     live.truncate(5);
     live
 }
+/// What an app takes in and gives out, at the right end of `q`.
+fn speeds(ui: &mut Ui, q: &mut Rect, down: f64, up: f64) {
+    let (c, cfg) = (ui.c, &ui.st.cfg.qos);
+    if cfg.two_lines {
+        let lines = [(format!("↓ {}", smooth_core::qos::format_live_rate(down, cfg.unit)), c.accent), (format!("↑ {}", smooth_core::qos::format_live_rate(up, cfg.unit)), c.good)];
+        let w = lines.iter().map(|l| ui.p.measure(&l.0, 11.0, 600)).fold(0.0, f32::max).ceil() + 2.0;
+        let r = q.cut_right(w);
+        for (i, (s, col)) in lines.iter().enumerate() {
+            ui.right(s, rect(r.x, r.cy() - 15.0 + 15.0 * i as f32, r.w, 15.0), 11.0, 600, *col);
+        }
+    } else {
+        let (d, u, unit) = smooth_core::qos::format_pair(down, up, cfg.unit);
+        for (s, col) in [(format!(" {unit}"), c.dim), (format!("↑ {u}"), c.good), (" · ".into(), c.faint), (format!("↓ {d}"), c.accent)] {
+            let r = q.cut_right(ui.p.measure(&s, 11.5, 600).ceil() + 1.0);
+            ui.text(&s, r, 11.5, 600, col);
+        }
+    }
+    q.cut_right(6.0);
+}
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
 }
@@ -234,7 +253,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             if !apps.is_empty() {
                 a.cut_top(10.0);
                 let mut hdr = a.cut_top(16.0);
-                ui.text(tr("Active network apps"), hdr.cut_left(hdr.w), 11.5, 600, c.dim);
+                let about = tr("Estimated");
+                ui.right(about, hdr.cut_right(ui.p.measure(about, 11.0, 400).ceil() + 2.0), 11.0, 400, c.faint);
+                ui.text(tr("Active network apps"), hdr, 11.5, 600, c.dim);
                 let own = std::process::id();
                 let kw = end_task_width(ui);
                 for app in apps {
@@ -251,10 +272,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                         inner.cut_right(6.0);
                     }
                     if app.rate_bps > 1024.0 {
-                        let spd = smooth_core::qos::format_live_rate(app.rate_bps, unit);
-                        let sw = ui.p.measure(&spd, 11.5, 600) + 6.0;
-                        ui.right(&spd, inner.cut_right(sw), 11.5, 600, c.accent);
-                        inner.cut_right(4.0);
+                        speeds(ui, &mut inner, app.down, app.up);
                     }
                     ui.text(&st.app_name(&app.exe), inner, 12.5, 500, c.text);
                 }
@@ -1116,7 +1134,8 @@ mod app_media_tests {
 
         // Network flyout grows cleanly when a >1 MB/s top app is present.
         let s_idle = size(&st, ctx, &What::Widget(Island::Network));
-        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 1.5 * 1024.0 * 1024.0 });
+        st.net_top =
+            Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 1.5 * 1024.0 * 1024.0, down: 1.5 * 1024.0 * 1024.0, up: 0.0 });
         let s_busy = size(&st, ctx, &What::Widget(Island::Network));
         assert!(s_busy.1 > s_idle.1 + 60.0);
         gfx.offscreen(s_busy.0.ceil() as u32, s_busy.1.ceil() as u32, 1.0, |p| {
@@ -1148,7 +1167,7 @@ mod app_media_tests {
             smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![(1200, 1)], cpu: 0.08, memory: 200 << 20 },
             smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![(std::process::id(), 1)], cpu: 0.01, memory: 40 << 20 },
         ];
-        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 12_500_000.0 });
+        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 12_500_000.0, down: 12_500_000.0, up: 0.0 });
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         for island in [Island::Cpu, Island::Memory, Island::Network] {
             let what = What::Widget(island);
@@ -1225,8 +1244,8 @@ mod app_media_tests {
         st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
         st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
         st.net_apps = vec![
-            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0 },
-            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0 },
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0, down: 5_000_000.0, up: 0.0 },
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0, down: 100_000.0, up: 0.0 },
         ];
         st.controllers.push(smooth_platform::controllers::ControllerInfo {
             id: "bt-ps5".into(),
@@ -1315,8 +1334,8 @@ mod app_media_tests {
 
         // Same for Network apps (high-to-low + hover-frozen).
         st.net_apps = vec![
-            smooth_platform::stats::NetApp { exe: "a.exe".into(), pids: vec![(1, 1)], rate_bps: 200_000.0 },
-            smooth_platform::stats::NetApp { exe: "b.exe".into(), pids: vec![(2, 2)], rate_bps: 9_000_000.0 },
+            smooth_platform::stats::NetApp { exe: "a.exe".into(), pids: vec![(1, 1)], rate_bps: 200_000.0, down: 200_000.0, up: 0.0 },
+            smooth_platform::stats::NetApp { exe: "b.exe".into(), pids: vec![(2, 2)], rate_bps: 9_000_000.0, down: 9_000_000.0, up: 0.0 },
         ];
         st.stats_pill_hovered = false;
         let net_unhovered = ordered_network_apps(&st);

@@ -7,6 +7,8 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
+- **Touchpad gestures**: swipe, tap and pinch with three or four fingers to switch desktops or stages, open panels, control music, or press keys of your own. Rest three fingers and slide for volume and brightness. Everything is under *Settings → Shortcuts*, with a place to try it first. Needs a precision touchpad.
+- **Download and upload for every app** in the Network pill, each with its own number. They are estimates, because Windows keeps the exact ones to administrators.
 - **Workspaces can close other apps**: switch it on under *Settings → Windows → Workspaces*, and apps that are not part of the workspace are asked to close. What sits in the tray stays there, and an app with unsaved work can still ask you first.
 - **Workspaces remember StageFlow**: a saved workspace brings its stages back, groups included.
 - **Both right-click menus of Windows**: *Show more options* opens the classic menu, and the one of Windows 11 is a click away too.

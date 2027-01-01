@@ -512,6 +512,26 @@ fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(v.0 as u32, MAPVK_VK_TO_VSC) as u16 };
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, wScan: scan, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } }
 }
+/// Press these keys for the user, for a gesture that stands for them.
+pub fn send(c: smooth_core::shortcuts::Combo) {
+    if !smooth_core::gestures::sendable(c) {
+        return;
+    }
+    use smooth_core::config::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+    let held: Vec<VIRTUAL_KEY> = [(MOD_CTRL, VK_LCONTROL), (MOD_SHIFT, VK_LSHIFT), (MOD_ALT, VK_LMENU), (MOD_WIN, VK_LWIN)].iter().filter(|m| c.mods & m.0 != 0).map(|m| m.1).collect();
+    let extended = matches!(c.vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5D | 0x6F);
+    let key = |up| {
+        let mut i = press(VIRTUAL_KEY(c.vk), up);
+        if extended {
+            unsafe { i.Anonymous.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY };
+        }
+        i
+    };
+    let list: Vec<INPUT> = held.iter().map(|v| press(*v, false)).chain([key(false), key(true)]).chain(held.iter().rev().map(|v| press(*v, true))).collect();
+    unsafe {
+        SendInput(&list, size_of::<INPUT>() as i32);
+    }
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {

@@ -479,6 +479,7 @@ pub struct Config {
     pub camera: CameraCfg,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub wallpaper: crate::live::WallCfg,
+    pub gestures: crate::gestures::GestureConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1355,6 +1356,7 @@ impl Config {
             camera: section(&t, "camera"),
             shortcuts: section(&t, "shortcuts"),
             wallpaper: section(&t, "wallpaper"),
+            gestures: section(&t, "gestures"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1393,6 +1395,7 @@ impl Config {
     }
     pub fn repair(&mut self) {
         self.wallpaper.repair();
+        self.gestures = std::mem::take(&mut self.gestures).sane();
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         self.bar.folds.retain(|_, v| v.is_finite());

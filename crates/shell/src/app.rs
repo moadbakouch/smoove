@@ -1568,7 +1568,7 @@ impl App {
             Ev::Active(h, on) if h == self.st.desk => {
                 self.desk_active = on;
                 if !on {
-                    self.record_keys(None);
+                    self.pad_done();
                     if self.shown.menu.as_ref().is_some_and(|p| p.monitor == self.st.desk) {
                         self.close_menu();
                     }
@@ -1865,6 +1865,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Pad(p) => self.pad(p),
             Msg::Track(ms) => {
                 let sources_changed = st.media_sources != ms.sources;
                 st.media_sources = ms.sources;
@@ -2812,6 +2813,7 @@ impl App {
 
     /// Sync keyboard hook state for normal desktop use, Win-key lock, and genuine game isolation.
     pub fn sync_keys(&mut self) {
+        self.sync_trackpad();
         let g = &self.st.cfg.general;
         let games = &self.st.cfg.games;
         let on = !self.run.trial;
@@ -2836,8 +2838,9 @@ impl App {
         self.st.win_locked = locked;
         keys::WIN_LOCKED.store(locked, Relaxed);
         keys::WIN_LOCK_KEY.store(on && games.win_lock_key, Relaxed);
-        keys::RECORD.store(self.st.recording.is_some(), Relaxed);
-        if self.st.recording.is_some() {
+        let waits = self.st.recording.is_some() || self.st.gesture_keys.is_some();
+        keys::RECORD.store(waits, Relaxed);
+        if waits {
             // The hook hands over what is pressed in the settings, and does nothing else meanwhile.
             winkey::want(false, self.link.post(Msg::Key));
             keys::VOICE_WIN.store(false, Relaxed);
@@ -3273,7 +3276,7 @@ impl App {
     fn play(&mut self, game: bool) {
         self.game = game;
         self.st.playing = game;
-        self.record_keys(None);
+        self.pad_done();
         self.sync_camera();
         if let Some(svc) = &self.smoovedrop {
             svc.set_paused(game && self.st.cfg.lan_share.pause_in_games);
@@ -3643,7 +3646,7 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
-        self.record_keys(None);
+        self.pad_done();
         self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
@@ -3736,7 +3739,7 @@ impl App {
         self.launch = None;
         self.set_field(None);
         self.show_focus(None);
-        self.record_keys(None);
+        self.pad_done();
         let win = std::mem::take(&mut self.st.desk);
         self.desk_at = win::bounds(win).map(|b| (b.0, b.1)).or(self.desk_at);
         self.shown.desk = None;
@@ -3821,6 +3824,9 @@ impl App {
             self.voice_cancel();
         }
         if let What::Settings(page) = what {
+            if page != Page::Keys {
+                self.pad_done();
+            }
             if self.panel() == Some(&What::Preview) {
                 self.close_preview();
             }
@@ -5996,6 +6002,9 @@ impl App {
         if was.home.media_disabled != now.home.media_disabled {
             let _ = self.to.media.send(media::Cmd::Ignore(now.home.media_disabled.clone()));
         }
+        if was.gestures != now.gestures {
+            self.sync_trackpad();
+        }
         let other_keys = was.general.start_key != now.general.start_key || was.shortcuts != now.shortcuts;
         if other_keys {
             self.record_keys(None);
@@ -6505,6 +6514,7 @@ impl App {
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
+        os::trackpad::end();
         os::shell_menu::stop_hook();
         crate::mirror_overlay::stop();
         self.preview_media_stop();

@@ -33,6 +33,7 @@ pub enum ShellMenuKind {
 /// Everything that arrives from other threads.
 pub enum Msg {
     Key(os::keys::Key),
+    Pad(os::trackpad::Pad),
     Track(os::media::MediaState),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),

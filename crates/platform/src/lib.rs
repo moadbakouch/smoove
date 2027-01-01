@@ -42,6 +42,7 @@ pub mod sqlite;
 pub mod stats;
 pub mod system_tools;
 pub mod taskbar;
+pub mod trackpad;
 pub mod tray;
 pub mod util;
 pub mod voice;

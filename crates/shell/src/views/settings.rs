@@ -510,6 +510,13 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
     ("reset default", g::RESTART),
+    ("gesture quiet", g::QUIET),
+    ("gesture distance", g::WIDTH),
+    ("gesture tap", g::TAP),
+    ("gesture reversed", g::SWITCH),
+    ("gesture slide", g::VOLUME[3]),
+    ("gesture usual", g::RESTART),
+    ("gesture", g::TAP),
     ("live wallpaper", g::PICTURE),
     ("voice microphone", g::MIC),
     ("voice speaker", g::SPEAKER),
@@ -1002,6 +1009,57 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if changed {
             let usual = tr("Back to {}").replace("{}", &if a.numbered() { format!("{}…9", a.usual().label()) } else { a.usual().label() });
             self.ui.icon_button(q.cut_right(36.0).center(32.0, 32.0), g::RESTART, &usual, Act::KeysTry(a, a.usual())).tip = Some(usual.clone());
+        }
+    }
+    /// What a gesture does. A click opens everything it could do.
+    fn gesture(&mut self, x: smooth_core::gestures::Gesture, name: &str, glyph: char, deed: &str) {
+        use crate::gestures::deed_name;
+        use smooth_core::gestures::Deed;
+        let st = self.ui.st;
+        let (open, waits) = (st.gesture_open == Some(x), st.gesture_keys == Some(x));
+        self.glyph = Some(glyph);
+        self.tags("gesture touchpad trackpad swipe tap pinch fingers assign action");
+        let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(deed, 13.0, 600) + 26.0 };
+        if let Some(r) = self.card(name, "", w) {
+            let q = r.inset(ROW_PAD, 0.0);
+            self.ui.text(deed, rect(q.right() - w, q.y, w - 24.0, q.h), 13.0, 600, self.ui.c.dim);
+            self.ui.p.icon(if open { g::UP } else { g::DOWN }, rect(q.right() - 14.0, q.y, 14.0, q.h), 11.0, self.ui.c.dim);
+            self.ui.spot(r, name, ROW_RADIUS, Act::GestureOpen(x)).detail = deed.into();
+        }
+        if !open || !self.is_normal() {
+            return;
+        }
+        let now = st.cfg.gestures.deeds.of(x);
+        let mut list: Vec<(String, bool, Act, u8)> = vec![];
+        let set = |d: Deed| Act::Set(Rc::new(move |c: &mut Config| c.gestures.deeds.put(x, d)));
+        list.push((deed_name(Deed::Nothing), now == Deed::Nothing, set(Deed::Nothing), 0));
+        list.extend(Deed::LIST.iter().map(|(d, group)| (deed_name(*d), now == *d, set(*d), *group)));
+        let keys = match now {
+            _ if waits => tr("Press keys…").to_string(),
+            Deed::Keys(k) => format!("{}: {}", tr("Keys"), k.label()),
+            _ => tr("Record keys…").to_string(),
+        };
+        list.push((keys, waits || matches!(now, Deed::Keys(_)), Act::GestureRecord(x), 4));
+        // Side by side for as long as there is room; each kind begins a new line.
+        let all = self.a.w - 2.0 * ROW_PAD;
+        let (mut left, mut top, mut group) = (0.0, 0.0, 0);
+        let mut places = vec![];
+        for (label, _, _, kind) in &list {
+            let w = (self.ui.p.measure(label, 12.5, 600) + 24.0).min(all);
+            if left > 0.0 && left + w > all || *kind != group {
+                (left, top) = (0.0, top + if *kind != group { 44.0 } else { 38.0 });
+            }
+            group = *kind;
+            places.push((left, top, w));
+            left += w + 6.0;
+        }
+        let Some(r) = self.slot(top + 32.0 + 24.0) else { return };
+        for ((label, on, act, _), (x, y, w)) in list.into_iter().zip(places) {
+            let b = rect(r.x + ROW_PAD + x, r.y + 12.0 + y, w, 32.0);
+            let c = self.ui.c;
+            self.ui.p.fill(b, 10.0, if on { c.accent } else { c.track });
+            self.ui.center(&label, b, 12.5, 600, if on { c.on_accent } else { c.text });
+            self.ui.spot(b, &label, 10.0, act).detail = name.into();
         }
     }
     /// One of several, each with a row of its own.
@@ -1751,6 +1809,8 @@ fn rows(l: &mut List, p: Page) {
                         (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
                     ],
                 );
+                l.tags("network speed app rows two lines compact download upload")
+                    .toggle(tr("Download and upload below each other"), tr("For each app in the Network pill"), cfg.qos.two_lines, |c| c.qos.two_lines ^= true);
             });
             l.group(tr("Deep Uninstaller"), |l| {
                 let installed = smooth_platform::bcu::bcu_console_path().is_some();
@@ -2713,6 +2773,7 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("reset default shortcuts hotkey keys").button(tr("Usual keys for all shortcuts"), tr("The switches stay as they are"), tr("Reset"), Act::Set(Rc::new(shortcuts::reset)));
                 });
             }
+            l.group(tr("Touchpad gestures"), gestures);
             l.group(tr("Files and desktop"), |l| {
                 l.tags("smoove preview space spacebar quicklook file viewer image pdf markdown zip").toggle(
                     tr("Smoove Preview (Space)"),
@@ -3083,6 +3144,71 @@ fn block(l: &mut List, i: usize) {
 }
 
 /// Limits from anywhere, in the format of `usage::own`.
+/// Three and four fingers: what they do, and a place to try them.
+fn gestures(l: &mut List) {
+    use crate::gestures::{deed_name, event_name, gesture_glyph, gesture_name};
+    use smooth_core::gestures::{Gesture, GestureConfig};
+    const T: &str = "gesture touchpad trackpad swipe three four fingers precision";
+    let st = l.ui.st;
+    let c = &st.cfg.gestures;
+    let sub = if st.touchpad { tr("Three and four fingers do what you choose. They rest during games") } else { tr("Smoove finds no precision touchpad on this PC. They work once there is one") };
+    l.tags(T).toggle(tr("Touchpad gestures"), sub, c.enabled, |c| c.gestures.enabled ^= true);
+    if !c.enabled {
+        return;
+    }
+    l.tags("gesture quiet windows conflict twice touchpad trackpad").toggle(
+        tr("Only the gestures of Smoove"),
+        tr("Turns off what Windows does with three and four fingers, and gives it back later. Sign out once if Windows still reacts"),
+        c.quiet_windows,
+        |c| c.gestures.quiet_windows ^= true,
+    );
+    for x in Gesture::ALL {
+        l.gesture(x, gesture_name(x), gesture_glyph(x), &deed_name(c.deeds.of(x)));
+    }
+    l.tags("gesture slide volume brightness three fingers hold touchpad trackpad").toggle(
+        tr("Rest three fingers, then slide"),
+        tr("To the side for the volume, up and down for the brightness"),
+        c.slide,
+        |c| c.gestures.slide ^= true,
+    );
+    l.tags("gesture reversed natural direction touchpad trackpad").toggle(tr("The other way round"), tr("Swipes count in the opposite direction"), c.reversed, |c| c.gestures.reversed ^= true);
+    let part = |v: f32, (a, b): (f32, f32)| (v - a) / (b - a);
+    l.tags("gesture distance sensitivity deadzone touchpad trackpad").slider(
+        tr("How far to swipe"),
+        tr("Shorter reacts sooner, longer makes fewer mistakes"),
+        part(c.distance, GestureConfig::DISTANCE),
+        &format!("{:.0} mm", c.distance),
+        Slide::GestureDistance,
+    );
+    let (a, b) = GestureConfig::TAP;
+    l.tags("gesture tap speed touchpad trackpad").slider(tr("How long a tap may take"), "", part(c.tap as f32, (a as f32, b as f32)), &format!("{} ms", c.tap), Slide::GestureTap);
+    if !c.deeds.is_usual() {
+        l.tags("gesture usual reset default touchpad trackpad").button(
+            tr("Usual gestures"),
+            tr("Everything above does what it did at first"),
+            tr("Reset"),
+            Act::Set(Rc::new(|c| c.gestures.deeds = Default::default())),
+        );
+    }
+    let trying = st.pad_try.as_ref();
+    l.tags("gesture try test live touchpad trackpad").button(
+        tr("Try them out"),
+        if trying.is_some() { tr("Put your fingers on the touchpad. Nothing happens but what you see here") } else { tr("Shows what Smoove understands, without doing it") },
+        if trying.is_some() { tr("Done") } else { tr("Try") },
+        Act::GestureTry,
+    );
+    let Some(t) = trying else { return };
+    let Some(r) = l.space(96.0) else { return };
+    let c = l.ui.c;
+    // As many dots as there are fingers.
+    for i in 0..4 {
+        let dot = rect(r.cx() - 62.0 + 34.0 * i as f32, r.y + 18.0, 22.0, 22.0);
+        l.ui.p.fill(dot, 11.0, if i < t.fingers as i32 { c.accent } else { c.track });
+    }
+    let said = t.last.map_or_else(|| tr("Waiting for your fingers").to_string(), |e| event_name(&st.cfg.gestures, e));
+    l.ui.center(&said, rect(r.x + ROW_PAD, r.y + 54.0, r.w - 2.0 * ROW_PAD, 24.0), 13.5, 600, if t.last.is_some() { c.text } else { c.dim });
+}
+
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 /// Colours to choose from, "A" for automatic, and the two ways to any other one.

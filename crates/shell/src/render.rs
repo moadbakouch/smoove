@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty settings-record settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -889,6 +889,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::SettingsSearch);
             What::Settings(Page::General)
         }
+        "settings-gestures" => {
+            use smooth_core::gestures::{Dir, Event, Gesture};
+            (st.cfg.gestures.enabled, st.touchpad) = (true, true);
+            st.gesture_open = Some(Gesture::Swipe(3, Dir::Up));
+            (st.settings_focus, st.settings_focus_pending) = (Some("Touchpad gestures"), true);
+            st.pad_try = Some(crate::gestures::PadTry { fingers: 3, last: Some(Event::Did(Gesture::Swipe(3, Dir::Left))) });
+            What::Settings(Page::Keys)
+        }
         "settings-record" | "settings-taken" => {
             use smooth_core::config::{MOD_CTRL, MOD_WIN};
             use smooth_core::shortcuts::{give, Action, Combo};
@@ -1160,7 +1168,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let up = out.scroll_to.unwrap_or(0.0).min(h - r.h).max(0.0);
+            p.inner(rect(r.x, r.y - up, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -1406,6 +1415,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let disk = |letter, label: &str, free, total| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB };
     st.stats = os::stats::Stats { ready: true, cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
+    st.net_apps = [(r"C:\Program Files\BraveSoftware\brave.exe", 1.1e6, 6.4e4), (r"C:\Apps\Discord\Discord.exe", 2.1e5, 2.4e4), (r"C:\Apps\Spotify\Spotify.exe", 9e4, 4e3)]
+        .map(|(exe, down, up)| os::stats::NetApp { exe: exe.into(), pids: vec![(4242, 1)], rate_bps: down + up, down, up })
+        .into();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()

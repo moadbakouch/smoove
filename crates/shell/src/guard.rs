@@ -59,6 +59,7 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             smooth_platform::match_win::reset_all_dwm();
+            smooth_platform::trackpad::quiet_windows(false);
             notify::restore_banners();
             return taskbar::restore();
         };
@@ -100,6 +101,7 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
         smooth_platform::match_win::reset_all_dwm();
+        smooth_platform::trackpad::quiet_windows(false);
         notify::restore_banners();
         taskbar::restore();
     }

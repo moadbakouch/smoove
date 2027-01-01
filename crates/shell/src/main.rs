@@ -11,6 +11,7 @@ mod drop;
 mod every_folder;
 #[cfg(test)]
 mod every_search;
+mod gestures;
 mod guard;
 mod icons;
 mod incoming;

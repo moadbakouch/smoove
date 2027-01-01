@@ -1,4 +1,5 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+use smooth_core::qos::Activity;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -47,7 +48,17 @@ pub struct Process {
 pub struct NetApp {
     pub exe: String,
     pub pids: Vec<(u32, u64)>,
+    /// Both directions together.
     pub rate_bps: f64,
+    pub down: f64,
+    pub up: f64,
+}
+impl NetApp {
+    /// An app that moves `rate` of everything that goes in and out, divided the way the whole is.
+    pub fn part_of(exe: String, pids: Vec<(u32, u64)>, rate_bps: f64, nic: (f64, f64)) -> Self {
+        let down = rate_bps * nic.0 / (nic.0 + nic.1).max(1.0);
+        Self { exe, pids, rate_bps, down, up: (rate_bps - down).max(0.0) }
+    }
 }
 
 #[derive(Default)]
@@ -199,7 +210,7 @@ impl Sampler {
             self.per_proc_io.clear();
             return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
                 let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
-                NetApp { exe, pids, rate_bps }
+                NetApp::part_of(exe, pids, rate_bps, (nic_down, nic_up))
             });
         }
 
@@ -207,7 +218,7 @@ impl Sampler {
         if net_pids.is_empty() {
             return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
                 let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
-                NetApp { exe, pids, rate_bps }
+                NetApp::part_of(exe, pids, rate_bps, (nic_down, nic_up))
             });
         }
 
@@ -221,7 +232,7 @@ impl Sampler {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
                 return self.net_tracker.update(nic_total, None).map(|(exe, rate_bps)| {
                     let pids = if self.last_net_pids.0.eq_ignore_ascii_case(&exe) { self.last_net_pids.1.clone() } else { vec![] };
-                    NetApp { exe, pids, rate_bps }
+                    NetApp::part_of(exe, pids, rate_bps, (nic_down, nic_up))
                 });
             };
             let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -340,7 +351,7 @@ impl Sampler {
                 }
             });
             self.last_net_pids = (exe.clone(), pids.clone());
-            NetApp { exe, pids, rate_bps }
+            NetApp::part_of(exe, pids, rate_bps, (nic_down, nic_up))
         })
     }
 
@@ -353,10 +364,9 @@ impl Sampler {
             return Vec::new();
         }
         let now = Instant::now();
-        let nic_total = (nic_down + nic_up).max(0.0);
         let dt = self.io_at.map(|at| now.saturating_duration_since(at).as_secs_f64()).filter(|&s| s >= 0.2 && s <= STALE.as_secs_f64());
 
-        type ExeNetAcc = (String, Vec<(u32, u64)>, f64);
+        type ExeNetAcc = (String, Vec<(u32, u64)>, Activity);
         let mut by_exe: std::collections::HashMap<String, ExeNetAcc> = std::collections::HashMap::new();
         let mut seen_io: std::collections::HashMap<u32, (u64, u64, u64, u64, u64)> = std::collections::HashMap::new();
 
@@ -379,22 +389,20 @@ impl Sampler {
                         let _ = CloseHandle(p);
                         if !exe.is_empty() && !smooth_core::stats::is_network_noise(&exe) {
                             let create = ft(a);
-                            let mut score = 0.0;
+                            let mut did = Activity::default();
                             if io_ok {
                                 if let (Some(secs), Some(&(c0, r0, w0, ob0, _))) = (dt, self.per_proc_io.get(&pid)) {
                                     if c0 == create {
-                                        let dr = io.ReadTransferCount.saturating_sub(r0) as f64 / secs;
-                                        let dw = io.WriteTransferCount.saturating_sub(w0) as f64 / secs;
-                                        let dob = io.OtherTransferCount.saturating_sub(ob0) as f64 / secs;
-                                        score = dr.max(dw).max(dob);
+                                        let per = |now: u64, was: u64| now.saturating_sub(was) as f64 / secs;
+                                        did = Activity { read: per(io.ReadTransferCount, r0), write: per(io.WriteTransferCount, w0), other: per(io.OtherTransferCount, ob0) };
                                     }
                                 }
                                 seen_io.insert(pid, (create, io.ReadTransferCount, io.WriteTransferCount, io.OtherTransferCount, io.OtherOperationCount));
                             }
                             let low = exe.to_ascii_lowercase();
-                            let slot = by_exe.entry(low).or_insert_with(|| (exe, Vec::new(), 0.0));
+                            let slot = by_exe.entry(low).or_insert_with(|| (exe, Vec::new(), Activity::default()));
                             slot.1.push((pid, create));
-                            slot.2 += score;
+                            (slot.2.read, slot.2.write, slot.2.other) = (slot.2.read + did.read, slot.2.write + did.write, slot.2.other + did.other);
                         }
                     }
                 }
@@ -410,14 +418,10 @@ impl Sampler {
             self.io_at = Some(now);
         }
 
-        let total_score: f64 = by_exe.values().map(|v| v.2).sum();
-        let mut list: Vec<NetApp> = by_exe
-            .into_values()
-            .map(|(exe, pids, score)| {
-                let rate_bps = if total_score > 1024.0 && nic_total > 0.0 { (nic_total * (score / total_score)).min(nic_total) } else { 0.0 };
-                NetApp { exe, pids, rate_bps }
-            })
-            .collect();
+        let apps: Vec<ExeNetAcc> = by_exe.into_values().collect();
+        let did: Vec<Activity> = apps.iter().map(|a| a.2).collect();
+        let split = smooth_core::qos::split_traffic(nic_down, nic_up, &did);
+        let mut list: Vec<NetApp> = apps.into_iter().zip(split).map(|((exe, pids, _), (down, up))| NetApp { exe, pids, rate_bps: down + up, down, up }).collect();
         list.sort_by(|a, b| b.rate_bps.total_cmp(&a.rate_bps).then_with(|| a.exe.to_lowercase().cmp(&b.exe.to_lowercase())));
         list.truncate(max);
         list

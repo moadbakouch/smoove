@@ -1171,6 +1171,13 @@ impl App {
                 let same = self.st.recording.is_some_and(|r| r.action == a);
                 self.record_keys((!same).then_some(Recording { action: a, about: None }));
             }
+            Act::GestureOpen(x) => {
+                self.record_gesture(None);
+                self.st.gesture_open = (self.st.gesture_open != Some(x)).then_some(x);
+                self.dirty |= topic::VIEW;
+            }
+            Act::GestureRecord(x) => self.record_gesture((self.st.gesture_keys != Some(x)).then_some(x)),
+            Act::GestureTry => self.try_gestures(self.st.pad_try.is_none()),
             Act::KeysTry(a, k) => {
                 self.record_keys(Some(Recording { action: a, about: None }));
                 self.recorded(k);

@@ -322,11 +322,10 @@ impl App {
         }
         was
     }
-    fn film_ask(&mut self, f: &Film, ask: impl Fn(String) -> Ask) {
-        for k in self.st.film_keys(f) {
-            if let Some(l) = &mut self.reels.live {
-                l.ask(&ask(k));
-            }
+    fn film_ask(&mut self, f: &Film, ask: impl Fn(Vec<String>) -> Ask) {
+        let keys = self.st.film_keys(f);
+        if let Some(l) = &mut self.reels.live {
+            l.ask(&ask(keys));
         }
     }
     fn screen_names(&self) -> Vec<String> {

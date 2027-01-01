@@ -222,7 +222,7 @@ impl SmooveDropService {
         // Both loops sleep until something arrives, so something does.
         let me = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, self.actual_port));
         let _ = TcpStream::connect_timeout(&me, Duration::from_millis(300));
-        let _ = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.send_to(b"-", me));
+        nudge(self.actual_port);
         let mut offers = self.shared.pending_offers.lock().unwrap_or_else(|e| e.into_inner());
         for (_, tx) in offers.drain() {
             let _ = tx.send(false);
@@ -570,9 +570,17 @@ fn udp_discovery_loop(shared: Arc<Shared>) {
     }
 }
 
+/// Wake the loop that listens for announcements.
+fn nudge(port: u16) {
+    let _ = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|s| s.send_to(b"-", (Ipv4Addr::LOCALHOST, port)));
+}
 fn upsert_peer(shared: &Shared, peer: Peer) {
     let list: Vec<Peer> = {
         let mut map = shared.peers.lock().unwrap_or_else(|e| e.into_inner());
+        // From now on it looks whether they are still there.
+        if map.is_empty() {
+            nudge(shared.port);
+        }
         map.insert(peer.fingerprint.clone(), (peer, Instant::now()));
         let mut v: Vec<Peer> = map.values().map(|(p, _)| p.clone()).collect();
         v.sort_by_key(|a| a.alias.to_lowercase());

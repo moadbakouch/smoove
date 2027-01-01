@@ -252,10 +252,10 @@ fn control_glyph(ctrl: Control) -> char {
         Control::ShowDesktop => g::WINDOW,
         Control::Settings => g::SETTINGS,
         Control::Tray => g::APPS,
-        Control::SmooveDrop => g::SEND,
+        Control::SmooveDrop => g::DROP,
         Control::Camera => g::CAMERA,
         Control::PhoneMirror => g::PHONE,
-        Control::KeepAwake => g::SUN,
+        Control::KeepAwake => g::PLUG[1],
         Control::Pomodoro => g::TIMER,
     }
 }
@@ -664,7 +664,7 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                 Control::ShowDesktop => (g::WINDOW, tr("Show desktop"), "", None, Act::ShowDesktop),
                 Control::Settings => (g::SETTINGS, tr("Settings"), "", None, Act::Open(What::Settings(Page::General))),
                 Control::SmooveDrop => (
-                    g::SEND,
+                    g::DROP,
                     "SmooveDrop",
                     if st.cfg.lan_share.enabled { tr("On") } else { tr("Off") },
                     Some(st.cfg.lan_share.enabled),
@@ -678,7 +678,7 @@ fn draw_control(ui: &mut Ui, ctrl: Control, r: Rect, span: usize, interactive: b
                     Some(!st.adb_devices.is_empty()),
                     Act::Open(What::Widget(smooth_core::config::Island::PhoneMirror)),
                 ),
-                Control::KeepAwake => (g::SUN, tr("Keep awake"), if st.keep_awake { tr("On") } else { tr("Off") }, Some(st.keep_awake), Act::KeepAwakeToggle),
+                Control::KeepAwake => (g::PLUG[st.keep_awake as usize], tr("Keep awake"), if st.keep_awake { tr("On") } else { tr("Off") }, Some(st.keep_awake), Act::KeepAwakeToggle),
                 Control::Pomodoro => {
                     (g::TIMER, tr("Pomodoro"), if st.timer.as_ref().is_some_and(|t| t.focus) { tr("Running") } else { "25 min" }, Some(st.timer.as_ref().is_some_and(|t| t.focus)), Act::PomodoroStart)
                 }

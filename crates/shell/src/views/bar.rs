@@ -565,17 +565,17 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 let col = if st.keep_awake { c.accent } else { c.dim };
                 if let Some(left) = keep_awake_left_text(st) {
                     a.cut_top(6.0);
-                    draw_plug_icon(ui.p, a.cut_top(18.0).center(16.0, 16.0), col, st.keep_awake);
+                    ui.p.icon(g::PLUG[st.keep_awake as usize], a.cut_top(18.0).center(16.0, 16.0), 15.0, col);
                     ui.center(&left, a.cut_top(16.0), 9.5, 600, col);
                 } else {
-                    draw_plug_icon(ui.p, a.center(18.0, 18.0), col, st.keep_awake);
+                    ui.p.icon(g::PLUG[st.keep_awake as usize], a.center(18.0, 18.0), 15.0, col);
                 }
                 return;
             }
             if i == Island::SmooveDrop {
                 let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
                 let ico_r = a.center(22.0, 22.0);
-                super::smoovedrop::draw_smoovedrop_icon(ui.p, ico_r, if st.cfg.lan_share.enabled { c.accent } else { c.dim }, active_tr.map(|t| t.fraction()));
+                ui.p.icon(g::DROP, ico_r, 15.5, if st.cfg.lan_share.enabled { c.accent } else { c.dim });
                 if let Some(tr_s) = active_tr {
                     ui.p.ring(a.cx(), a.cy(), 16.0, 2.2, tr_s.fraction(), c.accent, c.track);
                 } else if !st.lan_peers.is_empty() {
@@ -1063,7 +1063,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(11.0);
             let active_tr = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active);
             f.add(20.0, |ui, r| {
-                super::smoovedrop::draw_smoovedrop_icon(ui.p, r.center(18.0, 18.0), if st.cfg.lan_share.enabled { c.accent } else { c.dim }, active_tr.map(|t| t.fraction()));
+                ui.p.icon(g::DROP, r.center(18.0, 18.0), 15.5, if st.cfg.lan_share.enabled { c.accent } else { c.dim });
             });
             if let Some(tr_s) = active_tr {
                 f.gap(6.0);
@@ -1098,7 +1098,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let col = if st.keep_awake { c.accent } else { c.dim };
             f.x = 0.0;
             f.gap(11.0);
-            f.add(18.0, |ui, r| draw_plug_icon(ui.p, r.center(17.0, 17.0), col, st.keep_awake));
+            f.add(18.0, |ui, r| ui.p.icon(g::PLUG[st.keep_awake as usize], r.center(17.0, 17.0), 15.0, col));
             if let Some(left) = keep_awake_left_text(st) {
                 f.gap(6.0);
                 f.text(&left, 12.0, 600, col);
@@ -1503,7 +1503,7 @@ fn pill(f: &mut Flow, st: &State) {
             let frac = tr_s.fraction();
             f.gap(12.0);
             f.add(20.0, |ui, r| {
-                super::smoovedrop::draw_smoovedrop_icon(ui.p, r.center(18.0, 18.0), c.accent, Some(frac));
+                ui.p.icon(g::DROP, r.center(18.0, 18.0), 15.5, c.accent);
             });
             f.gap(7.0);
             f.text(&format!("{} {}%", tr_s.peer_alias, (frac * 100.0).round() as u32), 12.5, 600, c.text);
@@ -1765,29 +1765,6 @@ fn face(f: &mut Flow, st: &State) {
             f.gap((18.0 * s).round());
         }
     }
-}
-
-/// Crisp vector electrical plug icon for Keep Awake (solid active vs outline off).
-pub fn draw_plug_icon(p: &smooth_compose::Painter, r: Rect, col: Color, plugged: bool) {
-    let s = r.w.min(r.h);
-    let cx = r.cx();
-    let top = r.cy() - s * 0.46;
-    let prong_w = (s * 0.12).max(1.6);
-    let prong_h = s * 0.25;
-    let prong_dx = s * 0.18;
-    // Two prongs
-    p.fill(rect(cx - prong_dx - prong_w / 2.0, top, prong_w, prong_h), prong_w / 2.0, col);
-    p.fill(rect(cx + prong_dx - prong_w / 2.0, top, prong_w, prong_h), prong_w / 2.0, col);
-    // Plug body
-    let body = rect(cx - s * 0.34, top + prong_h - 0.5, s * 0.68, s * 0.42);
-    if plugged {
-        p.fill(body, s * 0.16, col);
-    } else {
-        p.stroke(body, s * 0.16, (s * 0.10).max(1.3), col);
-    }
-    // Cord stem at the bottom
-    let cord_w = (s * 0.13).max(1.6);
-    p.fill(rect(cx - cord_w / 2.0, body.bottom() - 0.5, cord_w, s * 0.24), cord_w / 2.0, col);
 }
 
 /// Remaining formatted duration for a timed Keep Awake session (`MM:SS` or `1h05`).

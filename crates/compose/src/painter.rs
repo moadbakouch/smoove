@@ -7,12 +7,19 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::core::*;
+use windows::Win32::Foundation::E_OUTOFMEMORY;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows_numerics::{Matrix3x2, Vector2};
 
+/// Fluent UI System Icons of Microsoft, as many as are used (`tools/icons.py`).
+static OWN_ICONS: &[u8] = include_bytes!("../assets/icons.ttf");
+/// They have a margin that the icons of Windows do not have.
+const OWN_SIZE: f32 = 1.2;
+/// Should that font not load.
 const ICONS: &str = "Segoe Fluent Icons";
 const ICONS_FALLBACK: &str = "Segoe MDL2 Assets";
 
@@ -39,6 +46,7 @@ type Key = (u32, u16, Align, bool, bool);
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
+    icons: Option<IDWriteFontCollection>,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
     typeface: Cell<u32>,
@@ -62,7 +70,25 @@ pub struct Cut {
 /// The size of a line of text, by its text, size and weight.
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
 
+fn own_icons(f: &IDWriteFactory) -> Result<IDWriteFontCollection> {
+    unsafe {
+        let f: IDWriteFactory5 = f.cast()?;
+        let loader = f.CreateInMemoryFontFileLoader()?;
+        f.RegisterFontFileLoader(&loader)?;
+        // Without an owner it makes a copy of the font for itself.
+        let file = loader.CreateInMemoryFontFileReference(&f, OWN_ICONS.as_ptr() as _, OWN_ICONS.len() as u32, None)?;
+        let set = f.CreateFontSetBuilder()?;
+        set.AddFontFile(&file)?;
+        f.CreateFontCollectionFromFontSet(&set.CreateFontSet()?)?.cast()
+    }
+}
+
 impl Shared {
+    /// Whether there is an icon of our own in that place.
+    pub fn has_icon(&self, glyph: char) -> bool {
+        let Some(c) = &self.icons else { return false };
+        (|| unsafe { c.GetFontFamily(0)?.GetFont(0)?.HasCharacter(glyph as u32) })().is_ok_and(|b| b.as_bool())
+    }
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
         unsafe {
             let cap = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
@@ -70,6 +96,7 @@ impl Shared {
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
             Ok(Self {
+                icons: own_icons(&dwrite).ok(),
                 dwrite,
                 tabular,
                 widths: Default::default(),
@@ -108,14 +135,17 @@ impl Shared {
         }
         unsafe {
             let fam = self.family.borrow();
-            let name = if icon {
+            let own = self.icons.as_ref().filter(|_| icon);
+            let name = if own.is_some() {
+                h!("Smoove Icons").clone()
+            } else if icon {
                 HSTRING::from(if self.has_family(ICONS) { ICONS } else { ICONS_FALLBACK })
             } else if size >= 18.0 {
                 fam.1.clone()
             } else {
                 fam.0.clone()
             };
-            let f = self.dwrite.CreateTextFormat(&name, None, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+            let f = self.dwrite.CreateTextFormat(&name, own, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
             f.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -547,13 +577,49 @@ impl<'a> Painter<'a> {
     pub fn height(&self, s: &str, size: f32, weight: u16, w: f32) -> f32 {
         self.gfx.shared.measure(s, size, weight, Some(w)).1
     }
-    /// A glyph from the system icon font, centred in `a`.
+    /// A drawing in colour, an SVG file of paths and gradients, as large as fits into `a`.
+    pub fn drawing(&self, svg: &'static [u8], a: Rect) {
+        if !self.sees(a) {
+            return;
+        }
+        let side = a.w.min(a.h);
+        let _ = (|| -> Result<()> {
+            unsafe {
+                let dc: ID2D1DeviceContext5 = self.dc.cast()?;
+                let (gen, key) = (self.gfx.generation(), svg.as_ptr() as usize);
+                let known = self.gfx.drawings.borrow().get(&key).filter(|d| d.0 == gen).map(|d| d.1.clone());
+                let doc = match known {
+                    Some(d) => d,
+                    None => {
+                        let bytes = SHCreateMemStream(Some(svg)).ok_or(E_OUTOFMEMORY)?;
+                        let d = dc.CreateSvgDocument(&bytes, D2D_SIZE_F { width: side, height: side })?;
+                        self.gfx.drawings.borrow_mut().insert(key, (gen, d.clone()));
+                        d
+                    }
+                };
+                doc.SetViewportSize(D2D_SIZE_F { width: side, height: side })?;
+                let root = doc.GetRoot()?;
+                let length = D2D1_SVG_LENGTH { value: 100.0, units: D2D1_SVG_LENGTH_UNITS_PERCENTAGE };
+                for name in [w!("width"), w!("height")] {
+                    root.SetAttributeValue2(name, D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &length as *const _ as _, size_of_val(&length) as u32)?;
+                }
+                let mut was = Matrix3x2::default();
+                dc.GetTransform(&mut was);
+                dc.SetTransform(&(Matrix3x2::translation(a.cx() - side / 2.0, a.cy() - side / 2.0) * was));
+                dc.DrawSvgDocument(&doc);
+                dc.SetTransform(&was);
+                Ok(())
+            }
+        })();
+    }
+    /// An icon, centred in `a`.
     pub fn icon(&self, glyph: char, a: Rect, size: f32, col: Color) {
         if !self.sees(a) {
             return;
         }
         let Some(b) = self.brush(col) else { return };
         unsafe {
+            let size = if self.gfx.shared.icons.is_some() { size * OWN_SIZE } else { size };
             let Ok(f) = self.gfx.shared.format(size, 400, Align::Center, false, true) else { return };
             let mut buf = [0u16; 2];
             let grow = a.inset(-size, -size);

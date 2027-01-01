@@ -17,38 +17,42 @@ pub const W: f32 = 940.0;
 pub const H: f32 = 660.0;
 const NAV: f32 = 238.0;
 pub const ROW_PAD: f32 = 16.0;
-const ROW_RADIUS: f32 = 12.0;
+const ROW_RADIUS: f32 = 8.0;
+/// Between two rows that belong together.
+const ROW_GAP: f32 = 4.0;
+/// Where the words begin after an icon.
+const ROW_ICON: f32 = 34.0;
 const MAX_SEARCH_HITS: usize = 30;
 
-fn page_color(p: Page) -> smooth_core::color::Color {
+/// The picture of a page, as large as fits into `r`.
+fn page_icon(ui: &Ui, p: Page, r: Rect) {
     use smooth_core::color::rgb;
-    match p {
-        Page::General => rgb(0x8e8e93),
-        Page::Look => rgb(0x007aff),
-        Page::Bar => rgb(0x32ade6),
-        Page::Apps => rgb(0xaf52de),
-        Page::Windows => rgb(0x5856d6),
-        Page::Search => rgb(0xff9500),
-        Page::Alerts => rgb(0xff3b30),
-        Page::Keys => rgb(0x636366),
-        Page::Games => rgb(0x34c759),
-        Page::Ai => rgb(0x9333ea),
-        Page::Devices => rgb(0x0a84ff),
-        Page::Tools => rgb(0xf59e0b),
-        Page::Feeds => rgb(0x06b6d4),
-        Page::Privacy => rgb(0x2563eb),
-        Page::Hints => rgb(0xeab308),
-        Page::About => rgb(0x64748b),
-        Page::Report | Page::Users => rgb(0xf43f5e),
+    macro_rules! drawing {
+        ($f:literal) => {
+            return ui.p.drawing(include_bytes!(concat!("../../assets/settings/", $f, ".svg")), r)
+        };
     }
-}
-
-/// Draws a macOS System Settings style colored rounded-square icon badge.
-fn draw_macos_badge(ui: &mut Ui, r: Rect, glyph: char, bg: smooth_core::color::Color, icon_sz: f32) {
-    let rad = (r.h * 0.27).clamp(5.0, 9.0);
-    ui.p.fill_gradient(r, rad, &[(0.0, bg.mix(smooth_core::color::Color::WHITE, 0.14)), (1.0, bg.mix(smooth_core::color::Color::BLACK, 0.10))], false);
-    ui.p.stroke(r, rad, 0.75, smooth_core::color::Color::WHITE.alpha(0.18));
-    ui.p.icon(glyph, r, icon_sz, smooth_core::color::Color::WHITE);
+    // There is no coloured one of these in the collection.
+    let (glyph, colour) = match p {
+        Page::General => drawing!("settings"),
+        Page::Look => drawing!("paint_brush"),
+        Page::Bar => drawing!("content_view"),
+        Page::Apps => drawing!("apps"),
+        Page::Windows => drawing!("board"),
+        Page::Search => drawing!("search_visual"),
+        Page::Alerts => drawing!("alert"),
+        Page::Ai => drawing!("bot_sparkle"),
+        Page::Devices => drawing!("phone_laptop"),
+        Page::Tools => drawing!("wrench_screwdriver"),
+        Page::Feeds => drawing!("weather_sunny_low"),
+        Page::Privacy => drawing!("shield_checkmark"),
+        Page::Hints => drawing!("lightbulb"),
+        Page::Users => drawing!("people"),
+        Page::Keys => (g::KEYBOARD_FULL, rgb(0x6b7f99)),
+        Page::Games => (g::GAME_FULL, rgb(0x2fa84f)),
+        Page::About | Page::Report => (g::INFO_FULL, rgb(0x1e88e5)),
+    };
+    ui.p.icon(glyph, r, r.h * 0.9, colour);
 }
 
 fn page_info(p: Page) -> (char, &'static str, &'static str) {
@@ -98,10 +102,10 @@ pub fn island_icon(i: Island) -> char {
         Island::ScreenTime => g::CLOCK,
         Island::Wallpaper => g::PICTURE,
         Island::Spaces => g::SPACES,
-        Island::SmooveDrop => g::SEND,
+        Island::SmooveDrop => g::DROP,
         Island::Camera => g::CAMERA,
         Island::PhoneMirror => g::PHONE,
-        Island::KeepAwake => g::SUN,
+        Island::KeepAwake => g::PLUG[1],
         Island::Shelf => g::FOLDER,
     }
 }
@@ -129,8 +133,7 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
-/// Draws the shared macOS-style Settings navigation sidebar (colored rounded-square icons, grouped hairline dividers,
-/// top search field) and returns the remaining right-hand content area.
+/// Draws the navigation of Settings (a coloured picture for each page, groups with a line between them, a field to search) and returns the remaining right-hand content area.
 pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect {
     let c = ui.c;
     let searching = !ui.st.draft(Field::SettingsSearch).trim().is_empty();
@@ -138,7 +141,6 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
     let mut a = ui.p.area();
     let sidebar_w = (a.w * 0.30).clamp(160.0, NAV);
     let sidebar_bg = a.cut_left(sidebar_w);
-    // Subtle macOS sidebar surface tint (respects dark/light without washing out or clipping corners).
     let sb_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.025) } else { smooth_core::color::Color::BLACK.alpha(0.025) };
     ui.p.fill(sidebar_bg.inset(4.0, 4.0), 12.0, sb_tint);
     let mut nav = sidebar_bg.inset(11.0, 12.0);
@@ -163,7 +165,6 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
     draw_search_box(ui, search_r, searching);
     nav.cut_top(9.0);
 
-    // macOS System Settings uses subtle horizontal dividers between category groups instead of cluttered headers.
     let compact = nav.h < count * 22.0 + 3.0 * 9.0;
     let div_h = if compact { 3.0 } else { 9.0 };
     let total_divs = (groups.len().saturating_sub(1)) as f32 * div_h;
@@ -178,17 +179,18 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
         for &x in pages {
             let r = nav.cut_top(row).inset(0.0, row_pad_y);
             let on = !searching && (active.is_some_and(|p| x == p || x == Page::About && p == Page::Report) || (folders_active && x == Page::Apps));
-            let (gl, name, _) = page_info(x);
+            let name = page_info(x).1;
             if on {
-                ui.p.fill(r, 8.0, c.accent.alpha(if c.dark { 0.24 } else { 0.16 }));
-                ui.out.ring = Some((r, 8.0));
+                ui.p.fill(r, 6.0, c.text.alpha(0.08));
+                // The mark slides from page to page, inside an area that stays.
+                let h = (r.h * 0.52).round();
+                ui.moving("n", "page", sidebar_bg, vec![(rect(r.x - sidebar_bg.x, r.cy() - h / 2.0 - sidebar_bg.y, 3.0, h), 1.5, c.accent)], false);
             }
-            ui.spot(r, name, 8.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
-            let mut q = r.inset(7.0, 0.0);
-            let badge_r = q.cut_left(icon_box).center(icon_box, icon_box);
-            draw_macos_badge(ui, badge_r, gl, page_color(x), (icon_box * 0.56).clamp(9.0, 12.0));
-            q.cut_left(9.0);
-            ui.text(name, q, 12.8, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.68) });
+            ui.spot(r, name, 6.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
+            let mut q = r.inset(10.0, 0.0);
+            page_icon(ui, x, q.cut_left(icon_box).center(icon_box, icon_box));
+            q.cut_left(10.0);
+            ui.text(name, q, 13.0, if on { 600 } else { 400 }, c.text);
             if x == Page::About && ui.st.update.newer().is_some() || x == Page::Users && ui.st.inbox.unseen > 0 {
                 ui.p.circle(r.right() - 10.0, r.cy(), 3.5, c.accent);
             }
@@ -199,8 +201,26 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
     a
 }
 
-pub fn draw(ui: &mut Ui, p: Page) {
+/// The name of a page, after the one it belongs to, and what is on it.
+pub fn title(ui: &mut Ui, r: Rect, parent: Option<Page>, name: &str, sub: &str) {
     let c = ui.c;
+    let parent = parent.map(|p| (p, page_info(p).1));
+    let width = |size: f32| ui.p.measure(name, size, 600) + parent.map_or(0.0, |b| ui.p.measure(b.1, size, 600) + 32.0);
+    // Without room for both, its own name is the one that matters.
+    let (size, before) = [22.0, 19.0, 16.0].into_iter().find(|s| width(*s) <= r.w).map_or((19.0, None), |s| (s, parent));
+    let mut row = rect(r.x, r.y, r.w, 29.0);
+    if let Some((page, label)) = before {
+        let w = ui.p.measure(label, size, 600) + 2.0;
+        let back = row.cut_left(w);
+        ui.text(label, back, size, 600, c.dim);
+        ui.spot(back.inset(-5.0, 0.0), label, 6.0, Act::Open(What::Settings(page)));
+        ui.p.icon(g::RIGHT, row.cut_left(30.0), 12.0, c.dim);
+    }
+    ui.text(name, row, size, 600, c.text);
+    ui.text(sub, rect(r.x, r.y + 30.0, r.w, 17.0), 12.5, 400, c.dim);
+}
+
+pub fn draw(ui: &mut Ui, p: Page) {
     let query = ui.st.draft(Field::SettingsSearch).trim().to_string();
     let searching = !query.is_empty();
 
@@ -221,24 +241,15 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.button(head.cut_right(cw).center(cw, 30.0), None, tr("Clear search"), Kind::Normal, Act::SettingsQuery(String::new()));
         head.cut_right(8.0);
 
-        let badge = head.cut_left(36.0).center(34.0, 34.0);
-        ui.p.fill(badge, 10.0, c.accent.alpha(0.16));
-        ui.p.icon(g::SEARCH, badge, 16.0, c.accent);
-        head.cut_left(12.0);
-        ui.text(tr("Search results"), rect(head.x, head.y + 2.0, head.w, 24.0), 18.5, 600, c.text);
         let sub = if hits.is_empty() { tr("No matching settings").to_string() } else { plural(hits.len() as u64, "matching setting", "matching settings", ["réglage trouvé", "réglages trouvés"]) };
-        ui.text(&sub, rect(head.x, head.y + 27.0, head.w, 17.0), 12.0, 400, c.faint);
+        title(ui, head, None, tr("Search results"), &sub);
         a.cut_top(10.0);
 
         let h = measure_search(ui, a.w, &query, &hits);
         ui.out.body = Some((a, h + 16.0));
     } else {
-        let (gl, name, sub) = page_info(p);
-        let badge = head.cut_left(34.0).center(32.0, 32.0);
-        draw_macos_badge(ui, badge, gl, page_color(p), 15.5);
-        head.cut_left(12.0);
-        ui.text(name, rect(head.x, head.y + 2.0, head.w, 24.0), 18.0, 600, c.text);
-        ui.text(sub, rect(head.x, head.y + 26.0, head.w, 17.0), 12.0, 400, c.faint);
+        let (_, name, sub) = page_info(p);
+        title(ui, head, (p == Page::Report).then_some(Page::About), name, sub);
         a.cut_top(10.0);
 
         let h = {
@@ -278,10 +289,7 @@ fn reset_all(l: &mut List) {
     if !l.begin_item(title, sub) {
         return;
     }
-    let r = l.a.cut_top(110.0);
-    if l.is_dry() {
-        return;
-    }
+    let Some(r) = l.slot(110.0) else { return };
     let c = l.ui.c;
     let mut q = r.inset(ROW_PAD, 0.0);
     q.cut_top(10.0);
@@ -359,7 +367,8 @@ pub struct Hit {
 fn collect_hits(ui: &mut Ui, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for p in Page::ALL {
-        let mut l = List { ui, a: rect(0.0, 0.0, 600.0, 1e5), mode: Mode::Collect { query, page: p, hits: &mut hits }, section: "", seq: 0, in_group: false, group_rows: 0, sections: 0, tags: "" };
+        let mut l =
+            List { ui, a: rect(0.0, 0.0, 600.0, 1e5), mode: Mode::Collect { query, page: p, hits: &mut hits }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None };
         rows(&mut l, p);
     }
     hits.sort_by(|a, b| b.score.cmp(&a.score).then((a.page as usize).cmp(&(b.page as usize))).then(a.seq.cmp(&b.seq)));
@@ -426,7 +435,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
         a.cut_top(4.0);
         let mut row = a.cut_top(30.0);
         for (pg, _) in pages {
-            let (gl, name, _) = page_info(pg);
+            let name = page_info(pg).1;
             let pw = ui.p.measure(name, 12.5, 600) + 60.0;
             if row.w < pw {
                 break;
@@ -434,7 +443,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
             let r = row.cut_left(pw);
             ui.p.fill(r, 10.0, c.card);
             let mut inner = r.inset(10.0, 0.0);
-            ui.p.icon(gl, inner.cut_left(15.0), 13.0, c.accent);
+            page_icon(ui, pg, inner.cut_left(15.0).center(15.0, 15.0));
             inner.cut_left(7.0);
             ui.p.icon(g::RIGHT, inner.cut_right(10.0), 9.5, c.faint);
             ui.text(name, inner, 12.5, 600, c.text);
@@ -456,7 +465,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
         let card_r = a.cut_top(28.0 + item_h);
         ui.p.fill(card_r, ROW_RADIUS, c.card);
 
-        let (gl, pname, _) = page_info(hit.page);
+        let pname = page_info(hit.page).1;
         let mut crumb = rect(card_r.x, card_r.y, card_r.w, 28.0).inset(ROW_PAD, 0.0);
         crumb.y += 2.0;
         let open_w = ui.p.measure(tr("Open"), 11.5, 600) + 22.0;
@@ -466,7 +475,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
         ui.text(tr("Open"), oi, 11.5, 600, c.accent);
         ui.spot(open_r, pname, 8.0, Act::Open(What::Settings(hit.page)));
 
-        ui.p.icon(gl, crumb.cut_left(14.0), 12.0, c.accent);
+        page_icon(ui, hit.page, crumb.cut_left(14.0).center(14.0, 14.0));
         crumb.cut_left(6.0);
         let path = if hit.section.is_empty() { pname.to_string() } else { format!("{pname}  ›  {}", hit.section) };
         ui.text(&path, crumb, 11.5, 600, c.dim);
@@ -477,6 +486,228 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 
         a.cut_top(10.0);
     }
+}
+
+/// The icon of a row, by the first of the words it is found with. The first that fits counts.
+const ROW_ICONS: &[(&str, char)] = &[
+    ("reset default defaults", g::RESTART),
+    ("voice microphone", g::MIC),
+    ("voice speaker", g::SPEAKER),
+    ("voice refresh", g::REFRESH),
+    ("voice", g::MIC),
+    ("ai ask enter", g::KEYBOARD),
+    ("ai fast", g::BOLT),
+    ("ai warm", g::TIMER),
+    ("ai memory", g::MEMORY),
+    ("ai scan", g::SEARCH),
+    ("ai not found", g::FOLDER),
+    ("ai ollama lm studio idle", g::TIMER),
+    ("ai ollama lm studio local idle", g::TIMER),
+    ("ai ollama lm studio unload", g::MEMORY),
+    ("ai history delete", g::DELETE),
+    ("ai history", g::HISTORY),
+    ("ai warn", g::BELL),
+    ("ai account", g::PERSON),
+    ("ai island", g::BOLT),
+    ("ai detail", g::SHARE_OF),
+    ("ai count", g::NUMBER),
+    ("ai limit session", g::SPEED),
+    ("ai", g::AI),
+    ("name user", g::PERSON),
+    ("language", g::GLOBE),
+    ("time format", g::CLOCK),
+    ("clock seconds", g::CLOCK),
+    ("clock time date", g::TAP),
+    ("world clock time zone second", g::ADD),
+    ("world clock", g::GLOBE),
+    ("calendar week", g::CALENDAR),
+    ("calendar ics google", g::ADD),
+    ("calendar", g::CALENDAR),
+    ("autostart", g::POWER),
+    ("taskbar windows autohide", g::BELL),
+    ("taskbar", g::DOCK),
+    ("scrcpy android", g::PHONE),
+    ("scrcpy phone mirror resolution", g::SCREEN),
+    ("scrcpy phone mirror audio", g::SPEAKER),
+    ("scrcpy", g::PLUG[1]),
+    ("smoovedrop progress", g::SPEED),
+    ("smoovedrop firewall", g::SHIELD),
+    ("lan share smoovedrop localsend games", g::GAME),
+    ("lan share smoovedrop localsend auto", g::CHECK),
+    ("lan share", g::DROP),
+    ("smoovedrop", g::DROP),
+    ("camera mirror", g::CAMERA),
+    ("camera flip", g::FLIP),
+    ("admin helper", g::SHIELD),
+    ("keep awake", g::PLUG[1]),
+    ("file shelf", g::FOLDER),
+    ("network speed", g::NETWORK),
+    ("dark light", g::MOON),
+    ("glass blur", g::BLUR),
+    ("glass opacity", g::BLUR),
+    ("windows transparency", g::BLUR),
+    ("scale dpi", g::RESIZE),
+    ("corner radius", g::SHAPES),
+    ("primary accent", g::PALETTE),
+    ("secondary glass", g::BRUSH),
+    ("album art", g::MUSIC),
+    ("match windows", g::WINDOW),
+    ("try preview", g::EYE),
+    ("revert undo", g::RESTART),
+    ("accent colour", g::PALETTE),
+    ("light dark", g::MOON),
+    ("window border", g::BORDER),
+    ("title bar", g::TITLE_BAR),
+    ("mouse cursor", g::CURSOR),
+    ("system sound", g::SPEAKER),
+    ("lock screen", g::LOCK),
+    ("folder icon", g::FOLDER),
+    ("choose folder", g::PAINTING),
+    ("restore folder", g::RESTART),
+    ("desktop widgets", g::SCREEN),
+    ("desktop widget clock", g::CLOCK),
+    ("desktop widget weather", g::SUN),
+    ("desktop widget music", g::MUSIC),
+    ("font", g::TEXT),
+    ("marquee", g::TEXT),
+    ("animation spring", g::MOTION),
+    ("animation speed", g::SPEED),
+    ("reduce motion", g::ACCESS),
+    ("position edge", g::DOCK),
+    ("distance margin", g::RESIZE),
+    ("monitors", g::SCREEN),
+    ("show desktop", g::SCREEN),
+    ("autohide", g::HIDE),
+    ("workarea", g::SPACES),
+    ("gap spacing", g::WIDTH),
+    ("lock pills", g::LOCK),
+    ("free position", g::DRAG),
+    ("reset position", g::RESTART),
+    ("pill size", g::RESIZE),
+    ("pill width", g::WIDTH),
+    ("search field", g::SEARCH),
+    ("focus timer", g::TIMER),
+    ("focus mode", g::FOCUS),
+    ("media source", g::MUSIC),
+    ("ignored blocked", g::HIDE),
+    ("ignore block", g::HIDE),
+    ("pomodoro", g::TIMER),
+    ("deadlines", g::HOURGLASS),
+    ("work personal", g::WORK),
+    ("export", g::EXPORT),
+    ("import", g::IMPORT),
+    ("apps dock", g::APPS),
+    ("apps pill width", g::WIDTH),
+    ("launcher", g::PIN),
+    ("choose pin", g::PIN),
+    ("custom folders", g::FOLDER),
+    ("magnify", g::ZOOM),
+    ("hover background", g::CURSOR),
+    ("progress download", g::DOWNLOAD),
+    ("tooltip", g::INFO),
+    ("volume mixer", g::SPEAKER),
+    ("volume", g::SPEAKER),
+    ("recent files", g::HISTORY),
+    ("hidden", g::HIDE),
+    ("stageflow stage manager tutorial", g::QUESTION),
+    ("stageflow stage manager shortcut", g::KEYBOARD),
+    ("stageflow stage manager strip", g::PANEL),
+    ("stageflow stage manager side", g::PANEL),
+    ("stageflow stage manager windows", g::APPS),
+    ("stageflow stage manager fit", g::RESIZE),
+    ("stageflow stage manager remember", g::HISTORY),
+    ("stageflow stage manager nudge", g::WIDTH),
+    ("stageflow stage manager desktop", g::TAP),
+    ("stageflow stage manager live", g::PLAY),
+    ("stageflow stage manager excluded", g::PIN),
+    ("stageflow guide", g::QUESTION),
+    ("stageflow monitor", g::SCREEN),
+    ("stageflow", g::SPACES),
+    ("alt tab switcher", g::BRUSH),
+    ("alt tab", g::SPACES),
+    ("window zones layout", g::COLUMNS),
+    ("window zones", g::COLUMNS),
+    ("window pairs", g::LINK),
+    ("peek", g::EYE),
+    ("workspaces", g::MINIMIZE),
+    ("games gaming", g::GAME),
+    ("windows win key", g::KEYBOARD),
+    ("fn win lock", g::LOCK),
+    ("auto win lock", g::LOCK),
+    ("floating pill open", g::RESIZE),
+    ("floating pill", g::BRUSH),
+    ("start menu", g::APPS),
+    ("all apps", g::LIST),
+    ("web engine", g::GLOBE),
+    ("files index", g::FILE),
+    ("dnd", g::QUIET),
+    ("meeting", g::PEOPLE),
+    ("banner monitor", g::SCREEN),
+    ("mute category work", g::WORK),
+    ("mute category social", g::CHAT),
+    ("mute category", g::SETTINGS),
+    ("banner toast", g::BELL),
+    ("banner position", g::WINDOW),
+    ("swipe", g::SWIPE),
+    ("notification centre", g::BELL),
+    ("notification sort", g::SORT),
+    ("duration", g::TIMER),
+    ("notification sound", g::MUSIC),
+    ("otp", g::KEY),
+    ("screenshot", g::SCREENSHOT),
+    ("game bar", g::CLIP),
+    ("muted", g::QUIET),
+    ("windows permission", g::SHIELD),
+    ("windows native", g::WINDOW),
+    ("start shortcut", g::KEYBOARD),
+    ("win key", g::KEYBOARD),
+    ("win+v", g::STASH),
+    ("clipboard emoji", g::EMOJI),
+    ("win+x", g::SETTINGS),
+    ("win+r", g::TERMINAL),
+    ("caps lock", g::KEYBOARD),
+    ("win+.", g::EMOJI),
+    ("ctrl alt b", g::HIDE),
+    ("smoove preview", g::EYE),
+    ("quicklook", g::INFO),
+    ("desktop right", g::CURSOR),
+    ("explorer files", g::FOLDER),
+    ("shortcut", g::KEYBOARD),
+    ("claude code status", g::LINK),
+    ("claude", g::AI),
+    ("antigravity", g::AI),
+    ("codex", g::AI),
+    ("refresh", g::REFRESH),
+    ("custom", g::CODE),
+    ("example", g::COPY),
+    ("weather city", g::PLACE),
+    ("weather bar", g::SUN),
+    ("town", g::PLACE),
+    ("temperature", g::DEGREES),
+    ("privacy", g::SHIELD),
+    ("clipboard history", g::STASH),
+    ("data folder", g::FOLDER),
+    ("suggestions reset", g::RESTART),
+    ("suggestions", g::LAMP),
+    ("delete", g::DELETE),
+    ("tour", g::QUESTION),
+    ("tips", g::LAMP),
+    ("version", g::REFRESH),
+    ("auto update", g::REFRESH),
+    ("automatic auto", g::DOWNLOAD),
+    ("soft patch patches softpatch small", g::WRENCH),
+    ("soft patch", g::LIST),
+    ("bug", g::BUG),
+    ("install", g::DOWNLOAD),
+    ("quit", g::POWER),
+    ("licence", g::LICENCE),
+    ("inside pill", g::HOME),
+    ("frequent", g::STAR),
+    ("rows", g::LIST),
+    ("hint", g::LAMP),
+];
+fn row_icon(words: &str) -> Option<char> {
+    ROW_ICONS.iter().find(|r| words.starts_with(r.0)).map(|r| r.1)
 }
 
 pub enum Mode<'q> {
@@ -492,19 +723,22 @@ pub struct List<'u, 'a, 'p, 'q> {
     section: &'static str,
     seq: usize,
     in_group: bool,
-    group_rows: usize,
     sections: usize,
     tags: &'static str,
+    /// Of the row that is drawn now.
+    icon: Option<char>,
+    /// The icon of the next row, where its words are not enough.
+    glyph: Option<char>,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
 impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn normal(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, group_rows: 0, sections: 0, tags: "" }
+        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
     }
     fn single(ui: &'u mut Ui<'a, 'p>, a: Rect, target: usize, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Single { target, dry }, section: "", seq: 0, in_group: false, group_rows: 0, sections: 0, tags: "" }
+        Self { ui, a, mode: Mode::Single { target, dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
     }
     fn is_normal(&self) -> bool {
         matches!(self.mode, Mode::Normal { .. })
@@ -519,6 +753,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     /// Whether the next item is shown at all.
     fn begin_item(&mut self, title: &str, sub: &str) -> bool {
         let kw = std::mem::take(&mut self.tags);
+        self.icon = self.glyph.take().or_else(|| row_icon(kw));
         let idx = self.seq;
         self.seq += 1;
         match &mut self.mode {
@@ -543,23 +778,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             return;
         }
         self.heading(title);
-        if !self.is_dry() {
-            // The card lies below its rows, so how tall it gets has to be known first.
-            let mut m = List::normal(self.ui, rect(self.a.x, self.a.y, self.a.w, 1e5), true);
-            m.section = title;
-            m.seq = self.seq;
-            m.in_group = true;
-            f(&mut m);
-            let h = 1e5 - m.a.h;
-            if h > 0.0 {
-                let card_r = rect(self.a.x, self.a.y, self.a.w, h);
-                self.ui.p.fill(card_r, ROW_RADIUS, self.ui.c.card);
-                self.ui.p.stroke(card_r, ROW_RADIUS, 1.0, self.ui.c.line.alpha(self.ui.c.line.a * 0.9));
-            }
-        }
         let prev = self.in_group;
         self.in_group = true;
-        self.group_rows = 0;
         f(self);
         self.in_group = prev;
     }
@@ -575,7 +795,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.sections += 1;
         let hdr = self.a.cut_top(26.0);
         if !self.is_dry() {
-            self.ui.text(title, hdr.inset(4.0, 0.0), 12.0, 600, self.ui.c.dim);
+            self.ui.text(title, hdr.inset(2.0, 0.0), 13.0, 600, self.ui.c.text);
         }
         self.a.cut_top(2.0);
     }
@@ -588,15 +808,20 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if !self.is_normal() {
             return None;
         }
+        self.slot(h)
+    }
+    /// Room for the next row, on a card of its own. Nothing while only the height is wanted.
+    fn slot(&mut self, h: f32) -> Option<Rect> {
         let r = self.a.cut_top(h);
+        if self.in_group {
+            self.a.cut_top(ROW_GAP);
+        }
         if self.is_dry() {
             return None;
         }
         if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, self.ui.c.line);
-            }
-            self.group_rows += 1;
+            self.ui.p.fill(r, ROW_RADIUS, self.ui.c.card);
+            self.ui.p.stroke(r, ROW_RADIUS, 1.0, self.ui.c.line);
         }
         Some(r)
     }
@@ -608,27 +833,20 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if !self.begin_item(title, sub) {
             return None;
         }
-        let q_w = (self.a.w - 2.0 * ROW_PAD).max(80.0);
-        let w = (q_w - ctl - 14.0).max(80.0);
+        let left = self.icon.map_or(0.0, |_| ROW_ICON);
+        let w = (self.a.w - 2.0 * ROW_PAD - left - ctl - 14.0).max(80.0);
         let sub_h = if sub.is_empty() || matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.shared().measure(sub, 12.0, 400, Some(w)).1.ceil().max(18.0) };
-        let h = if sub.is_empty() { 48.0 } else { (10.0 + 20.0 + 2.0 + sub_h + 10.0).max(60.0) };
-        let r = self.a.cut_top(h);
-        if self.is_dry() {
-            return None;
-        }
+        let r = self.slot(if sub.is_empty() { 50.0 } else { (42.0 + sub_h).max(60.0) })?;
         let c = self.ui.c;
-        if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-            }
-            self.group_rows += 1;
+        if let Some(gl) = self.icon {
+            self.ui.p.icon(gl, rect(r.x + ROW_PAD, r.y, 20.0, r.h), 16.0, c.text);
         }
-        let q = r.inset(ROW_PAD, 0.0);
+        let x = r.x + ROW_PAD + left;
         if sub.is_empty() {
-            self.ui.text(title, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
+            self.ui.text(title, rect(x, r.y, w, r.h), 13.5, 400, c.text);
         } else {
-            self.ui.text(title, rect(q.x, q.y + 10.0, w, 20.0), 13.5, 400, c.text);
-            self.ui.para(sub, rect(q.x, q.y + 32.0, w, sub_h + 2.0), 12.0, c.faint);
+            self.ui.text(title, rect(x, r.y + 10.0, w, 20.0), 13.5, 400, c.text);
+            self.ui.para(sub, rect(x, r.y + 31.0, w, sub_h + 2.0), 12.0, c.dim);
         }
         Some(r)
     }
@@ -637,14 +855,13 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 44.0) {
-            let hit = r.inset(3.0, 2.0);
-            self.ui.toggle(hit, ROW_PAD - 3.0, 10.0, on, title, act);
+            self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
     /// One of several, each with a row of its own.
     fn choice(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 24.0) {
-            self.ui.choice(r.inset(3.0, 2.0), ROW_PAD - 3.0, 10.0, on, title, act);
+            self.ui.choice(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
@@ -666,6 +883,14 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
     }
     pub fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
+        // What leads to another page or panel is one large button with an arrow.
+        if matches!(act, Act::Open(_)) {
+            if let Some(r) = self.card(title, sub, 20.0) {
+                self.ui.p.icon(g::RIGHT, rect(r.right() - ROW_PAD - 14.0, r.y, 14.0, r.h), 11.0, self.ui.c.dim);
+                self.ui.spot(r, title, ROW_RADIUS, act).detail = [sub, label].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
+            }
+            return;
+        }
         let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(label, 13.0, 600) + 32.0 };
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
@@ -685,17 +910,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let inner_w = (self.a.w - 2.0 * ROW_PAD).max(120.0);
         let det_h = if matches!(self.mode, Mode::Collect { .. }) || s.detail.is_empty() { 18.0 } else { self.ui.p.shared().measure(&s.detail, 12.0, 400, Some(inner_w)).1.ceil().max(18.0) };
         let h = 20.0 + 20.0 + det_h + 12.0 + if has_actions { 38.0 } else { 0.0 };
-        let r = self.a.cut_top(h);
-        if self.is_dry() {
-            return;
-        }
+        let Some(r) = self.slot(h) else { return };
         let c = self.ui.c;
-        if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-            }
-            self.group_rows += 1;
-        }
         let mut q = r.inset(ROW_PAD, 10.0);
         // Row 1: clean title + status badge (zero buttons competing for width).
         let mut top = q.cut_top(20.0);
@@ -787,17 +1003,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if !self.begin_item(title, key) {
             return;
         }
-        let r = self.a.cut_top(40.0);
-        if self.is_dry() {
-            return;
-        }
+        let Some(r) = self.slot(40.0) else { return };
         let c = self.ui.c;
-        if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-            }
-            self.group_rows += 1;
-        }
         let q = r.inset(ROW_PAD, 0.0);
         let kw = self.ui.p.measure(key, 12.0, 600) + 18.0;
         let kr = rect(q.right() - kw, q.cy() - 12.0, kw, 24.0);
@@ -815,20 +1022,11 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             return;
         }
         let high = self.ui.p.shared().measure(sub, 12.0, 400, Some(text_w)).1.ceil();
-        let r = self.a.cut_top(high + 38.0);
-        if self.is_dry() {
-            return;
-        }
+        let Some(r) = self.slot(high + 38.0) else { return };
         let c = self.ui.c;
-        if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-            }
-            self.group_rows += 1;
-        }
         let mut q = r.inset(ROW_PAD, 0.0);
-        self.ui.p.icon(glyph, q.cut_left(22.0).center(20.0, 20.0), 15.0, c.accent);
-        q.cut_left(12.0);
+        self.ui.p.icon(glyph, q.cut_left(20.0), 16.0, c.text);
+        q.cut_left(ROW_ICON - 20.0);
         self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail = title.into();
         self.ui.text(title, rect(q.x, q.y + 8.0, text_w, 20.0), 13.5, 400, c.text);
         self.ui.para(sub, rect(q.x, q.y + 28.0, text_w, high), 12.0, c.faint);
@@ -836,7 +1034,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     /// Two columns of switches; single rows among search results.
     fn grid_toggles(&mut self, items: Vec<(char, &'static str, &'static str, bool, Act)>) {
         if !self.is_normal() {
-            for (_, title, kw, on, act) in items {
+            for (gl, title, kw, on, act) in items {
+                self.glyph = Some(gl);
                 self.tags(kw).switch(title, "", on, act);
             }
             return;
@@ -844,20 +1043,21 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         let c = self.ui.c;
         for chunk in items.chunks(2) {
             let row = self.a.cut_top(46.0);
-            let cols = row.columns(2, 8.0);
+            let cols = row.columns(2, ROW_GAP);
             for (item, cell) in chunk.iter().zip(cols) {
                 let (gl, title, kw, on, act) = item;
                 if !self.begin_item(title, kw) || self.is_dry() {
                     continue;
                 }
-                self.ui.p.fill(cell, 12.0, c.card);
-                let mut inner = cell.inset(12.0, 0.0);
-                self.ui.p.icon(*gl, inner.cut_left(18.0), 14.5, if *on { c.accent } else { c.dim });
-                inner.cut_left(9.0);
+                self.ui.p.fill(cell, ROW_RADIUS, c.card);
+                self.ui.p.stroke(cell, ROW_RADIUS, 1.0, c.line);
+                let mut inner = cell.inset(ROW_PAD, 0.0);
+                self.ui.p.icon(*gl, inner.cut_left(20.0), 16.0, c.text);
+                inner.cut_left(ROW_ICON - 20.0);
                 self.ui.text(title, rect(inner.x, inner.y, (inner.w - 48.0).max(40.0), inner.h), 13.0, 400, c.text);
-                self.ui.toggle(cell, 12.0, 12.0, *on, title, act.clone());
+                self.ui.toggle(cell, ROW_PAD, ROW_RADIUS, *on, title, act.clone());
             }
-            self.a.cut_top(8.0);
+            self.a.cut_top(ROW_GAP);
         }
     }
     pub fn note(&mut self, s: &str) {
@@ -872,12 +1072,6 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             return;
         }
         let c = self.ui.c;
-        if self.in_group {
-            if self.group_rows > 0 {
-                self.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-            }
-            self.group_rows += 1;
-        }
         self.ui.p.icon(g::INFO, rect(r.x + pad, r.y + 8.0, 14.0, 16.0), 12.0, c.faint);
         self.ui.para(s, rect(r.x + pad + 20.0, r.y + 8.0, w, h), 12.0, c.dim);
     }
@@ -1877,7 +2071,7 @@ fn rows(l: &mut List, p: Page) {
                     tr("Export layout…"),
                     Act::ExportLayout,
                 );
-                l.tags("export import layout config backup share bar theme folders workspaces").button(
+                l.tags("import export layout config backup share bar theme folders workspaces").button(
                     tr("Import layout…"),
                     tr("Save or load your bar, theme, folders, and workspaces in one click"),
                     tr("Import layout…"),
@@ -2864,7 +3058,7 @@ fn colour_row(l: &mut List, kind: ColorKind) {
     x -= 4.0;
     for hex in choices.iter().rev() {
         // On a narrow screen some are left out; the picker has them all.
-        if x - 26.0 < q.x {
+        if x - 26.0 < q.x + ROW_ICON + 88.0 {
             break;
         }
         let r = rect(x - 26.0, q.cy() - 13.0, 26.0, 26.0);
@@ -2891,10 +3085,7 @@ fn colour_row(l: &mut List, kind: ColorKind) {
 }
 
 fn color_picker_card(l: &mut List, kind: ColorKind) {
-    let r = l.a.cut_top(156.0);
-    if l.is_dry() {
-        return;
-    }
+    let Some(r) = l.slot(156.0) else { return };
     use smooth_core::color::Color;
     let st = l.ui.st;
     let c = l.ui.c;
@@ -2982,17 +3173,8 @@ fn draw_stageflow_monitor_map(l: &mut List) {
     if !l.begin_item(title, sub) {
         return;
     }
-    let r = l.a.cut_top(172.0);
-    if l.is_dry() {
-        return;
-    }
+    let Some(r) = l.slot(172.0) else { return };
     let c = l.ui.c;
-    if l.in_group {
-        if l.group_rows > 0 {
-            l.ui.p.fill(rect(r.x + ROW_PAD, r.y, r.w - 2.0 * ROW_PAD, 1.0), 0.0, c.line);
-        }
-        l.group_rows += 1;
-    }
     let mut inner = r.inset(ROW_PAD, 10.0);
     l.ui.text(title, inner.cut_top(20.0), 13.5, 500, c.text);
     l.ui.text(sub, inner.cut_top(16.0), 11.5, 400, c.faint);
@@ -3061,4 +3243,21 @@ fn draw_stageflow_monitor_map(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_has_an_icon() {
+        let src = include_str!("settings.rs");
+        let rest = |list: &mut Vec<String>, mark: &str| list.extend(src.split(mark).skip(1).filter_map(|t| Some(t[..t.find('"')?].to_string())));
+        let mut all = vec![];
+        rest(&mut all, "tags(\"");
+        rest(&mut all, "TAGS: &str = \"");
+        assert!(all.len() > 200);
+        let missing: Vec<_> = all.iter().filter(|t| !t.starts_with('\\') && row_icon(t).is_none()).collect();
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
 }

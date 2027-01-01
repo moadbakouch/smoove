@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn nothing_is_left_of_a_pin() {
         let mut pin = String::with_capacity(16);
-        pin.extend("4711".chars());
+        pin += "4711";
         pin.pop();
         wipe_rest(&mut pin);
         let all = |s: &String| unsafe { std::slice::from_raw_parts(s.as_ptr(), 4) }.to_vec();

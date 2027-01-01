@@ -2265,6 +2265,9 @@ impl App {
                     self.st.admin_helper = ready;
                     self.dirty |= topic::VIEW;
                 }
+                if !ready {
+                    self.maybe_prompt_admin();
+                }
             }
             Msg::Vpn(n) => self.vpn_news(n),
             Msg::Fans(r) => self.heat_news(r),
@@ -5589,6 +5592,22 @@ impl App {
         self.st.seen.clone_from(&self.memory.seen);
         self.dirty |= topic::VIEW;
     }
+    /// Offer the single one-time Admin Helper UAC prompt once on startup (or after an update if not yet granted),
+    /// granting fans, WireGuard VPN tunnels, firewall, and deep uninstall without repeated prompts.
+    fn maybe_prompt_admin(&mut self) {
+        let own = Version::own();
+        if self.st.admin_helper || self.run.trial || self.run.hands_off || !self.st.cfg.general.welcomed || self.game || crate::install::is_dev_build_current() || !self.memory.needs_admin_prompt(own)
+        {
+            return;
+        }
+        self.memory.admin_prompted = own.to_string();
+        self.remember();
+        let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
+        if os::admin_helper::request_install_once(&exe).is_ok() {
+            self.later(Tick::AdminCheck, 2500);
+        }
+    }
+
     /// The first run and the tour are over once something else takes their place, or nothing does.
     fn introduced(&mut self, was: &What, next: Option<&What>) {
         match was {
@@ -5600,6 +5619,8 @@ impl App {
                 }
                 if self.st.can_install && self.st.want_install && !self.run.trial && !self.run.hands_off {
                     self.install_and_handover(matches!(next, Some(What::Tour(_))));
+                } else if !self.st.admin_helper {
+                    self.maybe_prompt_admin();
                 }
             }
             What::Tour(_) if !matches!(next, Some(What::Tour(_))) && !self.tour_due => {

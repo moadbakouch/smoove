@@ -1918,9 +1918,9 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Tools => {
             l.group(tr("Admin Helper"), |l| {
-                l.tags("admin helper uac elevation privilege firewall scrcpy bcu").button(
+                l.tags("admin helper uac elevation privilege firewall scrcpy bcu fans vpn").button(
                     tr("Admin Helper"),
-                    tr("Run firewall and uninstall tasks without repeated prompts"),
+                    tr("Fans, VPN tunnels, firewall, and deep uninstall without repeated prompts"),
                     if st.admin_helper { tr("Remove") } else { tr("Enable once") },
                     if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
                 );

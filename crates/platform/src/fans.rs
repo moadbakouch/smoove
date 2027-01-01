@@ -11,12 +11,14 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, HMODULE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileNameW, FindNextFileNameW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetExitCodeProcess, OpenEventW, OpenProcess, ResetEvent, SetEvent, SetProcessShutdownParameters, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateEventW, CreateMutexW, GetExitCodeProcess, OpenEventW, OpenMutexW, OpenProcess, ReleaseMutex, ResetEvent, SetEvent, SetProcessShutdownParameters, TerminateProcess, WaitForMultipleObjects,
+    WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
@@ -497,11 +499,95 @@ impl Life {
 /// Long enough for a driver that wakes up with the PC.
 const HANGS: u32 = 15_000;
 
-/// Start the program with the fans and wait until it ends. `admin`: Windows asks first.
-/// `began` is called as soon as it runs. `None`: nobody allowed it.
+/// Cross-integrity mutex held by `--fans` while alive so Medium-integrity Smoove can wait for
+/// an elevated worker started via `SmooveAdminHelper` without a second UAC prompt.
+struct RunLock(HANDLE);
+impl RunLock {
+    fn name(parent: u32) -> HSTRING {
+        HSTRING::from(format!("Local\\SmooveFansRun-{parent}"))
+    }
+    fn acquire(parent: u32) -> Option<Self> {
+        unsafe {
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            // Interactive user may synchronize; Medium integrity label lets non-elevated Smoove open & wait.
+            let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:(A;;0x00100001;;;IU)(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NW;;;ME)"), SDDL_REVISION_1, &mut sd, None).is_ok();
+            let sa = ok.then_some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() });
+            let h = CreateMutexW(sa.as_ref().map(|s| s as *const _), true, &Self::name(parent)).ok();
+            if ok && !sd.0.is_null() {
+                let _ = LocalFree(Some(HLOCAL(sd.0)));
+            }
+            h.map(Self)
+        }
+    }
+}
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn exit_file(dir: &Path) -> PathBuf {
+    dir.join("fans.exit")
+}
+
+/// Called from `--elevated-task` (`SmooveAdminHelper`) to start the long-lived elevated fan worker
+/// detached from Task Scheduler's execution limit.
+pub fn spawn_elevated_worker(parent: u32, dir: &Path) -> std::result::Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = helper(&me);
+    std::process::Command::new(exe)
+        .args(["--fans", &parent.to_string(), &dir.to_string_lossy()])
+        .creation_flags(0x0800_0000 | 0x0000_0200) // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Start the program with the fans and wait until it ends. `admin`: uses `SmooveAdminHelper` silently when installed,
+/// falling back to a UAC prompt otherwise. `began` is called as soon as it runs. `None`: nobody allowed it.
 pub fn work(admin: bool, began: impl FnOnce()) -> Option<u32> {
+    let pid = std::process::id();
+    let dir = crate::util::data_dir();
+    if admin && crate::admin_helper::is_installed() {
+        let _ = std::fs::remove_file(exit_file(&dir));
+        if crate::admin_helper::run_request(&crate::admin_helper::AdminRequest::StartFans { parent: pid }).is_ok() {
+            let since = Instant::now();
+            let lock_name = RunLock::name(pid);
+            let mut held = None;
+            while since.elapsed() < Duration::from_secs(6) {
+                if let Ok(h) = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &lock_name) } {
+                    held = Some(h);
+                    break;
+                }
+                if exit_file(&dir).is_file() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            if let Some(h) = held {
+                began();
+                let wait = unsafe { WaitForSingleObject(h, INFINITE) };
+                unsafe {
+                    let _ = ReleaseMutex(h);
+                    let _ = CloseHandle(h);
+                }
+                let saved = std::fs::read_to_string(exit_file(&dir)).ok().and_then(|s| s.trim().parse::<u32>().ok());
+                let _ = std::fs::remove_file(exit_file(&dir));
+                return Some(saved.unwrap_or(if wait == WAIT_ABANDONED { 1 } else { 0 }));
+            }
+            if let Some(code) = std::fs::read_to_string(exit_file(&dir)).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+                let _ = std::fs::remove_file(exit_file(&dir));
+                began();
+                return Some(code);
+            }
+        }
+    }
     let me = HSTRING::from(helper(&std::env::current_exe().ok()?).as_os_str());
-    let args = HSTRING::from(format!("--fans {} \"{}\"", std::process::id(), crate::util::data_dir().display()));
+    let args = HSTRING::from(format!("--fans {pid} \"{}\"", dir.display()));
     unsafe {
         let mut i = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -522,19 +608,24 @@ pub fn work(admin: bool, began: impl FnOnce()) -> Option<u32> {
 }
 
 /// `--fans <pid> <folder>`: turn the fans as the plan says, for as long as that Smoove runs.
-pub fn run_worker(parent: u32, dir: &str) -> u32 {
-    let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent) }) else { return 1 };
-    let Ok(changed) = (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, CHANGED) }) else { return 1 };
-    let Some(life) = Life::make() else { return 1 };
+pub fn run_worker(parent_pid: u32, dir: &str) -> u32 {
+    let _run_lock = RunLock::acquire(parent_pid);
+    let finish = |code: u32| {
+        let _ = std::fs::write(exit_file(Path::new(dir)), code.to_string());
+        code
+    };
+    let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) }) else { return finish(1) };
+    let Ok(changed) = (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, CHANGED) }) else { return finish(1) };
+    let Some(life) = Life::make() else { return finish(1) };
     let admin = crate::system_tools::is_elevated();
     unsafe {
         // When somebody logs off, the others end first.
         let _ = SetProcessShutdownParameters(0x100, 0);
     }
     // Before anything else: somebody has to be there to give the fans back.
-    let Some(other) = Other::of_this() else { return 1 };
+    let Some(other) = Other::of_this() else { return finish(1) };
     if !other.start(dir) {
-        return 1;
+        return finish(1);
     }
     let mut sensor = Sensor::open();
     let (mut taken, mut freed, mut failed) = (HashMap::<String, Hold>::new(), HashSet::<String>::new(), HashMap::<String, u8>::new());
@@ -636,7 +727,7 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
     for id in taken.keys() {
         sensor.give_back(id);
     }
-    code
+    finish(code)
 }
 /// The other name of this very file, for the one that only waits for this one to end.
 struct Other {

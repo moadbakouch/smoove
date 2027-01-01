@@ -40,6 +40,8 @@ pub struct Bringing {
     refused: Vec<String>,
     failed_launch: HashSet<String>,
     hid_others: u8,
+    /// Apps that were asked to close. They are not put away as well: one of them may have a question.
+    closing: Option<HashSet<isize>>,
     raised_open: bool,
     until: Instant,
 }
@@ -353,10 +355,37 @@ impl App {
             refused: vec![],
             failed_launch: HashSet::new(),
             hid_others: if self.stage_off_for_workspace { 2 } else { 1 },
+            closing: None,
             raised_open: false,
             until: Instant::now() + PATIENCE,
         });
         self.bring();
+    }
+    /// Ask the apps that have no part in the workspace to close, the way their own X does. What is a game, fills a screen or
+    /// stays on top is left alone, and with StageFlow also what its rules leave out. Apps in the tray have no window here.
+    fn space_close_strangers(&self, b: &Bringing) -> HashSet<isize> {
+        let stage = &self.st.cfg.bar.stage;
+        let monitors = util::monitors();
+        let ruled_out = |w: &wins::Win, app: &str| {
+            b.stage.is_some()
+                && (stage.excluded.iter().any(|e| e.eq_ignore_ascii_case(app) || e.eq_ignore_ascii_case(&w.exe))
+                    || monitors.iter().find(|m| m.id == w.monitor).is_some_and(|m| stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name))))
+        };
+        let owner = |w: &wins::Win| self.st.owner.get(&w.hwnd).map(|s| s.as_str()).unwrap_or("");
+        let open: Vec<(isize, &str, &str)> = self
+            .st
+            .wins
+            .iter()
+            .filter(|w| b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !b.got.contains(&Some(w.hwnd)) && !ruled_out(w, owner(w)))
+            .filter(|w| {
+                let full = wins::fullscreen(w.hwnd).is_some();
+                !full && !wins::is_topmost(w.hwnd) && !smooth_core::anticheat::is_anticheat(&w.exe) && !self.plays(w.hwnd, full).2
+            })
+            .map(|w| (w.hwnd, owner(w), w.exe.as_str()))
+            .collect();
+        let out = smooth_core::spaces::strangers(&b.space, &open);
+        out.iter().for_each(|h| wins::close(*h));
+        out.into_iter().collect()
     }
     /// Another look: place what has come, start what is missing.
     pub fn bring(&mut self) {
@@ -448,6 +477,9 @@ impl App {
                 }
             }
         }
+        if b.closing.is_none() {
+            b.closing = Some(if self.st.cfg.bar.space_close_others && !self.run.hands_off { self.space_close_strangers(&b) } else { HashSet::new() });
+        }
         // Optionally minimize unrelated windows from the initial snapshot (once normally, or twice when
         // disengaging StageFlow so async-restored tucked windows are caught — never minimizing newly opened user apps).
         // When restoring a StageFlow workspace, defer hiding unrelated windows to `apply_workspace_stage` so
@@ -456,7 +488,9 @@ impl App {
             b.hid_others -= 1;
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {
-                if !w.minimized && b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() && !wins::is_topmost(w.hwnd) {
+                let asked = b.closing.as_ref().is_some_and(|c| c.contains(&w.hwnd));
+                if !asked && !w.minimized && b.initial_wins.contains(&w.hwnd) && w.hwnd != self.st.desk && !claimed.contains(&w.hwnd) && wins::fullscreen(w.hwnd).is_none() && !wins::is_topmost(w.hwnd)
+                {
                     if b.suppressed.insert(w.hwnd) {
                         wins::set_transitions_disabled(w.hwnd, true);
                     }

@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- **Workspaces can close other apps**: switch it on under *Settings → Windows → Workspaces*, and apps that are not part of the workspace are asked to close. What sits in the tray stays there, and an app with unsaved work can still ask you first.
+- **Workspaces remember StageFlow**: a saved workspace brings its stages back, groups included.
+- **Both right-click menus of Windows**: *Show more options* opens the classic menu, and the one of Windows 11 is a click away too.
+
+### Better
+
+- **Windows come ready with StageFlow**: when you turn it on or off, windows get their new size behind a still picture and appear once they have drawn themselves. Nothing looks stretched any more.
+- **Steadier StageFlow switches** when a stage holds several windows side by side.
+
 ## 2.0.0
 
 ### New

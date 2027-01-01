@@ -277,6 +277,7 @@ impl Page {
             Page::Windows => {
                 to.bar.stage = c.bar.stage;
                 (to.general.alt_tab, to.general.switcher_style) = (c.general.alt_tab, c.general.switcher_style);
+                to.bar.space_close_others = c.bar.space_close_others;
                 (to.bar.peek, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout, to.bar.space_hide_others) =
                     (c.bar.peek, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout, c.bar.space_hide_others);
             }
@@ -2740,6 +2741,7 @@ marks = false
 labels = false
 show_desktop = false
 space_hide_others = false
+space_close_others = true
 app_scroll_volume = false
 app_recent = false
 peek = false

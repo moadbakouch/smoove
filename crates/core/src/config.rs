@@ -696,6 +696,8 @@ pub struct Bar {
     pub show_desktop: bool,
     /// When opening a workspace, minimize windows that are not part of it.
     pub space_hide_others: bool,
+    /// When opening a workspace, ask the apps that are not part of it to close.
+    pub space_close_others: bool,
     /// The wheel over a running app changes its volume.
     pub app_scroll_volume: bool,
     /// Show recent files in the right-click menu of an app.
@@ -1140,6 +1142,7 @@ impl Default for Bar {
             labels: true,
             show_desktop: true,
             space_hide_others: true,
+            space_close_others: false,
             app_scroll_volume: true,
             app_recent: true,
             app_recent_pins: BTreeMap::new(),

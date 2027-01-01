@@ -361,6 +361,15 @@ pub fn fresh_name(base: &str, list: &[Space]) -> String {
     (1..).map(|n| format!("{base} {n}")).find(|n| list.iter().all(|s| !s.name.eq_ignore_ascii_case(n))).unwrap_or_default()
 }
 
+/// The open windows `(window, app, program)` of apps that have no part in this workspace at all. Another window of an app that
+/// does belong to it is not one of them.
+pub fn strangers(space: &Space, open: &[(isize, &str, &str)]) -> Vec<isize> {
+    let same = |a: &str, b: &str| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim());
+    let file = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or("").trim().to_string();
+    let belongs = |app: &str, exe: &str| space.windows.iter().any(|k| same(&k.app, app) || same(&k.exe, exe) || same(&k.app, exe) || same(&file(&k.exe), &file(exe)));
+    open.iter().filter(|(_, app, exe)| !(app.trim().is_empty() && exe.trim().is_empty()) && !belongs(app, exe)).map(|w| w.0).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +382,20 @@ mod tests {
     }
     fn kept(app: &str, exe: &str, title: &str) -> Kept {
         Kept { app: app.into(), exe: exe.into(), title: title.into(), ..Default::default() }
+    }
+    #[test]
+    fn only_apps_outside_the_workspace_are_strangers() {
+        let s = Space { id: 1, name: "2".into(), windows: vec![kept("Discord", r"C:\D\app-1.0\Discord.exe", "d"), kept("Brave", r"C:\B\brave.exe", "b")], stage: None };
+        let open = [
+            (1, "Spotify", r"C:\S\Spotify.exe"),
+            (2, "Claude", r"C:\C\claude.exe"),
+            // The same app after an update, and a second window of one that belongs.
+            (3, "", r"C:\D\app-1.1\discord.exe"),
+            (4, "brave", r"C:\B\brave.exe"),
+            // Nobody knows what this is.
+            (5, "", " "),
+        ];
+        assert_eq!(strangers(&s, &open), vec![1, 2]);
     }
     #[test]
     fn windows_come_back_to_their_screen() {

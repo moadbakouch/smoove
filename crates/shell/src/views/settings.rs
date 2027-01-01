@@ -654,6 +654,7 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("window zones", g::COLUMNS),
     ("window pairs", g::LINK),
     ("peek", g::EYE),
+    ("workspaces close", g::CLOSE),
     ("workspaces", g::MINIMIZE),
     ("games gaming", g::GAME),
     ("windows win key", g::KEYBOARD),
@@ -2403,6 +2404,12 @@ fn rows(l: &mut List, p: Page) {
                     tr("Keep your screen clean when opening a saved workspace"),
                     cfg.bar.space_hide_others,
                     |c| c.bar.space_hide_others ^= true,
+                );
+                l.tags("workspaces close quit other apps switch tray").toggle(
+                    tr("Close other apps when switching"),
+                    tr("Apps that are not in the workspace are asked to close. Those in the tray stay, and an app can still ask you to save."),
+                    cfg.bar.space_close_others,
+                    |c| c.bar.space_close_others ^= true,
                 );
             });
         }

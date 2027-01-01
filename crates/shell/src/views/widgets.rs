@@ -68,7 +68,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Wallpaper => (440.0, super::live::height(st).min(max)),
             Island::Spaces => {
                 let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
-                (416.0, (PAD * 2.0 + 34.0 + 34.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
+                (416.0, (PAD * 2.0 + 34.0 + 34.0 + 30.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
             }
             Island::Apps => {
                 let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -365,11 +365,17 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.text(tr("Workspaces"), head, 15.0, 600, c.text);
 
             // Compact option row: optionally minimize unrelated windows when switching workspaces.
-            let opt_r = a.cut_top(28.0);
-            a.cut_top(6.0);
-            let hide_others = st.cfg.bar.space_hide_others;
-            ui.text(tr("Minimize other windows when switching"), rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
-            ui.toggle(opt_r, 0.0, 12.0, hide_others, tr("Minimize other windows when switching"), Act::Set(std::rc::Rc::new(|c| c.bar.space_hide_others ^= true)));
+            type Flip = fn(&mut smooth_core::config::Config);
+            let rows: [(&str, bool, Flip); 2] = [
+                (tr("Minimize other windows when switching"), st.cfg.bar.space_hide_others, |c| c.bar.space_hide_others ^= true),
+                (tr("Close other apps when switching"), st.cfg.bar.space_close_others, |c| c.bar.space_close_others ^= true),
+            ];
+            for (n, (label, on, flip)) in rows.into_iter().enumerate() {
+                let opt_r = a.cut_top(28.0);
+                a.cut_top(if n == 0 { 2.0 } else { 6.0 });
+                ui.text(label, rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
+                ui.toggle(opt_r, 0.0, 12.0, on, label, Act::Set(std::rc::Rc::new(flip)));
+            }
 
             if let Some((bid, done, total)) = st.space_bringing {
                 let prog_r = a.cut_top(38.0);

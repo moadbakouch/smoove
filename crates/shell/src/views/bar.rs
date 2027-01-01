@@ -641,7 +641,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
-        Island::Spaces if st.cfg.bar.stage.enabled => tr("Opening a workspace will turn off StageFlow").into(),
+        Island::Spaces if st.cfg.bar.stage.enabled && st.spaces.iter().any(|s| s.stage.is_none()) => tr("Opening a workspace will turn off StageFlow").into(),
         Island::SmooveDrop => {
             if let Some(tr_s) = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active) {
                 format!("{} {}%", tr_s.peer_alias, (tr_s.fraction() * 100.0).round() as u32)

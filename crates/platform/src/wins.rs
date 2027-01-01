@@ -6,7 +6,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -1063,6 +1064,78 @@ pub fn is_window_presented(h: isize) -> bool {
     }
 }
 
+/// A few points of what a window shows now, also when something is in front of it.
+fn glimpse(w: HWND) -> Option<Vec<u8>> {
+    const N: i32 = 24;
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let (cx, cy) = (r.right - r.left, r.bottom - r.top);
+        if !(40..=8192).contains(&cx) || !(40..=8192).contains(&cy) {
+            return None;
+        }
+        let dc = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: cx, biHeight: -cy, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, bmp.into());
+        // 2: what the compositor has, which includes what the graphics card has drawn.
+        let ok = PrintWindow(w, dc, PRINT_WINDOW_FLAGS(2)).as_bool() && !bits.is_null();
+        let out = ok.then(|| {
+            let all = std::slice::from_raw_parts(bits as *const u8, (cx * cy * 4) as usize);
+            let at = |i: i32| (((i / N) * 2 + 1) * cy / (2 * N) * cx + ((i % N) * 2 + 1) * cx / (2 * N)) as usize * 4;
+            (0..N * N).flat_map(|i| all[at(i)..at(i) + 3].iter().copied()).collect()
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+/// Do two glimpses show the same thing? A blinking cursor or a clock makes no difference.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 12).count() * 50 <= a.len()
+}
+/// Becomes true once these windows have finished drawing at their new size, or when that takes too long. `others` only have
+/// to have heard of it.
+pub fn when_drawn(hwnds: &[isize], others: &[isize], most: Duration) -> Arc<AtomicBool> {
+    let (done, mine) = (Arc::new(AtomicBool::new(false)), others.iter().chain(hwnds).copied().collect::<Vec<_>>());
+    let (flag, look) = (done.clone(), hwnds.to_vec());
+    crate::util::thread("drawn", move || {
+        let since = Instant::now();
+        for &h in &mine {
+            let left = most.saturating_sub(since.elapsed()).as_millis().min(150) as u32;
+            if left > 0 {
+                // An answer means that the new size has been dealt with.
+                unsafe { SendMessageTimeoutW(hwnd(h), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, left, None) };
+            }
+        }
+        let mut open: Vec<(isize, Option<Vec<u8>>)> = look.into_iter().map(|h| (h, None)).collect();
+        let heard = Instant::now();
+        while !open.is_empty() && since.elapsed() < most {
+            std::thread::sleep(Duration::from_millis(45));
+            open.retain_mut(|(h, last)| {
+                let w = hwnd(*h);
+                if unsafe { !IsWindow(Some(w)).as_bool() || IsHungAppWindow(w).as_bool() } {
+                    return false;
+                }
+                let Some(now) = glimpse(w) else { return false };
+                let same = last.as_deref().is_some_and(|l| alike(l, &now));
+                *last = Some(now);
+                !(same && heard.elapsed() >= Duration::from_millis(130))
+            });
+        }
+        flag.store(true, Relaxed);
+    });
+    done
+}
+
 /// Flush DWM for one single vblank so a committed DirectComposition Frame 0 is guaranteed
 /// to be scanned out on screen before minimizing the real window behind it (zero start blink).
 pub fn flush_dwm() {
@@ -2000,6 +2073,22 @@ mod tests {
             assert!(!stage_transitions().lock().unwrap().contains(&hid));
             let _ = DestroyWindow(h);
         }
+    }
+    #[test]
+    fn a_window_is_drawn_when_it_looks_the_same_twice() {
+        let a = vec![100u8; 24 * 24 * 3];
+        let mut b = a.clone();
+        b[..20].fill(250);
+        assert!(alike(&a, &b), "a cursor");
+        b.fill(0);
+        assert!(!alike(&a, &b) && !alike(&a, &a[1..]));
+        // Windows that are gone hold nobody up.
+        let t = Instant::now();
+        let done = when_drawn(&[0x7FFF_FFF0], &[], Duration::from_millis(900));
+        while !done.load(Relaxed) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done.load(Relaxed) && t.elapsed() < Duration::from_millis(600));
     }
     #[test]
     fn async_place_and_stack_behind_are_safe_on_invalid_or_hidden_windows() {

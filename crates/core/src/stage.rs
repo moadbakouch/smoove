@@ -71,11 +71,14 @@ pub struct StageActions {
     /// Minimized windows whose `WINDOWPLACEMENT.rcNormalPosition` must be rehomed onto another monitor
     /// without un-minimizing them (cross-monitor strip-to-strip drag!).
     pub rehome: Vec<(isize, Rect)>,
+    /// Windows that go onto the strip, with the size they will have in the middle later. They get it before they are put
+    /// away, so that they come back ready.
+    pub ready: Vec<(isize, Rect)>,
 }
 
 impl StageActions {
     pub fn is_empty(&self) -> bool {
-        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty() && self.place.is_empty() && self.rehome.is_empty()
+        self.restore.is_empty() && self.focus.is_none() && self.tuck.is_empty() && self.place.is_empty() && self.rehome.is_empty() && self.ready.is_empty()
     }
 }
 
@@ -811,10 +814,13 @@ impl StageManager {
     /// - Once framed during this session (`session_framed`), any resize/move/maximize the user makes stays untouched
     ///   for the rest of the session.
     fn plan_framing(&mut self, monitor: isize, wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
-        let Some((work, scale)) = mon_work else { return };
         let Some(active) = self.active_group(monitor).cloned() else { return };
+        self.frame(&active.windows, wins, mon_work, cfg, out_place);
+    }
+    fn frame(&mut self, members: &[isize], wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
+        let Some((work, scale)) = mon_work else { return };
         let sw = strip_width(work.w, work.h, scale);
-        for &h in &active.windows {
+        for &h in members {
             let Some(w) = wins.iter().find(|x| x.hwnd == h) else { continue };
             if w.fullscreen || w.is_game {
                 continue;
@@ -945,6 +951,11 @@ impl StageManager {
             if !protected_mons.contains(&mon) {
                 self.plan_framing(mon, wins, work_areas.get(&mon).copied(), cfg, &mut fx.place);
             }
+        }
+        // The others get their size now as well, while nobody is looking at them.
+        for h in fx.tuck.clone() {
+            let mon = live_map.get(&h).map_or(0, |w| w.monitor);
+            self.frame(&[h], wins, work_areas.get(&mon).copied(), cfg, &mut fx.ready);
         }
         fx
     }
@@ -1891,9 +1902,9 @@ mod tests {
         // Disengaging restores tucked windows AND original maximized placement while REMEMBERING groups!
         let (tucked, saved) = sm.disengage(false);
         assert_eq!(tucked, vec![2]);
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].0, 1);
-        assert!(saved[0].1.maximized);
+        // The one on the strip got its size as well, so its old one comes back too.
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().find(|s| s.0 == 1).unwrap().1.maximized);
     }
 
     fn game(hwnd: isize, monitor: isize) -> StageWindow {
@@ -2406,7 +2417,9 @@ mod tests {
         // 2. Switching to edge-stuck windowed app (2) frames it nicely; switching to non-resizable (3) keeps its exact size!
         let g2 = mgr.strip_groups(1).iter().find(|g| g.windows.contains(&2)).unwrap().id;
         let sfx2 = mgr.switch_to(1, g2, &wins, &c, &work);
-        let r2 = sfx2.place.iter().find(|(h, _)| *h == 2).unwrap().1;
+        // It had that size already when it went onto the strip, so that nothing has to change when it comes back.
+        assert!(sfx2.place.is_empty() && !fx1.ready.iter().any(|(h, _)| *h == 3));
+        let r2 = fx1.ready.iter().find(|(h, _)| *h == 2).unwrap().1;
         assert!(r2.x > 350.0 && r2.y > 60.0 && (r2.w - r1.w).abs() < 1.0, "edge-stuck resizable window gets neat stage frame: {r2:?}");
 
         let g3 = mgr.strip_groups(1).iter().find(|g| g.windows.contains(&3)).unwrap().id;

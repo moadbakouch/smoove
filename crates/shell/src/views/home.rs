@@ -571,6 +571,9 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    if st.home_tab == HomeTab::Shelf {
+        return super::shelf::body(ui);
+    }
     if st.home_tab != HomeTab::Home {
         return;
     }

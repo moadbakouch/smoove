@@ -1165,16 +1165,13 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::ShelfRemove(id) => {
-                self.st.shelf.remove(id);
-                self.unsaved.shelf = true;
-                self.after(Tick::Save, 500);
-                self.dirty |= topic::VIEW;
+                let gone = self.st.shelf.remove(id).into_iter().collect();
+                self.close_menu();
+                self.unshelve(gone);
             }
             Act::ShelfClear => {
-                self.st.shelf.clear();
-                self.unsaved.shelf = true;
-                self.after(Tick::Save, 500);
-                self.dirty |= topic::VIEW;
+                let gone = self.st.shelf.clear();
+                self.unshelve(gone);
             }
             Act::PhoneQuickLaunch => {
                 if let Some(hwnd) = self.st.wins.iter().find(|w| w.title.contains("Phone Mirroring")).map(|w| w.hwnd) {
@@ -1242,6 +1239,7 @@ impl App {
                 }
             }
             Act::HomeTab(tab) => {
+                self.tab_was = None;
                 if self.st.home_tab != tab {
                     self.st.home_tab = tab;
                     self.sync_camera();

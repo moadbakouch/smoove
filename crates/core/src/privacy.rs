@@ -163,7 +163,7 @@ mod tests {
     fn every_file_is_in_the_text() {
         // Only written while Smoove is being tested; the key of the maker; what the AI programs are told not to do;
         // and files that lie elsewhere.
-        let others = ["forward.txt", "opened.txt", "desktop.txt", "session.txt", "owner.key", "ask", "settings.json", "layers.json", "shot.png", "smoove.exe"];
+        let others = ["forward.txt", "opened.txt", "desktop.txt", "recycled.txt", "session.txt", "owner.key", "ask", "settings.json", "layers.json", "shot.png", "smoove.exe"];
         let words = text(false).into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n");
         let mut seen = 0;
         for (file, code) in sources() {

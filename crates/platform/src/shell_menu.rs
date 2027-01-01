@@ -798,11 +798,18 @@ pub fn show_properties(path: &str) {
 
 /// Send files to the Windows Recycle Bin ONLY (`FOF_ALLOWUNDO` — never permanent delete!).
 pub fn recycle_files(paths: &[String]) -> bool {
+    recycle(paths, FOF_ALLOWUNDO)
+}
+/// The same for our own copies, without a window. Windows still asks before it deletes one that the Recycle Bin has no room for.
+pub fn recycle_quietly(paths: &[String]) -> bool {
+    recycle(paths, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI)
+}
+fn recycle(paths: &[String], flags: FILEOPERATION_FLAGS) -> bool {
     if paths.is_empty() {
         return false;
     }
     let from = double_null(paths);
-    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: FOF_ALLOWUNDO.0 as u16, ..Default::default() };
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: flags.0 as u16, ..Default::default() };
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 

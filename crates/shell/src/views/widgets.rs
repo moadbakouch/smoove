@@ -1037,6 +1037,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Shelf) {
+        return super::shelf::body(ui);
+    }
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }

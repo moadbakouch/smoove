@@ -57,7 +57,7 @@ pub enum Ev {
     Call(Call),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
-    Drop(Vec<String>, Option<String>),
+    Drop(crate::incoming::Fell),
     Rehearse(usize, usize),
     /// Which files are being dragged over us.
     Carries(Vec<String>),

@@ -814,6 +814,11 @@ impl Page {
                     kids.Remove(holder)?;
                     continue;
                 }
+                // It has landed, and the same picture is under it.
+                (Some((holder, _)), _) if key.starts_with(crate::state::FALL) => {
+                    kids.Remove(holder)?;
+                    continue;
+                }
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
                     holder.cast()?

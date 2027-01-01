@@ -166,6 +166,8 @@ pub enum Drawn {
     Badged(Box<Drawn>, Rc<Bitmap>),
     /// The mark of Start.
     Mark,
+    /// A soft light, where something that is dragged would land.
+    Glow(Color),
 }
 impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
@@ -174,7 +176,7 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Glyph(a, x, p), Drawn::Glyph(b, y, q)) => a == b && x == y && p == q,
             (Drawn::Folder(a, x, p), Drawn::Folder(b, y, q)) => a == b && x == y && p == q,
-            (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Glow(a), Drawn::Glow(b)) => a == b,
             (Drawn::Badged(a, x), Drawn::Badged(b, y)) => a == b && Rc::ptr_eq(x, y),
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -279,6 +281,16 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn right(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Right));
+    }
+    /// A name in the middle, on a second line if it needs one. File names have no spaces to break at, so it breaks where it must.
+    pub fn two_lines(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
+        if !self.p.sees(r) {
+            return;
+        }
+        let (h, wide) = (r.h / 2.0, |t: &str| self.p.measure(t, size, weight) <= r.w);
+        let (one, two) = break_at(s, wide);
+        self.center(one, rect(r.x, r.y, r.w, h), size, weight, color);
+        self.center(two, rect(r.x, r.y + h, r.w, h), size, weight, color);
     }
     /// Wrapped text. Returns its height.
     pub fn para(&self, s: &str, r: Rect, size: f32, color: Color) -> f32 {
@@ -550,6 +562,21 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
 }
 
+/// As much as fits on the first line, and the rest.
+pub fn break_at(s: &str, fits: impl Fn(&str) -> bool) -> (&str, &str) {
+    let s = s.trim();
+    if fits(s) {
+        return (s, "");
+    }
+    let ends: Vec<usize> = s.char_indices().map(|c| c.0).skip(1).collect();
+    let n = ends.partition_point(|e| fits(&s[..*e]));
+    let Some(&end) = ends.get(n.saturating_sub(1)) else { return (s, "") };
+    // Rather after a word, if that does not leave the line half empty.
+    let word = s[..end].char_indices().filter(|(_, c)| " -_.,+".contains(*c)).map(|(i, c)| i + c.len_utf8()).next_back().filter(|w| *w * 2 > end);
+    let at = word.unwrap_or(end);
+    (s[..at].trim_end(), s[at..].trim_start())
+}
+
 pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
     p.fill(r, r.h * 0.26, c.track);
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
@@ -581,6 +608,12 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
             draw_sprite(p, c, d, r);
             let side = r.w * 0.54;
             p.image_fit(b, rect(r.right() - side, r.bottom() - side, side, side), 1.0);
+        }
+        Drawn::Glow(col) => {
+            for i in 0..40 {
+                let d = r.w * (1.0 - i as f32 / 40.0);
+                p.fill(r.center(d, d), d / 2.0, col.alpha(0.012));
+            }
         }
         Drawn::Mark => {
             house(p, c, r);
@@ -648,5 +681,23 @@ pub fn icon_for_folder_item(item: &smooth_core::folders::FolderItem) -> IconRef 
         IconRef::Glyph(g::GLOBE)
     } else {
         IconRef::App(item.target.clone())
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::break_at;
+
+    #[test]
+    fn a_long_name_goes_on_below() {
+        let fits = |n: usize| move |t: &str| t.chars().count() <= n;
+        assert_eq!(break_at("short.txt", fits(10)), ("short.txt", ""));
+        assert_eq!(break_at("holiday pictures.zip", fits(10)), ("holiday", "pictures.zip"));
+        assert_eq!(break_at("annual-report-2026.pdf", fits(15)), ("annual-report-", "2026.pdf"));
+        // Nothing to break at, and letters of more than one byte.
+        assert_eq!(break_at("éééééééééééé", fits(5)), ("ééééé", "ééééééé"));
+        assert_eq!(break_at("a veryveryverylongword", fits(10)), ("a veryvery", "verylongword"));
+        assert_eq!(break_at("", fits(0)), ("", ""));
+        assert_eq!(break_at("ab", fits(0)), ("a", "b"));
     }
 }

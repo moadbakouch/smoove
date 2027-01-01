@@ -156,6 +156,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.zone_hits = smooth_core::zones::find(&st.zones, "mon");
             What::Settings(Page::General)
         }
+        "shelf" | "shelf-drop" | "shelf-empty" | "shelf-many" => {
+            st.home_tab = HomeTab::Shelf;
+            st.shelf = Default::default();
+            st.shelf_drop = name == "shelf-drop";
+            if name != "shelf-empty" {
+                let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let many = if name == "shelf-many" { 20 } else { 0 };
+                let more: Vec<String> = (0..many).map(|i| format!(r"C:\Windows\System32\{i}-a-long-name-that-does-not-fit.dll")).collect();
+                st.shelf.add_paths(&more, 1);
+                st.shelf.add_paths(
+                    &[r"C:\Users\Public\gone.pdf".into(), exe, r"C:\Windows".into(), r"C:\Windows\Web\Wallpaper\Windows\img0.jpg".into(), r"C:\Windows\System32\drivers\etc\hosts".into()],
+                    1,
+                );
+                st.shelf.add_text("Meet at the station at ten, and bring the tickets for everybody", 1);
+                st.shelf.add_link("https://www.example.com/a/long/path", "A page with a title that is rather long", 1);
+            }
+            What::Home
+        }
         "home-own" => {
             use smooth_core::config::Block;
             (st.cfg.home.apps, st.cfg.home.clips) = (true, true);

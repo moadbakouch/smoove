@@ -249,6 +249,24 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
             ]
         }
+        Menu::Shelf(id) => {
+            use smooth_core::shelf::ShelfKind;
+            let Some(item) = st.shelf.items.iter().find(|i| i.id == *id) else { return vec![] };
+            let path = item.path.clone();
+            let mut v = match item.kind() {
+                ShelfKind::File if item.of_windows() => vec![i(g::WINDOW, tr("Open"), Act::Url(path))],
+                ShelfKind::File => vec![
+                    i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+                    i(g::PICTURE, tr("Preview"), Act::PreviewPath(path.clone())),
+                    i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                    i(g::COPY, tr("Copy the path"), Act::Copy(path)),
+                ],
+                ShelfKind::Link => vec![i(g::GLOBE, tr("Open link"), Act::Url(path.clone())), i(g::COPY, tr("Copy the link"), Act::Copy(path))],
+                ShelfKind::Text => vec![i(g::COPY, tr("Copy"), Act::Copy(item.text.clone()))],
+            };
+            v.extend([None, bad(g::DELETE, tr("Remove from shelf"), Act::ShelfRemove(*id))]);
+            v
+        }
         Menu::RecentFile(path) => {
             let pinned = smooth_core::jump::is_pinned(&st.cfg.search.recent_pins, path);
             vec![

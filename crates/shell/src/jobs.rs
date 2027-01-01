@@ -140,6 +140,8 @@ pub enum Msg {
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
     ShelfPicked(Vec<std::path::PathBuf>),
+    /// Files that were read out of another program. `true`: they go to the device nearby and not onto the shelf.
+    CameIn(Vec<String>, bool),
     Camera(os::camera::CameraEvent),
     AdbDevices(Vec<os::scrcpy::AdbDevice>),
     AdbMdns(Vec<os::scrcpy::MdnsDevice>),
@@ -365,6 +367,12 @@ pub fn pick_shelf_files(link: &Link) {
             link.send(Msg::ShelfPicked(out));
         }
     });
+}
+
+/// Read what a browser, a mail program or a phone has handed over.
+pub fn read_later(link: &Link, l: crate::incoming::Later, send: bool) {
+    let link = link.clone();
+    apartment("shelf-read", move || link.send(Msg::CameIn(l.read(), send)));
 }
 
 fn refresh_adb_and_mdns(link: &Link) {

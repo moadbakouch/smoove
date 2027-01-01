@@ -109,6 +109,8 @@ pub fn island_icon(i: Island) -> char {
         Island::PhoneMirror => g::PHONE,
         Island::KeepAwake => g::PLUG[1],
         Island::Shelf => g::FOLDER,
+        Island::Vpn => g::SHIELD,
+        Island::Fans => g::DEGREES,
     }
 }
 
@@ -132,6 +134,8 @@ pub fn island_name(i: Island) -> &'static str {
         Island::PhoneMirror => tr("Phone Mirroring"),
         Island::KeepAwake => tr("Keep awake"),
         Island::Shelf => tr("File Shelf"),
+        Island::Vpn => "VPN",
+        Island::Fans => tr("Temperatures and fans"),
     }
 }
 
@@ -254,12 +258,15 @@ pub fn draw(ui: &mut Ui, p: Page) {
         title(ui, head, (p == Page::Report).then_some(Page::About), name, sub);
         a.cut_top(10.0);
 
-        let h = {
+        let (h, scroll_to) = {
             let mut l = List::normal(ui, rect(0.0, 0.0, a.w, 1e5), true);
             rows(&mut l, p);
-            1e5 - l.a.h
+            (1e5 - l.a.h, l.found_y)
         };
         ui.out.body = Some((a, h + 16.0));
+        if ui.st.settings_focus_pending {
+            ui.out.scroll_to = scroll_to.map(|y| (y - 12.0).max(0.0));
+        }
     }
 }
 
@@ -369,8 +376,22 @@ pub struct Hit {
 fn collect_hits(ui: &mut Ui, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for p in Page::ALL {
-        let mut l =
-            List { ui, a: rect(0.0, 0.0, 600.0, 1e5), mode: Mode::Collect { query, page: p, hits: &mut hits }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None };
+        let mut l = List {
+            ui,
+            a: rect(0.0, 0.0, 600.0, 1e5),
+            mode: Mode::Collect { query, page: p, hits: &mut hits },
+            section: "",
+            seq: 0,
+            in_group: false,
+            sections: 0,
+            tags: "",
+            icon: None,
+            glyph: None,
+            focus_raw: None,
+            focus_tr: None,
+            in_focus: false,
+            found_y: None,
+        };
         rows(&mut l, p);
     }
     hits.sort_by(|a, b| b.score.cmp(&a.score).then((a.page as usize).cmp(&(b.page as usize))).then(a.seq.cmp(&b.seq)));
@@ -493,6 +514,13 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
     ("reset default", g::RESTART),
+    ("gesture quiet", g::QUIET),
+    ("gesture distance", g::WIDTH),
+    ("gesture tap", g::TAP),
+    ("gesture reversed", g::SWITCH),
+    ("gesture slide", g::VOLUME[3]),
+    ("gesture usual", g::RESTART),
+    ("gesture", g::TAP),
     ("live wallpaper", g::PICTURE),
     ("voice microphone", g::MIC),
     ("voice speaker", g::SPEAKER),
@@ -531,8 +559,13 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("taskbar", g::DOCK),
     ("scrcpy android", g::PHONE),
     ("scrcpy phone mirror resolution", g::SCREEN),
+    ("scrcpy phone mirror bitrate", g::SPEED),
+    ("scrcpy phone mirror fps", g::MOTION),
     ("scrcpy phone mirror audio", g::SPEAKER),
+    ("scrcpy phone mirror screen", g::MOON),
+    ("scrcpy phone mirror top", g::PIN),
     ("scrcpy", g::PLUG[1]),
+    ("bcu uninstall", g::DELETE),
     ("smoovedrop progress", g::SPEED),
     ("smoovedrop firewall", g::SHIELD),
     ("lan share smoovedrop localsend games", g::GAME),
@@ -545,6 +578,15 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("keep awake", g::PLUG[1]),
     ("file shelf", g::FOLDER),
     ("network speed", g::NETWORK),
+    ("temperature warning", g::BELL),
+    ("temperature", g::DEGREES),
+    ("fan emergency", g::SHIELD),
+    ("fan automatic", g::RESTART),
+    ("fan", g::SPEED),
+    ("vpn country", g::GLOBE),
+    ("vpn address", g::SEARCH),
+    ("vpn hide", g::HIDE),
+    ("vpn", g::SHIELD),
     ("dark light", g::MOON),
     ("glass blur", g::BLUR),
     ("glass opacity", g::BLUR),
@@ -632,6 +674,7 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("window zones", g::COLUMNS),
     ("window pairs", g::LINK),
     ("peek", g::EYE),
+    ("workspaces close", g::CLOSE),
     ("workspaces", g::MINIMIZE),
     ("games gaming", g::GAME),
     ("windows win key", g::KEYBOARD),
@@ -732,6 +775,13 @@ pub struct List<'u, 'a, 'p, 'q> {
     icon: Option<char>,
     /// The icon of the next row, where its words are not enough.
     glyph: Option<char>,
+    /// Highlighted target section key (raw English key and translated text).
+    focus_raw: Option<&'static str>,
+    focus_tr: Option<&'static str>,
+    /// True while inside the highlighted section.
+    in_focus: bool,
+    /// Measured y-offset of the highlighted section during a dry layout pass.
+    found_y: Option<f32>,
 }
 
 /// Is it on, and what turns it over.
@@ -740,10 +790,27 @@ type Pick<'x> = (&'x str, bool, Change);
 
 impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn normal(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
+        let focus_raw = ui.st.settings_focus;
+        let focus_tr = focus_raw.map(tr);
+        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None, focus_raw, focus_tr, in_focus: false, found_y: None }
     }
     fn single(ui: &'u mut Ui<'a, 'p>, a: Rect, target: usize, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Single { target, dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
+        Self {
+            ui,
+            a,
+            mode: Mode::Single { target, dry },
+            section: "",
+            seq: 0,
+            in_group: false,
+            sections: 0,
+            tags: "",
+            icon: None,
+            glyph: None,
+            focus_raw: None,
+            focus_tr: None,
+            in_focus: false,
+            found_y: None,
+        }
     }
     fn is_normal(&self) -> bool {
         matches!(self.mode, Mode::Normal { .. })
@@ -782,11 +849,13 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             f(self);
             return;
         }
+        let prev_focus = self.in_focus;
         self.heading(title);
         let prev = self.in_group;
         self.in_group = true;
         f(self);
         self.in_group = prev;
+        self.in_focus = prev_focus;
     }
 
     fn heading(&mut self, title: &'static str) {
@@ -798,9 +867,20 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.a.cut_top(12.0);
         }
         self.sections += 1;
+        let hit = !title.is_empty() && (self.focus_raw == Some(title) || self.focus_tr == Some(title));
+        self.in_focus = hit;
+        if hit && self.is_dry() && self.found_y.is_none() {
+            self.found_y = Some((1e5 - self.a.h).max(0.0));
+        }
         let hdr = self.a.cut_top(26.0);
         if !self.is_dry() {
-            self.ui.text(title, hdr.inset(2.0, 0.0), 13.0, 600, self.ui.c.text);
+            if hit {
+                let c = self.ui.c;
+                self.ui.p.fill(rect(hdr.x, hdr.y + 4.0, 3.0, hdr.h - 8.0), 1.5, c.accent);
+                self.ui.text(title, rect(hdr.x + 10.0, hdr.y, hdr.w - 10.0, hdr.h), 13.0, 600, c.accent);
+            } else {
+                self.ui.text(title, hdr.inset(2.0, 0.0), 13.0, 600, self.ui.c.text);
+            }
         }
         self.a.cut_top(2.0);
     }
@@ -825,8 +905,15 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             return None;
         }
         if self.in_group {
-            self.ui.p.fill(r, ROW_RADIUS, self.ui.c.card);
-            self.ui.p.stroke(r, ROW_RADIUS, 1.0, self.ui.c.line);
+            let c = self.ui.c;
+            if self.in_focus {
+                self.ui.p.fill(r, ROW_RADIUS, c.card);
+                self.ui.p.fill(r, ROW_RADIUS, c.accent.alpha(0.11));
+                self.ui.p.stroke(r, ROW_RADIUS, 1.5, c.accent.alpha(0.85));
+            } else {
+                self.ui.p.fill(r, ROW_RADIUS, c.card);
+                self.ui.p.stroke(r, ROW_RADIUS, 1.0, c.line);
+            }
         }
         Some(r)
     }
@@ -935,6 +1022,57 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if changed {
             let usual = tr("Back to {}").replace("{}", &if a.numbered() { format!("{}…9", a.usual().label()) } else { a.usual().label() });
             self.ui.icon_button(q.cut_right(36.0).center(32.0, 32.0), g::RESTART, &usual, Act::KeysTry(a, a.usual())).tip = Some(usual.clone());
+        }
+    }
+    /// What a gesture does. A click opens everything it could do.
+    fn gesture(&mut self, x: smooth_core::gestures::Gesture, name: &str, glyph: char, deed: &str) {
+        use crate::gestures::deed_name;
+        use smooth_core::gestures::Deed;
+        let st = self.ui.st;
+        let (open, waits) = (st.gesture_open == Some(x), st.gesture_keys == Some(x));
+        self.glyph = Some(glyph);
+        self.tags("gesture touchpad trackpad swipe tap pinch fingers assign action");
+        let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { self.ui.p.measure(deed, 13.0, 600) + 26.0 };
+        if let Some(r) = self.card(name, "", w) {
+            let q = r.inset(ROW_PAD, 0.0);
+            self.ui.text(deed, rect(q.right() - w, q.y, w - 24.0, q.h), 13.0, 600, self.ui.c.dim);
+            self.ui.p.icon(if open { g::UP } else { g::DOWN }, rect(q.right() - 14.0, q.y, 14.0, q.h), 11.0, self.ui.c.dim);
+            self.ui.spot(r, name, ROW_RADIUS, Act::GestureOpen(x)).detail = deed.into();
+        }
+        if !open || !self.is_normal() {
+            return;
+        }
+        let now = st.cfg.gestures.deeds.of(x);
+        let mut list: Vec<(String, bool, Act, u8)> = vec![];
+        let set = |d: Deed| Act::Set(Rc::new(move |c: &mut Config| c.gestures.deeds.put(x, d)));
+        list.push((deed_name(Deed::Nothing), now == Deed::Nothing, set(Deed::Nothing), 0));
+        list.extend(Deed::LIST.iter().map(|(d, group)| (deed_name(*d), now == *d, set(*d), *group)));
+        let keys = match now {
+            _ if waits => tr("Press keys…").to_string(),
+            Deed::Keys(k) => format!("{}: {}", tr("Keys"), k.label()),
+            _ => tr("Record keys…").to_string(),
+        };
+        list.push((keys, waits || matches!(now, Deed::Keys(_)), Act::GestureRecord(x), 4));
+        // Side by side for as long as there is room; each kind begins a new line.
+        let all = self.a.w - 2.0 * ROW_PAD;
+        let (mut left, mut top, mut group) = (0.0, 0.0, 0);
+        let mut places = vec![];
+        for (label, _, _, kind) in &list {
+            let w = (self.ui.p.measure(label, 12.5, 600) + 24.0).min(all);
+            if left > 0.0 && left + w > all || *kind != group {
+                (left, top) = (0.0, top + if *kind != group { 44.0 } else { 38.0 });
+            }
+            group = *kind;
+            places.push((left, top, w));
+            left += w + 6.0;
+        }
+        let Some(r) = self.slot(top + 32.0 + 24.0) else { return };
+        for ((label, on, act, _), (x, y, w)) in list.into_iter().zip(places) {
+            let b = rect(r.x + ROW_PAD + x, r.y + 12.0 + y, w, 32.0);
+            let c = self.ui.c;
+            self.ui.p.fill(b, 10.0, if on { c.accent } else { c.track });
+            self.ui.center(&label, b, 12.5, 600, if on { c.on_accent } else { c.text });
+            self.ui.spot(b, &label, 10.0, act).detail = name.into();
         }
     }
     /// One of several, each with a row of its own.
@@ -1128,8 +1266,14 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
                 if !self.begin_item(title, kw) || self.is_dry() {
                     continue;
                 }
-                self.ui.p.fill(cell, ROW_RADIUS, c.card);
-                self.ui.p.stroke(cell, ROW_RADIUS, 1.0, c.line);
+                if self.in_focus {
+                    self.ui.p.fill(cell, ROW_RADIUS, c.card);
+                    self.ui.p.fill(cell, ROW_RADIUS, c.accent.alpha(0.11));
+                    self.ui.p.stroke(cell, ROW_RADIUS, 1.5, c.accent.alpha(0.85));
+                } else {
+                    self.ui.p.fill(cell, ROW_RADIUS, c.card);
+                    self.ui.p.stroke(cell, ROW_RADIUS, 1.0, c.line);
+                }
                 let mut inner = cell.inset(ROW_PAD, 0.0);
                 self.ui.p.icon(*gl, inner.cut_left(20.0), 16.0, c.text);
                 inner.cut_left(ROW_ICON - 20.0);
@@ -1206,18 +1350,12 @@ fn assistants(l: &mut List) {
         Tool::Codex => st.found.codex == AuthState::NeedLogin,
         _ => false,
     };
-    if !crate::voice_ctrl::voice_unlocked(st) {
-        l.group(tr("AI Assistants"), |l| {
-            l.note(tr("Smoove links to each provider's official CLI (separate from desktop apps like Claude, ChatGPT or Gemini) so answers stream directly inside Start."));
-        });
-    } else {
+    if crate::voice_ctrl::voice_unlocked(st) {
         l.group(tr("AI & Voice (Beta)"), |l| {
-            l.note(tr("Owner dev build: Voice listening & agentic commands are unlocked here while hidden behind Coming Soon for public users."));
-            l.tags("voice feedback bug report beta").button(tr("Voice AI feedback"), tr("Send notes or issues directly from your build"), tr("Report feedback"), Act::ReportBug);
+            l.tags("voice feedback bug report beta").button(tr("Voice AI feedback"), "", tr("Report feedback"), Act::ReportBug);
         });
     }
     l.group(tr("Downloads & Setup"), |l| {
-        // 1. Cloud AI Assistants (one clean mouse-click card per provider, zero CLI jargon)
         for t in [Tool::Codex, Tool::Claude, Tool::Gemini, Tool::GeminiCli] {
             let installed = st.ai.contains(&t);
             if let Some(setup) = st.ai_setup.get(&t) {
@@ -1226,7 +1364,7 @@ fn assistants(l: &mut List) {
             }
             if installed {
                 if need_login(t) && !t.login().is_empty() {
-                    l.tags(TAGS).button(tool_label(t), tr("Click Sign in to connect your account in your browser"), tr("Sign in"), Act::AskLogin(t));
+                    l.tags(TAGS).button(tool_label(t), tr("Sign in to connect your account"), tr("Sign in"), Act::AskLogin(t));
                 } else {
                     for (i, w) in all.iter().enumerate().filter(|(_, w)| w.tool == t) {
                         l.tags(TAGS).choice(tool_label(t), &how(t), usual == Some(i), Act::AskChoose(w.clone()));
@@ -1238,8 +1376,7 @@ fn assistants(l: &mut List) {
             if t == Tool::GeminiCli {
                 continue;
             }
-            let sub = tr("Installs the official {} CLI (separate from the desktop app) and opens browser sign-in").replace("{}", t.product().trim_end_matches(" CLI"));
-            l.tags(TAGS).button(tool_label(t), &sub, tr("Install CLI & sign in"), Act::AskInstall(t));
+            l.tags(TAGS).button(tool_label(t), tr("Install and sign in"), tr("Install"), Act::AskInstall(t));
         }
         if crate::voice_ctrl::voice_unlocked(st) {
             // 2. Voice Listening model (STT - Whisper)
@@ -1323,8 +1460,8 @@ fn assistants(l: &mut List) {
             }
             l.tags("ai memory ram sleep unload warm stop").button(tr("Active AI memory"), &parts.join(" · "), tr("Sleep all"), Act::AiSleepAll);
         }
-        l.tags("ai scan look detect find refresh").button(tr("Scan again"), tr("Re-check installed assistants"), tr("Scan again"), Act::AskLook);
-        l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), tr("Pick an assistant folder yourself"), tr("Choose…"), Act::AskPlace);
+        l.tags("ai scan look detect find refresh").button(tr("Scan again"), "", tr("Scan again"), Act::AskLook);
+        l.tags("ai not found missing where path folder installed detect find locate").button(tr("Locate manually"), "", tr("Choose…"), Act::AskPlace);
         if st.ai_looked {
             l.note(&st.ai_found(tr).join(" · "));
         }
@@ -1595,41 +1732,41 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Start afresh"), reset_all);
         }
         Page::Devices => {
-            l.group(tr("Phone Mirroring (Android only)"), |l| {
-                l.tags("scrcpy android phone mirror usb wireless screen").button(
-                    tr("Phone Mirroring"),
-                    tr("Built into Smoove: mirrors over USB or Wi-Fi with lock screen PIN, live controls, and nothing else to install"),
-                    tr("Open"),
-                    Act::OpenInMainPill(HomeTab::Phone),
-                );
+            l.group(tr("Phone Mirroring"), |l| {
+                l.tags("scrcpy android phone mirror usb wireless screen").button(tr("Phone Mirroring"), "", tr("Open"), Act::OpenInMainPill(HomeTab::Phone));
                 let p = &st.phone_preset;
-                l.tags("scrcpy phone mirror resolution fps bitrate quality").button(
-                    tr("Stream quality"),
-                    &format!("{}p · {} Mbps · {} FPS", p.max_size, p.bitrate_mbps, p.max_fps),
-                    tr("Cycle FPS"),
-                    Act::PhoneCycleFps,
+                l.tags("scrcpy phone mirror resolution quality").pick_acts(
+                    tr("Resolution"),
+                    "",
+                    &[("1200p", p.max_size == 1200, Act::PhoneSetRes(1200)), ("1600p", p.max_size == 1600, Act::PhoneSetRes(1600)), ("1920p", p.max_size == 1920, Act::PhoneSetRes(1920))],
                 );
-                l.tags("scrcpy phone mirror audio screen stay awake").switch(tr("Forward phone audio"), "", p.audio, Act::PhoneToggleAudio);
-                l.tags("scrcpy phone mirror stay awake alt tab").switch(
-                    tr("Keep phone screen awake while mirroring"),
-                    tr("Recommended if you frequently Alt + Tab"),
-                    p.stay_awake,
-                    Act::PhoneToggleStayAwake,
+                l.tags("scrcpy phone mirror bitrate quality").pick_acts(
+                    tr("Bitrate"),
+                    "",
+                    &[
+                        ("8 Mbps", p.bitrate_mbps == 8, Act::PhoneSetBitrate(8)),
+                        ("12 Mbps", p.bitrate_mbps == 12, Act::PhoneSetBitrate(12)),
+                        ("20 Mbps", p.bitrate_mbps == 20, Act::PhoneSetBitrate(20)),
+                    ],
                 );
+                l.tags("scrcpy phone mirror fps framerate quality").pick_acts(
+                    tr("Frame rate"),
+                    "",
+                    &[("60 FPS", p.max_fps == 60, Act::PhoneSetFps(60)), ("90 FPS", p.max_fps == 90, Act::PhoneSetFps(90)), ("120 FPS", p.max_fps == 120, Act::PhoneSetFps(120))],
+                );
+                l.tags("scrcpy phone mirror audio sound").switch(tr("Forward phone audio"), "", p.audio, Act::PhoneToggleAudio);
+                l.tags("scrcpy phone mirror screen off").switch(tr("Turn phone screen off"), "", p.turn_screen_off, Act::PhoneToggleScreenOff);
+                l.tags("scrcpy phone mirror stay awake").switch(tr("Keep phone awake while mirroring"), "", p.stay_awake, Act::PhoneToggleStayAwake);
+                l.tags("scrcpy phone mirror top always on top").switch(tr("Always on top"), "", p.always_on_top, Act::PhoneToggleTop);
             });
             l.group("SmooveDrop", |l| {
                 l.tags("lan share beam smoovedrop localsend transfer files local network wifi")
-                    .toggle("SmooveDrop", tr("Compatible with LocalSend (Apache 2.0)"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
+                    .toggle("SmooveDrop", tr("Share files on your Wi-Fi"), cfg.lan_share.enabled, |c| c.lan_share.enabled ^= true);
                 if cfg.lan_share.enabled {
-                    l.tags("smoovedrop open panel nearby devices").button(
-                        tr("Open SmooveDrop"),
-                        tr("Send files, clipboard text, or scan Mobile QR"),
-                        tr("Open"),
-                        Act::OpenInMainPill(HomeTab::SmooveDrop),
-                    );
+                    l.tags("smoovedrop open panel nearby devices").button(tr("Open SmooveDrop"), "", tr("Open"), Act::OpenInMainPill(HomeTab::SmooveDrop));
                     l.tags("smoovedrop progress pill notifications transfer").pick(
-                        tr("SmooveDrop transfer progress"),
-                        tr("Where active file transfers are displayed"),
+                        tr("Transfer progress"),
+                        "",
                         &[
                             (
                                 tr("Pill"),
@@ -1653,76 +1790,100 @@ fn rows(l: &mut List, p: Page) {
                             ),
                         ],
                     );
-                    l.tags("lan share smoovedrop localsend games pause").toggle(
-                        tr("Pause LAN Share in games"),
-                        tr("Stops multicast discovery while a fullscreen game is active"),
-                        cfg.lan_share.pause_in_games,
-                        |c| c.lan_share.pause_in_games ^= true,
-                    );
-                    l.tags("lan share smoovedrop localsend auto accept")
-                        .toggle(tr("Auto-accept transfers"), tr("Saves incoming files directly without asking"), cfg.lan_share.auto_accept, |c| c.lan_share.auto_accept ^= true);
-                    l.tags("smoovedrop firewall public private wifi").button(
-                        tr("Windows Firewall (Private & Public Wi-Fi)"),
-                        tr("Allows LocalSend discovery on phones even if Windows marks your Wi-Fi as Public"),
-                        tr("Fix Public Wi-Fi"),
-                        Act::SmooveDropFixFirewall,
-                    );
+                    l.tags("lan share smoovedrop localsend games pause").toggle(tr("Pause in games"), "", cfg.lan_share.pause_in_games, |c| c.lan_share.pause_in_games ^= true);
+                    l.tags("lan share smoovedrop localsend auto accept").toggle(tr("Auto-accept transfers"), "", cfg.lan_share.auto_accept, |c| c.lan_share.auto_accept ^= true);
+                    l.tags("smoovedrop firewall public private wifi").button(tr("Windows Firewall"), tr("Allow discovery on Public Wi-Fi"), tr("Fix Public Wi-Fi"), Act::SmooveDropFixFirewall);
                 }
             });
             l.group(tr("Camera Mirror"), |l| {
-                l.tags("camera mirror preview webcam video").button(
-                    tr("Camera Mirror"),
-                    tr("Opens a live embedded camera check; webcam turns off immediately when closed"),
-                    tr("Open"),
-                    Act::OpenInMainPill(HomeTab::Camera),
-                );
+                l.tags("camera mirror preview webcam video").button(tr("Camera Mirror"), "", tr("Open"), Act::OpenInMainPill(HomeTab::Camera));
                 l.tags("camera flip mirror horizontal").toggle(tr("Mirror camera horizontally"), "", cfg.camera.mirrored, |c| c.camera.mirrored ^= true);
             });
         }
         Page::Tools => {
-            l.group(tr("Unified Admin Helper"), |l| {
+            l.group(tr("Admin Helper"), |l| {
                 l.tags("admin helper uac elevation privilege firewall scrcpy bcu").button(
                     tr("Admin Helper"),
-                    if st.admin_helper {
-                        tr("Enabled once: runs SmooveDrop firewall rules, USB drivers, and Deep Uninstall silently with no UAC prompts")
-                    } else {
-                        tr("Approve once so SmooveDrop firewall rules and Deep Uninstall work silently with no future UAC prompts")
-                    },
+                    tr("Run firewall and uninstall tasks without repeated prompts"),
                     if st.admin_helper { tr("Remove") } else { tr("Enable once") },
                     if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
                 );
             });
             l.group(tr("Keep awake and File Shelf"), |l| {
-                l.tags("keep awake amphetamine caffeine sleep display screen timer").switch(
-                    tr("Keep awake"),
-                    tr("Prevents Windows from sleeping or dimming the screen; auto-pauses below 15% laptop battery"),
-                    st.keep_awake,
-                    Act::KeepAwakeToggle,
-                );
-                l.tags("file shelf boringnotch drag drop").button(
-                    tr("File Shelf"),
-                    tr("Drop files here to hold them across apps and drag them straight out anytime"),
-                    tr("Open"),
-                    Act::OpenInMainPill(HomeTab::Shelf),
-                );
+                l.tags("keep awake amphetamine caffeine sleep display screen timer").switch(tr("Keep awake"), tr("Prevent sleep and screen dimming"), st.keep_awake, Act::KeepAwakeToggle);
+                l.tags("file shelf boringnotch drag drop").button(tr("File Shelf"), "", tr("Open"), Act::OpenInMainPill(HomeTab::Shelf));
             });
             l.group(tr("Network display"), |l| {
                 l.tags("network speed unit mb/s mbps graph").pick(
                     tr("Network speed unit"),
-                    tr("Unit shown in the Network pill and live speed graph"),
+                    "",
                     &[
                         (tr("MB/s"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::MBps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::MBps)),
                         (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
                     ],
                 );
+                l.tags("network speed app rows two lines compact download upload")
+                    .toggle(tr("Download and upload below each other"), tr("For each app in the Network pill"), cfg.qos.two_lines, |c| c.qos.two_lines ^= true);
             });
-            l.group(tr("Deep Uninstaller (BCU)"), |l| {
+            l.group(tr("Temperatures and fans"), |l| {
+                use smooth_core::fans::{FanCfg, GUARD};
+                let on = cfg.bar.order.contains(&Island::Fans);
+                let part = |v: u8, (a, b): (u8, u8)| (v - a) as f32 / (b - a) as f32;
+                l.tags("temperature pill bar cpu gpu fan heat").switch(
+                    tr("Temperatures on the bar"),
+                    &crate::fans::told(st),
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Fans) } else { c.bar.order.push(Island::Fans) })),
+                );
+                l.tags("fan speed curve preset cooling rpm").button(tr("Fans"), tr("Speed, presets and curves, next to the temperatures"), tr("Open"), Act::Open(What::Widget(Island::Fans)));
+                l.tags("temperature warning alert notification too hot").toggle(
+                    tr("Tell me when it gets too hot"),
+                    tr("Smoove reads the temperatures every few seconds for it, also in games"),
+                    cfg.fans.warn,
+                    |c| c.fans.warn ^= true,
+                );
+                if cfg.fans.warn {
+                    l.tags("temperature limit cpu processor").slider(tr("Limit for the processor"), "", part(cfg.fans.warn_cpu, FanCfg::WARN), &format!("{} °C", cfg.fans.warn_cpu), Slide::WarnCpu);
+                    l.tags("temperature limit gpu graphics card").slider(
+                        tr("Limit for the graphics card"),
+                        "",
+                        part(cfg.fans.warn_gpu, FanCfg::WARN),
+                        &format!("{} °C", cfg.fans.warn_gpu),
+                        Slide::WarnGpu,
+                    );
+                }
+                l.tags("fan emergency limit full speed safety guard").slider(
+                    tr("Full fan speed from"),
+                    tr("For fans you set yourself. This cannot be switched off."),
+                    part(cfg.fans.guard, (GUARD.0, GUARD.1)),
+                    &format!("{} °C", cfg.fans.guard),
+                    Slide::FanGuard,
+                );
+                if crate::fans::changed(cfg) > 0 {
+                    l.tags("fan automatic reset default").button(tr("All fans back to automatic"), "", tr("Reset"), Act::Fan(crate::fans::FanAct::AllAuto));
+                }
+            });
+            l.group("VPN", |l| {
+                let on = cfg.bar.order.contains(&Island::Vpn);
+                l.tags("vpn pill bar proton nord mullvad tailscale warp wireguard openvpn").switch(
+                    tr("VPN on the bar"),
+                    &super::vpn::told(st),
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Vpn) } else { c.bar.order.push(Island::Vpn) })),
+                );
+                l.tags("vpn country flag code pill").toggle(tr("Show the country in the pill"), "", cfg.vpn.show_country, |c| c.vpn.show_country ^= true);
+                l.tags("vpn address ip country look up exit cloudflare privacy").toggle(
+                    tr("Look up my address by itself"),
+                    tr("Asks Cloudflare each time a VPN connects, to show the address and country others see"),
+                    cfg.vpn.look_up,
+                    |c| c.vpn.look_up ^= true,
+                );
+                l.tags("vpn hide address ip stream cover")
+                    .toggle(tr("Keep the address covered"), tr("Until you click the eye, for streams and screenshots"), cfg.vpn.hide_address, |c| c.vpn.hide_address ^= true);
+            });
+            l.group(tr("Deep Uninstaller"), |l| {
                 let installed = smooth_platform::bcu::bcu_console_path().is_some();
-                l.note(if installed {
-                    tr("Bulk Crap Uninstaller (Apache 2.0) is privately installed inside Smoove and ready for Deep uninstall from any app menu.")
-                } else {
-                    tr("Bulk Crap Uninstaller (Apache 2.0) downloads privately inside Smoove on first Deep uninstall. It stays hidden from Windows Search.")
-                });
+                l.tags("bcu uninstall deep remove").badge_row(tr("Deep uninstall"), "", if installed { tr("Ready") } else { tr("Downloads on first use") });
             });
         }
         Page::Look => {
@@ -1744,7 +1905,7 @@ fn rows(l: &mut List, p: Page) {
                 let is_glass = cfg.look.glass != Glass::Solid;
                 l.tags("glass blur acrylic solid backdrop transparent").pick(
                     tr("Background"),
-                    tr("Glass blurs what is behind the bar and panels; Solid uses a clean opaque finish"),
+                    "",
                     &[
                         (
                             tr("Glass"),
@@ -1761,34 +1922,22 @@ fn rows(l: &mut List, p: Page) {
                 );
                 if is_glass {
                     let frac = ((cfg.look.tint - 0.15) / 0.85).clamp(0.0, 1.0);
-                    l.tags("glass opacity tint transparency frosted blur").slider_pct(
-                        tr("Glass opacity"),
-                        tr("Lower values let more of what is behind show through; 100% makes it solid"),
-                        frac,
-                        (cfg.look.tint * 100.0).round() as i32,
-                        Slide::Tint,
-                    );
+                    l.tags("glass opacity tint transparency frosted blur").slider_pct(tr("Glass opacity"), "", frac, (cfg.look.tint * 100.0).round() as i32, Slide::Tint);
                 }
                 if is_glass && !st.look.transparency {
                     l.tags("windows transparency effects settings").button(
                         tr("Windows Transparency Effects is off"),
-                        tr("Glass needs Windows Transparency Effects enabled to blur what is behind"),
+                        tr("Enable it in Windows to see Glass blur"),
                         tr("Open Colours"),
                         Act::Url("ms-settings:colors".into()),
                     );
                 }
                 l.tags("scale dpi ui size small medium normal large bigger smaller").pick(
                     tr("Size"),
-                    tr("Of everything: the bar, panels and text"),
+                    "",
                     picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
                 );
-                l.tags("corner radius round rounded square sharp edges shape").slider_pct(
-                    tr("Corners"),
-                    tr("From square to round"),
-                    cfg.look.corners,
-                    (cfg.look.corners * 100.0).round() as i32,
-                    Slide::Corners,
-                );
+                l.tags("corner radius round rounded square sharp edges shape").slider_pct(tr("Corners"), "", cfg.look.corners, (cfg.look.corners * 100.0).round() as i32, Slide::Corners);
             });
             l.group(tr("Colours"), |l| {
                 l.tags("primary accent colour color palette picker eyedropper rainbow hsl hex custom code");
@@ -1830,44 +1979,18 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
                 if cfg.look.match_win.enabled {
-                    l.tags("accent colour color palette windows")
-                        .toggle(tr("Windows accent colour"), tr("Follows Smoove's accent colour"), cfg.look.match_win.accent, |c| c.look.match_win.accent ^= true);
-                    l.tags("light dark mode theme windows")
-                        .toggle(tr("Windows light or dark"), tr("Matches Smoove's theme in Windows apps"), cfg.look.match_win.theme, |c| c.look.match_win.theme ^= true);
-                    l.tags("window border outline frame dwm accent")
-                        .toggle(tr("Window borders"), tr("Accent colour around the active window, off during games"), cfg.look.match_win.borders, |c| c.look.match_win.borders ^= true);
-                    l.tags("title bar caption header window dwm")
-                        .toggle(tr("Window title bars"), tr("Standard Windows title bars match Smoove's theme"), cfg.look.match_win.title_bars, |c| c.look.match_win.title_bars ^= true);
-                    l.tags("window border corners rounded sharp dwm")
-                        .toggle(tr("Window corners"), tr("Match non-game window and classic popup corners to Smoove"), cfg.look.match_win.corners, |c| c.look.match_win.corners ^= true);
-                    l.tags("window border glass backdrop mica acrylic solid dwm").toggle(
-                        tr("Window glass backdrop"),
-                        tr("Applies frosted Acrylic on compatible Windows 11 apps when Glass is on (opaque apps like browsers stay unchanged)"),
-                        cfg.look.match_win.backdrop,
-                        |c| c.look.match_win.backdrop ^= true,
-                    );
-                    l.tags("mouse cursor pointer accent arrow volantes").toggle(
-                        tr("Mouse pointer"),
-                        tr("Smoove's own pointer set in your accent colour; restores your previous set when off"),
-                        cfg.look.match_win.pointers,
-                        |c| c.look.match_win.pointers ^= true,
-                    );
-                    l.tags("system sound audio chime notification tone")
-                        .toggle(tr("System sounds"), tr("Soft Smoove chimes for Windows notifications and alerts"), cfg.look.match_win.sounds, |c| c.look.match_win.sounds ^= true);
-                    l.tags("lock screen wallpaper picture background").toggle(
-                        tr("Lock screen picture"),
-                        tr("Matches your lock screen to Smoove's colours and restores the previous one when off"),
-                        cfg.look.match_win.lock_screen,
-                        |c| c.look.match_win.lock_screen ^= true,
-                    );
-                    l.tags("folder icon desktop.ini explorer accent").toggle(
-                        tr("Folder icons"),
-                        tr("Only for folders you choose below; never touches cloud or Git folders"),
-                        cfg.look.match_win.folders,
-                        |c| c.look.match_win.folders ^= true,
-                    );
+                    l.tags("accent colour color palette windows").toggle(tr("Windows accent colour"), "", cfg.look.match_win.accent, |c| c.look.match_win.accent ^= true);
+                    l.tags("light dark mode theme windows").toggle(tr("Windows light or dark"), "", cfg.look.match_win.theme, |c| c.look.match_win.theme ^= true);
+                    l.tags("window border outline frame dwm accent").toggle(tr("Window borders"), "", cfg.look.match_win.borders, |c| c.look.match_win.borders ^= true);
+                    l.tags("title bar caption header window dwm").toggle(tr("Window title bars"), "", cfg.look.match_win.title_bars, |c| c.look.match_win.title_bars ^= true);
+                    l.tags("window border corners rounded sharp dwm").toggle(tr("Window corners"), "", cfg.look.match_win.corners, |c| c.look.match_win.corners ^= true);
+                    l.tags("window border glass backdrop mica acrylic solid dwm").toggle(tr("Window glass backdrop"), "", cfg.look.match_win.backdrop, |c| c.look.match_win.backdrop ^= true);
+                    l.tags("mouse cursor pointer accent arrow volantes").toggle(tr("Mouse pointer"), "", cfg.look.match_win.pointers, |c| c.look.match_win.pointers ^= true);
+                    l.tags("system sound audio chime notification tone").toggle(tr("System sounds"), "", cfg.look.match_win.sounds, |c| c.look.match_win.sounds ^= true);
+                    l.tags("lock screen wallpaper picture background").toggle(tr("Lock screen picture"), "", cfg.look.match_win.lock_screen, |c| c.look.match_win.lock_screen ^= true);
+                    l.tags("folder icon desktop.ini explorer accent").toggle(tr("Folder icons"), "", cfg.look.match_win.folders, |c| c.look.match_win.folders ^= true);
                     if cfg.look.match_win.folders {
-                        l.tags("choose folder icon picker").button(tr("Style a folder"), tr("Pick a folder to give it Smoove's accent icon"), tr("Choose folder…"), Act::MatchFolderPick);
+                        l.tags("choose folder icon picker").button(tr("Style a folder"), "", tr("Choose folder…"), Act::MatchFolderPick);
                         if st.match_folders > 0 {
                             l.tags("restore folder icons undo").button(
                                 tr("Themed folders"),
@@ -1880,22 +2003,16 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Desktop widgets"), |l| {
-                l.tags("desktop widgets clock weather music wallpaper overlay").toggle(
-                    tr("Show desktop widgets"),
-                    tr("Clock, weather and music on the desktop, below all windows; drag to move or resize"),
-                    cfg.look.widgets.enabled,
-                    |c| c.look.widgets.enabled ^= true,
-                );
+                l.tags("desktop widgets clock weather music wallpaper overlay")
+                    .toggle(tr("Show desktop widgets"), tr("Drag to move or resize on the desktop"), cfg.look.widgets.enabled, |c| c.look.widgets.enabled ^= true);
                 if cfg.look.widgets.enabled {
-                    l.tags("desktop widget clock time date").toggle(tr("Clock widget"), tr("Current time and date on the desktop"), cfg.look.widgets.clock.on, |c| c.look.widgets.clock.on ^= true);
-                    l.tags("desktop widget weather temperature city")
-                        .toggle(tr("Weather widget"), tr("Current temperature and city on the desktop"), cfg.look.widgets.weather.on, |c| c.look.widgets.weather.on ^= true);
-                    l.tags("desktop widget music media player controls")
-                        .toggle(tr("Music widget"), tr("Now playing with playback controls on the desktop"), cfg.look.widgets.music.on, |c| c.look.widgets.music.on ^= true);
+                    l.tags("desktop widget clock time date").toggle(tr("Clock widget"), "", cfg.look.widgets.clock.on, |c| c.look.widgets.clock.on ^= true);
+                    l.tags("desktop widget weather temperature city").toggle(tr("Weather widget"), "", cfg.look.widgets.weather.on, |c| c.look.widgets.weather.on ^= true);
+                    l.tags("desktop widget music media player controls").toggle(tr("Music widget"), "", cfg.look.widgets.music.on, |c| c.look.widgets.music.on ^= true);
                 }
             });
             l.group(tr("Text"), |l| {
-                l.tags("font typeface text family segoe inter").field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+                l.tags("font typeface text family segoe inter").field(tr("Typeface"), "", Field::Font, "Segoe UI");
                 l.tags("marquee scroll song title track overflow").toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             });
             l.group(tr("Motion"), |l| {
@@ -1909,8 +2026,7 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy),
                 );
-                l.tags("reduce motion animations off instant disable performance")
-                    .toggle(tr("Reduce motion"), tr("Show panels and transitions without animation"), cfg.look.reduce_motion, |c| c.look.reduce_motion ^= true);
+                l.tags("reduce motion animations off instant disable performance").toggle(tr("Reduce motion"), "", cfg.look.reduce_motion, |c| c.look.reduce_motion ^= true);
             });
         }
         Page::Bar => {
@@ -1922,7 +2038,7 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("distance margin offset height edge gap float taskbar").slider(
                     tr("Distance from edge"),
-                    tr("How far the bar floats from the screen edge"),
+                    "",
                     cfg.bar.edge_gap / MAX_EDGE_GAP,
                     &format!("{:.0} px", cfg.bar.edge_gap),
                     Slide::EdgeGap,
@@ -1959,12 +2075,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Arrangement"), |l| {
                 l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", cfg.bar.gap / MAX_GAP, &format!("{:.0} px", cfg.bar.gap), Slide::Gap);
-                l.tags("lock pills freeze fixed stop moving dragging resize accidental").toggle(
-                    tr("Lock pills"),
-                    tr("Stops pills from being dragged, reordered, or resized by accident"),
-                    cfg.bar.locked,
-                    |c| c.bar.locked ^= true,
-                );
+                l.tags("lock pills freeze fixed stop moving dragging resize accidental").toggle(tr("Lock pills"), "", cfg.bar.locked, |c| c.bar.locked ^= true);
                 l.tags("free position drag move place left middle right anywhere split apart").toggle(
                     tr("Pills stay where you drop them"),
                     tr("Drag each one to its own place along the bar"),
@@ -2010,6 +2121,8 @@ fn rows(l: &mut List, p: Page) {
                         Island::PhoneMirror => "phone mirror scrcpy android screen",
                         Island::KeepAwake => "keep awake plug amphetamine sleep timer",
                         Island::Shelf => "file shelf boringnotch tray drag drop",
+                        Island::Fans => "temperature cpu gpu fan speed curve heat cooling rpm",
+                        Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
                         _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
@@ -2020,13 +2133,7 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Drag islands along the bar to arrange them."));
             }
             l.group(tr("Pill"), |l| {
-                l.tags("pill size height scale dynamic island resize").slider_pct(
-                    tr("Pill size"),
-                    tr("Adjust the height and scale of the centre pill"),
-                    (cfg.bar.pill_size - 0.8) / 0.55,
-                    (cfg.bar.pill_size * 100.0).round() as i32,
-                    Slide::PillSize,
-                );
+                l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (cfg.bar.pill_size - 0.8) / 0.55, (cfg.bar.pill_size * 100.0).round() as i32, Slide::PillSize);
                 if cfg.bar.pill_width > 0.0 {
                     l.tags("pill width reset auto resize drag edge").button(
                         tr("Pill width"),
@@ -2035,7 +2142,6 @@ fn rows(l: &mut List, p: Page) {
                         Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
                     );
                 }
-                l.note(tr("The Main Pill stays on the bar so media, timers, Shelf, Camera, SmooveDrop, and Phone Mirroring are always one click away."));
                 l.heading(tr("Main Pill tabs"));
                 use smooth_core::config::HomeTabId;
                 let optional_tabs = [
@@ -2173,18 +2279,8 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Layout backup"), |l| {
-                l.tags("export import layout config backup share bar theme folders workspaces").button(
-                    tr("Export layout…"),
-                    tr("Save or load your bar, theme, folders, and workspaces in one click"),
-                    tr("Export layout…"),
-                    Act::ExportLayout,
-                );
-                l.tags("import export layout config backup share bar theme folders workspaces").button(
-                    tr("Import layout…"),
-                    tr("Save or load your bar, theme, folders, and workspaces in one click"),
-                    tr("Import layout…"),
-                    Act::ImportLayout,
-                );
+                l.tags("export import layout config backup share bar theme folders workspaces").button(tr("Export layout…"), "", tr("Export layout…"), Act::ExportLayout);
+                l.tags("import export layout config backup share bar theme folders workspaces").button(tr("Import layout…"), "", tr("Import layout…"), Act::ImportLayout);
             });
         }
         Page::Apps => {
@@ -2379,7 +2475,7 @@ fn rows(l: &mut List, p: Page) {
                     );
                     l.tags("stageflow stage manager live moving animated previews video gpu").toggle(
                         tr("Live moving previews"),
-                        tr("Keep parked StageFlow cards animating in real time (uses more GPU/CPU while videos or apps are parked)"),
+                        tr("Animate parked windows in real time"),
                         cfg.bar.stage.live_previews,
                         |c| c.bar.stage.live_previews ^= true,
                     );
@@ -2439,6 +2535,12 @@ fn rows(l: &mut List, p: Page) {
                     tr("Keep your screen clean when opening a saved workspace"),
                     cfg.bar.space_hide_others,
                     |c| c.bar.space_hide_others ^= true,
+                );
+                l.tags("workspaces close quit other apps switch tray").toggle(
+                    tr("Close other apps when switching"),
+                    tr("Apps that are not in the workspace are asked to close. Those in the tray stay, and an app can still ask you to save."),
+                    cfg.bar.space_close_others,
+                    |c| c.bar.space_close_others ^= true,
                 );
             });
         }
@@ -2698,12 +2800,8 @@ fn rows(l: &mut List, p: Page) {
                     if cfg.feeds.clipboard { tr("With pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
                     Some((cfg.general.clips_key, |c| c.general.clips_key ^= true)),
                 );
-                l.tags("clipboard emoji kaomoji ascii art symbols tabs win+v win+.").toggle(
-                    tr("Emoji, Kaomoji & Symbols in Clipboard"),
-                    &st.keyed(tr("Adds Emoji, ASCII art / Kaomoji, and Symbols tabs inside Win + V just like Windows")),
-                    cfg.general.clips_extras,
-                    |c| c.general.clips_extras ^= true,
-                );
+                l.tags("clipboard emoji kaomoji ascii art symbols tabs win+v win+.")
+                    .toggle(tr("Emoji, Kaomoji & Symbols in Clipboard"), "", cfg.general.clips_extras, |c| c.general.clips_extras ^= true);
                 l.tags("win+. emoji picker symbols arrows skin tone shortcut hotkey").keys(
                     Action::Emoji,
                     tr("Emoji and symbol picker in English and French, inserts without using the clipboard"),
@@ -2746,6 +2844,7 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("reset default shortcuts hotkey keys").button(tr("Usual keys for all shortcuts"), tr("The switches stay as they are"), tr("Reset"), Act::Set(Rc::new(shortcuts::reset)));
                 });
             }
+            l.group(tr("Touchpad gestures"), gestures);
             l.group(tr("Files and desktop"), |l| {
                 l.tags("smoove preview space spacebar quicklook file viewer image pdf markdown zip").toggle(
                     tr("Smoove Preview (Space)"),
@@ -2761,40 +2860,21 @@ fn rows(l: &mut List, p: Page) {
                         Act::DisableQuickLook,
                     );
                 }
-                l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
-                    tr("Desktop right-click menu"),
-                    tr("Smoove Glass menu on the desktop with third-party actions and Show more options"),
-                    cfg.general.desktop_menu,
-                    |c| c.general.desktop_menu ^= true,
-                );
+                l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(tr("Desktop right-click menu"), "", cfg.general.desktop_menu, |c| c.general.desktop_menu ^= true);
                 if cfg.general.desktop_menu {
-                    l.tags("desktop right click icons apps shortcuts").toggle(
-                        tr("Desktop app and file icons"),
-                        tr("Use Smoove's menu on desktop icons too, with Show more options for Windows"),
-                        cfg.general.desktop_icons,
-                        |c| c.general.desktop_icons ^= true,
-                    );
+                    l.tags("desktop right click icons apps shortcuts").toggle(tr("Desktop app and file icons"), "", cfg.general.desktop_icons, |c| c.general.desktop_icons ^= true);
                 }
                 l.tags("explorer files ctrl right click menu zip recycle bin properties").toggle(
                     tr("File Explorer right-click menu"),
-                    tr("Smoove Glass menu for files, folders, and third-party apps (Shift + right click for Windows)"),
+                    tr("Hold Shift + right-click for Windows menu"),
                     cfg.general.file_menu,
                     |c| c.general.file_menu ^= true,
                 );
                 if cfg.general.file_menu {
-                    l.tags("explorer files normal right click ctrl").toggle(
-                        tr("Use normal right-click in File Explorer"),
-                        tr("Turn off to require Ctrl + right click instead"),
-                        cfg.general.explorer_normal_click,
-                        |c| c.general.explorer_normal_click ^= true,
-                    );
+                    l.tags("explorer files normal right click ctrl")
+                        .toggle(tr("Use normal right-click in File Explorer"), "", cfg.general.explorer_normal_click, |c| c.general.explorer_normal_click ^= true);
                 }
-                l.tags("title bar right click menu window snap always on top").toggle(
-                    tr("Window titlebar right-click menu"),
-                    tr("Smoove Glass menu on non-game titlebars with Always on top, Snap, and Show more options"),
-                    cfg.general.titlebar_menu,
-                    |c| c.general.titlebar_menu ^= true,
-                );
+                l.tags("title bar right click menu window snap always on top").toggle(tr("Window titlebar right-click menu"), "", cfg.general.titlebar_menu, |c| c.general.titlebar_menu ^= true);
             });
             l.group(tr("Always the same"), |l| {
                 for (k, t) in fixed_shortcuts(st) {
@@ -2807,7 +2887,7 @@ fn rows(l: &mut List, p: Page) {
             assistants(l);
             if !crate::voice_ctrl::voice_unlocked(st) {
                 l.group(tr("Voice AI"), |l| {
-                    l.note(tr("Coming soon: hands-free voice commands, wake word, and agentic actions are in development. AI text search and limits remain fully active."));
+                    l.tags("voice ai commands coming soon").badge_row(tr("Voice assistant"), "", tr("Coming soon"));
                 });
             } else {
                 voice_settings(l);
@@ -2816,36 +2896,22 @@ fn rows(l: &mut List, p: Page) {
             use smooth_core::ask::Tool;
             l.group(tr("Usage limits"), |l| {
                 let has_plan = |id: &str| st.accounts.iter().any(|p| p.id == id);
-                let limit_sub = |tool: Tool, auth: AuthState, id: &str, ok_text: &'static str| {
+                let limit_sub = |tool: Tool, auth: AuthState, id: &str| {
                     if !st.ai.contains(&tool) && !has_plan(id) {
                         tr("Not installed")
                     } else if auth == AuthState::NeedLogin {
                         tr("Sign in above to read live limits")
                     } else {
-                        ok_text
+                        ""
                     }
                 };
-                l.tags("claude code anthropic ai limits usage oauth").toggle(
-                    "Claude",
-                    limit_sub(Tool::Claude, st.found.claude, "claude", tr("Live limits from your local account and status line")),
-                    cfg.ai.claude,
-                    |c| c.ai.claude ^= true,
-                );
+                l.tags("claude code anthropic ai limits usage oauth").toggle("Claude", limit_sub(Tool::Claude, st.found.claude, "claude"), cfg.ai.claude, |c| c.ai.claude ^= true);
                 if cfg.ai.claude && st.ai.contains(&Tool::Claude) && !st.claude_ready {
-                    l.tags("claude code status line connect").button(tr("Status line"), tr("Reads your limits from its status line, never your account"), tr("Connect status line"), Act::ClaudeSetup);
+                    l.tags("claude code status line connect").button(tr("Status line"), "", tr("Connect status line"), Act::ClaudeSetup);
                 }
-                l.tags("antigravity gemini agy google ai limits quota").toggle(
-                    "Antigravity (agy)",
-                    limit_sub(Tool::Gemini, st.found.antigravity, "antigravity", tr("Live limits from Antigravity CLI")),
-                    cfg.ai.antigravity,
-                    |c| c.ai.antigravity ^= true,
-                );
-                l.tags("codex openai chatgpt ai limits usage").toggle(
-                    "Codex",
-                    limit_sub(Tool::Codex, st.found.codex, "codex", tr("Live limits from your local account and sessions")),
-                    cfg.ai.codex,
-                    |c| c.ai.codex ^= true,
-                );
+                l.tags("antigravity gemini agy google ai limits quota")
+                    .toggle("Antigravity", limit_sub(Tool::Gemini, st.found.antigravity, "antigravity"), cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+                l.tags("codex openai chatgpt ai limits usage").toggle("Codex", limit_sub(Tool::Codex, st.found.codex, "codex"), cfg.ai.codex, |c| c.ai.codex ^= true);
                 l.tags("refresh reload ai limits update").button(tr("Refresh limits"), "", tr("Refresh"), Act::LimitsRefresh);
                 l.tags("ai warn alert notification limit reached reset")
                     .toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
@@ -3070,20 +3136,11 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Help"), |l| {
                 l.tags("soft patch patches softpatch list changes fixes history github").button(
                     tr("Soft patches"),
-                    tr("Every small fix that came by itself is listed on GitHub"),
+                    tr("View recent fixes"),
                     tr("Show the list"),
                     Act::Url(smooth_core::release::PATCHES.into()),
                 );
-                l.tags("bug report problem issue feedback crash help broken github").button(
-                    tr("Report a bug"),
-                    if smooth_core::reports::SERVICE.is_empty() {
-                        tr("Opens a form on GitHub with the version filled in; nothing is sent until you do")
-                    } else {
-                        tr("Write it right here, with pictures if you like")
-                    },
-                    tr("Report"),
-                    Act::ReportBug,
-                );
+                l.tags("bug report problem issue feedback crash help broken github").button(tr("Report a bug"), tr("Send a bug report"), tr("Report"), Act::ReportBug);
             });
             l.group(tr("Application"), |l| {
                 if !crate::install::is_installed() {
@@ -3158,6 +3215,71 @@ fn block(l: &mut List, i: usize) {
 }
 
 /// Limits from anywhere, in the format of `usage::own`.
+/// Three and four fingers: what they do, and a place to try them.
+fn gestures(l: &mut List) {
+    use crate::gestures::{deed_name, event_name, gesture_glyph, gesture_name};
+    use smooth_core::gestures::{Gesture, GestureConfig};
+    const T: &str = "gesture touchpad trackpad swipe three four fingers precision";
+    let st = l.ui.st;
+    let c = &st.cfg.gestures;
+    let sub = if st.touchpad { tr("Three and four fingers do what you choose. They rest during games") } else { tr("Smoove finds no precision touchpad on this PC. They work once there is one") };
+    l.tags(T).toggle(tr("Touchpad gestures"), sub, c.enabled, |c| c.gestures.enabled ^= true);
+    if !c.enabled {
+        return;
+    }
+    l.tags("gesture quiet windows conflict twice touchpad trackpad").toggle(
+        tr("Only the gestures of Smoove"),
+        tr("Turns off what Windows does with three and four fingers, and gives it back later. Sign out once if Windows still reacts"),
+        c.quiet_windows,
+        |c| c.gestures.quiet_windows ^= true,
+    );
+    for x in Gesture::ALL {
+        l.gesture(x, gesture_name(x), gesture_glyph(x), &deed_name(c.deeds.of(x)));
+    }
+    l.tags("gesture slide volume brightness three fingers hold touchpad trackpad").toggle(
+        tr("Rest three fingers, then slide"),
+        tr("To the side for the volume, up and down for the brightness"),
+        c.slide,
+        |c| c.gestures.slide ^= true,
+    );
+    l.tags("gesture reversed natural direction touchpad trackpad").toggle(tr("The other way round"), tr("Swipes count in the opposite direction"), c.reversed, |c| c.gestures.reversed ^= true);
+    let part = |v: f32, (a, b): (f32, f32)| (v - a) / (b - a);
+    l.tags("gesture distance sensitivity deadzone touchpad trackpad").slider(
+        tr("How far to swipe"),
+        tr("Shorter reacts sooner, longer makes fewer mistakes"),
+        part(c.distance, GestureConfig::DISTANCE),
+        &format!("{:.0} mm", c.distance),
+        Slide::GestureDistance,
+    );
+    let (a, b) = GestureConfig::TAP;
+    l.tags("gesture tap speed touchpad trackpad").slider(tr("How long a tap may take"), "", part(c.tap as f32, (a as f32, b as f32)), &format!("{} ms", c.tap), Slide::GestureTap);
+    if !c.deeds.is_usual() {
+        l.tags("gesture usual reset default touchpad trackpad").button(
+            tr("Usual gestures"),
+            tr("Everything above does what it did at first"),
+            tr("Reset"),
+            Act::Set(Rc::new(|c| c.gestures.deeds = Default::default())),
+        );
+    }
+    let trying = st.pad_try.as_ref();
+    l.tags("gesture try test live touchpad trackpad").button(
+        tr("Try them out"),
+        if trying.is_some() { tr("Put your fingers on the touchpad. Nothing happens but what you see here") } else { tr("Shows what Smoove understands, without doing it") },
+        if trying.is_some() { tr("Done") } else { tr("Try") },
+        Act::GestureTry,
+    );
+    let Some(t) = trying else { return };
+    let Some(r) = l.space(96.0) else { return };
+    let c = l.ui.c;
+    // As many dots as there are fingers.
+    for i in 0..4 {
+        let dot = rect(r.cx() - 62.0 + 34.0 * i as f32, r.y + 18.0, 22.0, 22.0);
+        l.ui.p.fill(dot, 11.0, if i < t.fingers as i32 { c.accent } else { c.track });
+    }
+    let said = t.last.map_or_else(|| tr("Waiting for your fingers").to_string(), |e| event_name(&st.cfg.gestures, e));
+    l.ui.center(&said, rect(r.x + ROW_PAD, r.y + 54.0, r.w - 2.0 * ROW_PAD, 24.0), 13.5, 600, if t.last.is_some() { c.text } else { c.dim });
+}
+
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 /// Colours to choose from, "A" for automatic, and the two ways to any other one.
@@ -3389,5 +3511,48 @@ mod tests {
         assert!(all.len() > 200);
         let missing: Vec<_> = all.iter().filter(|t| !t.starts_with('\\') && row_icon(t).is_none()).collect();
         assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
+    fn every_setting_jump_finds_its_section() {
+        let targets = [
+            (Page::Look, "Wallpaper"),
+            (Page::Look, "Theme"),
+            (Page::Devices, "Phone Mirroring"),
+            (Page::Devices, "SmooveDrop"),
+            (Page::Devices, "Camera Mirror"),
+            (Page::Tools, "Keep awake and File Shelf"),
+            (Page::Tools, "Network display"),
+            (Page::Tools, "VPN"),
+            (Page::Tools, "Temperatures and fans"),
+            (Page::Alerts, "Delivery and position"),
+            (Page::Apps, "Place"),
+            (Page::Apps, "Custom folders"),
+            (Page::Ai, "Usage limits"),
+            (Page::Ai, "Limits on the bar"),
+            (Page::Windows, "Workspaces"),
+            (Page::Bar, "What is on it"),
+            (Page::Bar, "Hiding"),
+            (Page::Bar, "Pill"),
+            (Page::Bar, "Inside the pill"),
+            (Page::Feeds, "Weather"),
+            (Page::Feeds, "Calendars"),
+        ];
+        let gfx = crate::views::switcher::tests::test_gfx();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(smooth_core::config::Config::default(), look);
+        let ctx = Ctx { w: W, h: H, apps: 6, monitor: 0 };
+        for (page, section) in targets {
+            st.settings_focus = Some(section);
+            st.settings_focus_pending = true;
+            let mut scroll_to = None;
+            gfx.offscreen(W as u32, H as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                draw(&mut ui, page);
+                scroll_to = ui.out.scroll_to;
+            })
+            .unwrap();
+            assert!(scroll_to.is_some(), "missing section {section:?} on {page:?}");
+        }
     }
 }

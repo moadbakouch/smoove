@@ -560,7 +560,9 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
         | Island::Camera
         | Island::PhoneMirror
         | Island::KeepAwake
-        | Island::Shelf => {
+        | Island::Shelf
+        | Island::Vpn
+        | Island::Fans => {
             if i == Island::KeepAwake {
                 let col = if st.keep_awake { c.accent } else { c.dim };
                 if let Some(left) = keep_awake_left_text(st) {
@@ -598,6 +600,8 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 }
                 Island::ScreenTime => (g::CLOCK, span(st.screen.total(Date::of(st.now))), c.text),
                 Island::Spaces => (g::SPACES, st.spaces.len().to_string(), c.text),
+                Island::Fans => (g::DEGREES, st.fans.cpu().into_iter().chain(st.fans.gpu()).reduce(f32::max).map_or(String::new(), |t| format!("{t:.0}°")), c.text),
+                Island::Vpn => (g::SHIELD, super::vpn::code(st), if st.vpn.connected(&st.cfg) { c.good } else { c.dim }),
                 Island::Camera => (g::CAMERA, String::new(), if st.camera_frame.is_some() { c.accent } else { c.dim }),
                 Island::PhoneMirror => {
                     let active = !st.adb_devices.is_empty() || st.wins.iter().any(|w| w.title.contains("Phone Mirroring"));
@@ -640,8 +644,10 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
+        Island::Vpn => super::vpn::told(st),
+        Island::Fans => crate::fans::told(st),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
-        Island::Spaces if st.cfg.bar.stage.enabled => tr("Opening a workspace will turn off StageFlow").into(),
+        Island::Spaces if st.cfg.bar.stage.enabled && st.spaces.iter().any(|s| s.stage.is_none()) => tr("Opening a workspace will turn off StageFlow").into(),
         Island::SmooveDrop => {
             if let Some(tr_s) = st.lan_transfer.as_ref().filter(|t| t.status == smooth_core::lanshare::TransferStatus::Active) {
                 format!("{} {}%", tr_s.peer_alias, (tr_s.fraction() * 100.0).round() as u32)
@@ -697,6 +703,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Camera => w("Camera Mirror"),
         Island::PhoneMirror => Some((tr("Phone Mirroring").into(), Act::PhoneQuickLaunch)),
         Island::KeepAwake => w("Keep awake"),
+        Island::Vpn => w("VPN"),
+        Island::Fans => w("Temperatures and fans"),
         Island::Shelf => w("File Shelf"),
         Island::Folders if st.folders.is_empty() => Some((tr("App folders").to_string(), Act::Open(What::Folders))),
         Island::Folders => only_folder(st).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
@@ -910,7 +918,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(g::CAMERA, 13.0, c.good);
                     f.gap(7.0);
                 }
-                if st.vpn.is_some() {
+                if st.vpn.connected(&st.cfg) {
                     f.icon(g::SHIELD, 13.0, c.accent);
                     f.gap(7.0);
                 }
@@ -1021,6 +1029,30 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.icon(g::BOLT, 14.0, c.dim);
                 f.gap(7.0);
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
+            }
+        }
+        Island::Fans => {
+            f.icon(g::DEGREES, 15.0, c.dim);
+            let outer = st.fans.now.of(smooth_core::fans::Chip::Outer).filter(|_| st.fans.cpu().is_none());
+            let all = [("CPU", st.fans.cpu()), ("SoC", outer), ("GPU", st.fans.gpu())];
+            for (name, t) in all.into_iter().filter_map(|(n, t)| Some((n, t?))) {
+                f.gap(8.0);
+                f.text(name, 11.0, 500, c.dim);
+                f.gap(4.0);
+                f.sized(&format!("{t:.0}°"), "88°", 13.0, 600, if t >= 85.0 { c.bad } else { c.text });
+            }
+        }
+        Island::Vpn => {
+            let on = st.vpn.connected(&st.cfg);
+            f.add(18.0, move |ui, r| {
+                let c = ui.c;
+                ui.p.icon(g::SHIELD, r, 15.0, if on { c.text } else { c.dim });
+                ui.p.circle(r.right() - 2.5, r.cy() + 6.0, 3.0, if on { c.good } else { c.faint });
+            });
+            let label = if st.vpn.busy { "…".to_string() } else { super::vpn::code(st) };
+            if !label.is_empty() {
+                f.gap(6.0);
+                f.text(&label, 13.0, 600, c.text);
             }
         }
         Island::ScreenTime => {

@@ -11,6 +11,38 @@ pub struct Space {
     pub name: String,
     /// Front to back.
     pub windows: Vec<Kept>,
+    /// StageFlow layout snapshot (center stage + parked side-strip groups) when saved with StageFlow active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<SpaceStage>,
+}
+
+/// One StageFlow group saved inside a Workspace (indices reference `Space::windows`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpaceStageGroup {
+    /// Indices into `Space::windows`.
+    pub windows: Vec<usize>,
+    /// Index into `Space::windows` for `StageGroup::last_active`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_window: Option<usize>,
+    /// True if this group was the active center stage on its monitor.
+    #[serde(default)]
+    pub active: bool,
+    /// Relative recency rank (higher = closer to top of side strip).
+    #[serde(default)]
+    pub last_used: u64,
+    /// True if minimized to bar (`parked_to_bar`).
+    #[serde(default)]
+    pub parked_to_bar: bool,
+}
+
+/// Persisted StageFlow layout metadata attached to a saved `Space`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpaceStage {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SpaceStageGroup>,
 }
 
 /// One window, in pixels from the corner of its screen.
@@ -150,7 +182,7 @@ impl Kept {
     /// 2. Same Windows device name (`\\.\DISPLAYn`)
     /// 3. Same sorted monitor slot (e.g. swapped secondary monitor)
     /// 4. Primary screen (when its original monitor was removed), or first available.
-    fn target_screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+    pub fn target_screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
         if !self.monitor_id.is_empty() {
             if let Some(s) = screens.iter().find(|s| !s.device_id.is_empty() && s.device_id.eq_ignore_ascii_case(&self.monitor_id)) {
                 return Some(s);
@@ -300,10 +332,26 @@ pub fn repair(spaces: &mut [Space]) {
         if s.name.is_empty() {
             s.name = format!("Workspace {}", s.id);
         }
-        s.windows.retain(|w| !w.app.trim().is_empty() || !w.exe.trim().is_empty());
-        for w in &mut s.windows {
-            w.app = w.app.trim().to_string();
-            w.exe = w.exe.trim().to_string();
+        let mut remap = vec![None; s.windows.len()];
+        let mut kept = Vec::with_capacity(s.windows.len());
+        for (old_idx, mut w) in std::mem::take(&mut s.windows).into_iter().enumerate() {
+            if !w.app.trim().is_empty() || !w.exe.trim().is_empty() {
+                w.app = w.app.trim().to_string();
+                w.exe = w.exe.trim().to_string();
+                remap[old_idx] = Some(kept.len());
+                kept.push(w);
+            }
+        }
+        s.windows = kept;
+        if let Some(st) = &mut s.stage {
+            for g in &mut st.groups {
+                let mut seen_idx = HashSet::new();
+                g.windows = g.windows.iter().filter_map(|&idx| remap.get(idx).copied().flatten()).filter(|&idx| seen_idx.insert(idx)).collect();
+                let had_active = g.active_window.is_some();
+                let remapped_active = g.active_window.and_then(|idx| remap.get(idx).copied().flatten()).filter(|idx| g.windows.contains(idx));
+                g.active_window = remapped_active.or_else(|| had_active.then(|| g.windows.last().copied()).flatten());
+            }
+            st.groups.retain(|g| !g.windows.is_empty());
         }
     }
 }
@@ -311,6 +359,15 @@ pub fn repair(spaces: &mut [Space]) {
 /// A name nobody has yet.
 pub fn fresh_name(base: &str, list: &[Space]) -> String {
     (1..).map(|n| format!("{base} {n}")).find(|n| list.iter().all(|s| !s.name.eq_ignore_ascii_case(n))).unwrap_or_default()
+}
+
+/// The open windows `(window, app, program)` of apps that have no part in this workspace at all. Another window of an app that
+/// does belong to it is not one of them.
+pub fn strangers(space: &Space, open: &[(isize, &str, &str)]) -> Vec<isize> {
+    let same = |a: &str, b: &str| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim());
+    let file = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or("").trim().to_string();
+    let belongs = |app: &str, exe: &str| space.windows.iter().any(|k| same(&k.app, app) || same(&k.exe, exe) || same(&k.app, exe) || same(&file(&k.exe), &file(exe)));
+    open.iter().filter(|(_, app, exe)| !(app.trim().is_empty() && exe.trim().is_empty()) && !belongs(app, exe)).map(|w| w.0).collect()
 }
 
 #[cfg(test)]
@@ -325,6 +382,20 @@ mod tests {
     }
     fn kept(app: &str, exe: &str, title: &str) -> Kept {
         Kept { app: app.into(), exe: exe.into(), title: title.into(), ..Default::default() }
+    }
+    #[test]
+    fn only_apps_outside_the_workspace_are_strangers() {
+        let s = Space { id: 1, name: "2".into(), windows: vec![kept("Discord", r"C:\D\app-1.0\Discord.exe", "d"), kept("Brave", r"C:\B\brave.exe", "b")], stage: None };
+        let open = [
+            (1, "Spotify", r"C:\S\Spotify.exe"),
+            (2, "Claude", r"C:\C\claude.exe"),
+            // The same app after an update, and a second window of one that belongs.
+            (3, "", r"C:\D\app-1.1\discord.exe"),
+            (4, "brave", r"C:\B\brave.exe"),
+            // Nobody knows what this is.
+            (5, "", " "),
+        ];
+        assert_eq!(strangers(&s, &open), vec![1, 2]);
     }
     #[test]
     fn windows_come_back_to_their_screen() {
@@ -373,8 +444,10 @@ mod tests {
     }
     #[test]
     fn repair_cleans_duplicate_ids_and_empty_windows() {
-        let mut list =
-            vec![Space { id: 0, name: "  ".into(), windows: vec![kept("", "", "Ghost"), kept("Code", "", "App")] }, Space { id: 1, name: " Work ".into(), windows: vec![kept("Web", "", "Tab")] }];
+        let mut list = vec![
+            Space { id: 0, name: "  ".into(), windows: vec![kept("", "", "Ghost"), kept("Code", "", "App")], stage: None },
+            Space { id: 1, name: " Work ".into(), windows: vec![kept("Web", "", "Tab")], stage: None },
+        ];
         repair(&mut list);
         assert_ne!(list[0].id, 0);
         assert_ne!(list[0].id, list[1].id);
@@ -415,5 +488,67 @@ mod tests {
         let swapped = [mon1, mon2_other];
         assert_eq!(top.place_visible(&swapped), Some((rect(1920.0, 56.0, 1280.0, 1384.0), true)));
         assert_eq!(bot.place_visible(&swapped), Some((rect(3200.0, 56.0, 1280.0, 1384.0), true)));
+    }
+
+    #[test]
+    fn stage_workspace_json_roundtrip_and_legacy_backwards_compat() {
+        let mon = screen_with(r"\\.\DISPLAY1", "PNP#MON1", rect(0.0, 0.0, 1920.0, 1080.0), rect(0.0, 0.0, 1920.0, 1024.0), true);
+        let w_active_a = Kept::new("Code", "main.rs", rect(360.0, 40.0, 740.0, 940.0), false, &mon).with_visible(rect(367.0, 40.0, 726.0, 933.0), &mon, 0);
+        let w_active_b = Kept::new("Terminal", "pwsh", rect(1100.0, 40.0, 760.0, 940.0), false, &mon).with_visible(rect(1107.0, 40.0, 746.0, 933.0), &mon, 0);
+        let w_parked = Kept::new("Brave", "Docs", rect(420.0, 90.0, 1100.0, 820.0), false, &mon).with_visible(rect(427.0, 90.0, 1086.0, 813.0), &mon, 0);
+        let space = Space {
+            id: 7,
+            name: "Stage Coding".into(),
+            windows: vec![w_active_a, w_active_b, w_parked],
+            stage: Some(SpaceStage {
+                enabled: true,
+                groups: vec![
+                    SpaceStageGroup { windows: vec![0, 1], active_window: Some(1), active: true, last_used: 42, parked_to_bar: false },
+                    SpaceStageGroup { windows: vec![2], active_window: Some(2), active: false, last_used: 18, parked_to_bar: false },
+                ],
+            }),
+        };
+
+        let json = serde_json::to_string(&space).unwrap();
+        let decoded: Space = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, space);
+        assert_eq!(decoded.windows[2].place_visible(&[mon]), Some((rect(427.0, 90.0, 1086.0, 813.0), true)));
+
+        // Legacy workspaces without `stage` deserialize cleanly with `stage: None`, and skip serializing `stage`.
+        let legacy_json = r#"{"id":3,"name":"Legacy","windows":[{"app":"Code","exe":"","title":"","screen":"A","of":[1920,1080],"x":0,"y":0,"w":800,"h":600,"maximized":false}]}"#;
+        let legacy: Space = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.stage, None);
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("\"stage\""));
+    }
+
+    #[test]
+    fn repair_remaps_stage_group_indices_and_drops_empty_groups() {
+        let mut spaces = vec![Space {
+            id: 1,
+            name: "S".into(),
+            windows: vec![kept("", "", "Invalid0"), kept("Code", "", "A"), kept("", "", "Invalid2"), kept("Brave", "", "B"), kept("Notes", "", "C")],
+            stage: Some(SpaceStage {
+                enabled: true,
+                groups: vec![
+                    // Only invalid window -> group must be dropped.
+                    SpaceStageGroup { windows: vec![0], active_window: Some(0), active: false, last_used: 5, parked_to_bar: false },
+                    // Mix of valid (1 -> 0, 3 -> 1) and invalid (2), with active_window pointing to removed index 2 -> falls back to 1.
+                    SpaceStageGroup { windows: vec![1, 2, 3], active_window: Some(2), active: true, last_used: 20, parked_to_bar: false },
+                    // Valid window (4 -> 2).
+                    SpaceStageGroup { windows: vec![4], active_window: Some(4), active: false, last_used: 10, parked_to_bar: true },
+                ],
+            }),
+        }];
+
+        repair(&mut spaces);
+        assert_eq!(spaces[0].windows.len(), 3);
+        let st = spaces[0].stage.as_ref().unwrap();
+        assert_eq!(st.groups.len(), 2);
+        assert_eq!(st.groups[0].windows, vec![0, 1]);
+        assert_eq!(st.groups[0].active_window, Some(1));
+        assert!(st.groups[0].active);
+        assert_eq!(st.groups[1].windows, vec![2]);
+        assert_eq!(st.groups[1].active_window, Some(2));
+        assert!(st.groups[1].parked_to_bar);
     }
 }

@@ -256,6 +256,8 @@ pub struct Out {
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    /// Optional one-shot scroll target applied after layout (used when jumping to a specific setting).
+    pub scroll_to: Option<f32>,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,

@@ -246,7 +246,9 @@ impl Page {
                 to.camera = c.camera;
             }
             Page::Tools => {
-                to.qos = c.qos;
+                (to.qos, to.vpn, to.fans) = (c.qos, c.vpn, c.fans);
+                same_place(Island::Vpn, from, to);
+                same_place(Island::Fans, from, to);
             }
             // The film that plays has a button of its own.
             Page::Look => (to.look, to.general.size, to.wallpaper.folder) = (c.look, c.general.size, c.wallpaper.folder),
@@ -277,6 +279,7 @@ impl Page {
             Page::Windows => {
                 to.bar.stage = c.bar.stage;
                 (to.general.alt_tab, to.general.switcher_style) = (c.general.alt_tab, c.general.switcher_style);
+                to.bar.space_close_others = c.bar.space_close_others;
                 (to.bar.peek, to.bar.window_pairs, to.bar.zones, to.bar.zones_layout, to.bar.space_hide_others) =
                     (c.bar.peek, c.bar.window_pairs, c.bar.zones, c.bar.zones_layout, c.bar.space_hide_others);
             }
@@ -295,6 +298,7 @@ impl Page {
                 (to.general.desktop_menu, to.general.desktop_icons, to.general.file_menu, to.general.explorer_normal_click, to.general.titlebar_menu) =
                     (c.general.desktop_menu, c.general.desktop_icons, c.general.file_menu, c.general.explorer_normal_click, c.general.titlebar_menu);
                 (to.general.preview_key, to.general.shortcuts_v12) = (c.general.preview_key, c.general.shortcuts_v12);
+                to.gestures = c.gestures;
             }
             Page::Games => to.games = c.games,
             Page::Ai => {
@@ -388,6 +392,8 @@ pub enum Field {
     /// Search inside the Emoji picker (Win + .).
     Emoji,
     SettingsSearch,
+    /// Where the VPN shall go.
+    VpnSearch,
     /// The name for a new workspace, and another one for an old.
     SpaceName,
     /// The search among all apps, for those in the pill.
@@ -456,6 +462,15 @@ pub enum Slide {
     FilmX,
     FilmY,
     FilmVolume,
+    /// The speed of a fan, by its key.
+    FanSpeed(u32),
+    CurveHeat(u8),
+    CurveSpeed(u8),
+    FanGuard,
+    WarnCpu,
+    WarnGpu,
+    GestureDistance,
+    GestureTap,
     PillSize,
     Corners,
     Tint,
@@ -508,11 +523,20 @@ pub enum Take {
     App(String),
 }
 
+/// Highlighted drop target while dragging files over SmooveDrop or Phone Mirroring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropHighlight {
+    SmooveDrop(Option<String>),
+    Phone(Option<String>),
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
     None,
     Open(What),
+    /// Open Settings directly on a page, auto-scroll to the named section, and highlight it briefly.
+    OpenSetting(Page, &'static str),
     Toggle(What),
     Close,
     App(String),
@@ -564,8 +588,10 @@ pub enum Act {
     DesktopNew(os::shell_menu::NewItemKind),
     DesktopNextWallpaper,
     DesktopWindowsMenu,
-    /// Close Smoove's shell menu and open Windows' native right-click menu at the same cursor spot.
+    /// Close Smoove's shell menu and open Windows 10's classic right-click menu directly at the same cursor spot.
     ShellWindowsMenu,
+    /// Close Smoove's shell menu and open Windows 11's normal modern right-click menu at the same cursor spot.
+    ShellWindows11Menu,
     /// B3: Explorer / Desktop icon file context menu actions.
     FilesOpen,
     FilesRunAsAdmin,
@@ -709,6 +735,13 @@ pub enum Act {
     KeysRecord(Action),
     /// Take these, if nothing speaks against it.
     KeysTry(Action, Combo),
+    /// Show what a gesture can do, or hide that.
+    GestureOpen(smooth_core::gestures::Gesture),
+    GestureRecord(smooth_core::gestures::Gesture),
+    /// Only show what the fingers do, without doing it.
+    GestureTry,
+    Vpn(crate::vpn::VpnAct),
+    Fan(crate::fans::FanAct),
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
@@ -743,6 +776,9 @@ pub enum Act {
     SmooveDropRenameToggle,
     SmooveDropQr(Option<smooth_core::lanshare::StoreLink>),
     SmooveDropSendPick(String),
+    /// Send files staged via drag-and-drop to a specific SmooveDrop peer (or pick files if none staged).
+    SmooveDropPeerSend(String),
+    SmooveDropClearStaged,
     SmooveDropSendClipboard(String),
     SmooveDropOfferRespond(String, bool),
     SmooveDropCancel(String),
@@ -769,6 +805,9 @@ pub enum Act {
     PhoneCycleFps,
     PhoneCycleBitrate,
     PhoneCycleRes,
+    PhoneSetRes(u16),
+    PhoneSetBitrate(u8),
+    PhoneSetFps(u8),
     PhoneToggleAudio,
     PhoneToggleScreenOff,
     PhoneToggleStayAwake,
@@ -1397,10 +1436,8 @@ pub struct State {
     pub net_top: Option<os::stats::NetApp>,
     /// Up to 5 active network-using apps, populated while the Network flyout is open.
     pub net_apps: Vec<os::stats::NetApp>,
-    /// Active Windows VPN tunnel status (event-driven, zero idle polling).
-    pub vpn: Option<os::system_tools::VpnStatus>,
-    /// Safe local fan/thermal sensors (optional LibreHardwareMonitor/FanControl localhost bridge, zero WinRing0).
-    pub fans: Vec<os::system_tools::FanSensor>,
+    pub vpn: crate::vpn::Vpn,
+    pub fans: crate::fans::Fans,
     /// True when the one-time `SmooveAdminHelper` scheduled task is ready (or running elevated).
     pub admin_helper: bool,
     /// True while pointer hovers inside CPU/Memory/Network pill so row ordering freezes in place.
@@ -1413,6 +1450,7 @@ pub struct State {
     pub home_tab: HomeTab,
     /// SmooveDrop (LocalSend v2) live peer list, incoming offer, active transfer, QR view, and error.
     pub lan_peers: Vec<smooth_core::lanshare::Peer>,
+    pub lan_staged: Vec<String>,
     pub lan_offer: Option<smooth_core::lanshare::IncomingOffer>,
     pub lan_transfer: Option<smooth_core::lanshare::LanTransfer>,
     pub lan_qr: Option<smooth_core::lanshare::StoreLink>,
@@ -1693,6 +1731,12 @@ pub struct State {
     pub clips_extra_sel: usize,
     /// The settings wait for new keys.
     pub recording: Option<Recording>,
+    /// There is a touchpad that tells where the fingers are.
+    pub touchpad: bool,
+    /// The gesture whose list is open in the settings, and the one that waits for keys.
+    pub gesture_open: Option<smooth_core::gestures::Gesture>,
+    pub gesture_keys: Option<smooth_core::gestures::Gesture>,
+    pub pad_try: Option<crate::gestures::PadTry>,
     /// Real-time per-app Focus Time tracking (`focus_time.json`).
     pub focus_time: smooth_core::productivity::FocusTime,
     /// Goal tracking & deadline countdowns (`goals.json`).
@@ -1708,6 +1752,12 @@ pub struct State {
     pub shelf: smooth_core::shelf::Shelf,
     /// Something is held over it.
     pub shelf_drop: bool,
+    /// Highlighted SmooveDrop or Phone drop target while dragging files over it.
+    pub drop_target: Option<DropHighlight>,
+    /// Section key currently highlighted inside Settings after jumping from a pill.
+    pub settings_focus: Option<&'static str>,
+    /// True until Settings has scrolled to `settings_focus` once.
+    pub settings_focus_pending: bool,
     pub shelf_falls: Option<Falls>,
     /// How many drops are still being read out of another program.
     pub shelf_waits: usize,
@@ -1775,14 +1825,15 @@ impl State {
             top: vec![],
             net_top: None,
             net_apps: vec![],
-            vpn: None,
-            fans: vec![],
+            vpn: Default::default(),
+            fans: Default::default(),
             admin_helper: false,
             stats_pill_hovered: false,
             frozen_proc_order: vec![],
             frozen_net_order: vec![],
             home_tab: HomeTab::Home,
             lan_peers: vec![],
+            lan_staged: vec![],
             lan_offer: None,
             lan_transfer: None,
             lan_qr: None,
@@ -1989,6 +2040,10 @@ impl State {
             symbol_cat: smooth_core::emoji::SymbolCat::Recent,
             clips_extra_sel: 0,
             recording: None,
+            touchpad: false,
+            gesture_open: None,
+            gesture_keys: None,
+            pad_try: None,
             focus_time: smooth_core::productivity::FocusTime::default(),
             goals: smooth_core::productivity::GoalsStore::default(),
             pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
@@ -1998,6 +2053,9 @@ impl State {
             keep_awake_pick: 60,
             shelf: smooth_core::shelf::Shelf::default(),
             shelf_drop: false,
+            drop_target: None,
+            settings_focus: None,
+            settings_focus_pending: false,
             shelf_falls: None,
             shelf_waits: 0,
             adb_mdns: vec![],
@@ -2658,6 +2716,28 @@ mod tests {
 folder = "D:/Wall"
 [[wallpaper.films]]
 path = "D:/Wall/sea.mp4"
+[gestures]
+enabled = true
+quiet_windows = false
+distance = 20.0
+tap = 300
+reversed = true
+slide = true
+[gestures.deeds]
+3-tap = "mute"
+[fans]
+accepted = true
+guard = 80
+warn = true
+warn_cpu = 80
+warn_gpu = 75
+rules = [{ id = "nv:0", preset = "manual", percent = 60 }]
+[vpn]
+kind = "mullvad"
+look_up = true
+hide_address = false
+show_country = false
+favourites = [{ kind = "mullvad", place = { id = "se", name = "Sweden", code = "SE" } }]
 [general]
 language = "fr"
 name = "Ola"
@@ -2712,6 +2792,7 @@ marks = false
 labels = false
 show_desktop = false
 space_hide_others = false
+space_close_others = true
 app_scroll_volume = false
 app_recent = false
 peek = false
@@ -2887,7 +2968,7 @@ warn = false
         c.lan_share.pin = "1234".into();
         c.lan_share.pause_in_games = false;
         c.lan_share.progress = smooth_core::lanshare::SmooveDropProgress::Both;
-        c.qos = smooth_core::qos::QosCfg { unit: smooth_core::qos::NetSpeedUnit::Mbps, presets_bps: [1_000_000, 8_000_000, 50_000_000] };
+        c.qos = smooth_core::qos::QosCfg { unit: smooth_core::qos::NetSpeedUnit::Mbps, presets_bps: [1_000_000, 8_000_000, 50_000_000], two_lines: true };
         c.camera = smooth_core::config::CameraCfg { preferred_device: "USB Cam".into(), mirrored: false };
         c.voice = VoiceCfg {
             enabled: true,

@@ -592,7 +592,16 @@ impl Page {
                     b.mark(k, None)?;
                     self.body = Some(b);
                 }
-                self.body.as_mut().unwrap().paint(cx, w, true)?;
+                let b = self.body.as_mut().unwrap();
+                if let Some(y) = self.out.scroll_to {
+                    let to = y.clamp(0.0, b.limit());
+                    b.scroll = to;
+                    b.paint(cx, w, true)?;
+                    glide(&b.scroller, 0.0, -(to * k).round(), None)?;
+                    b.mark(k, None)?;
+                } else {
+                    b.paint(cx, w, true)?;
+                }
             }
             None => {
                 if let Some(b) = self.body.take() {

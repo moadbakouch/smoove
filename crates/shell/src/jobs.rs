@@ -33,6 +33,7 @@ pub enum ShellMenuKind {
 /// Everything that arrives from other threads.
 pub enum Msg {
     Key(os::keys::Key),
+    Pad(os::trackpad::Pad),
     Track(os::media::MediaState),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
@@ -168,14 +169,15 @@ pub enum Msg {
     TtsDone,
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
     AdminHelperReady(bool),
-    Vpn(Option<os::system_tools::VpnStatus>),
-    Fans(Vec<os::system_tools::FanSensor>),
+    Vpn(crate::vpn::VpnNews),
+    Fans(smooth_core::fans::Reading),
+    FanWork(crate::fans::Work),
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
     ShelfPicked(Vec<std::path::PathBuf>),
     /// Files that were read out of another program, and how many could not be. `true`: they go to the device nearby and not onto
     /// the shelf.
-    CameIn(Vec<String>, usize, bool),
+    CameIn(Vec<String>, usize, CameTarget),
     Camera(os::camera::CameraEvent),
     AdbDevices(Vec<os::scrcpy::AdbDevice>),
     AdbMdns(Vec<os::scrcpy::MdnsDevice>),
@@ -371,20 +373,6 @@ pub fn check_admin_helper(link: &Link) {
     });
 }
 
-pub fn detect_vpn(link: &Link) {
-    let link = link.clone();
-    thread("vpn-detect", move || {
-        link.send(Msg::Vpn(os::system_tools::detect_active_vpn()));
-    });
-}
-
-pub fn read_fans(link: &Link) {
-    let link = link.clone();
-    thread("fan-read", move || {
-        link.send(Msg::Fans(os::system_tools::read_safe_fan_sensors()));
-    });
-}
-
 pub fn pick_smoovedrop_files(link: &Link, peer_fp: String) {
     let link = link.clone();
     apartment("smoovedrop-pick", move || {
@@ -405,12 +393,20 @@ pub fn pick_shelf_files(link: &Link) {
     });
 }
 
+/// Destination for asynchronously extracted virtual drop files (`IStream` / shell items).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CameTarget {
+    Shelf,
+    SmooveDrop(Option<String>),
+    Phone(Option<String>),
+}
+
 /// Read what a browser, a mail program or a phone has handed over.
-pub fn read_later(link: &Link, l: crate::incoming::Later, send: bool) {
+pub fn read_later(link: &Link, l: crate::incoming::Later, target: CameTarget) {
     let link = link.clone();
     apartment("shelf-read", move || {
         let (files, lost) = l.read();
-        link.send(Msg::CameIn(files, lost, send))
+        link.send(Msg::CameIn(files, lost, target))
     });
 }
 
@@ -469,6 +465,18 @@ pub fn phone_push_pick(link: &Link, serial: String) {
         let files = os::files::pick_any_files();
         if !files.is_empty() {
             let res = os::scrcpy::push_files(&serial, &files);
+            link.send(Msg::PhoneResult(res));
+        }
+    });
+}
+
+/// Push one or more local files directly to the connected Android phone's Downloads folder.
+pub fn phone_push_files(link: &Link, serial: String, files: Vec<String>) {
+    let link = link.clone();
+    thread("adb-push-drop", move || {
+        let paths: Vec<std::path::PathBuf> = files.into_iter().map(std::path::PathBuf::from).collect();
+        if !paths.is_empty() {
+            let res = os::scrcpy::push_files(&serial, &paths);
             link.send(Msg::PhoneResult(res));
         }
     });

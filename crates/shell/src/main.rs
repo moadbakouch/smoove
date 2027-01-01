@@ -11,6 +11,8 @@ mod drop;
 mod every_folder;
 #[cfg(test)]
 mod every_search;
+mod fans;
+mod gestures;
 mod guard;
 mod icons;
 mod incoming;
@@ -38,6 +40,7 @@ mod update;
 mod views;
 mod voice_ctrl;
 mod voice_engine;
+mod vpn;
 mod win;
 
 use smooth_platform::{notify, taskbar, util};
@@ -109,6 +112,14 @@ fn main() {
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        "--fans" => std::process::exit(smooth_platform::fans::run_worker(arg(1).parse().unwrap_or(0), arg(2)) as i32),
+        "--fans-guard" => smooth_platform::fans::detach_guard(arg(1).parse().unwrap_or(0), arg(2)),
+        "--fans-watch" => smooth_platform::fans::run_guard(arg(1).parse().unwrap_or(0), arg(2)),
+        "--tunnel" => {
+            if !smooth_platform::vpn::run_tunnel(arg(1)) {
                 std::process::exit(1);
             }
         }

@@ -26,6 +26,8 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Voix locale** (`voice`) : moteur Whisper et modèles vocaux locaux optionnels, téléchargés uniquement si vous choisissez d'activer la voix locale. L'audio du micro reste en RAM uniquement pendant que vous parlez et n'est jamais envoyé.
 - **Outils optionnels** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`) : binaires locaux optionnels (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extraits ou téléchargés en privé dans `%LOCALAPPDATA%\Smoove\tools` uniquement lorsque vous utilisez la conversion média locale, la recopie d'écran Android ou la désinstallation complète.
 - **Fonds d’écran animés** (`tools/player`, `cache/films`) : le lecteur vidéo fourni avec Smoove, décompressé lorsque vous utilisez une vidéo comme fond d’écran pour la première fois, et de petites images de vos vidéos pour la liste. Vos vidéos sont seulement lues, jamais copiées ni envoyées.
+- **Ventilateurs** (`fans.json`) : à quelle vitesse vous voulez quel ventilateur, pour le petit programme qui s'en charge. Cela reste sur ce PC.
+- **Tunnels VPN** (`tunnels`) : des copies des fichiers WireGuard que vous ajoutez à la pilule VPN, avec leurs clés. Elles restent sur ce PC.
 - **SmooveDrop et Assistant Admin** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`) : votre certificat TLS auto-signé local pour les transferts LAN, ainsi que des fichiers temporaires locaux utilisés uniquement pendant que l'Assistant Admin exécute une action autorisée.
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.
@@ -44,6 +46,7 @@ Les fichiers récents et les tâches affichés dans le menu d'une application so
 - **Questions à une IA, seulement quand vous en envoyez une :** la question, et ce qui a été dit avant dans la même conversation, vont au programme que vous avez choisi, comme Codex, Claude Code ou Gemini, avec votre propre compte et selon ses conditions. Smoove n'ajoute aucun fichier ni rien d'autre sur vous. Ollama et LM Studio répondent sur ce PC, et Smoove ne propose pas les modèles d'Ollama qui tournent dans son cloud.
 - **Voix locale, seulement si vous téléchargez le modèle :** Smoove télécharge le binaire Whisper open-source depuis GitHub et le modèle vocal choisi depuis `huggingface.co` une seule fois dans `%LOCALAPPDATA%\Smoove\voice`. La reconnaissance vocale tourne ensuite 100% hors ligne sur ce PC.
 - **Partage LAN (Beam) :** les transferts restent sur votre réseau local via le protocole LocalSend v2 ; les liens mobiles (`apps.apple.com`, `play.google.com`, `localsend.org`) sont encodés hors ligne en QR code et Smoove ne les contacte jamais.
+- **Votre adresse avec un VPN, seulement si vous la demandez :** quand vous pressez *La chercher* dans la pilule VPN, ou activez que cela se fasse tout seul, Smoove demande à `cloudflare.com` quelle adresse et quel pays il voit. Rien d'autre n'est envoyé, et la réponse n'est pas enregistrée.
 - **Un rapport de bug, seulement quand vous pressez Envoyer :** ce que vous avez écrit, les fichiers ajoutés, votre nom si vous l'avez donné, et les lignes sous *Ceci est joint*. Plus de détails ci-dessous.
 
 ## Rapports de bugs

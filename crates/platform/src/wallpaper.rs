@@ -79,8 +79,73 @@ pub fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     Pixels { w, h, bgra: out }
 }
 
+/// Framing modes supported by Windows' desktop wallpaper API.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WallpaperFit {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+    Tile,
+    Center,
+    Span,
+}
+impl WallpaperFit {
+    pub const ALL: [WallpaperFit; 6] = [Self::Fill, Self::Fit, Self::Stretch, Self::Tile, Self::Center, Self::Span];
+    fn to_win(self) -> DESKTOP_WALLPAPER_POSITION {
+        match self {
+            Self::Fill => DWPOS_FILL,
+            Self::Fit => DWPOS_FIT,
+            Self::Stretch => DWPOS_STRETCH,
+            Self::Tile => DWPOS_TILE,
+            Self::Center => DWPOS_CENTER,
+            Self::Span => DWPOS_SPAN,
+        }
+    }
+    fn from_win(p: DESKTOP_WALLPAPER_POSITION) -> Self {
+        match p {
+            DWPOS_FIT => Self::Fit,
+            DWPOS_STRETCH => Self::Stretch,
+            DWPOS_TILE => Self::Tile,
+            DWPOS_CENTER => Self::Center,
+            DWPOS_SPAN => Self::Span,
+            _ => Self::Fill,
+        }
+    }
+}
+
+pub fn get_position() -> WallpaperFit {
+    unsafe { desktop().and_then(|d| d.GetPosition()).map(WallpaperFit::from_win).unwrap_or_default() }
+}
+
+pub fn set_position(fit: WallpaperFit) -> bool {
+    unsafe { desktop().and_then(|d| d.SetPosition(fit.to_win())).is_ok() }
+}
+
 pub fn set(path: &str) -> bool {
-    unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
+    set_on(path, None)
+}
+
+/// Apply a static image wallpaper to all monitors (`monitor_rect = None`) or to the monitor matching `(x, y)`.
+pub fn set_on(path: &str, monitor_xy: Option<(i32, i32)>) -> bool {
+    unsafe {
+        let Ok(d) = desktop() else { return false };
+        if let Some((x, y)) = monitor_xy {
+            if let Ok(n) = d.GetMonitorDevicePathCount() {
+                for i in 0..n {
+                    let Ok(m) = d.GetMonitorDevicePathAt(i) else { continue };
+                    let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
+                    let hit = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+                    let ok = if hit { d.SetWallpaper(PCWSTR(m.0), &HSTRING::from(path)).is_ok() } else { false };
+                    CoTaskMemFree(Some(m.0 as _));
+                    if hit {
+                        return ok;
+                    }
+                }
+            }
+        }
+        d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path)).is_ok()
+    }
 }
 
 /// The one after `now`, among those in the same folder if there are others in it, and the first after the last.

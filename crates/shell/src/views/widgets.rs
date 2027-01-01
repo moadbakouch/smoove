@@ -54,7 +54,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory => (368.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Cpu => {
-                let fan_h = if st.fans.is_empty() { 0.0 } else { 36.0 };
+                let fan_h = if st.fans.now.heats.is_empty() { 0.0 } else { 48.0 };
                 (368.0, PAD * 2.0 + 30.0 + 92.0 + fan_h + 34.0 + TOP as f32 * 38.0)
             }
             Island::Network => {
@@ -67,9 +67,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, super::live::height(st).min(max)),
             Island::Spaces => {
-                let stage_warn = if st.cfg.bar.stage.enabled { 56.0 } else { 0.0 };
                 let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
-                (416.0, (PAD * 2.0 + 34.0 + 34.0 + stage_warn + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
+                (416.0, (PAD * 2.0 + 34.0 + 34.0 + 30.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
             }
             Island::Apps => {
                 let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -78,6 +77,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
             Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
             Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
+            Island::Fans => (400.0, (PAD * 2.0 + super::fans::height(st)).min(max).min(660.0)),
+            Island::Vpn => (384.0, (PAD * 2.0 + super::vpn::height(st)).min(max).min(640.0)),
             Island::KeepAwake => (372.0, 224.0 + if st.keep_awake { 68.0 } else { 0.0 }),
             Island::Shelf => (420.0, (PAD * 2.0 + super::shelf::panel_height(st)).min(max)),
             _ => (300.0, 200.0),
@@ -130,15 +131,34 @@ pub fn ordered_network_apps(st: &State) -> Vec<smooth_platform::stats::NetApp> {
     live.truncate(5);
     live
 }
+/// What an app takes in and gives out, at the right end of `q`.
+fn speeds(ui: &mut Ui, q: &mut Rect, down: f64, up: f64) {
+    let (c, cfg) = (ui.c, &ui.st.cfg.qos);
+    if cfg.two_lines {
+        let lines = [(format!("↓ {}", smooth_core::qos::format_live_rate(down, cfg.unit)), c.accent), (format!("↑ {}", smooth_core::qos::format_live_rate(up, cfg.unit)), c.good)];
+        let w = lines.iter().map(|l| ui.p.measure(&l.0, 11.0, 600)).fold(0.0, f32::max).ceil() + 2.0;
+        let r = q.cut_right(w);
+        for (i, (s, col)) in lines.iter().enumerate() {
+            ui.right(s, rect(r.x, r.cy() - 15.0 + 15.0 * i as f32, r.w, 15.0), 11.0, 600, *col);
+        }
+    } else {
+        let (d, u, unit) = smooth_core::qos::format_pair(down, up, cfg.unit);
+        for (s, col) in [(format!(" {unit}"), c.dim), (format!("↑ {u}"), c.good), (" · ".into(), c.faint), (format!("↓ {d}"), c.accent)] {
+            let r = q.cut_right(ui.p.measure(&s, 11.5, 600).ceil() + 1.0);
+            ui.text(&s, r, 11.5, 600, col);
+        }
+    }
+    q.cut_right(6.0);
+}
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
 }
-pub fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, page: Option<Page>) {
+pub fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, target: Option<(Page, &'static str)>) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    if let Some(p) = page {
+    if let Some((p, section)) = target {
         let b = h.cut_right(28.0);
-        ui.icon_button(rect(b.x, b.cy() - 14.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(p)));
+        ui.icon_button(rect(b.x, b.cy() - 14.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(p, section));
         h.cut_right(4.0);
     }
     if !right.is_empty() {
@@ -167,12 +187,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title_settings(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), Some((Page::Bar, "What is on it")));
             big(ui, &mut a, v, tr("in use"));
             top(ui, a, true);
         }
         Island::Cpu => {
-            title_settings(ui, &mut a, tr("Processor"), "", Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Processor"), "", Some((Page::Bar, "What is on it")));
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -183,26 +203,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            if !st.fans.is_empty() {
-                let mut fr = a.cut_top(28.0);
-                a.cut_top(8.0);
-                for fan in st.fans.iter().take(3) {
-                    if let Some(rpm) = fan.rpm {
-                        let lbl = format!("{} {} RPM", fan.name, rpm);
-                        let w = (ui.p.measure(&lbl, 11.0, 500) + 16.0).min(fr.w);
-                        let pill = fr.cut_left(w);
-                        ui.p.fill(pill, 10.0, c.well);
-                        ui.center(&lbl, pill, 11.0, 500, c.dim);
-                        fr.cut_left(6.0);
-                    }
-                }
+            if !st.fans.now.heats.is_empty() {
+                super::fans::line(ui, a.cut_top(38.0));
+                a.cut_top(10.0);
             }
             top(ui, a, false);
         }
         Island::Network => {
             let unit = st.cfg.qos.unit;
-            let right_lbl = match &st.vpn {
-                Some(v) => format!("{} · {}", v.provider, if st.net.name.is_empty() { tr("VPN") } else { &st.net.name }),
+            let right_lbl = match st.vpn.tunnels.first() {
+                Some(v) => format!("{} · {}", v.kind.name(), if st.net.name.is_empty() { tr("VPN") } else { &st.net.name }),
                 None => {
                     if st.net.name.is_empty() {
                         tr("Not connected").into()
@@ -211,7 +221,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     }
                 }
             };
-            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some(Page::Tools));
+            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some((Page::Tools, "Network display")));
             let r = a.cut_top(132.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -235,7 +245,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             if !apps.is_empty() {
                 a.cut_top(10.0);
                 let mut hdr = a.cut_top(16.0);
-                ui.text(tr("Active network apps"), hdr.cut_left(hdr.w), 11.5, 600, c.dim);
+                let about = tr("Estimated");
+                ui.right(about, hdr.cut_right(ui.p.measure(about, 11.0, 400).ceil() + 2.0), 11.0, 400, c.faint);
+                ui.text(tr("Active network apps"), hdr, 11.5, 600, c.dim);
                 let own = std::process::id();
                 let kw = end_task_width(ui);
                 for app in apps {
@@ -252,17 +264,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
                         inner.cut_right(6.0);
                     }
                     if app.rate_bps > 1024.0 {
-                        let spd = smooth_core::qos::format_live_rate(app.rate_bps, unit);
-                        let sw = ui.p.measure(&spd, 11.5, 600) + 6.0;
-                        ui.right(&spd, inner.cut_right(sw), 11.5, 600, c.accent);
-                        inner.cut_right(4.0);
+                        speeds(ui, &mut inner, app.down, app.up);
                     }
                     ui.text(&st.app_name(&app.exe), inner, 12.5, 500, c.text);
                 }
             }
         }
         Island::Disk => {
-            title_settings(ui, &mut a, tr("Disks"), "", Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Disks"), "", Some((Page::Bar, "What is on it")));
             a.cut_top(4.0);
             for d in &st.stats.disks {
                 let r = a.cut_top(72.0).inset(0.0, 4.0);
@@ -288,9 +297,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Camera => super::camera::draw_panel(ui, a),
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
         Island::Shelf => super::shelf::draw_panel(ui, a),
+        Island::Vpn => super::vpn::draw_panel(ui, a),
+        Island::Fans => super::fans::draw_panel(ui, a),
         Island::KeepAwake => {
             use smooth_core::shutdown as sd;
-            title_settings(ui, &mut a, tr("Keep awake"), "", Some(Page::Tools));
+            title_settings(ui, &mut a, tr("Keep awake"), "", Some((Page::Tools, "Keep awake and File Shelf")));
             a.cut_top(4.0);
             if st.keep_awake {
                 let r = a.cut_top(54.0);
@@ -366,26 +377,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.text(tr("Workspaces"), head, 15.0, 600, c.text);
 
             // Compact option row: optionally minimize unrelated windows when switching workspaces.
-            let opt_r = a.cut_top(28.0);
-            a.cut_top(6.0);
-            let hide_others = st.cfg.bar.space_hide_others;
-            ui.text(tr("Minimize other windows when switching"), rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
-            ui.toggle(opt_r, 0.0, 12.0, hide_others, tr("Minimize other windows when switching"), Act::Set(std::rc::Rc::new(|c| c.bar.space_hide_others ^= true)));
-
-            let stage_on = st.cfg.bar.stage.enabled;
-            if stage_on {
-                let warn_r = a.cut_top(48.0);
-                a.cut_top(8.0);
-                ui.p.fill(warn_r, 12.0, c.warn.alpha(0.14));
-                ui.p.stroke(warn_r, 12.0, 1.0, c.warn.alpha(0.45));
-                let mut wr = warn_r.inset(11.0, 7.0);
-                ui.p.icon(g::INFO, wr.cut_left(22.0), 15.0, c.warn);
-                wr.cut_left(6.0);
-                ui.p.text(
-                    tr("StageFlow is on. Opening a workspace will turn it off, and saving is disabled."),
-                    wr,
-                    smooth_compose::TextStyle { size: 11.8, weight: 500, align: smooth_compose::Align::Left, color: c.text, wrap: true },
-                );
+            type Flip = fn(&mut smooth_core::config::Config);
+            let rows: [(&str, bool, Flip); 2] = [
+                (tr("Minimize other windows when switching"), st.cfg.bar.space_hide_others, |c| c.bar.space_hide_others ^= true),
+                (tr("Close other apps when switching"), st.cfg.bar.space_close_others, |c| c.bar.space_close_others ^= true),
+            ];
+            for (n, (label, on, flip)) in rows.into_iter().enumerate() {
+                let opt_r = a.cut_top(28.0);
+                a.cut_top(if n == 0 { 2.0 } else { 6.0 });
+                ui.text(label, rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
+                ui.toggle(opt_r, 0.0, 12.0, on, label, Act::Set(std::rc::Rc::new(flip)));
             }
 
             if let Some((bid, done, total)) = st.space_bringing {
@@ -404,21 +405,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
 
             let mut foot = a.cut_bottom(48.0);
             foot.cut_top(12.0);
-            if stage_on {
-                // Saving a workspace is disabled while StageFlow is active so tucked windows are never saved broken.
-                ui.p.fill(foot, 11.0, c.well);
-                ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(c.line.a * 0.5));
-                ui.center(tr("Turn off StageFlow to save a workspace"), foot, 12.0, 500, c.faint);
-                let ds = ui.spot(foot, tr("Turn off StageFlow to save a workspace"), 11.0, Act::None);
-                ds.glow = None;
-                ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
-            } else {
-                let label = tr("Save what is open");
-                let w = ui.p.measure(label, 13.0, 600) + 32.0;
-                ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
-                foot.cut_right(8.0);
-                ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
-            }
+            let label = tr("Save what is open");
+            let w = ui.p.measure(label, 13.0, 600) + 32.0;
+            ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
+            foot.cut_right(8.0);
+            ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
             if st.spaces.is_empty() {
                 ui.empty(a, g::SPACES, tr("Arrange your windows, then save them"), tr("One click brings them all back"));
             } else {
@@ -475,7 +466,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let windows = plural(n as u64, "window", "windows", ["fenêtre", "fenêtres"]);
     let stage_on = st.cfg.bar.stage.enabled;
     let card_spot = ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
-    if stage_on {
+    if stage_on && s.stage.is_none() {
         card_spot.tip = Some(tr("Opening this workspace will turn off StageFlow").into());
     }
     for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id)))] {
@@ -483,14 +474,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
         ui.icon_button(b, glyph, label, act).tip = Some(label.into());
     }
     let save_b = a.cut_right(32.0).center(30.0, 30.0);
-    if stage_on {
-        ui.p.icon(g::SAVE, save_b, 14.0, c.faint.alpha(0.45));
-        let ds = ui.spot(save_b, tr("Turn off StageFlow to save a workspace"), 9.0, Act::None);
-        ds.glow = None;
-        ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
-    } else {
-        ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
-    }
+    ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
     a.cut_right(8.0);
     let on = st.space_now == Some(s.id);
     ui.text(&s.name, rect(a.x, r.y + 10.0, a.w, 20.0), 13.5, 600, if on { c.accent } else { c.text });
@@ -575,7 +559,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     let gear = h.cut_right(28.0);
-    ui.icon_button(rect(gear.x, gear.y + 6.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
+    ui.icon_button(rect(gear.x, gear.y + 6.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Feeds, "Weather"));
     h.cut_right(6.0);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
@@ -663,12 +647,12 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 62.0, 24.0), 12.5, 400, ui.c.faint);
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(refresh, g::RESTART, tr("Refresh limits"), Act::LimitsRefresh).tip = Some(tr("Refresh limits").into());
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Ai, "Usage limits"));
     a.cut_top(4.0);
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
-        ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
+        ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::OpenSetting(Page::Ai, "Usage limits"));
         return;
     }
     ui.out.body = Some((a, plans_height(st)));
@@ -1030,6 +1014,12 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Fans) {
+        return super::fans::body(ui);
+    }
+    if *w == What::Widget(Island::Vpn) {
+        return super::vpn::body(ui);
+    }
     if *w == What::Widget(Island::Shelf) {
         return super::shelf::body(ui);
     }
@@ -1099,21 +1089,40 @@ mod app_media_tests {
     }
 
     #[test]
-    fn workspaces_disables_saving_and_warns_when_stage_manager_is_on() {
+    fn workspaces_allows_saving_and_warns_only_for_legacy_when_stage_manager_is_on() {
         let gfx = crate::views::switcher::tests::test_gfx();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut cfg = smooth_core::config::Config::default();
         cfg.bar.stage.enabled = true;
         let mut st = State::new(cfg, look);
-        st.spaces.push(Space { id: 1, name: "Coding".into(), windows: vec![] });
+        st.spaces.push(Space { id: 1, name: "Legacy".into(), windows: vec![], stage: None });
+        st.spaces.push(Space { id: 2, name: "StageFlow".into(), windows: vec![], stage: Some(smooth_core::spaces::SpaceStage { enabled: true, groups: vec![] }) });
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         let what = What::Widget(Island::Spaces);
         let s = size(&st, ctx, &what);
         let mut out = None;
-        gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| out = Some(crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1)))).unwrap();
+        let mut body_out = None;
+        gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| {
+            let o = crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1));
+            if let Some((br, bh)) = o.body {
+                p.inner(rect(br.x, br.y, br.w, bh), |p| {
+                    let mut bui = Ui::new(p, &st, ctx);
+                    body(&mut bui, &what);
+                    body_out = Some(bui.out);
+                });
+            }
+            out = Some(o);
+        })
+        .unwrap();
         let spots = out.unwrap().spots;
-        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::Submit(Field::SpaceName))), "Save button must be disabled while Stage Manager is on");
-        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(_))), "Workspace overwrite must be disabled while Stage Manager is on");
+        assert!(spots.iter().any(|sp| matches!(sp.act, Act::Submit(Field::SpaceName))), "Save button must be enabled while StageFlow is on");
+        let body_spots = body_out.unwrap().spots;
+        assert!(body_spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(1))), "Workspace overwrite must be enabled while StageFlow is on");
+        assert!(body_spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(2))), "StageFlow workspace overwrite must be enabled");
+        let legacy_open = body_spots.iter().find(|sp| matches!(sp.act, Act::SpaceOpen(1))).unwrap();
+        assert_eq!(legacy_open.tip.as_deref(), Some(tr("Opening this workspace will turn off StageFlow")));
+        let stage_open = body_spots.iter().find(|sp| matches!(sp.act, Act::SpaceOpen(2))).unwrap();
+        assert_eq!(stage_open.tip, None, "StageFlow workspace must not warn about turning off StageFlow");
     }
 
     #[test]
@@ -1125,7 +1134,8 @@ mod app_media_tests {
 
         // Network flyout grows cleanly when a >1 MB/s top app is present.
         let s_idle = size(&st, ctx, &What::Widget(Island::Network));
-        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 1.5 * 1024.0 * 1024.0 });
+        st.net_top =
+            Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 1.5 * 1024.0 * 1024.0, down: 1.5 * 1024.0 * 1024.0, up: 0.0 });
         let s_busy = size(&st, ctx, &What::Widget(Island::Network));
         assert!(s_busy.1 > s_idle.1 + 60.0);
         gfx.offscreen(s_busy.0.ceil() as u32, s_busy.1.ceil() as u32, 1.0, |p| {
@@ -1157,7 +1167,7 @@ mod app_media_tests {
             smooth_platform::stats::Process { exe: r"C:\Windows\explorer.exe".into(), pids: vec![(1200, 1)], cpu: 0.08, memory: 200 << 20 },
             smooth_platform::stats::Process { exe: r"C:\Users\me\Smoove\smoove.exe".into(), pids: vec![(std::process::id(), 1)], cpu: 0.01, memory: 40 << 20 },
         ];
-        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 12_500_000.0 });
+        st.net_top = Some(smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(4242, 1)], rate_bps: 12_500_000.0, down: 12_500_000.0, up: 0.0 });
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         for island in [Island::Cpu, Island::Memory, Island::Network] {
             let what = What::Widget(island);
@@ -1231,11 +1241,11 @@ mod app_media_tests {
             locked: false,
         });
         st.phone_wireless_open = true;
-        st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
-        st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
+        st.vpn = crate::vpn::Vpn::sample();
+        st.fans = crate::fans::Fans::example(true);
         st.net_apps = vec![
-            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0 },
-            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0 },
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0, down: 5_000_000.0, up: 0.0 },
+            smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0, down: 100_000.0, up: 0.0 },
         ];
         st.controllers.push(smooth_platform::controllers::ControllerInfo {
             id: "bt-ps5".into(),
@@ -1324,8 +1334,8 @@ mod app_media_tests {
 
         // Same for Network apps (high-to-low + hover-frozen).
         st.net_apps = vec![
-            smooth_platform::stats::NetApp { exe: "a.exe".into(), pids: vec![(1, 1)], rate_bps: 200_000.0 },
-            smooth_platform::stats::NetApp { exe: "b.exe".into(), pids: vec![(2, 2)], rate_bps: 9_000_000.0 },
+            smooth_platform::stats::NetApp { exe: "a.exe".into(), pids: vec![(1, 1)], rate_bps: 200_000.0, down: 200_000.0, up: 0.0 },
+            smooth_platform::stats::NetApp { exe: "b.exe".into(), pids: vec![(2, 2)], rate_bps: 9_000_000.0, down: 9_000_000.0, up: 0.0 },
         ];
         st.stats_pill_hovered = false;
         let net_unhovered = ordered_network_apps(&st);

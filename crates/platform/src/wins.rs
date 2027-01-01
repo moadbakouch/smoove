@@ -6,7 +6,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -907,6 +908,15 @@ pub fn is_owned_dialog(h: isize) -> bool {
 /// Move/size a window so its **visible** frame matches `vis` (compensating for invisible DWM borders),
 /// or re-maximize it if `maximize` is `true`.
 pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
+    place_visible_rect_inner(h, vis, maximize, true)
+}
+
+/// Non-blocking variant of `place_visible_rect` without synchronous cross-process `RedrawWindow(..., RDW_ALLCHILDREN)`.
+pub fn place_visible_rect_async(h: isize, vis: Rect, maximize: bool) -> bool {
+    place_visible_rect_inner(h, vis, maximize, false)
+}
+
+fn place_visible_rect_inner(h: isize, vis: Rect, maximize: bool, sync_redraw: bool) -> bool {
     unsafe {
         let w = hwnd(h);
         if !IsWindow(Some(w)).as_bool() {
@@ -957,13 +967,30 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
             let ok = SetWindowPlacement(w, &p).is_ok();
             if !is_cloaked {
                 let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+                if sync_redraw {
+                    let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+                }
             }
             return ok;
         }
         let ok = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS).is_ok();
-        let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        if sync_redraw {
+            let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
         ok
+    }
+}
+
+/// Place `h` immediately behind `above` in Z-order without activating or moving either window.
+pub fn stack_behind(h: isize, above: isize) {
+    if h == 0 || above == 0 || h == above {
+        return;
+    }
+    unsafe {
+        let (w, a) = (hwnd(h), hwnd(above));
+        if IsWindow(Some(w)).as_bool() && IsWindow(Some(a)).as_bool() && !IsIconic(w).as_bool() {
+            let _ = SetWindowPos(w, Some(a), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
     }
 }
 
@@ -1035,6 +1062,78 @@ pub fn is_window_presented(h: isize) -> bool {
         }
         frame_info(h).is_some_and(|(r, _)| r.w > 40.0 && r.h > 40.0)
     }
+}
+
+/// A few points of what a window shows now, also when something is in front of it.
+fn glimpse(w: HWND) -> Option<Vec<u8>> {
+    const N: i32 = 24;
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(w, &mut r).ok()?;
+        let (cx, cy) = (r.right - r.left, r.bottom - r.top);
+        if !(40..=8192).contains(&cx) || !(40..=8192).contains(&cy) {
+            return None;
+        }
+        let dc = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: cx, biHeight: -cy, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, bmp.into());
+        // 2: what the compositor has, which includes what the graphics card has drawn.
+        let ok = PrintWindow(w, dc, PRINT_WINDOW_FLAGS(2)).as_bool() && !bits.is_null();
+        let out = ok.then(|| {
+            let all = std::slice::from_raw_parts(bits as *const u8, (cx * cy * 4) as usize);
+            let at = |i: i32| (((i / N) * 2 + 1) * cy / (2 * N) * cx + ((i % N) * 2 + 1) * cx / (2 * N)) as usize * 4;
+            (0..N * N).flat_map(|i| all[at(i)..at(i) + 3].iter().copied()).collect()
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+/// Do two glimpses show the same thing? A blinking cursor or a clock makes no difference.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 12).count() * 50 <= a.len()
+}
+/// Becomes true once these windows have finished drawing at their new size, or when that takes too long. `others` only have
+/// to have heard of it.
+pub fn when_drawn(hwnds: &[isize], others: &[isize], most: Duration) -> Arc<AtomicBool> {
+    let (done, mine) = (Arc::new(AtomicBool::new(false)), others.iter().chain(hwnds).copied().collect::<Vec<_>>());
+    let (flag, look) = (done.clone(), hwnds.to_vec());
+    crate::util::thread("drawn", move || {
+        let since = Instant::now();
+        for &h in &mine {
+            let left = most.saturating_sub(since.elapsed()).as_millis().min(150) as u32;
+            if left > 0 {
+                // An answer means that the new size has been dealt with.
+                unsafe { SendMessageTimeoutW(hwnd(h), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, left, None) };
+            }
+        }
+        let mut open: Vec<(isize, Option<Vec<u8>>)> = look.into_iter().map(|h| (h, None)).collect();
+        let heard = Instant::now();
+        while !open.is_empty() && since.elapsed() < most {
+            std::thread::sleep(Duration::from_millis(45));
+            open.retain_mut(|(h, last)| {
+                let w = hwnd(*h);
+                if unsafe { !IsWindow(Some(w)).as_bool() || IsHungAppWindow(w).as_bool() } {
+                    return false;
+                }
+                let Some(now) = glimpse(w) else { return false };
+                let same = last.as_deref().is_some_and(|l| alike(l, &now));
+                *last = Some(now);
+                !(same && heard.elapsed() >= Duration::from_millis(130))
+            });
+        }
+        flag.store(true, Relaxed);
+    });
+    done
 }
 
 /// Flush DWM for one single vblank so a committed DirectComposition Frame 0 is guaranteed
@@ -1973,6 +2072,36 @@ mod tests {
             assert!(set_transitions_disabled(hid, false));
             assert!(!stage_transitions().lock().unwrap().contains(&hid));
             let _ = DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn a_window_is_drawn_when_it_looks_the_same_twice() {
+        let a = vec![100u8; 24 * 24 * 3];
+        let mut b = a.clone();
+        b[..20].fill(250);
+        assert!(alike(&a, &b), "a cursor");
+        b.fill(0);
+        assert!(!alike(&a, &b) && !alike(&a, &a[1..]));
+        // Windows that are gone hold nobody up.
+        let t = Instant::now();
+        let done = when_drawn(&[0x7FFF_FFF0], &[], Duration::from_millis(900));
+        while !done.load(Relaxed) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(done.load(Relaxed) && t.elapsed() < Duration::from_millis(600));
+    }
+    #[test]
+    fn async_place_and_stack_behind_are_safe_on_invalid_or_hidden_windows() {
+        assert!(!place_visible_rect_async(0, rect(0.0, 0.0, 800.0, 600.0), false));
+        stack_behind(0, 0);
+        stack_behind(123, 123);
+        unsafe {
+            let a = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("smoove-test-a"), WS_OVERLAPPEDWINDOW, 0, 0, 200, 150, None, None, None, None).unwrap();
+            let b = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("smoove-test-b"), WS_OVERLAPPEDWINDOW, 40, 40, 200, 150, None, None, None, None).unwrap();
+            assert!(place_visible_rect_async(id(b), rect(100.0, 100.0, 400.0, 300.0), false));
+            stack_behind(id(b), id(a));
+            let _ = DestroyWindow(b);
+            let _ = DestroyWindow(a);
         }
     }
 }

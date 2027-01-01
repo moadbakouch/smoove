@@ -11,7 +11,7 @@ pub const SIZE: (f32, f32) = (560.0, 560.0);
 const STEPS: u8 = 4;
 
 /// Optional bar islands offered in Step 2 ("What do you want on your bar?").
-const BAR_CHOICES: [Island; 14] = [
+const BAR_CHOICES: [Island; 16] = [
     Island::Notifications,
     Island::Spaces,
     Island::Folders,
@@ -26,6 +26,8 @@ const BAR_CHOICES: [Island; 14] = [
     Island::Ai,
     Island::Disk,
     Island::ScreenTime,
+    Island::Vpn,
+    Island::Fans,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

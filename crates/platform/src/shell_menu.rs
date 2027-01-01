@@ -291,18 +291,167 @@ pub fn stop_hook() {
     }
 }
 
+fn right_click_inputs(swapped: bool) -> [INPUT; 2] {
+    let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) } else { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) };
+    [
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
+    ]
+}
+
+fn left_click_inputs(swapped: bool) -> [INPUT; 2] {
+    let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+    [
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
+    ]
+}
+
+fn lshift_key_input(up: bool, scan: u16) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LSHIFT, wScan: scan, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } },
+    }
+}
+
 /// Forward a real right-click at `(x, y)` to Windows (marked `OURS` so our hook ignores it).
 /// Respects `SM_SWAPBUTTON` for left-handed mouse setups.
 pub fn send_windows_right_click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
         let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-        let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) } else { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) };
-        let inputs = [
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
-        ];
+        let inputs = right_click_inputs(swapped);
         SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// How to ensure a target item is focused/selected before sending `Shift + Right-Click`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassicSelect {
+    /// Target is already selected (or is empty background / multi-selection).
+    None,
+    /// Desktop icon under `(x, y)`: select via COM `IShellView::SelectItem` so single-click-to-open never launches it.
+    DesktopIcon,
+    /// Single unfocused Explorer item under `(x, y)`: left-click only when double-click-to-open is active.
+    ExplorerItem,
+}
+
+fn is_single_click_from_bitfield(bitfield1: i32) -> bool {
+    // `SHELLSTATE::fDoubleClickInWebView` (bit 5, 0x20): 1 = double-click to open, 0 = single-click to open.
+    (bitfield1 & (1 << 5)) == 0
+}
+
+/// Whether Windows Folder Options is configured for "Single-click to open an item (point to select)".
+pub fn explorer_single_click_enabled() -> bool {
+    let mut ss = SHELLSTATEA::default();
+    unsafe {
+        SHGetSetSettings(Some(&mut ss), SSF_DOUBLECLICKINWEBVIEW, false);
+    }
+    is_single_click_from_bitfield(ss._bitfield1)
+}
+
+fn visible_classic_menu() -> Option<HWND> {
+    unsafe { FindWindowW(w!("#32768"), PCWSTR::null()).ok().filter(|&h| !h.is_invalid() && IsWindowVisible(h).as_bool()) }
+}
+
+fn is_new_classic_menu(prior_menu: Option<HWND>, current_menu: Option<HWND>) -> bool {
+    current_menu.is_some_and(|h| Some(h) != prior_menu)
+}
+
+fn should_send_fallback_left_click(select: ClassicSelect, com_selected: bool, single_click_mode: bool) -> bool {
+    match select {
+        ClassicSelect::None => false,
+        ClassicSelect::DesktopIcon => !com_selected && !single_click_mode,
+        ClassicSelect::ExplorerItem => !single_click_mode,
+    }
+}
+
+/// Select the desktop icon at screen point `(x, y)` via COM `IShellView::SelectItem` without sending a mouse click.
+pub fn desktop_select_item_at(x: i32, y: i32) -> bool {
+    unsafe {
+        with_desktop_view(|view, fv2| {
+            if (fv2.GetCurrentFolderFlags().unwrap_or(0) & FWF_NOICONS.0 as u32) != 0 {
+                return Some(false);
+            }
+            let def_view = view.GetWindow().ok()?;
+            let list_view = FindWindowExW(Some(def_view), None, w!("SysListView32"), None).ok().filter(|h| !h.is_invalid()).unwrap_or(def_view);
+            if list_view.is_invalid() {
+                return Some(false);
+            }
+            let mut origin = POINT { x: 0, y: 0 };
+            let _ = ClientToScreen(list_view, &mut origin);
+            let count = fv2.ItemCount(SVGIO_ALLVIEW).ok()?;
+            let mut mode = FOLDERVIEWMODE::default();
+            let mut size = 48i32;
+            let _ = fv2.GetViewModeAndIconSize(&mut mode, &mut size);
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(list_view);
+            let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+            let cell_w = (((size + 36).max(68)) as f32 * scale).round() as i32;
+            let cell_h = (((size + 46).max(76)) as f32 * scale).round() as i32;
+            let pad_x = (12.0 * scale).round() as i32;
+            let pad_y = (8.0 * scale).round() as i32;
+            for idx in 0..count.min(400) {
+                let Ok(pidl) = fv2.Item(idx) else { continue };
+                let hit = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok().is_some_and(|pt| {
+                    let sx = origin.x + pt.x;
+                    let sy = origin.y + pt.y;
+                    x >= sx - pad_x && x <= sx + cell_w && y >= sy - pad_y && y <= sy + cell_h
+                });
+                if hit {
+                    if !def_view.0.is_null() {
+                        let _ = SetForegroundWindow(def_view);
+                    }
+                    if !list_view.0.is_null() {
+                        let _ = SetForegroundWindow(list_view);
+                    }
+                    let sel_flags = (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32;
+                    let ok = view.SelectItem(pidl as *const ITEMIDLIST, sel_flags).is_ok();
+                    CoTaskMemFree(Some(pidl as *const _));
+                    return Some(ok);
+                }
+                CoTaskMemFree(Some(pidl as *const _));
+            }
+            Some(false)
+        })
+        .unwrap_or(false)
+    }
+}
+
+/// Forward a tagged Shift+Right-click at `(x, y)` so Windows 11 opens Windows 10's classic context menu directly.
+/// Uses `ClassicSelect` to select the target item safely before holding Shift without triggering single-click launch.
+pub fn send_windows_classic_right_click(x: i32, y: i32, select: ClassicSelect) {
+    let com_selected = if select == ClassicSelect::DesktopIcon { desktop_select_item_at(x, y) } else { false };
+    let single_click = if select != ClassicSelect::None && !com_selected { explorer_single_click_enabled() } else { false };
+    if should_send_fallback_left_click(select, com_selected, single_click) {
+        send_windows_left_click(x, y);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    } else if com_selected {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    unsafe {
+        let lshift_held = GetAsyncKeyState(VK_LSHIFT.0 as i32) < 0;
+        let _ = SetCursorPos(x, y);
+        let scan = if !lshift_held { MapVirtualKeyW(VK_LSHIFT.0 as u32, MAPVK_VK_TO_VSC) as u16 } else { 0 };
+        if !lshift_held {
+            let down = [lshift_key_input(false, scan)];
+            SendInput(&down, size_of::<INPUT>() as i32);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let prior_menu = visible_classic_menu();
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let inputs = right_click_inputs(swapped);
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+        // Hold VK_LSHIFT until a new classic Win32 menu (#32768) appears (polling every 15 ms up to ~200 ms).
+        for _ in 0..14 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            if is_new_classic_menu(prior_menu, visible_classic_menu()) {
+                break;
+            }
+        }
+        if !lshift_held {
+            let up = [lshift_key_input(true, scan)];
+            SendInput(&up, size_of::<INPUT>() as i32);
+        }
     }
 }
 
@@ -311,11 +460,7 @@ pub fn send_windows_left_click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
         let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-        let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
-        let inputs = [
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
-            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
-        ];
+        let inputs = left_click_inputs(swapped);
         SendInput(&inputs, size_of::<INPUT>() as i32);
     }
 }
@@ -1213,6 +1358,75 @@ mod tests {
     #[test]
     fn explorer_selection_query_never_panics() {
         let _ = selected_files(0);
+    }
+
+    #[test]
+    fn classic_and_modern_right_click_inputs_respect_swapbutton_and_tag_ours() {
+        let normal_right = right_click_inputs(false);
+        assert_eq!(normal_right[0].r#type, INPUT_MOUSE);
+        assert_eq!(normal_right[1].r#type, INPUT_MOUSE);
+        unsafe {
+            assert_eq!(normal_right[0].Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTDOWN);
+            assert_eq!(normal_right[1].Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTUP);
+            assert_eq!(normal_right[0].Anonymous.mi.dwExtraInfo, OURS);
+            assert_eq!(normal_right[1].Anonymous.mi.dwExtraInfo, OURS);
+        }
+
+        let swapped_right = right_click_inputs(true);
+        unsafe {
+            assert_eq!(swapped_right[0].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
+            assert_eq!(swapped_right[1].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
+            assert_eq!(swapped_right[0].Anonymous.mi.dwExtraInfo, OURS);
+            assert_eq!(swapped_right[1].Anonymous.mi.dwExtraInfo, OURS);
+        }
+
+        let normal_left = left_click_inputs(false);
+        let swapped_left = left_click_inputs(true);
+        unsafe {
+            assert_eq!(normal_left[0].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
+            assert_eq!(normal_left[1].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
+            assert_eq!(swapped_left[0].Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTDOWN);
+            assert_eq!(swapped_left[1].Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTUP);
+            assert_eq!(normal_left[0].Anonymous.mi.dwExtraInfo, OURS);
+            assert_eq!(swapped_left[0].Anonymous.mi.dwExtraInfo, OURS);
+        }
+
+        let shift_down = lshift_key_input(false, 0x2A);
+        let shift_up = lshift_key_input(true, 0x2A);
+        assert_eq!(shift_down.r#type, INPUT_KEYBOARD);
+        assert_eq!(shift_up.r#type, INPUT_KEYBOARD);
+        unsafe {
+            assert_eq!(shift_down.Anonymous.ki.wVk, VK_LSHIFT);
+            assert_eq!(shift_down.Anonymous.ki.wScan, 0x2A);
+            assert_eq!(shift_down.Anonymous.ki.dwFlags, KEYBD_EVENT_FLAGS(0));
+            assert_eq!(shift_down.Anonymous.ki.dwExtraInfo, OURS);
+
+            assert_eq!(shift_up.Anonymous.ki.wVk, VK_LSHIFT);
+            assert_eq!(shift_up.Anonymous.ki.wScan, 0x2A);
+            assert_eq!(shift_up.Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(shift_up.Anonymous.ki.dwExtraInfo, OURS);
+        }
+
+        // ClassicSelect + single-click mode safety rules.
+        assert!(!is_single_click_from_bitfield(0x3e));
+        assert!(is_single_click_from_bitfield(0x1e));
+        let _ = explorer_single_click_enabled();
+
+        assert!(!should_send_fallback_left_click(ClassicSelect::None, false, false));
+        assert!(!should_send_fallback_left_click(ClassicSelect::DesktopIcon, true, false));
+        assert!(should_send_fallback_left_click(ClassicSelect::DesktopIcon, false, false));
+        assert!(!should_send_fallback_left_click(ClassicSelect::DesktopIcon, false, true));
+        assert!(should_send_fallback_left_click(ClassicSelect::ExplorerItem, false, false));
+        assert!(!should_send_fallback_left_click(ClassicSelect::ExplorerItem, false, true));
+
+        // Scoped #32768 menu polling rules.
+        let h1 = HWND(100 as *mut _);
+        let h2 = HWND(200 as *mut _);
+        assert!(!is_new_classic_menu(None, None));
+        assert!(is_new_classic_menu(None, Some(h1)));
+        assert!(!is_new_classic_menu(Some(h1), Some(h1)));
+        assert!(is_new_classic_menu(Some(h1), Some(h2)));
+        assert!(!is_new_classic_menu(Some(h1), None));
     }
 
     #[test]

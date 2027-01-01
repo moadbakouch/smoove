@@ -18,10 +18,12 @@ pub enum Part {
     Sounds,
     LockScreen,
     Folders,
+    /// Windows' own gestures with three and four fingers.
+    Trackpad,
 }
 
 impl Part {
-    pub const ALL: [Part; 8] = [Part::Accent, Part::Theme, Part::Borders, Part::TitleBars, Part::Pointers, Part::Sounds, Part::LockScreen, Part::Folders];
+    pub const ALL: [Part; 9] = [Part::Accent, Part::Theme, Part::Borders, Part::TitleBars, Part::Pointers, Part::Sounds, Part::LockScreen, Part::Folders, Part::Trackpad];
 
     pub const fn key(self) -> &'static str {
         match self {
@@ -33,6 +35,7 @@ impl Part {
             Part::Sounds => "sounds",
             Part::LockScreen => "lock-screen",
             Part::Folders => "folders",
+            Part::Trackpad => "trackpad",
         }
     }
 }

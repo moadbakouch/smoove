@@ -4,6 +4,7 @@ pub mod bar;
 pub mod camera;
 pub mod clips;
 pub mod emoji;
+pub mod fans;
 pub mod features;
 pub mod folders;
 pub mod home;
@@ -25,6 +26,7 @@ pub mod switcher;
 pub mod tour;
 pub mod update;
 pub mod voice;
+pub mod vpn;
 pub mod welcome;
 pub mod widgets;
 
@@ -119,7 +121,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Apps) => APPS | ICONS | PILL | MEDIA | TIMER | NOTES | AGENDA | CLOCK | SOUND | LISTS,
         What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS | VIEW,
+        What::Island(I::Fans) | What::Widget(I::Fans) | What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS | VIEW,
         What::Widget(I::Network) => STATS | NET | ICONS | VIEW,
         What::Island(I::Ai) => LIMITS | CLOCK,
         What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,
@@ -132,6 +134,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
         What::Widget(I::SmooveDrop | I::Camera | I::PhoneMirror | I::Shelf) => VIEW | EDIT | NET | ICONS,
         What::Widget(I::KeepAwake) => VIEW | EDIT | TIMER | CLOCK,
+        What::Island(I::Vpn) | What::Widget(I::Vpn) | What::Menu(Menu::Pill(I::Vpn)) => NET | VIEW | EDIT,
         What::Widget(_) => VIEW,
         What::FolderMenu(_) => VIEW | ICONS | APPS,
         What::Folders => VIEW | ICONS | APPS | EDIT,

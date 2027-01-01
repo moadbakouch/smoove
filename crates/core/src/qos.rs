@@ -24,11 +24,13 @@ pub struct QosCfg {
     pub unit: NetSpeedUnit,
     /// Three editable preset limits in bits/sec (defaults: 500 KB/s, 2 MB/s, 10 MB/s).
     pub presets_bps: [u64; 3],
+    /// Download and upload of an app below each other instead of side by side.
+    pub two_lines: bool,
 }
 
 impl Default for QosCfg {
     fn default() -> Self {
-        Self { unit: NetSpeedUnit::MBps, presets_bps: [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8] }
+        Self { unit: NetSpeedUnit::MBps, presets_bps: [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8], two_lines: false }
     }
 }
 
@@ -114,6 +116,49 @@ pub fn format_live_rate(bytes_per_sec: f64, unit: NetSpeedUnit) -> String {
             }
         }
     }
+}
+
+/// Both directions of one app in the same unit, for a single line: `("4.2", "0.3", "MB/s")`.
+pub fn format_pair(down: f64, up: f64, unit: NetSpeedUnit) -> (String, String, String) {
+    let all = format_live_rate(down.max(up), unit);
+    let name = all.rsplit(' ').next().unwrap_or_default().to_string();
+    let size = match (unit, name.as_bytes().first()) {
+        (NetSpeedUnit::MBps, Some(b'G')) => 1024f64.powi(3),
+        (NetSpeedUnit::MBps, Some(b'M')) => 1024f64.powi(2),
+        (NetSpeedUnit::MBps, Some(b'K')) => 1024.0,
+        (NetSpeedUnit::Mbps, Some(b'G')) => 1e9 / 8.0,
+        (NetSpeedUnit::Mbps, Some(b'M')) => 1e6 / 8.0,
+        (NetSpeedUnit::Mbps, Some(b'K')) => 1e3 / 8.0,
+        (NetSpeedUnit::Mbps, _) => 1.0 / 8.0,
+        _ => 1.0,
+    };
+    let part = |v: f64| {
+        let v = v.max(0.0) / size;
+        if v > 0.0 && matches!(name.as_bytes().first(), Some(b'G' | b'M')) {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.0}")
+        }
+    };
+    (part(down), part(up), name)
+}
+
+/// What each app has read, written and passed on otherwise, in bytes per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Activity {
+    pub read: f64,
+    pub write: f64,
+    pub other: f64,
+}
+/// How the traffic of the PC divides among the apps with a connection, as `(down, up)`. Windows tells nobody but administrators
+/// how much an app really moves, so this goes by what each one does: what comes in is written somewhere, what goes out was read.
+pub fn split_traffic(down: f64, up: f64, apps: &[Activity]) -> Vec<(f64, f64)> {
+    let share = |all: f64, of: fn(&Activity) -> f64| -> Vec<f64> {
+        let sum: f64 = apps.iter().map(of).sum();
+        apps.iter().map(|a| if sum > 1024.0 { all.max(0.0) * of(a) / sum } else { 0.0 }).collect()
+    };
+    let (d, u) = (share(down, |a| a.other.max(a.write)), share(up, |a| a.other.max(a.read)));
+    d.into_iter().zip(u).collect()
 }
 
 /// Parse user text (e.g. `"2"`, `"500 KB/s"`, `"16 Mbps"`) into bits/sec, clamped to `[MIN_BPS, MAX_BPS]`.
@@ -284,5 +329,19 @@ mod tests {
         assert_eq!(parse_preset_input("2", NetSpeedUnit::MBps), Some(2 * 1024 * 1024 * 8));
         assert_eq!(parse_preset_input("16", NetSpeedUnit::Mbps), Some(16_000_000));
         assert_eq!(parse_preset_input("500 KB/s", NetSpeedUnit::Mbps), Some(500 * 1024 * 8));
+    }
+
+    #[test]
+    fn both_directions_share_a_unit_and_add_up() {
+        let m = 1024.0 * 1024.0;
+        assert_eq!(format_pair(4.2 * m, 0.3 * m, NetSpeedUnit::MBps), ("4.2".into(), "0.3".into(), "MB/s".into()));
+        assert_eq!(format_pair(0.0, 90.0 * 1024.0, NetSpeedUnit::MBps), ("0".into(), "90".into(), "KB/s".into()));
+        assert_eq!(format_pair(1e6, 1e5, NetSpeedUnit::Mbps), ("8.0".into(), "0.8".into(), "Mbps".into()));
+        // One app saves a download, another sends a file it reads.
+        let apps = [Activity { write: 9.0 * m, other: m, read: 0.0 }, Activity { read: 2.0 * m, other: m, write: 0.0 }];
+        let v = split_traffic(10.0 * m, 3.0 * m, &apps);
+        assert!(v[0].0 > v[1].0 && v[1].1 > v[0].1);
+        assert!((v.iter().map(|x| x.0).sum::<f64>() - 10.0 * m).abs() < 1.0 && (v.iter().map(|x| x.1).sum::<f64>() - 3.0 * m).abs() < 1.0);
+        assert_eq!(split_traffic(m, m, &[Activity::default()]), [(0.0, 0.0)]);
     }
 }

@@ -60,6 +60,10 @@ pub fn main_pill(st: &State) -> Menu {
         p => Menu::Main(p),
     }
 }
+/// Countries have a name in every language.
+fn tr_place(s: &str) -> &str {
+    smooth_core::vpn::COUNTRIES.iter().find(|c| c.1 == s).map_or(s, |c| tr(c.1))
+}
 /// The menu of a pill on the bar, for every place on it that has none of its own.
 pub fn of(st: &State, i: Island) -> Menu {
     match i {
@@ -84,6 +88,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
 }
 fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
     let page = |label: &str, p| Some(Item::new(g::SETTINGS, label, Act::Open(What::Settings(p))));
+    let setting = |label: &str, p, section: &'static str| Some(Item::new(g::SETTINGS, label, Act::OpenSetting(p, section)));
     let focus = || Some(Item::new(g::FOCUS, format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), Act::Focus));
     let i = |glyph, label: &str, act| Some(Item::new(glyph, label, act));
     let sub = |glyph, label: &str, menu: Menu| {
@@ -338,6 +343,28 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(windows(g::GLOBE, tr("Network and internet"), "network"));
                     v
                 }
+                Island::Fans => vec![tasks(), i(g::RESTART, tr("All fans back to automatic"), if crate::fans::changed(&st.cfg) > 0 { Act::Fan(crate::fans::FanAct::AllAuto) } else { Act::None })],
+                Island::Vpn => {
+                    use crate::vpn::VpnAct;
+                    let kind = st.vpn.kind(&st.cfg);
+                    let mut v = vec![];
+                    if let Some(kind) = kind.filter(|k| k.obeys()) {
+                        let on = st.vpn.connected(&st.cfg);
+                        v.push(i(if on { g::STOP } else { g::PLAY }, if on { tr("Disconnect") } else { tr("Connect") }, Act::Vpn(VpnAct::Turn)));
+                        let liked: Vec<_> =
+                            st.cfg.vpn.favourites.iter().filter(|f| f.kind == kind).take(6).map(|f| i(g::STAR, tr_place(&f.place.name), Act::Vpn(VpnAct::Go(f.place.clone())))).collect();
+                        if !liked.is_empty() {
+                            v.push(None);
+                            v.extend(liked);
+                            v.push(None);
+                        }
+                    }
+                    v.push(match kind {
+                        Some(k) => i(g::WINDOW, &tr("Open {}").replace("{}", k.name()), Act::Vpn(VpnAct::OpenApp)),
+                        None => windows(g::SHIELD, tr("VPN settings of Windows"), "network-vpn"),
+                    });
+                    v
+                }
                 Island::Ai => vec![i(g::AI, tr("Ask an AI"), Act::Open(What::Start))],
                 Island::ScreenTime => vec![focus()],
                 Island::Wallpaper => films(st, st.films.menu_on),
@@ -382,10 +409,21 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             };
             v.push(None);
             v.extend(match id {
-                Island::Notifications => vec![page(tr("Notification settings"), Page::Alerts)],
-                Island::Apps => vec![page(tr("App settings"), Page::Apps)],
-                Island::Ai => vec![page(tr("AI limits settings"), Page::Ai)],
-                Island::Wallpaper => vec![windows(g::PICTURE, tr("Wallpaper in Windows"), "personalization-background"), page(tr("Colours and theme"), Page::Look)],
+                Island::Notifications => vec![setting(tr("Notification settings"), Page::Alerts, "Delivery and position")],
+                Island::Apps => vec![setting(tr("App settings"), Page::Apps, "Place")],
+                Island::Folders => vec![setting(tr("App folders"), Page::Apps, "Custom folders")],
+                Island::Ai => vec![setting(tr("AI limits settings"), Page::Ai, "Limits on the bar")],
+                Island::Wallpaper => vec![setting(tr("Wallpaper settings"), Page::Look, "Wallpaper"), setting(tr("Colours and theme"), Page::Look, "Theme")],
+                Island::SmooveDrop => vec![setting(tr("SmooveDrop settings"), Page::Devices, "SmooveDrop")],
+                Island::Camera => vec![setting(tr("Camera settings"), Page::Devices, "Camera Mirror")],
+                Island::PhoneMirror => vec![setting(tr("Phone Mirroring settings"), Page::Devices, "Phone Mirroring")],
+                Island::KeepAwake => vec![setting(tr("Keep awake settings"), Page::Tools, "Keep awake and File Shelf")],
+                Island::Shelf => vec![setting(tr("File Shelf settings"), Page::Tools, "Keep awake and File Shelf")],
+                Island::Network => vec![setting(tr("Network settings"), Page::Tools, "Network display")],
+                Island::Fans => vec![setting(tr("Temperature settings"), Page::Tools, "Temperatures and fans")],
+                Island::Vpn => vec![setting(tr("VPN settings"), Page::Tools, "VPN")],
+                Island::Spaces => vec![setting(tr("Workspace settings"), Page::Windows, "Workspaces")],
+                Island::Memory | Island::Cpu | Island::Disk | Island::ScreenTime => vec![setting(tr("Bar settings"), Page::Bar, "What is on it")],
                 _ => vec![],
             });
             v.push(i(g::LOCK, if st.cfg.bar.locked { tr("Unlock pills") } else { tr("Lock pills") }, Act::Set(Rc::new(|c| c.bar.locked ^= true))));
@@ -396,7 +434,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Folded => vec![i(g::UP, tr("Show the bar"), Act::Fold), None, page(tr("Bar settings"), Page::Bar)],
+        Menu::Folded => vec![i(g::UP, tr("Show the bar"), Act::Fold), None, setting(tr("Bar settings"), Page::Bar, "Hiding")],
         Menu::Main(shown) => {
             let mut v = match shown {
                 Pill::Media => st.track.as_ref().map_or(vec![], |t| {
@@ -417,10 +455,10 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Pill::Shutdown => vec![i(g::TIMER, tr("Change the time…"), Act::Open(What::Shutdown)), i(g::CLOSE, tr("Cancel the shutdown"), Act::ShutdownStop)],
                 Pill::Volume | Pill::Lock => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
                 Pill::Code => vec![i(g::COPY, tr("Copy"), Act::CopyCode)],
-                Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
+                Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), setting(tr("Weather and calendars"), Page::Feeds, "Calendars")],
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
             };
-            v.extend([None, page(tr("Pill settings"), Page::Bar)]);
+            v.extend([None, setting(tr("Pill settings"), Page::Bar, "Pill")]);
             if st.floating() {
                 v.push(i(g::HIDE, tr("Hide the bar"), Act::Fold));
             }
@@ -431,7 +469,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let (unit, label) = if st.cfg.weather.units == Units::Celsius { (Units::Fahrenheit, tr("Show in °F")) } else { (Units::Celsius, tr("Show in °C")) };
             vec![
                 i(g::SUN, label, Act::Set(Rc::new(move |c| c.weather.units = unit))),
-                i(g::PLACE, tr("Another town…"), Act::Open(What::Settings(Page::Feeds))),
+                i(g::PLACE, tr("Another town…"), Act::OpenSetting(Page::Feeds, "Weather")),
                 None,
                 i(g::HIDE, tr("Hide from the bar"), Act::Set(Rc::new(|c| c.weather.show_on_bar = false))),
             ]
@@ -612,7 +650,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
                 }
             }
-            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu), i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu)]);
             v
         }
         Menu::DesktopIcon => {
@@ -655,7 +693,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::STASH, tr("Add to Shelf"), Act::ShelfAddPath(first.clone())));
             }
             v.extend([i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SETTINGS, tr("Properties"), Act::FilesProperties)]);
-            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([
+                None,
+                bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle),
+                None,
+                i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu),
+                i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu),
+            ]);
             v
         }
         Menu::DesktopView => {
@@ -722,7 +766,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if single {
                 v.push(i(g::SETTINGS, tr("Properties"), Act::FilesProperties));
             }
-            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([
+                None,
+                bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle),
+                None,
+                i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu),
+                i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu),
+            ]);
             v
         }
         Menu::ExplorerBg => {
@@ -740,7 +790,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
                 }
             }
-            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu), i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu)]);
             v
         }
         Menu::ExplorerBgNew => {
@@ -783,7 +833,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if st.monitors.len() > 1 {
                 v.push(sub(g::SCREEN, tr("Move to screen"), Menu::TitlebarMove(*h)));
             }
-            v.extend([None, bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)), None, i(g::MORE, tr("Show more options"), Act::DesktopWindowsMenu)]);
             v
         }
         Menu::TitlebarSnap(h) => {
@@ -1242,10 +1292,14 @@ mod tests {
         st.explorer_dir = r"C:\Projects".into();
         st.shell_verbs = vec![smooth_core::shell_verbs::ShellVerb { label: "Open with Code".into(), command: r#""C:\Code.exe" "%1""#.into(), icon_path: Some(r"C:\Code.exe".into()) }];
         st.open_with_apps = vec![smooth_core::shell_verbs::OpenWithApp { name: "Notepad++".into(), command: r#""C:\npp.exe" "%1""#.into(), icon_path: r"C:\npp.exe".into() }];
-        for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg, Menu::Titlebar(123)] {
-            let w = words(&st, &m);
-            assert!(w.iter().any(|x| x == "Show more options"), "{m:?} missing Show more options: {w:?}");
+        for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg] {
+            let entries: Vec<Item> = items(&st, &m).into_iter().flatten().collect();
+            assert!(entries.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::ShellWindowsMenu)), "{m:?} missing Show more options -> ShellWindowsMenu");
+            assert!(entries.iter().any(|x| x.label == "Show normal Windows 11 menu" && matches!(x.act, Act::ShellWindows11Menu)), "{m:?} missing Show normal Windows 11 menu -> ShellWindows11Menu");
         }
+        let titlebar: Vec<Item> = items(&st, &Menu::Titlebar(123)).into_iter().flatten().collect();
+        assert!(titlebar.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::DesktopWindowsMenu)), "Titlebar missing Show more options -> DesktopWindowsMenu");
+        assert!(!titlebar.iter().any(|x| x.label == "Show normal Windows 11 menu"), "Titlebar should not show Windows 11 menu option");
         let desk_icon = words(&st, &Menu::DesktopIcon);
         assert!(desk_icon.iter().any(|x| x == "Run as administrator"));
         assert!(desk_icon.iter().any(|x| x == "Open file location"));

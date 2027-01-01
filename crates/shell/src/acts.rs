@@ -63,6 +63,12 @@ impl App {
                 };
                 self.open(w, Some(at.monitor), from)
             }
+            Act::OpenSetting(page, section) => {
+                self.st.settings_focus = Some(section);
+                self.st.settings_focus_pending = true;
+                self.after(Tick::SettingFocus, 2800);
+                self.open(What::Settings(page), Some(at.monitor), None);
+            }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.dots_shut = matches!(w, What::Widget(smooth_core::config::Island::Apps));
@@ -230,10 +236,25 @@ impl App {
             Act::DesktopNextWallpaper => {
                 self.next_wall(at.monitor);
             }
-            Act::DesktopWindowsMenu | Act::ShellWindowsMenu => {
+            Act::ShellWindowsMenu => {
                 let (x, y) = if self.st.shell_click != (0, 0) { self.st.shell_click } else { self.st.desktop_click };
+                let select = if self.st.desktop_icon_selected && !self.st.explorer_files.is_empty() {
+                    smooth_platform::shell_menu::ClassicSelect::DesktopIcon
+                } else if self.st.explorer_files.len() == 1 && !self.st.cfg.general.explorer_normal_click {
+                    smooth_platform::shell_menu::ClassicSelect::ExplorerItem
+                } else {
+                    smooth_platform::shell_menu::ClassicSelect::None
+                };
                 self.close_menu();
                 util::thread("shell-win-menu", move || {
+                    std::thread::sleep(Duration::from_millis(35));
+                    smooth_platform::shell_menu::send_windows_classic_right_click(x, y, select);
+                });
+            }
+            Act::DesktopWindowsMenu | Act::ShellWindows11Menu => {
+                let (x, y) = if self.st.shell_click != (0, 0) { self.st.shell_click } else { self.st.desktop_click };
+                self.close_menu();
+                util::thread("shell-win11-menu", move || {
                     std::thread::sleep(Duration::from_millis(35));
                     smooth_platform::shell_menu::send_windows_right_click(x, y);
                 });
@@ -1150,6 +1171,15 @@ impl App {
                 let same = self.st.recording.is_some_and(|r| r.action == a);
                 self.record_keys((!same).then_some(Recording { action: a, about: None }));
             }
+            Act::GestureOpen(x) => {
+                self.record_gesture(None);
+                self.st.gesture_open = (self.st.gesture_open != Some(x)).then_some(x);
+                self.dirty |= topic::VIEW;
+            }
+            Act::GestureRecord(x) => self.record_gesture((self.st.gesture_keys != Some(x)).then_some(x)),
+            Act::Vpn(a) => self.vpn(a),
+            Act::Fan(a) => self.fan(a),
+            Act::GestureTry => self.try_gestures(self.st.pad_try.is_none()),
             Act::KeysTry(a, k) => {
                 self.record_keys(Some(Recording { action: a, about: None }));
                 self.recorded(k);
@@ -1370,6 +1400,18 @@ impl App {
             Act::SmooveDropSendPick(fp) => {
                 jobs::pick_smoovedrop_files(&self.link, fp);
             }
+            Act::SmooveDropPeerSend(fp) => {
+                if !self.st.lan_staged.is_empty() {
+                    let files = std::mem::take(&mut self.st.lan_staged);
+                    self.beam_to(Some(fp), files);
+                } else {
+                    jobs::pick_smoovedrop_files(&self.link, fp);
+                }
+            }
+            Act::SmooveDropClearStaged => {
+                self.st.lan_staged.clear();
+                self.dirty |= topic::VIEW;
+            }
             Act::SmooveDropSendClipboard(fp) => {
                 if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned() {
                     let clip = match smooth_platform::clipboard::read(0) {
@@ -1509,6 +1551,18 @@ impl App {
                     1600 => 1920,
                     _ => 1200,
                 };
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetRes(v) => {
+                self.st.phone_preset.max_size = v;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetBitrate(v) => {
+                self.st.phone_preset.bitrate_mbps = v;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetFps(v) => {
+                self.st.phone_preset.max_fps = v;
                 self.dirty |= topic::VIEW;
             }
             Act::ClipSelect(id, ctrl, shift) => self.select_clip(id, ctrl, shift),
@@ -1704,7 +1758,10 @@ impl App {
                 self.st.space_doomed = None;
                 self.dirty |= topic::VIEW;
             }
-            Act::SpaceCancel => self.space_cancel(),
+            Act::SpaceCancel => {
+                self.space_cancel();
+                self.stage_unfinished();
+            }
             Act::SpacesShowOnBar => {
                 self.set(|c| {
                     if !c.bar.order.contains(&smooth_core::config::Island::Spaces) {
@@ -2460,7 +2517,7 @@ impl App {
                     self.act(Act::PhoneUnlockSend(serial), self.keyboard());
                 }
             }
-            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::VpnSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {
                     let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());

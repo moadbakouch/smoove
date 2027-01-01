@@ -390,6 +390,9 @@ pub enum Island {
     PhoneMirror,
     KeepAwake,
     Shelf,
+    Vpn,
+    /// Temperatures, and the fans with them.
+    Fans,
 }
 
 impl Island {
@@ -412,10 +415,12 @@ impl Island {
         Island::PhoneMirror,
         Island::KeepAwake,
         Island::Shelf,
+        Island::Vpn,
+        Island::Fans,
     ];
     /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
     /// needs it.
-    pub const INFO: [Island; 13] = [
+    pub const INFO: [Island; 15] = [
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -429,6 +434,8 @@ impl Island {
         Island::PhoneMirror,
         Island::KeepAwake,
         Island::Shelf,
+        Island::Vpn,
+        Island::Fans,
     ];
     pub fn info(self) -> bool {
         Self::INFO.contains(&self)
@@ -479,6 +486,9 @@ pub struct Config {
     pub camera: CameraCfg,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub wallpaper: crate::live::WallCfg,
+    pub gestures: crate::gestures::GestureConfig,
+    pub vpn: crate::vpn::VpnCfg,
+    pub fans: crate::fans::FanCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -696,6 +706,8 @@ pub struct Bar {
     pub show_desktop: bool,
     /// When opening a workspace, minimize windows that are not part of it.
     pub space_hide_others: bool,
+    /// When opening a workspace, ask the apps that are not part of it to close.
+    pub space_close_others: bool,
     /// The wheel over a running app changes its volume.
     pub app_scroll_volume: bool,
     /// Show recent files in the right-click menu of an app.
@@ -1140,6 +1152,7 @@ impl Default for Bar {
             labels: true,
             show_desktop: true,
             space_hide_others: true,
+            space_close_others: false,
             app_scroll_volume: true,
             app_recent: true,
             app_recent_pins: BTreeMap::new(),
@@ -1352,6 +1365,9 @@ impl Config {
             camera: section(&t, "camera"),
             shortcuts: section(&t, "shortcuts"),
             wallpaper: section(&t, "wallpaper"),
+            gestures: section(&t, "gestures"),
+            vpn: section(&t, "vpn"),
+            fans: section(&t, "fans"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1389,7 +1405,9 @@ impl Config {
         }
     }
     pub fn repair(&mut self) {
+        self.fans.repair();
         self.wallpaper.repair();
+        self.gestures = std::mem::take(&mut self.gestures).sane();
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         self.bar.folds.retain(|_, v| v.is_finite());

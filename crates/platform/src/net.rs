@@ -273,6 +273,8 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
         let mut cmd = Cmd::Refresh;
         loop {
             let scan = matches!(cmd, Cmd::Scan);
+            // Windows said that something changed. It may be a tunnel, which nothing in here shows.
+            let told = matches!(cmd, Cmd::Refresh);
             match cmd {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
@@ -318,7 +320,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 net.devices = if net.bluetooth == Some(true) { paired() } else { vec![] };
             }
-            if last.as_ref() != Some(&net) {
+            if told || last.as_ref() != Some(&net) {
                 last = Some(net.clone());
                 post(net.clone());
             }

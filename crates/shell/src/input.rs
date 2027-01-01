@@ -159,6 +159,10 @@ fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
 impl App {
     /// Wait for new keys, or stop that.
     pub fn record_keys(&mut self, r: Option<Recording>) {
+        if r.is_some() {
+            // Only one of them can wait for keys.
+            self.st.gesture_keys = None;
+        }
         let was = std::mem::replace(&mut self.st.recording, r);
         if was.is_some() != r.is_some() {
             self.sync_keys();
@@ -169,6 +173,9 @@ impl App {
     }
     /// Pressed while the settings wait for new keys.
     pub(crate) fn recorded(&mut self, k: Combo) {
+        if self.gesture_recorded(k) {
+            return;
+        }
         let Some(Recording { action, .. }) = self.st.recording else { return };
         let k = match (k.mods, VIRTUAL_KEY(k.vk)) {
             (0, VK_ESCAPE) => return self.record_keys(None),
@@ -1168,6 +1175,15 @@ impl App {
                 self.st.keep_awake_pick = smooth_core::shutdown::from_slider(v);
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
+            Slide::FanSpeed(_) | Slide::CurveHeat(_) | Slide::CurveSpeed(_) | Slide::FanGuard | Slide::WarnCpu | Slide::WarnGpu => self.fan_slide(s.clone(), v),
+            Slide::GestureDistance => {
+                let (a, b) = smooth_core::gestures::GestureConfig::DISTANCE;
+                self.set(|c| c.gestures.distance = (a + (b - a) * v).round());
+            }
+            Slide::GestureTap => {
+                let (a, b) = smooth_core::gestures::GestureConfig::TAP;
+                self.set(|c| c.gestures.tap = a + ((b - a) as f32 * v / 10.0).round() as u32 * 10);
+            }
             Slide::Gap => self.set(|c| c.bar.gap = (MAX_GAP * v).round()),
             Slide::EdgeGap => self.set(|c| c.bar.edge_gap = (smooth_core::config::MAX_EDGE_GAP * v).round()),
             Slide::ColorHue(kind) | Slide::ColorSat(kind) | Slide::ColorLit(kind) => {
@@ -2051,7 +2067,7 @@ impl App {
                 self.st.emoji_selected = 0;
                 self.dirty |= topic::VIEW;
             }
-            Field::SettingsSearch => self.dirty |= topic::VIEW,
+            Field::SettingsSearch | Field::VpnSearch => self.dirty |= topic::VIEW,
             Field::FolderName => {
                 if let Some(id) = self.st.folder_edit {
                     let t = self.st.draft(Field::FolderName).trim().to_string();
@@ -2087,7 +2103,7 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        if self.st.recording.is_some() && desk {
+        if (self.st.recording.is_some() || self.st.gesture_keys.is_some()) && desk {
             // The hook is faster; this is for when Windows gave it no chance.
             if !shortcuts::is_modifier(k.0) {
                 let held = [(ctrl, MOD_CTRL), (alt, MOD_ALT), (shift, MOD_SHIFT), (win::held(VK_LWIN) || win::held(VK_RWIN), MOD_WIN)];

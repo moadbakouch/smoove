@@ -1,14 +1,15 @@
 //! Something is being dragged over the bar: files or text from another program, or out of Smoove itself. Resting on an app brings
 //! its window forward, and letting go on it opens the files with it.
-use crate::app::{App, Tick};
+use crate::app::{file, App, Tick};
+use crate::incoming::Fell;
 use crate::jobs;
 use crate::overlay::{Panel, Slot};
 use crate::state::*;
+use crate::views::shelf::GLOW;
 use crate::views::topic;
 use crate::win;
 use smooth_core::config::Island;
 use smooth_core::i18n::tr;
-use smooth_core::stash::StashKind;
 use smooth_platform::{openers, util, wins};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
@@ -243,6 +244,7 @@ impl App {
         let Some((sx, sy)) = at else {
             self.point(n, None);
             self.no_place();
+            self.light(None);
             // Only a panel this has opened: over a gap on the way to it, the pointer has left as well.
             return self.after(Tick::Unhover, 350);
         };
@@ -258,6 +260,9 @@ impl App {
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         self.point(n, Some((x, y)));
         self.carry_between(n);
+        let ours = self.carry.as_ref().is_some_and(|c| c.ours);
+        let on = !ours && self.on_shelf() && self.hover.is_some_and(|h| Some(h.1) == self.panel_slot());
+        self.light(on.then_some((n, x, y)));
     }
     /// The pointer has come to something else with it.
     pub fn carry_over(&mut self) {
@@ -280,12 +285,8 @@ impl App {
         let Some((win, slot, place)) = self.hover else { return };
         let Some(n) = self.index(win) else { return };
         let ours = self.carry.as_ref().is_some_and(|c| c.ours);
-        if over == Over::Home && !ours && self.shown.panel.is_none() && matches!(slot, Slot::Bar(_)) && (self.st.cfg.home.stash || self.st.cfg.home.clips) {
-            (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
-            let home = crate::overlay::home_island(&self.st);
-            if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(home)) {
-                self.open_soft(What::Home, m, r);
-            }
+        if over == Over::Home && !ours {
+            self.shelf_comes(n, slot);
         }
         if plan(over, true, ours).0 == Rest::Nothing || self.game {
             return;
@@ -371,8 +372,8 @@ impl App {
             Some(Act::Fold) if st.cfg.bar.folded => (Over::House, Aim::default(), r),
             _ => {
                 let over = match (slot, self.panel()) {
-                    (Slot::Bar(i), _) if i == home => Over::Home,
-                    (Slot::Pop, Some(What::Home)) => Over::Home,
+                    (Slot::Bar(i), _) if i == home || i == Island::Shelf => Over::Home,
+                    (Slot::Pop, Some(What::Home | What::Widget(Island::Shelf))) => Over::Home,
                     (Slot::Pop | Slot::Sheet, Some(What::Windows(_) | What::Switcher | What::Widget(Island::Apps) | What::FolderMenu(_))) => Over::Gap,
                     _ => Over::Elsewhere,
                 };
@@ -450,40 +451,164 @@ impl App {
         }
     }
 
-    pub fn dropped(&mut self, files: Vec<String>, text: Option<String>) {
-        // Native Explorer drag-and-drop directly into the BoringNotch File Shelf when Shelf is open.
-        let on_shelf = self.panel() == Some(&What::Widget(Island::Shelf)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::Shelf);
-        if on_shelf && !files.is_empty() {
-            let c = self.carry.take().unwrap_or_default();
-            self.back_to(c.order);
-            self.carry_end(c.unfolded);
-            let added = self.st.shelf.add_paths(&files, smooth_platform::util::now());
-            if added > 0 {
-                self.unsaved.shelf = true;
-                self.after(Tick::Save, 400);
-                self.dirty |= topic::VIEW | topic::PILL;
+    /// The shelf opens under what is being dragged.
+    fn shelf_comes(&mut self, n: usize, slot: Slot) {
+        // It was open at something else.
+        if self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::Home && Some(slot) == self.panel_slot() {
+            return self.turn_to_shelf();
+        }
+        let (what, island) = match slot {
+            Slot::Bar(Island::Shelf) => (What::Widget(Island::Shelf), Island::Shelf),
+            Slot::Bar(_) => (What::Home, crate::overlay::home_island(&self.st)),
+            _ => return,
+        };
+        let free = self.shown.panel.as_ref().is_none_or(|p| self.soft && p.what != what);
+        let Some(r) = self.screens[n].island(island).filter(|_| free) else { return };
+        let m = self.screens[n].m.id;
+        if what == What::Home {
+            self.turn_to_shelf();
+        }
+        self.open_soft(what, m, r);
+    }
+    /// Only for this drag: afterwards the pill opens where it did before.
+    fn turn_to_shelf(&mut self) {
+        if self.st.home_tab != HomeTab::Shelf {
+            self.tab_was = Some(std::mem::replace(&mut self.st.home_tab, HomeTab::Shelf));
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn tab_back(&mut self) {
+        if let Some(t) = self.tab_was.take() {
+            self.st.home_tab = t;
+        }
+    }
+    /// A panel grows out of its pill and then is that pill; one without a pill floats.
+    fn panel_slot(&self) -> Option<Slot> {
+        let p = self.shown.panel.as_ref()?;
+        let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
+        let grown = crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar).filter(|s| self.screens[n].surface(*s).is_some_and(|x| x.what == p.what));
+        Some(grown.unwrap_or(Slot::Pop))
+    }
+    fn on_shelf(&self) -> bool {
+        match self.panel() {
+            Some(What::Widget(Island::Shelf)) => true,
+            Some(What::Home) => self.st.home_tab == HomeTab::Shelf,
+            _ => false,
+        }
+    }
+    /// The shelf lights up where it is held.
+    fn light(&mut self, at: Option<(usize, f32, f32)>) {
+        if self.st.shelf_drop != at.is_some() {
+            self.st.shelf_drop = at.is_some();
+            self.dirty |= topic::VIEW;
+            if let Some(slot) = self.panel_slot().filter(|_| at.is_none()) {
+                for s in &mut self.screens {
+                    s.with(&self.st, self.motion, slot, |_, s| {
+                        if s.page.held.as_deref() == Some(GLOW) {
+                            s.page.held = None;
+                        }
+                    });
+                }
             }
+        }
+        if let Some(((n, x, y), slot)) = at.zip(self.panel_slot()) {
+            let scale = self.screens[n].scale;
+            let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
+                s.page.held = Some(GLOW.into());
+                s.page.carry_to(GLOW, (x - s.rect.x, y - s.rect.y), scale)
+            });
+        }
+    }
+
+    /// Keep it on the shelf. `at`: where it was let go, on the panel; it goes to its place from there.
+    pub fn shelve(&mut self, f: Fell, at: Option<(f32, f32)>) -> bool {
+        let (now, before) = (util::now(), self.st.shelf.items.iter().map(|i| i.id).max().unwrap_or(0));
+        let shelf = &mut self.st.shelf;
+        let mut new = shelf.add_paths(&f.files, now);
+        new += f.link.is_some_and(|(url, title)| shelf.add_link(&url, &title, now)) as usize;
+        new += f.text.is_some_and(|t| shelf.add_text(&t, now)) as usize;
+        if let Some(l) = f.later {
+            self.st.shelf_waits += 1;
+            jobs::read_later(&self.link, l, false);
+            self.dirty |= topic::VIEW;
+        }
+        if new == 0 {
+            return false;
+        }
+        self.unsaved.shelf = true;
+        self.after(Tick::Save, 400);
+        self.dirty |= topic::VIEW | topic::PILL;
+        if let Some((what, slot)) = self.panel().filter(|_| self.on_shelf()).cloned().zip(self.panel_slot()) {
+            for s in &mut self.screens {
+                let _ = s.with(&self.st, self.motion, slot, |cx, s| s.page.scroll_to(cx, &what, 0.0));
+            }
+            if let Some(at) = at.filter(|_| !self.motion.reduced) {
+                let ids = self.st.shelf.items.iter().map(|i| i.id).filter(|i| *i > before).take(9).collect();
+                self.st.shelf_falls = Some(Falls { ids, at, landing: false });
+                self.after(Tick::Falls, 30);
+            }
+        }
+        true
+    }
+    /// These are no longer on the shelf. Copies that exist only with us go to the Recycle Bin; files of the user stay where they are.
+    pub fn unshelve(&mut self, gone: Vec<smooth_core::shelf::ShelfItem>) {
+        if gone.is_empty() {
             return;
         }
-        // Native Explorer drag-and-drop directly into SmooveDrop when the SmooveDrop panel/tab is open.
-        let on_smoovedrop = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
-        if on_smoovedrop && !files.is_empty() {
+        let root = crate::incoming::place();
+        let real = std::fs::canonicalize(&root).ok();
+        let ours = |p: &std::path::Path| {
+            let inside = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(real.as_ref()).is_some_and(|(d, r)| d != *r && d.starts_with(r));
+            smooth_core::stash::safe_stash_path(&root, p) && inside && std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink())
+        };
+        let list: Vec<String> = gone.into_iter().map(|i| i.path).filter(|p| !p.is_empty() && ours(std::path::Path::new(p))).collect();
+        if self.run.hands_off {
+            let _ = std::fs::write(file("recycled.txt"), list.join("\n"));
+        } else if !list.is_empty() {
+            util::thread_sta("shelf-recycle", move || {
+                smooth_platform::shell_menu::recycle_quietly(&list);
+                for d in list.iter().filter_map(|p| std::path::Path::new(p).parent()) {
+                    // Only if nothing is left in it.
+                    let _ = std::fs::remove_dir(d);
+                }
+            });
+        }
+        self.unsaved.shelf = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::VIEW | topic::PILL;
+    }
+    /// Send files to the device that is nearby.
+    pub fn beam(&mut self, files: Vec<String>) {
+        match (self.st.lan_peers.first().cloned(), &self.smoovedrop) {
+            (Some(peer), Some(svc)) => svc.send_files(peer, files.into_iter().map(Into::into).collect()),
+            _ => self.say("SmooveDrop", tr("Open LocalSend on your phone first so it appears under Nearby devices")),
+        }
+    }
+
+    pub fn dropped(&mut self, fell: Fell) {
+        let drop_panel = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
+        if drop_panel && (!fell.files.is_empty() || fell.later.is_some()) {
             let c = self.carry.take().unwrap_or_default();
             self.back_to(c.order);
             self.carry_end(c.unfolded);
-            if let (Some(peer), Some(svc)) = (self.st.lan_peers.first().cloned(), &self.smoovedrop) {
-                let paths: Vec<std::path::PathBuf> = files.into_iter().map(std::path::PathBuf::from).collect();
-                svc.send_files(peer, paths);
-            } else {
-                self.say("SmooveDrop", smooth_core::i18n::tr("Open LocalSend on your phone first so it appears under Nearby devices"));
+            match fell.later {
+                Some(l) => {
+                    self.st.shelf_waits += 1;
+                    jobs::read_later(&self.link, l, true);
+                }
+                None => self.beam(fell.files),
             }
             return;
         }
         let found = self.under();
         let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
+        let at = self.hover.zip(self.pointer).filter(|(h, _)| Some(h.1) == self.panel_slot()).and_then(|((win, slot, _), (_, x, y))| {
+            let r = self.screens[self.index(win)?].surface(slot)?.rect;
+            Some((x - r.x, y - r.y))
+        });
         let c = self.carry.take().unwrap_or_default();
         let v: Vec<String> = c.openers.iter().flatten().filter(|h| is_it(h, &aim)).cloned().collect();
-        let fall = plan(over, !files.is_empty(), c.ours).1;
+        let fall = plan(over, !fell.files.is_empty(), c.ours).1;
         match c.pin.filter(|_| fall == Fall::Pin) {
             Some(id) => self.pin_here(id),
             None => self.back_to(c.order),
@@ -494,16 +619,18 @@ impl App {
             Fall::OpenWith => {
                 self.close(false);
                 wins::let_forward();
-                jobs::open_with(&self.link, files, v, self.run.hands_off);
+                jobs::open_with(&self.link, fell.files, v, self.run.hands_off);
             }
-            Fall::Keep if !files.is_empty() => self.keep(StashKind::Files(files)),
             Fall::Keep => {
-                if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
-                    self.keep(StashKind::Text(t));
+                let seen = self.on_shelf();
+                if self.shelve(fell, at) && !seen {
+                    let name = self.st.shelf.items[0].name.clone();
+                    self.say(tr("Added to File Shelf"), &name);
                 }
             }
         }
-        self.after(Tick::Unhover, 1200);
+        // Long enough to see where it has gone. Coming off it has already asked for less.
+        self.later(Tick::Unhover, 2200);
     }
     /// Is it still being dragged? Nobody says so when it ends somewhere else, or when the program it came from is gone.
     pub fn carried(&mut self) {
@@ -521,6 +648,7 @@ impl App {
         }
     }
     fn carry_end(&mut self, unfolded: bool) {
+        self.light(None);
         self.cancel(Tick::Carry);
         self.cancel(Tick::Carried);
         self.hide_tip();

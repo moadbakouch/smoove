@@ -12,6 +12,7 @@ mod every_folder;
 mod every_search;
 mod guard;
 mod icons;
+mod incoming;
 mod input;
 mod install;
 mod jobs;

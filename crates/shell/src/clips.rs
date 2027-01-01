@@ -600,6 +600,7 @@ impl App {
             // As if it were kept: it looks the same on the pointer.
             Take::App(_) => return,
             Take::File(p) => (None, StashItem { id: 0, at: 0, pinned: false, kind: StashKind::Files(vec![p]), picture: None }),
+            Take::Text(t) => (None, StashItem { id: 0, at: 0, pinned: false, kind: StashKind::Text(t), picture: None }),
             Take::Files(ps) => (None, StashItem { id: 0, at: 0, pinned: false, kind: StashKind::Files(ps), picture: None }),
         };
         let load = match &item.kind {

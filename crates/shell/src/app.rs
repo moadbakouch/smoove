@@ -64,6 +64,8 @@ pub enum Tick {
     Carry,
     /// Is it still being dragged?
     Carried,
+    /// What was dropped on the shelf goes to its place, and then is there.
+    Falls,
     /// Show the tour, if nothing speaks against it.
     Tour,
     /// Open an app's right-click menu after waiting at most 100 ms for its recent files and tasks.
@@ -384,6 +386,8 @@ pub struct App {
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     pub carry: Option<crate::carry::Carry>,
+    /// Where the pill was before a drag turned it to the shelf.
+    pub tab_was: Option<HomeTab>,
     /// The switcher stays open without Alt.
     pub staying: bool,
     pub walking: Option<crate::input::Walk>,
@@ -656,6 +660,7 @@ impl App {
             sketch: None,
             taking: None,
             carry: None,
+            tab_was: None,
             staying: false,
             walking: None,
             marks_new: Default::default(),
@@ -1314,6 +1319,16 @@ impl App {
             }
             Tick::Carry => self.carry_rested(),
             Tick::Carried => self.carried(),
+            Tick::Falls => {
+                match &mut self.st.shelf_falls {
+                    Some(f) if !f.landing => {
+                        f.landing = true;
+                        self.after(Tick::Falls, 420);
+                    }
+                    f => *f = None,
+                }
+                self.dirty |= topic::VIEW;
+            }
             Tick::Unhover => {
                 if self.soft && self.panel() != Some(&What::Voice) {
                     self.close(false);
@@ -1620,7 +1635,7 @@ impl App {
                 self.open(What::Home, None, None);
                 jobs::adb_devices(&self.link);
             }
-            Ev::Drop(files, text) => self.dropped(files, text),
+            Ev::Drop(fell) => self.dropped(fell),
             Ev::Carries(files) => self.carries(files),
             Ev::Rehearse(k, n) if self.run.hands_off => {
                 use keys::Key::*;
@@ -2174,12 +2189,19 @@ impl App {
                 }
             }
             Msg::ShelfPicked(paths) => {
-                let now = util::now();
-                let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                self.st.shelf.add_paths(&list, now);
-                self.unsaved.shelf = true;
-                self.after(Tick::Save, 500);
+                let list = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                self.shelve(crate::incoming::Fell { files: list, ..Default::default() }, None);
+            }
+            Msg::CameIn(files, send) => {
+                self.st.shelf_waits = self.st.shelf_waits.saturating_sub(1);
                 self.dirty |= topic::VIEW;
+                if files.is_empty() {
+                    self.say(tr("File Shelf"), tr("The other program did not hand over its files"));
+                } else if send {
+                    self.beam(files);
+                } else {
+                    self.shelve(crate::incoming::Fell { files, ..Default::default() }, None);
+                }
             }
             Msg::Camera(ev) => match ev {
                 os::camera::CameraEvent::Devices(devs) => {
@@ -3811,6 +3833,9 @@ impl App {
             self.st.here = false;
         }
         self.opened(&what);
+        if what != What::Home {
+            self.tab_back();
+        }
         let was = std::mem::take(&mut self.soft);
         self.sync_folder_menu(&what);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -3915,6 +3940,9 @@ impl App {
             let _ = self.to.audio.send(audio::Cmd::Watch(true));
         }
         self.opened(&what);
+        if what != What::Home {
+            self.tab_back();
+        }
         prepare_open_soft(&mut self.st, &mut self.shown, &mut self.soft, &mut self.dirty, &mut self.timers, what, monitor, from);
         if self.st.cfg.bar.stage.enabled {
             self.stage_sync_strips();
@@ -4081,6 +4109,7 @@ impl App {
         self.shown.tip = None;
         self.called = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.tab_back();
         self.sync_camera();
         if p.what == What::Voice || (p.what == What::Start && self.st.voice_phase.active()) {
             self.voice_cancel();

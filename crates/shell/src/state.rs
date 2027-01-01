@@ -114,6 +114,8 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    /// One thing on the File Shelf.
+    Shelf(u64),
     /// A recent file shown in Start (can also be pinned or removed from recent).
     RecentFile(String),
     /// A past AI conversation shown under Asked before.
@@ -466,6 +468,17 @@ pub enum Session {
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
+/// Begins the key of a picture that falls into its place.
+pub const FALL: &str = "fall:";
+/// What was just dropped on the shelf, on its way from the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Falls {
+    pub ids: Vec<u64>,
+    /// Where it was let go, on the panel.
+    pub at: (f32, f32),
+    pub landing: bool,
+}
+
 /// What can be dragged out into another program.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Take {
@@ -474,6 +487,7 @@ pub enum Take {
     File(String),
     /// One or more files from File Shelf or multi-select Clipboard.
     Files(Vec<String>),
+    Text(String),
     /// An app, to be pinned to the bar.
     App(String),
 }
@@ -1628,6 +1642,11 @@ pub struct State {
     pub keep_awake_pick: i64,
     /// BoringNotch-style persistent File Shelf (`shelf.json`).
     pub shelf: smooth_core::shelf::Shelf,
+    /// Something is held over it.
+    pub shelf_drop: bool,
+    pub shelf_falls: Option<Falls>,
+    /// How many drops are still being read out of another program.
+    pub shelf_waits: usize,
     /// Auto-discovered Android 11+ Wireless Debugging devices (mDNS) & Phone Mirror UI toggles.
     pub adb_mdns: Vec<os::scrcpy::MdnsDevice>,
     pub phone_shortcuts_open: bool,
@@ -1906,6 +1925,9 @@ impl State {
             keep_awake_total: 0,
             keep_awake_pick: 60,
             shelf: smooth_core::shelf::Shelf::default(),
+            shelf_drop: false,
+            shelf_falls: None,
+            shelf_waits: 0,
             adb_mdns: vec![],
             phone_shortcuts_open: false,
             phone_unlock_open: false,

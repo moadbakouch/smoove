@@ -191,7 +191,9 @@ pub fn together(shows: &[Show]) -> Vec<Vec<Show>> {
 }
 /// What the player of such a group is told: it is heard when one of them is, and rests when all do.
 pub fn as_one(shows: &[Show]) -> (Film, bool) {
-    let heard = shows.iter().find(|s| !s.film.muted).unwrap_or(&shows[0]);
+    // One that rests, because something covers it, is not heard: then the others decide.
+    let goes = |s: &&Show| !s.paused;
+    let heard = shows.iter().filter(goes).find(|s| !s.film.muted).or(shows.iter().find(goes)).unwrap_or(&shows[0]);
     (heard.film.clone(), shows.iter().all(|s| s.paused))
 }
 
@@ -295,6 +297,10 @@ mod tests {
         assert!(!as_one(&all).0.muted && !as_one(&all).1);
         all[0].paused = true;
         assert!(!as_one(&all).1);
+        // What is covered is not heard either, as if it had a player of its own.
+        (all[0].paused, all[1].paused) = (false, true);
+        assert!(as_one(&all).0.muted && !as_one(&all).1);
+        (all[0].paused, all[1].paused) = (true, false);
         all[1].paused = true;
         assert!(as_one(&all).1);
         for change in [|f: &mut Film| f.stopped = true, |f: &mut Film| f.speed = 2.0, |f: &mut Film| f.path = "2".into()] {

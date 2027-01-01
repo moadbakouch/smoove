@@ -110,6 +110,21 @@ fn quote_win_arg(arg: &str) -> String {
     out
 }
 
+/// Environment variables injected into all hidden CLI subprocesses to suppress background
+/// self-updaters (e.g. `agy.exe --bg-updater`, which detaches and flashes `conhost.exe`) and
+/// interactive update prompts.
+const SUPPRESS_UPDATER_ENV: &[(&str, &str)] = &[
+    // Older `agy.exe` builds only honor literal `"true"`; newer ones accept `"true"`, `"1"`, or `"on"`.
+    ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+    ("AGY_NO_AUTO_UPDATE", "1"),
+    ("AGY_DISABLE_AUTO_UPDATE", "1"),
+    ("DISABLE_AUTOUPDATER", "1"),
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("NO_UPDATE_NOTIFIER", "1"),
+    ("NPM_CONFIG_UPDATE_NOTIFIER", "false"),
+    ("CI", "1"),
+];
+
 fn build_env_block(exe: &Path) -> Vec<u16> {
     let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     // Fresh PATH + node fallback dirs
@@ -160,7 +175,8 @@ fn build_env_block(exe: &Path) -> Vec<u16> {
         }
     }
     // Suppress background self-updaters and interactive prompts in AI CLIs.
-    for (k, v) in [("AGY_NO_AUTO_UPDATE", "1"), ("AGY_DISABLE_AUTO_UPDATE", "1"), ("NO_UPDATE_NOTIFIER", "1"), ("CI", "1")] {
+    for &(k, v) in SUPPRESS_UPDATER_ENV {
+        vars.retain(|existing, _| !existing.eq_ignore_ascii_case(k));
         vars.insert(k.to_string(), v.to_string());
     }
 
@@ -628,6 +644,9 @@ fn inject_fresh_env(cmd: &mut Command, exe: &Path) {
             }
         }
     }
+    for &(k, v) in SUPPRESS_UPDATER_ENV {
+        cmd.env(k, v);
+    }
 }
 
 fn fallback_node_dirs() -> Vec<PathBuf> {
@@ -1027,6 +1046,29 @@ mod tests {
         let since = Instant::now();
         assert_eq!(talk(&l, &shell(), &args("Start-Sleep 60"), &std::env::temp_dir(), "", Duration::from_secs(60), |_| true).unwrap(), End::Cut);
         assert!(since.elapsed() < Duration::from_secs(20));
+    }
+    #[test]
+    fn env_block_disables_cli_auto_updaters_without_duplicates() {
+        let block = build_env_block(&shell());
+        let text = String::from_utf16_lossy(&block);
+        let entries: Vec<&str> = text.split('\0').filter(|s| !s.is_empty()).collect();
+        for &(k, v) in SUPPRESS_UPDATER_ENV {
+            let expected = format!("{k}={v}");
+            assert!(entries.contains(&expected.as_str()), "missing {expected} in child env block");
+            let count = entries.iter().filter(|e| e.split_once('=').is_some_and(|(ek, _)| ek.eq_ignore_ascii_case(k))).count();
+            assert_eq!(count, 1, "duplicate case-variant key for {k}");
+        }
+    }
+    #[test]
+    fn hidden_conpty_attaches_pseudoconsole() {
+        let leash = Leash::new().unwrap();
+        let (proc, _assigned, _stdin, mut out, _err) = spawn_hidden_conpty(&shell(), &args("Write-Output 'ok'"), &std::env::temp_dir(), Some(leash.job())).unwrap();
+        assert!(proc.pty.is_some(), "expected headless ConPTY attachment");
+        drop(_stdin);
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        proc.wait();
+        assert!(s.contains("ok"));
     }
     #[test]
     fn tools_are_found_where_windows_looks() {

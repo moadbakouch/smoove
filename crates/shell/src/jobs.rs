@@ -2624,7 +2624,7 @@ fn antigravity_live(force: bool) -> (Option<Plan>, AuthState) {
         return (prev_good.clone(), if prev_good.is_some() { AuthState::Ready } else { AuthState::Unknown });
     };
     let mut out = String::new();
-    let args = ["usage".to_string(), "--json".to_string()];
+    let args = ["--no-server".to_string(), "usage".to_string(), "--json".to_string()];
     let end = os::child::talk(&leash, &exe, &args, &ask_dir(), "", Duration::from_secs(12), |l| {
         if out.len() + l.len() < (512 << 10) {
             out.push_str(l);

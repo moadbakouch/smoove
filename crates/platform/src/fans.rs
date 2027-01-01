@@ -432,6 +432,9 @@ fn helper(me: &Path) -> PathBuf {
 }
 /// The other names of this file in the same folder, and its own.
 fn links(file: &Path) -> Vec<PathBuf> {
+    // `FindFirstFileNameW` always returns long NTFS names, while `file` may carry an 8.3 short path
+    // (e.g. `C:\Users\RUNNER~1\...`). Canonicalize once so `same_folder` compares matching long names.
+    let canon = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let mut out = vec![];
     let (mut buf, mut n) = ([0u16; 1024], 1024);
     unsafe {
@@ -439,7 +442,7 @@ fn links(file: &Path) -> Vec<PathBuf> {
         loop {
             // They come without the drive.
             let link = PathBuf::from(String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1).min(buf.len())]));
-            if let Some(name) = link.file_name().filter(|_| same_folder(&link, file)) {
+            if let Some(name) = link.file_name().filter(|_| same_folder(&link, &canon)) {
                 out.push(file.with_file_name(name));
             }
             n = buf.len() as u32;

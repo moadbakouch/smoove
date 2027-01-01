@@ -17,6 +17,7 @@ mod install;
 mod jobs;
 mod layout;
 mod mail;
+mod mirror_overlay;
 mod overlay;
 mod peek;
 mod pick;

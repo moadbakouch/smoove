@@ -210,14 +210,20 @@ impl Glass {
         match &s.backdrop {
             Backdrop::Live => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Authentic frosted Windows 11 glass: Gaussian blur chained into gentle saturation boost.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let blur_px = (s.shadow_reach * 0.85).clamp(16.0, 28.0);
-                    let blurred = Effect::blur(src.cast::<IGraphicsEffectSource>()?, blur_px);
-                    let fx = Effect::saturation(blurred.cast::<IGraphicsEffectSource>()?, if p.dark { 1.45 } else { 1.28 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
+                    // DWM already blurs `CreateHostBackdropBrush()`; chaining D2D GaussianBlur on top
+                    // either fails effect creation or washes the backdrop into uniform flat gray.
+                    // Restore original Smooth's saturation-only vibrancy boost with raw HostBackdrop fallback.
+                    let boosted = (|| -> Result<CompositionEffectBrush> {
+                        let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                        let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+                        let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+                        brush.SetSourceParameter(h!("behind"), &behind)?;
+                        Ok(brush)
+                    })();
+                    match boosted {
+                        Ok(brush) => self.backdrop.SetBrush(&brush)?,
+                        Err(_) => self.backdrop.SetBrush(&behind)?,
+                    }
                 } else {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }

@@ -1119,26 +1119,38 @@ impl App {
             }
             Act::KeepAwakeFor(secs) => {
                 if secs == 0 {
+                    // Explicit Stop / Turn off.
                     self.st.keep_awake = false;
                     self.st.keep_awake_until = None;
                     self.st.keep_awake_total = 0;
                     smooth_platform::power::set_keep_awake(false, true);
                     self.say(tr("Keep Awake is off"), "");
                 } else if secs == u64::MAX {
-                    self.st.keep_awake = true;
-                    self.st.keep_awake_until = None;
-                    self.st.keep_awake_total = 0;
-                    smooth_platform::power::set_keep_awake(true, true);
-                    self.say(tr("Keep Awake is on"), tr("Indefinite"));
+                    // Smart Indefinite toggle: turns off when already on, otherwise enables Indefinite.
+                    if self.st.keep_awake && self.st.keep_awake_until.is_none() {
+                        self.st.keep_awake = false;
+                        self.st.keep_awake_until = None;
+                        self.st.keep_awake_total = 0;
+                        smooth_platform::power::set_keep_awake(false, true);
+                        self.say(tr("Keep Awake is off"), "");
+                    } else {
+                        self.st.keep_awake = true;
+                        self.st.keep_awake_until = None;
+                        self.st.keep_awake_total = 0;
+                        smooth_platform::power::set_keep_awake(true, true);
+                        self.say(tr("Keep Awake is on"), tr("Indefinite"));
+                    }
                 } else {
                     self.st.keep_awake = true;
                     self.st.keep_awake_until = Some(Instant::now() + Duration::from_secs(secs));
                     self.st.keep_awake_total = secs;
+                    self.st.keep_awake_pick = (secs / 60).clamp(1, smooth_core::shutdown::MOST as u64) as i64;
+                    self.st.drafts.remove(&Field::KeepAwake);
                     smooth_platform::power::set_keep_awake(true, true);
-                    let lbl = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
+                    let lbl = smooth_core::date::span(secs as i64);
                     self.say(tr("Keep Awake is on"), &lbl);
                 }
-                self.dirty |= topic::VIEW | topic::PILL;
+                self.dirty |= topic::VIEW | topic::PILL | topic::EDIT;
             }
             Act::ShelfAdd => {
                 jobs::pick_shelf_files(&self.link);
@@ -1170,8 +1182,12 @@ impl App {
                     if !self.stage_activate_hwnd(hwnd) {
                         wins::activate(hwnd);
                     }
+                    let serial = self.st.adb_devices.first().map(|d| d.serial.clone()).unwrap_or_default();
+                    self.attach_mirror_overlay(serial);
                 } else if let Some(dev) = self.st.adb_devices.first().cloned() {
+                    let serial = dev.serial.clone();
                     jobs::phone_launch(&self.link, Some(dev.serial), self.st.phone_preset.clone());
+                    self.attach_mirror_overlay(serial);
                 } else {
                     self.st.home_tab = HomeTab::Phone;
                     jobs::adb_devices(&self.link);
@@ -1204,23 +1220,6 @@ impl App {
                     self.say(tr("Camera preview"), &e);
                 }
             }
-            Act::QosSet(exe, bps) => {
-                if let Some(reason) = smooth_core::qos::deny_reason(&exe) {
-                    self.say(tr("Protected"), reason);
-                } else if !self.st.admin_helper && !smooth_platform::system_tools::is_elevated() {
-                    self.say(tr("Admin Helper"), tr("Click Enable Admin Helper once to apply network limits"));
-                } else {
-                    let key = exe.to_ascii_lowercase();
-                    if bps == 0 {
-                        self.st.qos_limits.remove(&key);
-                    } else {
-                        self.st.qos_limits.insert(key, bps);
-                    }
-                    self.qos_pending = Some((exe, bps));
-                    self.later(Tick::QosApply, 400);
-                    self.dirty |= topic::VIEW;
-                }
-            }
             Act::AdminHelperInstall => {
                 let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
                 match smooth_platform::admin_helper::request_install_once(&exe) {
@@ -1233,7 +1232,6 @@ impl App {
             }
             Act::AdminHelperRemove => {
                 let _ = smooth_platform::admin_helper::run_request(&smooth_platform::admin_helper::AdminRequest::ClearAllSmooveQos);
-                self.st.qos_limits.clear();
                 match smooth_platform::admin_helper::uninstall_task() {
                     Ok(()) => {
                         self.st.admin_helper = false;
@@ -1329,7 +1327,9 @@ impl App {
                 jobs::adb_devices(&self.link);
             }
             Act::PhoneLaunch(serial) => {
+                let target_serial = serial.clone().or_else(|| self.st.adb_devices.first().map(|d| d.serial.clone())).unwrap_or_default();
                 jobs::phone_launch(&self.link, serial, self.st.phone_preset.clone());
+                self.attach_mirror_overlay(target_serial);
             }
             Act::PhoneWirelessToggle => {
                 self.st.phone_wireless_open ^= true;
@@ -2457,6 +2457,12 @@ impl App {
             Field::Shutdown => {
                 if text.trim().is_empty() || smooth_core::shutdown::minutes(&text).is_some() {
                     self.act(Act::ShutdownIn(self.st.shutdown_pick), self.keyboard());
+                }
+            }
+            Field::KeepAwake => {
+                if text.trim().is_empty() || smooth_core::shutdown::minutes(&text).is_some() {
+                    let secs = (self.st.keep_awake_pick.clamp(1, smooth_core::shutdown::MOST) * 60) as u64;
+                    self.act(Act::KeepAwakeFor(secs), self.keyboard());
                 }
             }
             Field::WifiPassword => {

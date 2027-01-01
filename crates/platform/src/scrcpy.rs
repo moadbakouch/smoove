@@ -17,8 +17,10 @@ const EMBEDDED_BUNDLE: &[u8] = include_bytes!(env!("SMOOVE_PHONE_MIRROR_ZIP"));
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdbDevice {
     pub serial: String,
+    pub hw_serial: String,
     pub model: String,
     pub wireless: bool,
+    pub has_wifi: bool,
     pub locked: bool,
 }
 
@@ -133,15 +135,55 @@ fn hidden_cmd(exe: &Path) -> Command {
     cmd
 }
 
-/// List currently connected Android devices via the bundled private `adb.exe` (zero CMD flash).
+/// List currently connected Android devices via the bundled private `adb.exe` (zero CMD flash),
+/// deduplicated by hardware serial so a phone plugged in via USB + Wi-Fi never appears twice.
 pub fn list_adb_devices() -> Vec<AdbDevice> {
     let Ok(bundle) = ensure_bundle() else { return Vec::new() };
     let Ok(out) = hidden_cmd(&bundle.adb_exe).args(["devices", "-l"]).output() else { return Vec::new() };
     let mut devs = parse_adb_devices(&String::from_utf8_lossy(&out.stdout));
+    if devs.len() > 1 {
+        for d in &mut devs {
+            if let Ok(prop) = hidden_cmd(&bundle.adb_exe).args(["-s", &d.serial, "shell", "getprop", "ro.serialno"]).output() {
+                let s = String::from_utf8_lossy(&prop.stdout).trim().to_string();
+                if !s.is_empty() {
+                    d.hw_serial = s;
+                }
+            }
+        }
+        devs = deduplicate_adb_devices(devs);
+    }
     for d in &mut devs {
         d.locked = is_phone_locked_with(&bundle.adb_exe, &d.serial);
     }
     devs
+}
+
+/// Merge USB + Wi-Fi entries representing the same physical Android device (preferring USB for lowest latency).
+pub fn deduplicate_adb_devices(devs: Vec<AdbDevice>) -> Vec<AdbDevice> {
+    let mut out: Vec<AdbDevice> = Vec::with_capacity(devs.len());
+    for d in devs {
+        let existing = out.iter_mut().find(|e| {
+            (!d.hw_serial.is_empty() && e.hw_serial.eq_ignore_ascii_case(&d.hw_serial))
+                || (e.serial.eq_ignore_ascii_case(&d.serial))
+                || (e.wireless != d.wireless && !d.model.is_empty() && e.model.eq_ignore_ascii_case(&d.model) && d.hw_serial == d.serial && e.hw_serial == e.serial)
+        });
+        if let Some(e) = existing {
+            if e.wireless && !d.wireless {
+                // Prefer USB transport while remembering Wi-Fi is also available.
+                e.serial = d.serial;
+                e.wireless = false;
+                e.has_wifi = true;
+            } else if d.wireless {
+                e.has_wifi = true;
+            }
+            if !d.hw_serial.is_empty() && !d.hw_serial.contains(':') {
+                e.hw_serial = d.hw_serial;
+            }
+        } else {
+            out.push(d);
+        }
+    }
+    out
 }
 
 pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
@@ -155,9 +197,21 @@ pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
         }
         let model = parts.find_map(|p| p.strip_prefix("model:")).map(|m| m.replace('_', " ")).unwrap_or_else(|| serial.to_string());
         let wireless = serial.contains(':') || serial.contains("_adb-tls-connect");
-        out.push(AdbDevice { serial: serial.into(), model, wireless, locked: false });
+        let hw_serial = extract_hw_serial_hint(serial);
+        out.push(AdbDevice { serial: serial.into(), hw_serial, model, wireless, has_wifi: wireless, locked: false });
     }
     out
+}
+
+fn extract_hw_serial_hint(serial: &str) -> String {
+    if let Some(rest) = serial.strip_prefix("adb-") {
+        if let Some(head) = rest.split('-').next() {
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    serial.to_string()
 }
 
 /// Auto-discover Android 11+ Wireless Debugging devices advertising over mDNS (`adb mdns services`).
@@ -165,6 +219,22 @@ pub fn discover_mdns_wireless() -> Vec<MdnsDevice> {
     let Ok(bundle) = ensure_bundle() else { return Vec::new() };
     let Ok(out) = hidden_cmd(&bundle.adb_exe).args(["mdns", "services"]).output() else { return Vec::new() };
     parse_mdns_services(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Remove mDNS wireless entries that belong to a phone already connected via USB or Wi-Fi so nothing duplicates.
+pub fn filter_mdns_against_devices(mdns: Vec<MdnsDevice>, devices: &[AdbDevice]) -> Vec<MdnsDevice> {
+    mdns.into_iter()
+        .filter(|m| {
+            let m_hint = extract_hw_serial_hint(&m.name);
+            let m_ip = m.ip_port.split(':').next().unwrap_or("");
+            !devices.iter().any(|d| {
+                d.serial.eq_ignore_ascii_case(&m.ip_port)
+                    || (!m_ip.is_empty() && d.serial.starts_with(&format!("{m_ip}:")))
+                    || (!d.hw_serial.is_empty() && !d.hw_serial.contains(':') && (m.name.contains(&d.hw_serial) || m_hint.eq_ignore_ascii_case(&d.hw_serial)))
+                    || (!d.serial.contains(':') && m.name.contains(&d.serial))
+            })
+        })
+        .collect()
 }
 
 pub fn parse_mdns_services(output: &str) -> Vec<MdnsDevice> {
@@ -186,18 +256,24 @@ pub fn parse_mdns_services(output: &str) -> Vec<MdnsDevice> {
         }
         let pairing = kind.contains("_adb-tls-pairing");
         let connect = kind.contains("_adb-tls-connect");
-        if (pairing || connect) && !out.iter().any(|d: &MdnsDevice| d.ip_port == addr) {
+        if (pairing || connect) && !out.iter().any(|d: &MdnsDevice| d.ip_port == addr || (d.name == name && d.pairing == pairing)) {
             out.push(MdnsDevice { name: name.into(), ip_port: addr.into(), pairing });
         }
     }
     out
 }
 
-/// Check if the phone's lock screen is currently showing (explains why scrcpy shows a black screen on secure lockscreens).
+/// Check if the phone's lock screen is currently showing or display is asleep (explains why scrcpy shows a black screen).
 fn is_phone_locked_with(adb: &Path, serial: &str) -> bool {
     let Ok(out) = hidden_cmd(adb).args(["-s", serial, "shell", "dumpsys", "window"]).output() else { return false };
     let s = String::from_utf8_lossy(&out.stdout);
     s.contains("mShowingLockscreen=true") || s.contains("isStatusBarKeyguard=true") || s.contains("mDreamingLockscreen=true")
+}
+
+/// Public check for whether a connected Android device is currently locked (keyguard active).
+pub fn is_device_locked(serial: &str) -> bool {
+    let Ok(bundle) = ensure_bundle() else { return false };
+    is_phone_locked_with(&bundle.adb_exe, serial)
 }
 
 /// 1-click USB -> Wi-Fi handoff: switches a USB-connected phone to `adb tcpip 5555`, reads its LAN IP, and connects wirelessly.
@@ -230,23 +306,99 @@ pub fn parse_ip_route(output: &str) -> Option<String> {
     None
 }
 
-/// Wake and unlock a locked Android phone with the user's PIN/password (PIN is never logged or persisted).
+/// Escape user PIN/password safely for `adb shell input text`.
+pub fn escape_adb_input_text(pin: &str) -> String {
+    let mut out = String::with_capacity(pin.len());
+    for ch in pin.chars() {
+        match ch {
+            ' ' => out.push_str("%s"),
+            '\\' | '\'' | '"' | '$' | '`' | '&' | ';' | '|' | '(' | ')' | '<' | '>' | '*' | '?' | '[' | ']' | '{' | '}' | '#' | '~' | '!' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c if !c.is_control() => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Wake and unlock a locked Android phone with the user's PIN/password in one single shot (PIN is never logged or persisted).
 pub fn unlock_with_pin(serial: &str, pin: &str) -> Result<String, String> {
-    let safe: String = pin.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | '#' | '!' | '+' | '*')).collect();
+    let safe = escape_adb_input_text(pin.trim());
     if safe.is_empty() {
         return Err("Enter your phone PIN or password first".into());
     }
     let bundle = ensure_bundle()?;
+    // 1. Wake screen cleanly if asleep.
     let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "keyevent", "224"]).output();
-    std::thread::sleep(std::time::Duration::from_millis(220));
-    let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "swipe", "500", "1600", "500", "400", "240"]).output();
-    std::thread::sleep(std::time::Duration::from_millis(280));
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    // 2. Dismiss keyguard swipe to open PIN/password entry directly.
+    let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "swipe", "500", "1600", "500", "400", "160"]).output();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // 3. Inject PIN/password + Enter straight into Android so the mirror unlocks on the first try.
     let out = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "text", &safe]).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err("Could not send PIN to phone".into());
     }
     let _ = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "input", "keyevent", "66"]).output();
-    Ok("Unlock sent to phone".into())
+    // 4. Focus the live Phone Mirroring window immediately so the unlocked screen appears right away.
+    if let Some(hwnd) = find_mirror_hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+        unsafe {
+            let _ = SetForegroundWindow(HWND(hwnd as _));
+        }
+    }
+    Ok("Phone unlocked".into())
+}
+
+/// Find the live `"Phone Mirroring"` scrcpy window handle if open.
+pub fn find_mirror_hwnd() -> Option<isize> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow};
+    let title = windows::core::HSTRING::from("Phone Mirroring");
+    let hwnd = unsafe { FindWindowW(None, &title).unwrap_or(HWND::default()) };
+    if !hwnd.0.is_null() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        Some(hwnd.0 as isize)
+    } else {
+        None
+    }
+}
+
+/// Toggle Always-on-Top (`HWND_TOPMOST` / `HWND_NOTOPMOST`) live on the open `"Phone Mirroring"` window.
+pub fn set_mirror_topmost(topmost: bool) -> bool {
+    let Some(h) = find_mirror_hwnd() else { return false };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    unsafe { SetWindowPos(HWND(h as _), Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok() }
+}
+
+/// Send an official scrcpy `Alt (+Shift) + VK` keyboard shortcut directly to the `"Phone Mirroring"` window.
+pub fn send_scrcpy_shortcut(vk: u16, shift: bool) -> bool {
+    let Some(h) = find_mirror_hwnd() else { return false };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LMENU, VK_LSHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    unsafe {
+        let _ = SetForegroundWindow(HWND(h as _));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let mk = |code: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(code), wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, time: 0, dwExtraInfo: 0 } },
+        };
+        let mut seq = vec![mk(VK_LMENU.0, false)];
+        if shift {
+            seq.push(mk(VK_LSHIFT.0, false));
+        }
+        seq.push(mk(vk, false));
+        seq.push(mk(vk, true));
+        if shift {
+            seq.push(mk(VK_LSHIFT.0, true));
+        }
+        seq.push(mk(VK_LMENU.0, true));
+        SendInput(&seq, std::mem::size_of::<INPUT>() as i32) > 0
+    }
 }
 
 /// Send an Android hardware/navigation keyevent (`3`=Home, `4`=Back, `187`=Recents, `26`=Power, `24`=Vol+, `25`=Vol-).
@@ -449,6 +601,23 @@ mod tests {
 
         let ip = parse_ip_route("192.168.1.0/24 dev wlan0 proto kernel scope link src 192.168.1.55\n");
         assert_eq!(ip.as_deref(), Some("192.168.1.55"));
+
+        // USB + Wi-Fi for the same phone collapse into one entry (USB preferred, has_wifi = true).
+        let mut dup = vec![
+            AdbDevice { serial: "192.168.1.55:5555".into(), hw_serial: "R58M1234".into(), model: "SM S918B".into(), wireless: true, has_wifi: true, locked: false },
+            AdbDevice { serial: "R58M1234".into(), hw_serial: "R58M1234".into(), model: "SM S918B".into(), wireless: false, has_wifi: false, locked: false },
+        ];
+        dup = deduplicate_adb_devices(dup);
+        assert_eq!(dup.len(), 1);
+        assert_eq!(dup[0].serial, "R58M1234");
+        assert!(!dup[0].wireless && dup[0].has_wifi);
+
+        // mDNS entries matching an already-connected device are filtered out cleanly.
+        let filtered = filter_mdns_against_devices(mdns, &dup);
+        assert_eq!(filtered.len(), 1);
+        assert!(filtered[0].pairing);
+
+        assert_eq!(escape_adb_input_text("My Pin! 42"), "My%sPin\\!%s42");
     }
 
     #[test]

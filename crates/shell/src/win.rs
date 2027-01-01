@@ -43,6 +43,8 @@ pub enum Ev {
     Display,
     /// Woke up from sleep.
     Resumed,
+    /// A USB or hardware device was plugged in or removed (`WM_DEVICECHANGE`).
+    DeviceChange,
     /// The screen went on or off, or the session was locked or unlocked.
     Visible(bool),
     Power,
@@ -253,6 +255,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 _ => push(Ev::Power),
             },
+            WM_DEVICECHANGE if w.0 == 0x0007 || w.0 == 0x8000 || w.0 == 0x8004 => {
+                push(Ev::DeviceChange);
+            }
             WM_WTSSESSION_CHANGE => match w.0 as u32 {
                 WTS_SESSION_LOCK => push(Ev::Visible(false)),
                 WTS_SESSION_UNLOCK => push(Ev::Visible(true)),

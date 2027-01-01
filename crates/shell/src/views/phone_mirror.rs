@@ -270,7 +270,13 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
             ui.button(q.cut_right(30.0).center(28.0, 28.0), Some(g::LOCK), tr("Unlock PIN"), Kind::Quiet, Act::PhoneUnlockToggle);
             q.cut_right(4.0);
             ui.text(&dev.model, rect(q.x, q.y + 1.0, q.w, 18.0), 13.0, 600, c.text);
-            let kind = if dev.wireless { tr("Wi-Fi") } else { tr("USB") };
+            let kind = if dev.wireless {
+                tr("Wi-Fi")
+            } else if dev.has_wifi {
+                tr("USB + Wi-Fi")
+            } else {
+                tr("USB")
+            };
             let lock_txt = if dev.locked { format!(" · {}", tr("Locked")) } else { String::new() };
             ui.text(&format!("{kind} · {}{lock_txt}", dev.serial), rect(q.x, q.y + 19.0, q.w, 15.0), 11.0, 400, c.dim);
             a.cut_top(6.0);

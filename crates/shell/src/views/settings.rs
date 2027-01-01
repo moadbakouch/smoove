@@ -13,17 +13,48 @@ use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const W: f32 = 920.0;
-pub const H: f32 = 640.0;
-const NAV: f32 = 228.0;
+pub const W: f32 = 940.0;
+pub const H: f32 = 660.0;
+const NAV: f32 = 238.0;
 pub const ROW_PAD: f32 = 16.0;
-const ROW_RADIUS: f32 = 14.0;
+const ROW_RADIUS: f32 = 12.0;
 const MAX_SEARCH_HITS: usize = 30;
+
+fn page_color(p: Page) -> smooth_core::color::Color {
+    use smooth_core::color::rgb;
+    match p {
+        Page::General => rgb(0x8e8e93),
+        Page::Look => rgb(0x007aff),
+        Page::Bar => rgb(0x32ade6),
+        Page::Apps => rgb(0xaf52de),
+        Page::Windows => rgb(0x5856d6),
+        Page::Search => rgb(0xff9500),
+        Page::Alerts => rgb(0xff3b30),
+        Page::Keys => rgb(0x636366),
+        Page::Games => rgb(0x34c759),
+        Page::Ai => rgb(0x9333ea),
+        Page::Devices => rgb(0x0a84ff),
+        Page::Tools => rgb(0xf59e0b),
+        Page::Feeds => rgb(0x06b6d4),
+        Page::Privacy => rgb(0x2563eb),
+        Page::Hints => rgb(0xeab308),
+        Page::About => rgb(0x64748b),
+        Page::Report | Page::Users => rgb(0xf43f5e),
+    }
+}
+
+/// Draws a macOS System Settings style colored rounded-square icon badge.
+fn draw_macos_badge(ui: &mut Ui, r: Rect, glyph: char, bg: smooth_core::color::Color, icon_sz: f32) {
+    let rad = (r.h * 0.27).clamp(5.0, 9.0);
+    ui.p.fill_gradient(r, rad, &[(0.0, bg.mix(smooth_core::color::Color::WHITE, 0.14)), (1.0, bg.mix(smooth_core::color::Color::BLACK, 0.10))], false);
+    ui.p.stroke(r, rad, 0.75, smooth_core::color::Color::WHITE.alpha(0.18));
+    ui.p.icon(glyph, r, icon_sz, smooth_core::color::Color::WHITE);
+}
 
 fn page_info(p: Page) -> (char, &'static str, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General"), tr("Name, language, clock and Windows")),
-        Page::Look => (g::BRUSH, tr("Appearance"), tr("Theme, size, corners, colours, text and motion")),
+        Page::Look => (g::BRUSH, tr("Appearance"), tr("Theme, glass, size, corners, colours and motion")),
         Page::Bar => (g::DOCK, tr("Bar and pill"), tr("Bar position, hiding, islands, pill sections and media")),
         Page::Apps => (g::APPS, tr("Apps and folders"), tr("Dock apps, folders, badges and icon behaviour")),
         Page::Windows => (g::SPACES, tr("Windows and StageFlow"), tr("StageFlow, Alt + Tab switcher, snap zones, pairs and workspaces")),
@@ -32,7 +63,8 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Alerts => (g::BELL, tr("Notifications"), tr("Banners, notification centre, codes and muted apps")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts and menus"), tr("System shortcuts, Smoove Preview, desktop and Explorer menus")),
         Page::Ai => (g::AI, tr("AI"), tr("Assistants, local models, usage limits and alerts")),
-        Page::Tools => (g::PHONE, tr("Devices and tools"), tr("Phone Mirroring, SmooveDrop, Camera, Keep awake, Network limits and Admin")),
+        Page::Devices => (g::PHONE, tr("Phone and devices"), tr("Phone Mirroring, SmooveDrop and Camera Mirror")),
+        Page::Tools => (g::SUN, tr("Tools and utilities"), tr("Admin Helper, Keep awake, File Shelf, Network display and BCU")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
         Page::Hints => (g::LAMP, tr("Hints"), tr("What is easy to miss, all in one place")),
@@ -42,12 +74,12 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
     }
 }
 
-fn nav_groups(mine: bool) -> [(&'static str, &'static [Page]); 4] {
+fn nav_groups(mine: bool) -> [&'static [Page]; 4] {
     [
-        (tr("Look and bar"), &[Page::General, Page::Look, Page::Bar, Page::Apps]),
-        (tr("Workflow"), &[Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games]),
-        (tr("Devices and AI"), &[Page::Tools, Page::Ai, Page::Feeds]),
-        (tr("System"), if mine { &[Page::Privacy, Page::Hints, Page::About, Page::Users] } else { &[Page::Privacy, Page::Hints, Page::About] }),
+        &[Page::General, Page::Look, Page::Bar, Page::Apps],
+        &[Page::Windows, Page::Search, Page::Alerts, Page::Keys, Page::Games],
+        &[Page::Ai, Page::Devices, Page::Tools, Page::Feeds],
+        if mine { &[Page::Privacy, Page::Hints, Page::About, Page::Users] } else { &[Page::Privacy, Page::Hints, Page::About] },
     ]
 }
 
@@ -97,65 +129,72 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
-/// Draws the shared Settings navigation sidebar (including the *App folders* entry) and divider,
-/// returning the remaining right-hand content area.
+/// Draws the shared macOS-style Settings navigation sidebar (colored rounded-square icons, grouped hairline dividers,
+/// top search field) and returns the remaining right-hand content area.
 pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect {
     let c = ui.c;
     let searching = !ui.st.draft(Field::SettingsSearch).trim().is_empty();
 
     let mut a = ui.p.area();
-    // On a very narrow screen the pages need the room more.
-    let mut nav = a.cut_left((a.w * 0.32).clamp(148.0, NAV)).inset(12.0, 14.0);
+    let sidebar_w = (a.w * 0.30).clamp(160.0, NAV);
+    let sidebar_bg = a.cut_left(sidebar_w);
+    // Subtle macOS sidebar pane separation.
+    ui.p.fill(sidebar_bg, 0.0, c.well.alpha(if c.dark { 0.42 } else { 0.55 }));
+    let mut nav = sidebar_bg.inset(11.0, 12.0);
 
-    let count = nav_groups(ui.st.inbox.mine).iter().map(|g| g.1.len()).sum::<usize>() as f32;
-    // On a very low screen the pages need the height too.
-    if nav.h >= 86.0 + count * 15.0 {
-        let mut top = nav.cut_top(34.0);
-        top.cut_left(6.0);
-        mark(ui, top.cut_left(22.0).center(20.0, 20.0));
-        top.cut_left(9.0);
+    let groups = nav_groups(ui.st.inbox.mine);
+    let count = groups.iter().map(|g| g.len()).sum::<usize>() as f32;
+    if nav.h >= 82.0 + count * 15.0 {
+        let mut top = nav.cut_top(30.0);
+        top.cut_left(5.0);
+        mark(ui, top.cut_left(20.0).center(18.0, 18.0));
+        top.cut_left(8.0);
         let ver = format!("v{}", Version::own());
-        let vw = ui.p.measure(&ver, 11.0, 400) + 4.0;
-        ui.right(&ver, top.cut_right(vw), 11.0, 400, c.faint);
-        ui.text(smooth_core::APP, top, 15.0, 600, c.text);
-        nav.cut_top(8.0);
+        let vw = ui.p.measure(&ver, 10.5, 500) + 10.0;
+        let vr = top.cut_right(vw).center(vw, 18.0);
+        ui.p.fill(vr, 6.0, c.well);
+        ui.center(&ver, vr, 10.5, 500, c.faint);
+        ui.text(smooth_core::APP, top, 14.5, 600, c.text);
+        nav.cut_top(6.0);
     }
 
-    let search_r = nav.cut_top(34.0);
+    let search_r = nav.cut_top(30.0);
     draw_search_box(ui, search_r, searching);
-    nav.cut_top(10.0);
+    nav.cut_top(9.0);
 
-    // On a small screen the pages move closer together, and on a very small one they do without headings.
-    let headed = nav.h >= count * 24.0 + 4.0 * 20.0 + 3.0 * 6.0;
-    let row = ((nav.h - if headed { 4.0 * 20.0 + 3.0 * 6.0 } else { 0.0 }) / count).clamp(12.0, 33.0);
-    for (gi, (label, pages)) in nav_groups(ui.st.inbox.mine).into_iter().enumerate() {
-        if headed {
-            if gi > 0 {
-                nav.cut_top(6.0);
-            }
-            let hdr = nav.cut_top(18.0);
-            ui.text(label, hdr.inset(10.0, 0.0), 11.0, 600, c.faint);
-            nav.cut_top(2.0);
+    // macOS System Settings uses subtle horizontal dividers between category groups instead of cluttered headers.
+    let compact = nav.h < count * 22.0 + 3.0 * 9.0;
+    let div_h = if compact { 3.0 } else { 9.0 };
+    let total_divs = (groups.len().saturating_sub(1)) as f32 * div_h;
+    let row = ((nav.h - total_divs) / count).clamp(11.0, 31.0);
+    let icon_box = (row - 5.0).clamp(11.0, 21.0);
+    let row_pad_y = if row < 18.0 { 0.5 } else { 1.0 };
+    for (gi, pages) in groups.into_iter().enumerate() {
+        if gi > 0 {
+            let d = nav.cut_top(div_h);
+            ui.p.fill(rect(d.x + 8.0, d.cy(), d.w - 16.0, 1.0), 0.0, c.line);
         }
         for &x in pages {
-            let r = nav.cut_top(row).inset(0.0, 1.0);
+            let r = nav.cut_top(row).inset(0.0, row_pad_y);
             let on = !searching && (active.is_some_and(|p| x == p || x == Page::About && p == Page::Report) || (folders_active && x == Page::Apps));
             let (gl, name, _) = page_info(x);
             if on {
-                ui.out.ring = Some((r, 10.0));
+                ui.p.fill(r, 8.0, c.accent.alpha(if c.dark { 0.24 } else { 0.16 }));
+                ui.out.ring = Some((r, 8.0));
             }
-            ui.spot(r, name, 10.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
-            let mut q = r.inset(10.0, 0.0);
-            ui.p.icon(gl, q.cut_left(17.0), 14.5, if on { c.accent } else { c.dim });
-            q.cut_left(10.0);
-            ui.text(name, q, 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.55) });
+            ui.spot(r, name, 8.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
+            let mut q = r.inset(7.0, 0.0);
+            let badge_r = q.cut_left(icon_box).center(icon_box, icon_box);
+            draw_macos_badge(ui, badge_r, gl, page_color(x), (icon_box * 0.56).clamp(9.0, 12.0));
+            q.cut_left(9.0);
+            ui.text(name, q, 12.8, if on { 600 } else { 400 }, if on { c.text } else { c.dim.mix(c.text, 0.68) });
             if x == Page::About && ui.st.update.newer().is_some() || x == Page::Users && ui.st.inbox.unseen > 0 {
-                ui.p.circle(r.right() - 12.0, r.cy(), 3.5, c.accent);
+                ui.p.circle(r.right() - 10.0, r.cy(), 3.5, c.accent);
             }
         }
     }
 
-    ui.p.fill(rect(a.x, a.y + 16.0, 1.0, a.h - 32.0), 0.0, c.line);
+    ui.p.fill(rect(a.x, a.y, 1.0, a.h), 0.0, c.line);
     a
 }
 
@@ -194,12 +233,11 @@ pub fn draw(ui: &mut Ui, p: Page) {
         ui.out.body = Some((a, h + 16.0));
     } else {
         let (gl, name, sub) = page_info(p);
-        let badge = head.cut_left(36.0).center(34.0, 34.0);
-        ui.p.fill(badge, 10.0, c.accent.alpha(0.16));
-        ui.p.icon(gl, badge, 16.0, c.accent);
+        let badge = head.cut_left(34.0).center(32.0, 32.0);
+        draw_macos_badge(ui, badge, gl, page_color(p), 15.5);
         head.cut_left(12.0);
-        ui.text(name, rect(head.x, head.y + 2.0, head.w, 24.0), 18.5, 600, c.text);
-        ui.text(sub, rect(head.x, head.y + 27.0, head.w, 17.0), 12.0, 400, c.faint);
+        ui.text(name, rect(head.x, head.y + 2.0, head.w, 24.0), 18.0, 600, c.text);
+        ui.text(sub, rect(head.x, head.y + 26.0, head.w, 17.0), 12.0, 400, c.faint);
         a.cut_top(10.0);
 
         let h = {
@@ -513,7 +551,9 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             f(&mut m);
             let h = 1e5 - m.a.h;
             if h > 0.0 {
-                self.ui.p.fill(rect(self.a.x, self.a.y, self.a.w, h), ROW_RADIUS, self.ui.c.card);
+                let card_r = rect(self.a.x, self.a.y, self.a.w, h);
+                self.ui.p.fill(card_r, ROW_RADIUS, self.ui.c.card);
+                self.ui.p.stroke(card_r, ROW_RADIUS, 1.0, self.ui.c.line.alpha(self.ui.c.line.a * 0.9));
             }
         }
         let prev = self.in_group;
@@ -844,7 +884,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
 
 /// Its place in the list of pages.
 pub fn order(p: Page) -> usize {
-    nav_groups(true).iter().flat_map(|g| g.1).position(|x| *x == p).unwrap_or(0)
+    nav_groups(true).iter().flat_map(|g| g.iter()).position(|x| *x == p).unwrap_or(0)
 }
 
 macro_rules! picks {
@@ -1268,19 +1308,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Start afresh"), reset_all);
         }
-        Page::Tools => {
-            l.group(tr("Unified Admin Helper"), |l| {
-                l.tags("admin helper uac elevation privilege qos firewall scrcpy bcu").button(
-                    tr("Admin Helper"),
-                    if st.admin_helper {
-                        tr("Enabled once — runs QoS limits, SmooveDrop firewall, USB drivers, and Deep Uninstall silently with no UAC prompts")
-                    } else {
-                        tr("Approve once so QoS throttling, SmooveDrop firewall, and Deep Uninstall work silently with no future UAC prompts")
-                    },
-                    if st.admin_helper { tr("Remove") } else { tr("Enable once") },
-                    if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
-                );
-            });
+        Page::Devices => {
             l.group(tr("Phone Mirroring (Android only)"), |l| {
                 l.tags("scrcpy android phone mirror usb wireless screen").button(
                     tr("Phone Mirroring"),
@@ -1355,7 +1383,30 @@ fn rows(l: &mut List, p: Page) {
                     );
                 }
             });
-            l.group(tr("Keep awake, Shelf & Camera"), |l| {
+            l.group(tr("Camera Mirror"), |l| {
+                l.tags("camera mirror preview webcam video").button(
+                    tr("Camera Mirror"),
+                    tr("Opens a live embedded camera check; webcam turns off immediately when closed"),
+                    tr("Open"),
+                    Act::OpenInMainPill(HomeTab::Camera),
+                );
+                l.tags("camera flip mirror horizontal").toggle(tr("Mirror camera horizontally"), "", cfg.camera.mirrored, |c| c.camera.mirrored ^= true);
+            });
+        }
+        Page::Tools => {
+            l.group(tr("Unified Admin Helper"), |l| {
+                l.tags("admin helper uac elevation privilege firewall scrcpy bcu").button(
+                    tr("Admin Helper"),
+                    if st.admin_helper {
+                        tr("Enabled once — runs SmooveDrop firewall rules, USB drivers, and Deep Uninstall silently with no UAC prompts")
+                    } else {
+                        tr("Approve once so SmooveDrop firewall rules and Deep Uninstall work silently with no future UAC prompts")
+                    },
+                    if st.admin_helper { tr("Remove") } else { tr("Enable once") },
+                    if st.admin_helper { Act::AdminHelperRemove } else { Act::AdminHelperInstall },
+                );
+            });
+            l.group(tr("Keep awake and File Shelf"), |l| {
                 l.tags("keep awake amphetamine caffeine sleep display screen timer").switch(
                     tr("Keep awake"),
                     tr("Prevents Windows from sleeping or dimming the screen; auto-pauses below 15% laptop battery"),
@@ -1368,45 +1419,16 @@ fn rows(l: &mut List, p: Page) {
                     tr("Open"),
                     Act::OpenInMainPill(HomeTab::Shelf),
                 );
-                l.tags("camera mirror preview webcam video").button(
-                    tr("Camera Mirror"),
-                    tr("Opens a live embedded camera check; webcam turns off immediately when closed"),
-                    tr("Open"),
-                    Act::OpenInMainPill(HomeTab::Camera),
-                );
-                l.tags("camera flip mirror horizontal").toggle(tr("Mirror camera horizontally"), "", cfg.camera.mirrored, |c| c.camera.mirrored ^= true);
             });
-            l.group(tr("Network throttling (QoS)"), |l| {
-                l.tags("network speed unit mb/s mbps throttle qos").pick(
+            l.group(tr("Network display"), |l| {
+                l.tags("network speed unit mb/s mbps graph").pick(
                     tr("Network speed unit"),
-                    tr("Applies to the Network pill and per-app throttle presets"),
+                    tr("Unit shown in the Network pill and live speed graph"),
                     &[
                         (tr("MB/s"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::MBps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::MBps)),
                         (tr("Mbps"), cfg.qos.unit == smooth_core::qos::NetSpeedUnit::Mbps, Rc::new(|c: &mut Config| c.qos.unit = smooth_core::qos::NetSpeedUnit::Mbps)),
                     ],
                 );
-                l.tags("qos throttle preset speed limit").pick(
-                    tr("Throttle presets"),
-                    tr("Quick speed-limit buttons in the Network pill"),
-                    &[
-                        (
-                            tr("Light (500 KB/s · 2 · 10 MB/s)"),
-                            cfg.qos.presets_bps == [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [500 * 1024 * 8, 2 * 1024 * 1024 * 8, 10 * 1024 * 1024 * 8]),
-                        ),
-                        (
-                            tr("Medium (1 · 5 · 25 MB/s)"),
-                            cfg.qos.presets_bps == [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [1024 * 1024 * 8, 5 * 1024 * 1024 * 8, 25 * 1024 * 1024 * 8]),
-                        ),
-                        (
-                            tr("Fast (2 · 15 · 50 MB/s)"),
-                            cfg.qos.presets_bps == [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8],
-                            Rc::new(|c: &mut Config| c.qos.presets_bps = [2 * 1024 * 1024 * 8, 15 * 1024 * 1024 * 8, 50 * 1024 * 1024 * 8]),
-                        ),
-                    ],
-                );
-                l.note(tr("Anti-cheats, Windows system processes, and security sensors are strictly protected and can never be throttled."));
             });
             l.group(tr("Deep Uninstaller (BCU)"), |l| {
                 let installed = smooth_platform::bcu::bcu_console_path().is_some();
@@ -1424,45 +1446,41 @@ fn rows(l: &mut List, p: Page) {
                     "",
                     picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto),
                 );
-                l.tags("glass blur acrylic mica wallpaper solid backdrop transparent").pick(
+                let is_glass = cfg.look.glass != Glass::Solid;
+                l.tags("glass blur acrylic solid backdrop transparent").pick(
                     tr("Background"),
-                    tr("Live blurs what is behind; wallpaper costs less"),
+                    tr("Glass blurs what is behind the bar and panels; Solid uses a clean opaque finish"),
                     &[
                         (
-                            tr("Live"),
-                            cfg.look.glass == Glass::Live,
+                            tr("Glass"),
+                            is_glass,
                             Rc::new(|c: &mut Config| {
                                 c.look.glass = Glass::Live;
-                                if c.look.tint >= 0.90 {
-                                    c.look.tint = 0.62;
+                                if c.look.tint >= 0.85 {
+                                    c.look.tint = 0.42;
                                 }
                             }),
                         ),
-                        (
-                            tr("Wallpaper"),
-                            cfg.look.glass == Glass::Wallpaper,
-                            Rc::new(|c: &mut Config| {
-                                c.look.glass = Glass::Wallpaper;
-                                if c.look.tint >= 0.90 {
-                                    c.look.tint = 0.62;
-                                }
-                            }),
-                        ),
-                        (tr("Solid"), cfg.look.glass == Glass::Solid, Rc::new(|c: &mut Config| c.look.glass = Glass::Solid)),
+                        (tr("Solid"), !is_glass, Rc::new(|c: &mut Config| c.look.glass = Glass::Solid)),
                     ],
                 );
-                if cfg.look.glass != Glass::Solid {
-                    let frac = ((cfg.look.tint - 0.30) / 0.65).clamp(0.0, 1.0);
+                if is_glass {
+                    let frac = ((cfg.look.tint - 0.15) / 0.85).clamp(0.0, 1.0);
                     l.tags("glass opacity tint transparency frosted blur").slider_pct(
                         tr("Glass opacity"),
-                        tr("Lower values let more of what is behind show through"),
+                        tr("Lower values let more of what is behind show through; 100% makes it solid"),
                         frac,
                         (cfg.look.tint * 100.0).round() as i32,
                         Slide::Tint,
                     );
                 }
-                if cfg.look.glass == Glass::Live && !st.look.transparency {
-                    l.note(tr("Windows Transparency Effects is off in Windows Settings — Live glass falls back to Solid until it is enabled."));
+                if is_glass && !st.look.transparency {
+                    l.tags("windows transparency effects settings").button(
+                        tr("Windows Transparency Effects is off"),
+                        tr("Glass needs Windows Transparency Effects enabled to blur what is behind"),
+                        tr("Open Colours"),
+                        Act::Url("ms-settings:colors".into()),
+                    );
                 }
                 l.tags("scale dpi ui size small medium normal large bigger smaller").pick(
                     tr("Size"),
@@ -2056,6 +2074,12 @@ fn rows(l: &mut List, p: Page) {
                         tr("Clicking empty wallpaper tucks the current stage sideways until you click again"),
                         cfg.bar.stage.desktop_click,
                         |c| c.bar.stage.desktop_click ^= true,
+                    );
+                    l.tags("stageflow stage manager live moving animated previews video gpu").toggle(
+                        tr("Live moving previews"),
+                        tr("Keep parked StageFlow cards animating in real time (uses more GPU/CPU while videos or apps are parked)"),
+                        cfg.bar.stage.live_previews,
+                        |c| c.bar.stage.live_previews ^= true,
                     );
                     for app_id in &cfg.bar.stage.excluded {
                         let k = app_id.clone();

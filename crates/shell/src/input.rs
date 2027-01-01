@@ -534,6 +534,30 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        // Freeze CPU / Memory / Network row ordering while the cursor is inside the pill so `× End` never jumps away.
+        let over_stats = matches!(hit, Some((_, Slot::Pop, _))) && matches!(self.panel(), Some(What::Widget(Island::Cpu | Island::Memory | Island::Network)));
+        if over_stats && !self.st.stats_pill_hovered {
+            self.st.stats_pill_hovered = true;
+            match self.panel() {
+                Some(What::Widget(Island::Memory)) => {
+                    self.st.frozen_proc_order = crate::views::widgets::ordered_top_processes(&self.st, true).into_iter().map(|p| p.exe.to_ascii_lowercase()).collect();
+                }
+                Some(What::Widget(Island::Cpu)) => {
+                    self.st.frozen_proc_order = crate::views::widgets::ordered_top_processes(&self.st, false).into_iter().map(|p| p.exe.to_ascii_lowercase()).collect();
+                }
+                Some(What::Widget(Island::Network)) => {
+                    self.st.frozen_net_order = crate::views::widgets::ordered_network_apps(&self.st).into_iter().map(|a| a.exe.to_ascii_lowercase()).collect();
+                }
+                _ => {}
+            }
+        } else if !over_stats && self.st.stats_pill_hovered {
+            self.st.stats_pill_hovered = false;
+            self.st.frozen_proc_order.clear();
+            self.st.frozen_net_order.clear();
+            if matches!(self.panel(), Some(What::Widget(Island::Cpu | Island::Memory | Island::Network))) {
+                self.dirty |= topic::VIEW;
+            }
+        }
         if matches!(hit, Some((_, Slot::Tip, _))) {
             if let Some(m) = &mut self.st.app_mixer {
                 m.until = Instant::now() + Duration::from_millis(1600);
@@ -1094,7 +1118,7 @@ impl App {
             }
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
-            Slide::Tint => self.set(|c| c.look.tint = (0.30 + 0.65 * v).clamp(0.30, 0.95)),
+            Slide::Tint => self.set(|c| c.look.tint = (0.15 + 0.85 * v).clamp(0.15, 1.0)),
             Slide::Shutdown => {
                 // What was typed no longer counts.
                 self.st.drafts.remove(&Field::Shutdown);
@@ -1102,6 +1126,14 @@ impl App {
                     self.st.field = None;
                 }
                 self.st.shutdown_pick = smooth_core::shutdown::from_slider(v);
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Slide::KeepAwake => {
+                self.st.drafts.remove(&Field::KeepAwake);
+                if self.st.field == Some(Field::KeepAwake) {
+                    self.st.field = None;
+                }
+                self.st.keep_awake_pick = smooth_core::shutdown::from_slider(v);
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
             Slide::Gap => self.set(|c| c.bar.gap = (MAX_GAP * v).round()),
@@ -1783,6 +1815,7 @@ impl App {
             What::Emoji => Some(Field::Emoji),
             What::StartApps => Some(Field::PillApps),
             What::Shutdown => Some(Field::Shutdown),
+            What::Widget(Island::KeepAwake) => Some(Field::KeepAwake),
             _ => None,
         }
     }
@@ -1936,6 +1969,12 @@ impl App {
             Field::Shutdown => {
                 if let Some(m) = smooth_core::shutdown::minutes(self.st.draft(f)) {
                     self.st.shutdown_pick = m;
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Field::KeepAwake => {
+                if let Some(m) = smooth_core::shutdown::minutes(self.st.draft(f)) {
+                    self.st.keep_awake_pick = m;
                 }
                 self.dirty |= topic::VIEW;
             }

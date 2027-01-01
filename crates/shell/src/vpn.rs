@@ -23,6 +23,8 @@ pub struct Vpn {
     /// The address and the country others see.
     pub address: Option<(String, String)>,
     pub looking: bool,
+    /// Goes up whenever the way out may be another one.
+    turn: u32,
     pub uncovered: bool,
     pub rate: (f64, f64),
     octets: Option<(u64, (u64, u64), Instant)>,
@@ -114,7 +116,8 @@ pub enum VpnNews {
     Here(Vec<vpn::App>, Vec<vpn::Tunnel>),
     Says(Kind, vpn::Answer),
     Done(Result<(), String>),
-    Address(Option<(String, String)>),
+    /// Asked for at which turn, and what it is.
+    Address(u32, Option<(String, String)>),
     Added(usize, usize),
 }
 
@@ -142,7 +145,8 @@ impl App {
         }
         self.st.vpn.looking = true;
         let link = self.link.clone();
-        util::thread("vpn-address", move || link.send(Msg::Vpn(VpnNews::Address(vpn::look_up()))));
+        let turn = self.st.vpn.turn;
+        util::thread("vpn-address", move || link.send(Msg::Vpn(VpnNews::Address(turn, vpn::look_up()))));
     }
     /// The panel opens: everything may have changed.
     pub fn vpn_opens(&mut self) {
@@ -192,6 +196,7 @@ impl App {
         }
         // Another server has another address.
         (self.st.vpn.busy, self.st.vpn.error, self.st.vpn.address) = (true, String::new(), None);
+        self.st.vpn.turn += 1;
         self.dirty |= topic::VIEW | topic::NET;
         let (link, now) = (self.link.clone(), self.st.vpn.tunnels.clone());
         util::thread("vpn-order", move || link.send(Msg::Vpn(VpnNews::Done(vpn::order(&app, &what, &now, &folder())))));
@@ -254,6 +259,7 @@ impl App {
                 if was != now {
                     self.st.vpn.since = (now.is_some() && !first).then(Instant::now);
                     (self.st.vpn.address, self.st.vpn.octets) = (None, None);
+                    self.st.vpn.turn += 1;
                     if now.is_some() && self.st.cfg.vpn.look_up {
                         // The way out is not open from the first moment on.
                         self.after(Tick::VpnAddress, 1500);
@@ -287,8 +293,15 @@ impl App {
                     self.later(Tick::VpnAddress, 2500);
                 }
             }
-            VpnNews::Address(a) => {
+            VpnNews::Address(turn, a) => {
                 self.st.vpn.looking = false;
+                if turn != self.st.vpn.turn {
+                    // It was the address of before.
+                    if self.st.cfg.vpn.look_up && !self.st.vpn.busy {
+                        self.later(Tick::VpnAddress, 1500);
+                    }
+                    return;
+                }
                 if a.is_none() && self.panel() == Some(&What::Widget(Island::Vpn)) {
                     self.st.vpn.error = tr("The address could not be found out").into();
                 }

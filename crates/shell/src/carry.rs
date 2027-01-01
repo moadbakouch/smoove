@@ -102,6 +102,8 @@ pub fn plan(over: Over, files: bool, ours: bool) -> (Rest, Fall) {
         Over::Gap => (Rest::Nothing, Fall::Nothing),
         Over::Between => (Rest::Nothing, Fall::Pin),
         Over::Desk => (Rest::Desktop, Fall::Nothing),
+        // An app of the bar is nothing to send.
+        Over::SmooveDrop | Over::Phone if ours && !files => (Rest::Nothing, Fall::Nothing),
         Over::SmooveDrop => (Rest::Nothing, Fall::SmooveDrop),
         Over::Phone => (Rest::Nothing, Fall::Phone),
         Over::Home | Over::Elsewhere => (Rest::Nothing, keep),
@@ -717,7 +719,11 @@ impl App {
         if !self.st.cfg.lan_share.enabled {
             self.set(|c| c.lan_share.enabled = true);
         }
-        let target = peer_fp.and_then(|fp| self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned()).or_else(|| (self.st.lan_peers.len() == 1).then(|| self.st.lan_peers[0].clone()));
+        // The one that was meant may be gone by now. Then nobody else gets them, and they wait for a choice.
+        let target = match peer_fp {
+            Some(fp) => self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned(),
+            None => (self.st.lan_peers.len() == 1).then(|| self.st.lan_peers[0].clone()),
+        };
         match (target, &self.smoovedrop) {
             (Some(peer), Some(svc)) => {
                 self.st.lan_staged.clear();
@@ -743,7 +749,10 @@ impl App {
         if files.is_empty() {
             return;
         }
-        let dev = serial.and_then(|s| self.st.adb_devices.iter().find(|d| d.serial == s).cloned()).or_else(|| self.st.adb_devices.first().cloned());
+        let dev = match serial {
+            Some(s) => self.st.adb_devices.iter().find(|d| d.serial == s).cloned(),
+            None => self.st.adb_devices.first().cloned(),
+        };
         match dev {
             Some(d) => {
                 let count = plural(files.len() as u64, "file", "files", ["fichier", "fichiers"]);
@@ -766,7 +775,11 @@ impl App {
         });
         let c = self.carry.take().unwrap_or_default();
         let v: Vec<String> = c.openers.iter().flatten().filter(|h| is_it(h, &aim)).cloned().collect();
-        let fall = plan(over, !fell.files.is_empty(), c.ours).1;
+        let fall = match plan(over, !fell.files.is_empty(), c.ours).1 {
+            // Only files can be sent. A link or a text is kept instead.
+            Fall::SmooveDrop | Fall::Phone if fell.files.is_empty() && fell.later.is_none() => Fall::Keep,
+            f => f,
+        };
         match c.pin.filter(|_| fall == Fall::Pin) {
             Some(id) => self.pin_here(id),
             None => self.back_to(c.order),
@@ -866,8 +879,9 @@ mod tests {
                     assert_eq!(plan(over, files, ours), (Rest::Nothing, keep));
                 }
                 assert_eq!(plan(Over::Gap, files, ours), (Rest::Nothing, Fall::Nothing), "not on the X either");
-                assert_eq!(plan(Over::SmooveDrop, files, ours), (Rest::Nothing, Fall::SmooveDrop));
-                assert_eq!(plan(Over::Phone, files, ours), (Rest::Nothing, Fall::Phone));
+                let send = |f| if ours && !files { Fall::Nothing } else { f };
+                assert_eq!(plan(Over::SmooveDrop, files, ours), (Rest::Nothing, send(Fall::SmooveDrop)));
+                assert_eq!(plan(Over::Phone, files, ours), (Rest::Nothing, send(Fall::Phone)));
                 assert_eq!(plan(Over::Door, files, ours), (Rest::Open, Fall::Nothing));
                 assert_eq!(plan(Over::House, files, ours), (Rest::Unfold, Fall::Nothing));
                 assert_eq!(plan(Over::Window { admin: false }, files, ours), (Rest::Front, Fall::Nothing));

@@ -89,6 +89,18 @@ pub fn format_limit(bps: u64, unit: NetSpeedUnit) -> String {
 
 /// Format a live network speed (given in **bytes/sec**) in the user's preferred unit (`MB/s` or `Mbps`).
 pub fn format_live_rate(bytes_per_sec: f64, unit: NetSpeedUnit) -> String {
+    let s = live_rate(bytes_per_sec, unit);
+    if crate::i18n::french() {
+        in_french(&s)
+    } else {
+        s
+    }
+}
+/// `2,3 Mo/s`, `12,0 Mbit/s`
+fn in_french(s: &str) -> String {
+    s.replace('.', ",").replace("B/s", "o/s").replace("bps", "bit/s")
+}
+fn live_rate(bytes_per_sec: f64, unit: NetSpeedUnit) -> String {
     let v = bytes_per_sec.max(0.0);
     match unit {
         NetSpeedUnit::MBps => {
@@ -135,7 +147,12 @@ pub fn format_pair(down: f64, up: f64, unit: NetSpeedUnit) -> (String, String, S
     let part = |v: f64| {
         let v = v.max(0.0) / size;
         if v > 0.0 && matches!(name.as_bytes().first(), Some(b'G' | b'M')) {
-            format!("{v:.1}")
+            let s = format!("{v:.1}");
+            if crate::i18n::french() {
+                s.replace('.', ",")
+            } else {
+                s
+            }
         } else {
             format!("{v:.0}")
         }

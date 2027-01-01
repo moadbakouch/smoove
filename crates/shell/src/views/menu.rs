@@ -265,7 +265,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             vec![
                 Some(first),
                 None,
-                bad(g::DELETE, tr("Deep uninstall (BCU)"), Act::DeepUninstall(id.clone())),
+                bad(g::DELETE, tr("Deep uninstall"), Act::DeepUninstall(id.clone())),
                 i(g::DELETE, tr("Standard uninstall"), Act::Uninstall(id.clone())),
                 i(g::CLOSE, tr("Cancel"), Act::None),
             ]
@@ -859,7 +859,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::StageGroup(mon, gid, app_id, is_group) => {
-            let mut v = vec![i(g::ADD, tr("Add to current stage"), Act::StageMerge(*mon, *gid)), i(g::MINIMIZE, tr("Minimize to bar"), Act::StageMinimizeToBar(*mon, *gid))];
+            let mut v = vec![i(g::ADD, tr("Add to current stage"), Act::StageMerge(*mon, *gid)), i(g::MINIMIZE, tr("Minimise to bar"), Act::StageMinimizeToBar(*mon, *gid))];
             if !app_id.is_empty() {
                 v.push(i(g::PIN, tr("Keep across all stages"), Act::StageExclude(app_id.clone())));
             }

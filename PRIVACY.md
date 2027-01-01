@@ -26,8 +26,8 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
 - **Optional tools** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`): optional local binaries (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extracted or downloaded privately into `%LOCALAPPDATA%\Smoove\tools` only when you use local media conversion, Android Phone Mirroring, or Deep Uninstall.
 - **Live wallpapers** (`tools/player`, `cache/films`): the video player that comes with Smoove, unpacked when you first use a video as wallpaper, and small pictures of your videos for the list. Your videos are only read, never copied or sent anywhere.
-- **Fans** (`fans.json`): how fast you want which fan to turn, for the small program that does it. It stays on this PC.
-- **VPN tunnels** (`tunnels`): copies of the WireGuard files you add to the VPN pill, with the keys in them. They stay on this PC.
+- **Fans** (`fans.json`): how fast you want which fan to turn, for the small program that does it. It stays on this PC. An empty file `fans-held` only says that a fan was changed, so that the next start can check it was given back.
+- **VPN tunnels** (`tunnels`): copies of the WireGuard files you add to the VPN pill, with the keys in them. They stay on this PC. While one of them is connected, a copy lies in `Program Files\Smoove tunnels`, which only administrators can open.
 - **SmooveDrop & Admin Helper** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`): your local self-signed TLS certificate for LAN transfers, and temporary local handoff files used only while the optional one-time Admin Helper runs an allowlisted action.
 
 What you type into the search is never written to disk, unless you ask an AI with it.

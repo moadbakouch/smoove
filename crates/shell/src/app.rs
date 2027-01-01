@@ -857,6 +857,7 @@ impl App {
         a.sync_smoovedrop();
         crate::vpn::detect(&a.link);
         a.sync_fans(false);
+        a.fans_left();
         jobs::check_admin_helper(&a.link);
         if a.st.cfg.general.welcomed && !a.memory.migrated_hide_covered {
             a.memory.migrated_hide_covered = true;
@@ -1712,6 +1713,7 @@ impl App {
                 self.screen_time();
                 self.save_stage_sizes();
                 self.save();
+                self.fans_end();
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
@@ -2260,6 +2262,7 @@ impl App {
             Msg::Vpn(n) => self.vpn_news(n),
             Msg::Fans(r) => self.heat_news(r),
             Msg::FanWork(w) => self.fan_work(w),
+            Msg::FansLeft => self.fans_were_left(),
             Msg::SmooveDrop(ev) => self.handle_smoovedrop_event(ev),
             Msg::SmooveDropPicked(peer_fp, paths) => {
                 if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == peer_fp).cloned() {
@@ -6571,7 +6574,7 @@ impl App {
     // Stage Manager v2: macOS-style focus stages + GPU 3D-tilted recent strip & sideways transitions.
 
     /// Effective StageFlow config with `side` automatically forced to the opposite edge while the bar is vertical.
-    fn stage_config(&self) -> smooth_core::config::StageConfig {
+    pub(crate) fn stage_config(&self) -> smooth_core::config::StageConfig {
         let mut cfg = self.st.cfg.bar.stage.clone();
         cfg.side = self.st.cfg.bar.effective_stage_side();
         cfg
@@ -6591,7 +6594,7 @@ impl App {
         });
     }
 
-    fn stage_work_areas(&self) -> HashMap<isize, (Rect, f32)> {
+    pub(crate) fn stage_work_areas(&self) -> HashMap<isize, (Rect, f32)> {
         self.screens
             .iter()
             .map(|s| {
@@ -7822,7 +7825,7 @@ impl App {
 
     /// Abort any in-flight Stage Manager transition WITHOUT restoring or activating desktop windows
     /// (used when entering a game or switching Virtual Desktops so Smoove never steals focus!).
-    fn stage_abort_pending(&mut self) {
+    pub(crate) fn stage_abort_pending(&mut self) {
         if let Some(s) = &mut self.stage_still {
             // A game or another desktop is in front now: nothing may take the focus.
             s.then.focus = None;

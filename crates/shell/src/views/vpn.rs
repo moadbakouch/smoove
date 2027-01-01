@@ -127,7 +127,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     } else {
         Act::Vpn(VpnAct::OpenApp)
     };
-    ui.button(q.cut_right(w).center(w, 34.0), None, label, if on || v.busy { Kind2::Normal } else { Kind2::Primary }, act);
+    ui.button(q.cut_right(w).center(w, 32.0), None, label, if on || v.busy { Kind2::Normal } else { Kind2::Primary }, act);
     if on && kind.obeys() && !v.busy {
         q.cut_right(6.0);
         ui.icon_button(q.cut_right(32.0).center(32.0, 32.0), g::REFRESH, tr("Connect again"), Act::Vpn(VpnAct::Again)).tip = Some(tr("Connect again").into());

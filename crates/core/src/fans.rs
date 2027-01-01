@@ -22,12 +22,16 @@ pub enum Preset {
 pub type Curve = [(u8, u8); 4];
 /// The temperatures a point of a curve can have.
 pub const HEAT: (u8, u8) = (30, 90);
-/// Nobody gets a fan that is slower than this, whatever the fan itself allows.
+/// Nobody gets a fan that is slower than this, whatever the fan itself allows. Cards know their own limit too.
 pub const SLOWEST: u8 = 20;
+/// The fans of a board do not: many stop somewhere around 20 %.
+pub const SLOWEST_BOARD: u8 = 40;
 /// A pump that hardly turns cools nothing at all.
 pub const SLOWEST_PUMP: u8 = 60;
 /// From here on the fan turns as fast as it can: the least, the most, and as it comes.
-pub const GUARD: (u8, u8, u8) = (75, 95, 88);
+pub const GUARD: (u8, u8, u8) = (75, 90, 85);
+/// So far below the temperature a card slows itself down for. At that one it would stay for hours, hot and quiet.
+const BEFORE_TARGET: f32 = 3.0;
 /// How much cooler it has to be before the fan may be slower again.
 const RELIEF: f32 = 8.0;
 
@@ -64,6 +68,8 @@ impl Default for Rule {
 pub struct FanCfg {
     /// The warning was read.
     pub accepted: bool,
+    /// On which PC that was. The fans of another one are other fans.
+    pub pc: String,
     pub rules: Vec<Rule>,
     /// Full speed from this temperature on.
     pub guard: u8,
@@ -74,7 +80,7 @@ pub struct FanCfg {
 }
 impl Default for FanCfg {
     fn default() -> Self {
-        Self { accepted: false, rules: vec![], guard: GUARD.2, warn: false, warn_cpu: 90, warn_gpu: 84 }
+        Self { accepted: false, pc: String::new(), rules: vec![], guard: GUARD.2, warn: false, warn_cpu: 90, warn_gpu: 84 }
     }
 }
 impl FanCfg {
@@ -150,7 +156,7 @@ pub struct Heat {
     pub name: String,
     pub temp: f32,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fan {
     pub id: String,
     pub name: String,
@@ -160,21 +166,45 @@ pub struct Fan {
     pub min: u8,
     /// The temperature that decides about it.
     pub temp: Option<f32>,
+    /// Where the chip begins to slow itself down.
+    pub target: Option<f32>,
     /// Whether its speed can be set at all.
     pub obeys: bool,
+    /// It does not get faster with the heat, because somebody fixed its speed.
+    pub fixed: bool,
 }
 impl Fan {
     pub fn pump(&self) -> bool {
-        let n = self.name.to_lowercase();
-        ["pump", "aio", "w_pump", "water"].iter().any(|w| n.contains(w))
+        pump(&self.name)
+    }
+    /// On the board, and not on a card.
+    pub fn board(&self) -> bool {
+        self.id.starts_with('/')
+    }
+    /// It cools the processor and nothing else.
+    pub fn of_cpu(&self) -> bool {
+        self.pump() || self.name.to_lowercase().contains("cpu")
     }
     /// A short name for it that stays the same when others come and go.
     pub fn key(&self) -> u32 {
         self.id.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
     }
     pub fn slowest(&self) -> u8 {
-        self.min.max(if self.pump() { SLOWEST_PUMP } else { SLOWEST }).min(100)
+        // Behind a place that only has a number, or the second one of the processor, there may be a pump.
+        let n = self.name.to_lowercase();
+        let unknown = n.starts_with("fan") || n.contains("cpu opt");
+        let least = match self.board() {
+            _ if self.pump() => SLOWEST_PUMP,
+            true if unknown => SLOWEST_PUMP,
+            true => SLOWEST_BOARD,
+            false => SLOWEST,
+        };
+        self.min.max(least).min(100)
     }
+}
+fn pump(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["pump", "pompe", "aio", "water", "liquid", "kraken", "d5"].iter().any(|w| n.contains(w))
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
@@ -203,6 +233,7 @@ pub struct Hold {
 /// How fast it shall turn now. Without a temperature nobody can look after it, so it goes back to who can.
 pub fn decide(rule: &Rule, fan: &Fan, guard: u8, hold: &mut Hold) -> Order {
     let guard = guard.clamp(GUARD.0, GUARD.1) as f32;
+    let guard = fan.target.map_or(guard, |t| guard.min((t - BEFORE_TARGET).max(70.0)));
     let temp = fan.temp.filter(|t| (1.0..150.0).contains(t));
     let (Some(temp), true, true) = (temp, fan.obeys, rule.preset != Preset::Auto) else {
         *hold = Hold::default();
@@ -287,15 +318,22 @@ pub fn monitor(json: &str) -> Reading {
             let control = id.replace("/fan/", "/control/");
             let turn = all.iter().find(|x| x.0 == control);
             let rpm = number(v)?.max(0.0) as u32;
+            let called = turn.map(|t| t.1.clone()).unwrap_or_default();
+            // On a few boards the speed next to a fan belongs to another one.
+            let (a, b) = (name.to_lowercase(), called.to_lowercase());
+            let crossed = ["cpu", "system", "chassis"].iter().any(|w| a.contains(w) != b.contains(w)) && !b.is_empty() && !b.starts_with("fan") && !a.starts_with("fan");
+            // These chips do not go back to automatic when the monitor asks them to.
+            let stuck = id.contains("/lpc/nct668");
             // One that stands still is there too: most boards have more places than fans, but a slow fan may stop.
             Some(Fan {
                 id: control.clone(),
-                name: name.clone(),
+                name: if pump(&called) { called } else { name.clone() },
                 rpm: vec![rpm],
                 percent: turn.and_then(|x| number(&x.2)).map(|p| p.clamp(0.0, 100.0).round() as u8),
                 min: 0,
                 temp: cpu,
-                obeys: turn.is_some() && cpu.is_some(),
+                obeys: turn.is_some() && cpu.is_some() && !crossed && !stuck,
+                ..Fan::default()
             })
         })
         .collect();
@@ -306,7 +344,7 @@ pub fn monitor(json: &str) -> Reading {
 mod tests {
     use super::*;
     fn fan(temp: Option<f32>) -> Fan {
-        Fan { id: "a".into(), name: "GPU".into(), rpm: vec![1300], percent: Some(35), min: 30, temp, obeys: true }
+        Fan { id: "a".into(), name: "GPU".into(), rpm: vec![1300], percent: Some(35), min: 30, temp, obeys: true, ..Fan::default() }
     }
     fn rule(preset: Preset) -> Rule {
         Rule { id: "a".into(), preset, percent: 5, ..Rule::default() }
@@ -357,6 +395,34 @@ mod tests {
         assert_eq!(decide(&rule(Preset::Manual), &p, 88, &mut Hold::default()), Order::Percent(SLOWEST_PUMP));
     }
     #[test]
+    fn a_card_never_waits_at_the_heat_it_slows_down_for() {
+        let card = |t| Fan { target: Some(83.0), ..fan(Some(t)) };
+        assert_eq!(decide(&rule(Preset::Manual), &card(79.0), 90, &mut Hold::default()), Order::Percent(30));
+        assert_eq!(decide(&rule(Preset::Manual), &card(80.0), 90, &mut Hold::default()), Order::Percent(100));
+        // A silly answer of the driver does not make it loud all day.
+        let odd = Fan { target: Some(20.0), ..fan(Some(60.0)) };
+        assert_eq!(decide(&rule(Preset::Manual), &odd, 90, &mut Hold::default()), Order::Percent(30));
+    }
+    #[test]
+    fn fans_of_the_board_never_stop() {
+        let least = |name: &str| Fan { id: "/lpc/x/0/control/0".into(), name: name.into(), ..Fan::default() }.slowest();
+        assert_eq!(["CPU Fan", "System Fan #2"].map(least), [SLOWEST_BOARD; 2]);
+        assert_eq!(["Fan #3", "CPU Optional Fan", "Pompe", "Pump Fan"].map(least), [SLOWEST_PUMP; 4]);
+    }
+    #[test]
+    fn boards_that_keep_a_speed_are_only_read() {
+        let one = |chip: &str, fan: &str, control: &str| {
+            let s = format!(
+                r#"{{"Children":[{{"Text":"{fan}","SensorId":"/lpc/{chip}/0/fan/0","Value":"900 RPM"}},{{"Text":"{control}","SensorId":"/lpc/{chip}/0/control/0","Value":"40 %"}},{{"Text":"Core","SensorId":"/intelcpu/0/temperature/0","Value":"50 °C"}}]}}"#
+            );
+            monitor(&s).fans.remove(0)
+        };
+        assert!(one("nct6798d", "CPU Fan", "CPU Fan").obeys && one("it8686e", "Fan #1", "Fan Control #1").obeys);
+        assert!(!one("nct6687d", "CPU Fan", "CPU Fan").obeys);
+        assert!(!one("it8718f", "CPU Fan", "System Fan").obeys, "crossed");
+        assert!(one("it8718f", "Fan #2", "Pump Fan").pump());
+    }
+    #[test]
     fn risky_settings_are_noticed() {
         assert_eq!(risk(&rule(Preset::Manual)), Some(Risk::Slow));
         assert_eq!(risk(&Rule { curve: [(45, 30), (65, 30), (75, 30), (85, 30)], ..rule(Preset::Curve) }), Some(Risk::Weak));
@@ -366,7 +432,7 @@ mod tests {
     #[test]
     fn a_plan_is_not_trusted() {
         let p = Plan::read(r#"{"guard":255,"rules":[{"id":"x","preset":"manual","percent":250,"curve":[[90,90],[10,10],[5,5],[1,1]]}]}"#).unwrap();
-        assert_eq!((p.guard, p.rules[0].percent, p.rules[0].curve), (95, 100, [(90, 90); 4]));
+        assert_eq!((p.guard, p.rules[0].percent, p.rules[0].curve), (90, 100, [(90, 90); 4]));
         assert_eq!(Plan::read("nonsense"), None);
         assert_eq!(Plan::read(r#"{"rules":[{"preset":"off"}]}"#), None);
     }
@@ -375,15 +441,15 @@ mod tests {
         let r = monitor(
             r#"{"Text":"Sensor","Children":[{"Text":"PC","Children":[
             {"Text":"Board","Children":[{"Text":"Fans","Children":[
-              {"Text":"CPU Fan","SensorId":"/lpc/nct6687d/0/fan/0","Type":"Fan","Value":"1420 RPM"},
-              {"Text":"Fan #5","SensorId":"/lpc/nct6687d/0/fan/4","Type":"Fan","Value":"0 RPM"}]},
-             {"Text":"Controls","Children":[{"Text":"CPU Fan","SensorId":"/lpc/nct6687d/0/control/0","Type":"Control","Value":"42,5 %"}]}]},
+              {"Text":"CPU Fan","SensorId":"/lpc/nct6798d/0/fan/0","Type":"Fan","Value":"1420 RPM"},
+              {"Text":"Fan #5","SensorId":"/lpc/nct6798d/0/fan/4","Type":"Fan","Value":"0 RPM"}]},
+             {"Text":"Controls","Children":[{"Text":"CPU Fan","SensorId":"/lpc/nct6798d/0/control/0","Type":"Control","Value":"42,5 %"}]}]},
             {"Text":"AMD","Children":[{"Text":"Core (Tctl/Tdie)","SensorId":"/amdcpu/0/temperature/2","Value":"61,3 °C"},{"Text":"Distance to TjMax","SensorId":"/amdcpu/0/temperature/9","Value":"99,0 °C"}]}]}]}"#,
         );
         assert_eq!(r.of(Chip::Cpu), Some(61.3));
         assert_eq!((r.fans.len(), r.fans[1].rpm[0]), (2, 0));
         let f = &r.fans[0];
-        assert_eq!((f.id.as_str(), f.rpm[0], f.percent, f.obeys), ("/lpc/nct6687d/0/control/0", 1420, Some(43), true));
+        assert_eq!((f.id.as_str(), f.rpm[0], f.percent, f.obeys), ("/lpc/nct6798d/0/control/0", 1420, Some(43), true));
         assert_eq!(monitor("<html>"), Reading::default());
     }
 }

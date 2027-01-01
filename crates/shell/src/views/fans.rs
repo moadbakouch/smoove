@@ -30,14 +30,19 @@ fn outer_only(st: &State) -> bool {
 }
 /// What is in the way of the fans, and the way out of it.
 fn trouble(st: &State) -> Option<(&'static str, &'static str)> {
+    if st.fans.left {
+        return Some((tr("Your graphics card kept a fixed speed from the last time. Allow Smoove to give it back."), tr("Allow")));
+    }
     if !st.cfg.fans.active() {
         return None;
     }
     let card = |r: &smooth_core::fans::Rule| r.id.starts_with("nv:") && r.preset != Preset::Auto;
     match st.fans.work {
+        Work::On if st.fans.lost(&st.cfg) => Some((tr("LibreHardwareMonitor is gone, so nobody looks after the fans of the board. Start it again, or restart the PC."), "")),
         Work::On if st.fans.small && st.cfg.fans.rules.iter().any(card) => Some((tr("Your fan settings wait. Windows has to allow them once after each start."), tr("Allow"))),
         Work::Waits | Work::Off => Some((tr("Your fan settings wait. Windows has to allow them once after each start."), tr("Allow"))),
-        Work::Refused => Some((tr("The fans did not take it, so they are on automatic."), tr("Try again"))),
+        Work::Refused => Some((tr("The fans did not take it, so they go back to automatic."), tr("Try again"))),
+        Work::Stalled => Some((tr("A fan stood still at your speed, so all go back to automatic. Choose a higher one."), tr("Try again"))),
         _ => None,
     }
 }
@@ -58,7 +63,7 @@ pub fn height(st: &State) -> f32 {
         h += 62.0 + GAP;
     }
     if st.fans.ask.is_some() {
-        return h + 176.0;
+        return h + 196.0;
     }
     if trouble(st).is_some() {
         h += 62.0 + GAP;
@@ -80,7 +85,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         ui.text(&label, rect(r.x + 14.0, r.y + 28.0, r.w - 28.0, 28.0), 21.0, 600, t.map_or(c.dim, |t| color(&c, t)));
         let past: Vec<f32> = st.fans.past.iter().map(|p| if k == 0 { p.0 } else { p.1 }).map(|t| ((t - 25.0) / 75.0).clamp(0.0, 1.0)).collect();
         if t.is_some() && past.len() > 1 {
-            ui.p.chart(rect(r.x + 14.0, r.y + 62.0, r.w - 28.0, 24.0), &past, 1.6, color(&c, t.unwrap_or_default()), true);
+            ui.p.chart(rect(r.x + 14.0, r.y + 62.0, r.w - 28.0, 24.0), &past, 1.6, t.filter(|t| *t >= 70.0).map_or(c.accent, |t| color(&c, t)), true);
         }
     }
     if outer_only(st) {
@@ -101,9 +106,11 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         a.cut_top(GAP);
         ui.card(r);
         let mut q = r.inset(14.0, 6.0);
-        let w = ui.button_width(false, label);
-        ui.button(q.cut_right(w).center(w, 32.0), None, label, Kind::Primary, Act::Fan(FanAct::Start));
-        q.cut_right(10.0);
+        if !label.is_empty() {
+            let w = ui.button_width(false, label);
+            ui.button(q.cut_right(w).center(w, 32.0), None, label, Kind::Primary, Act::Fan(FanAct::Start));
+            q.cut_right(10.0);
+        }
         ui.para(text, q, 12.0, c.text);
     }
     if st.fans.now.fans.is_empty() {
@@ -117,10 +124,10 @@ fn warning(ui: &mut Ui, a: Rect) {
     let c = ui.c;
     ui.p.fill(a, 16.0, c.bad.alpha(0.14));
     let mut q = a.inset(14.0, 12.0);
-    let mut foot = q.cut_bottom(34.0);
+    let mut foot = q.cut_bottom(32.0);
     ui.text(tr("Please read this first"), q.cut_top(22.0), 14.0, 600, c.text);
     ui.para(
-        tr("Fans that turn too slowly can make your PC overheat, slow down or break. Smoove goes to full speed when it gets too hot, and gives the fans back when it closes. You change them at your own risk. Windows will ask for permission."),
+        tr("Fans that turn too slowly can make your PC overheat, slow down or break. Smoove asks for full speed when it gets too hot, and gives the fans back when it closes. If a fan stays slow after that, restart the PC. You change them at your own risk. Windows will ask for permission."),
         q,
         12.5,
         c.text,
@@ -179,7 +186,7 @@ fn fan(ui: &mut Ui, r: Rect, f: &Fan) {
     let t = f.temp.map_or("?".into(), |t| format!("{t:.0} °C"));
     ui.text(&t, line.cut_left(50.0), 13.0, 600, f.temp.map_or(c.dim, |t| color(&c, t)));
     let now = if rule.preset == Preset::Manual && st.cfg.fans.accepted { Some(rule.percent.max(f.slowest())) } else { f.percent };
-    ui.right(&now.map_or("?".into(), |p| format!("{p} %")), line.cut_right(46.0), 13.0, 600, c.text);
+    ui.right(&now.map_or("?".into(), |p| format!("{p}%")), line.cut_right(46.0), 13.0, 600, c.text);
     line.cut_right(6.0);
     let v = now.unwrap_or_default() as f32 / 100.0;
     if f.obeys {
@@ -216,7 +223,7 @@ fn fan(ui: &mut Ui, r: Rect, f: &Fan) {
                 let (v, label, slide, what) = if k2 == 0 {
                     ((t.saturating_sub(HEAT.0)) as f32 / (HEAT.1 - HEAT.0) as f32, format!("{t} °C"), Slide::CurveHeat(k as u8), tr("From this temperature"))
                 } else {
-                    (p as f32 / 100.0, format!("{p} %"), Slide::CurveSpeed(k as u8), tr("This speed"))
+                    (p as f32 / 100.0, format!("{p}%"), Slide::CurveSpeed(k as u8), tr("This speed"))
                 };
                 ui.right(&label, b.cut_right(44.0), 12.0, 600, c.text);
                 b.cut_right(6.0);

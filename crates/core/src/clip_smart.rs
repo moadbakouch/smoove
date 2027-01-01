@@ -1,6 +1,7 @@
 //! Context-aware clipboard classification, multi-format transforms, and auto-formatting
 //! for emails, URLs, colors, JSON/CSV/HTML/Markdown, lists, and code blocks.
 use crate::color::Color;
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipContext {
@@ -171,17 +172,17 @@ pub fn smart_actions(text: &str) -> Vec<SmartAction> {
     let t = text.trim();
     match classify(t) {
         ClipContext::EmailMessage => vec![
-            SmartAction { label: "Reply: Got it".into(), output: "Thanks, got it!".into(), ask_ai: false },
-            SmartAction { label: "Reply: Sounds good".into(), output: "Sounds good, let's do it.".into(), ask_ai: false },
-            SmartAction { label: "Reply: Will follow up".into(), output: "Thanks for reaching out. I'll look into this and get back to you shortly.".into(), ask_ai: false },
-            SmartAction { label: "Draft reply with AI".into(), output: format!("Write a concise, polite reply to this email:\n\n{t}"), ask_ai: true },
+            SmartAction { label: tr("Reply: Got it").into(), output: "Thanks, got it!".into(), ask_ai: false },
+            SmartAction { label: tr("Reply: Sounds good").into(), output: "Sounds good, let's do it.".into(), ask_ai: false },
+            SmartAction { label: tr("Reply: Will follow up").into(), output: "Thanks for reaching out. I'll look into this and get back to you shortly.".into(), ask_ai: false },
+            SmartAction { label: tr("Draft reply with AI").into(), output: format!("Write a concise, polite reply to this email:\n\n{t}"), ask_ai: true },
         ],
         ClipContext::Url => {
             let clean = strip_tracking_url(t);
             let host = clean.split_once("://").map_or(clean.as_str(), |x| x.1).split('/').next().unwrap_or("link").trim_start_matches("www.");
-            let mut v = vec![SmartAction { label: "Markdown link".into(), output: format!("[{host}]({clean})"), ask_ai: false }];
+            let mut v = vec![SmartAction { label: tr("Markdown link").into(), output: format!("[{host}]({clean})"), ask_ai: false }];
             if clean != t {
-                v.insert(0, SmartAction { label: "Clean URL".into(), output: clean, ask_ai: false });
+                v.insert(0, SmartAction { label: tr("Clean URL").into(), output: clean, ask_ai: false });
             }
             v
         }
@@ -189,10 +190,10 @@ pub fn smart_actions(text: &str) -> Vec<SmartAction> {
             let mut v = vec![];
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(t) {
                 if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                    v.push(SmartAction { label: "Pretty JSON".into(), output: pretty, ask_ai: false });
+                    v.push(SmartAction { label: tr("Pretty JSON").into(), output: pretty, ask_ai: false });
                 }
                 if let Ok(mini) = serde_json::to_string(&val) {
-                    v.push(SmartAction { label: "Minify JSON".into(), output: mini, ask_ai: false });
+                    v.push(SmartAction { label: tr("Minify JSON").into(), output: mini, ask_ai: false });
                 }
             }
             v
@@ -200,13 +201,13 @@ pub fn smart_actions(text: &str) -> Vec<SmartAction> {
         ClipContext::Color => {
             if let Some(c) = Color::parse(t) {
                 let (r, g, b) = ((c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
-                vec![SmartAction { label: "Copy RGB".into(), output: format!("rgb({r}, {g}, {b})"), ask_ai: false }]
+                vec![SmartAction { label: tr("Copy RGB").into(), output: format!("rgb({r}, {g}, {b})"), ask_ai: false }]
             } else {
                 vec![]
             }
         }
-        ClipContext::Html => vec![SmartAction { label: "Plain text".into(), output: strip_html_tags(t), ask_ai: false }],
-        ClipContext::List | ClipContext::Code | ClipContext::Markdown => vec![SmartAction { label: "Auto-format".into(), output: auto_format(t), ask_ai: false }],
+        ClipContext::Html => vec![SmartAction { label: tr("Plain text").into(), output: strip_html_tags(t), ask_ai: false }],
+        ClipContext::List | ClipContext::Code | ClipContext::Markdown => vec![SmartAction { label: tr("Auto-format").into(), output: auto_format(t), ask_ai: false }],
         _ => vec![],
     }
 }

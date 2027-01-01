@@ -192,14 +192,14 @@ fn phones(ui: &mut Ui, mut a: Rect) {
 /// Only the 3 essential toggles: Screen off, Stay awake, On top.
 fn options(ui: &mut Ui, r: Rect) {
     let c = ui.c;
-    let p = &ui.st.phone_preset;
+    let p = &ui.st.cfg.phone;
     let all = [(tr("Screen off"), p.turn_screen_off, Act::PhoneToggleScreenOff), (tr("Stay awake"), p.stay_awake, Act::PhoneToggleStayAwake), (tr("On top"), p.always_on_top, Act::PhoneToggleTop)];
     for (r, (label, on, act)) in r.columns(3, 6.0).into_iter().zip(all) {
         ui.p.fill(r, 11.0, if on { c.accent.alpha(0.20) } else { c.well });
         if on {
             ui.p.stroke(r, 11.0, 1.0, c.accent.alpha(0.55));
         }
-        ui.center(label, r.inset(6.0, 0.0), 12.5, if on { 600 } else { 400 }, if on { c.accent } else { c.dim });
+        ui.center(label, r.inset(6.0, 0.0), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         ui.spot(r, label, 11.0, act).role = Role::Toggle(on);
     }
 }

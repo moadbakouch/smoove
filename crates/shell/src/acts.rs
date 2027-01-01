@@ -66,7 +66,7 @@ impl App {
             Act::OpenSetting(page, section) => {
                 self.st.settings_focus = Some(section);
                 self.st.settings_focus_pending = true;
-                self.after(Tick::SettingFocus, 2800);
+                self.later(Tick::SettingFocus, 2800);
                 self.open(What::Settings(page), Some(at.monitor), None);
             }
             Act::Toggle(w) => {
@@ -1303,7 +1303,7 @@ impl App {
                     crate::mirror_overlay::open(&self.gfx, self.skin(), serial, hwnd);
                 } else if let Some(dev) = self.st.adb_devices.first().cloned() {
                     let serial = dev.serial.clone();
-                    jobs::phone_launch(&self.link, Some(dev.serial), self.st.phone_preset.clone());
+                    jobs::phone_launch(&self.link, Some(dev.serial), self.st.cfg.phone.clone());
                     self.attach_mirror_overlay(serial);
                 } else {
                     self.st.home_tab = HomeTab::Phone;
@@ -1458,7 +1458,7 @@ impl App {
             }
             Act::PhoneLaunch(serial) => {
                 let target_serial = serial.or_else(|| self.st.adb_devices.first().map(|d| d.serial.clone())).unwrap_or_default();
-                jobs::phone_launch(&self.link, Some(target_serial.clone()).filter(|s| !s.is_empty()), self.st.phone_preset.clone());
+                jobs::phone_launch(&self.link, Some(target_serial.clone()).filter(|s| !s.is_empty()), self.st.cfg.phone.clone());
                 self.attach_mirror_overlay(target_serial);
             }
             Act::PhoneWirelessToggle => {
@@ -1529,42 +1529,30 @@ impl App {
                 self.st.phone_guide_open ^= true;
                 self.dirty |= topic::VIEW;
             }
-            Act::PhoneCycleFps => {
-                self.st.phone_preset.max_fps = match self.st.phone_preset.max_fps {
+            Act::PhoneCycleFps => self.set(|c| {
+                c.phone.max_fps = match c.phone.max_fps {
                     60 => 90,
                     90 => 120,
                     _ => 60,
-                };
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneCycleBitrate => {
-                self.st.phone_preset.bitrate_mbps = match self.st.phone_preset.bitrate_mbps {
+                }
+            }),
+            Act::PhoneCycleBitrate => self.set(|c| {
+                c.phone.bitrate_mbps = match c.phone.bitrate_mbps {
                     8 => 12,
                     12 => 20,
                     _ => 8,
-                };
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneCycleRes => {
-                self.st.phone_preset.max_size = match self.st.phone_preset.max_size {
+                }
+            }),
+            Act::PhoneCycleRes => self.set(|c| {
+                c.phone.max_size = match c.phone.max_size {
                     1200 => 1600,
                     1600 => 1920,
                     _ => 1200,
-                };
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneSetRes(v) => {
-                self.st.phone_preset.max_size = v;
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneSetBitrate(v) => {
-                self.st.phone_preset.bitrate_mbps = v;
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneSetFps(v) => {
-                self.st.phone_preset.max_fps = v;
-                self.dirty |= topic::VIEW;
-            }
+                }
+            }),
+            Act::PhoneSetRes(v) => self.set(|c| c.phone.max_size = v),
+            Act::PhoneSetBitrate(v) => self.set(|c| c.phone.bitrate_mbps = v),
+            Act::PhoneSetFps(v) => self.set(|c| c.phone.max_fps = v),
             Act::ClipSelect(id, ctrl, shift) => self.select_clip(id, ctrl, shift),
             Act::ClipsMultiPaste => self.paste_many_clips(),
             Act::ClipsMultiCopy => self.copy_many_clips(),
@@ -1583,22 +1571,10 @@ impl App {
                     jobs::deep_uninstall_bcu(&self.link, a);
                 }
             }
-            Act::PhoneToggleAudio => {
-                self.st.phone_preset.audio ^= true;
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneToggleScreenOff => {
-                self.st.phone_preset.turn_screen_off ^= true;
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneToggleStayAwake => {
-                self.st.phone_preset.stay_awake ^= true;
-                self.dirty |= topic::VIEW;
-            }
-            Act::PhoneToggleTop => {
-                self.st.phone_preset.always_on_top ^= true;
-                self.dirty |= topic::VIEW;
-            }
+            Act::PhoneToggleAudio => self.set(|c| c.phone.audio ^= true),
+            Act::PhoneToggleScreenOff => self.set(|c| c.phone.turn_screen_off ^= true),
+            Act::PhoneToggleStayAwake => self.set(|c| c.phone.stay_awake ^= true),
+            Act::PhoneToggleTop => self.set(|c| c.phone.always_on_top ^= true),
             Act::PomodoroStart => {
                 let mins = self.st.cfg.home.focus_minutes.max(1);
                 self.timer(mins * 60, true);

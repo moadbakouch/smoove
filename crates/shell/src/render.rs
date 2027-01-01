@@ -173,8 +173,8 @@ const VIEWS: &str = "\
 menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     bar bar-seconds bar-marks bar-floating home home-clocks home-own home-camera home-smoovedrop home-phone phone-on phone-set phone-keys phone-locked drop-busy menu-power settings-zones shelf shelf-drop shelf-empty \
     pill-apps month notes notes-time menu-note quick-edit quick-mixer quick-add app-volume start start-apps search search-files search-media ask ask-new ask-thinking \
     ask-signed-out ask-limit ask-long ask-pill ask-who ask-none ask-past ask-local start-big start-asked start-last start-last-small settings-ask-models settings-ask-app \
-    code update updating updated stuck clips clips-pictures clips-search clips-empty shot pill-shot run emoji preview about newer shutdown shutdown-runs switcher \
-    switcher-icons windows windows-sound folder-menu folder-grid folder-list folders folders-suggest folders-search folders-search-files widget-spaces-bringing carried \
+    code update updating updated stuck clips clips-many clips-pictures clips-search clips-empty shot pill-shot run emoji preview about newer shutdown shutdown-runs switcher \
+    switcher-icons windows windows-sound folder-menu folder-grid folder-list folders-grid folders folders-suggest folders-search folders-search-files widget-spaces-bringing carried \
     quick wifi bluetooth sound power weather calendar menu menu-window menu-windows menu-main menu-timer menu-idle menu-weather menu-quick menu-clock menu-notes menu-apps \
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
@@ -530,7 +530,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Update
         }
-        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
+        "clips" | "clips-many" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
             copy(st);
             if name.ends_with("pictures") {
                 st.sort = Sort::Pictures;
@@ -544,6 +544,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Clips);
             st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
             st.selected = st.newest();
+            if name.ends_with("many") {
+                st.clip_selected = st.clips.iter().take(3).copied().collect();
+            }
             match name {
                 "shot" => What::Shot,
                 "pill-shot" => {

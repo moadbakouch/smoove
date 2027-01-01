@@ -380,12 +380,8 @@ impl App {
         if self.run.hands_off {
             return;
         }
-        let here = self.st.films.screens.iter().find(|s| s.0 == monitor).map(|s| s.1.name.clone()).unwrap_or_default();
-        self.set(|c| {
-            if let Some(i) = c.wallpaper.at(&here) {
-                c.wallpaper.films.remove(i);
-            }
-        });
+        // Windows puts it on all screens.
+        self.set(|c| c.wallpaper.films.clear());
         jobs::set_wallpaper(&self.link, path, self.st.cfg.wallpaper.folder.clone());
     }
     pub fn next_wall(&mut self, monitor: isize) {
@@ -461,11 +457,6 @@ impl App {
                 if let Some(Edit::Image { fit: f, .. }) = &mut self.st.films.edit {
                     *f = fit;
                 }
-                if !self.run.hands_off {
-                    util::thread_sta("wall-fit", move || {
-                        smooth_platform::wallpaper::set_position(fit);
-                    });
-                }
                 self.dirty |= topic::WALL;
             }
             Reel::ImageOn(on) => {
@@ -478,12 +469,10 @@ impl App {
                 if let Some(Edit::Image { path, fit, on }) = self.st.films.edit.take() {
                     if !self.run.hands_off {
                         let target_xy = on.as_deref().and_then(|name| self.st.films.screens.iter().find(|s| s.1.name == name)).map(|s| (s.1.x + s.1.w / 2, s.1.y + s.1.h / 2));
-                        let here = on.clone().or_else(|| self.st.films.screens.iter().find(|s| s.0 == m).map(|s| s.1.name.clone()));
+                        let names = self.screen_names();
                         self.set(|c| {
-                            if let Some(name) = &here {
-                                if let Some(i) = c.wallpaper.at(name) {
-                                    c.wallpaper.films.remove(i);
-                                }
+                            if let Some(name) = &on {
+                                c.wallpaper.clear(name, &names);
                             } else {
                                 c.wallpaper.films.clear();
                             }

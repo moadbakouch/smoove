@@ -337,6 +337,11 @@ impl App {
         let strip: HashSet<isize> = self.stage_mgr.managed_hwnds().into_iter().filter(|h| self.stage_mgr.is_tucked(*h)).collect();
         let was_stage = !want_stage && self.st.cfg.bar.stage.enabled;
         if want_stage {
+            // A switch that is under way would put its windows away after this. And the groups belong to the desktop of now,
+            // which StageFlow does not know while it is off.
+            self.stage_abort_pending();
+            let (cfg, work) = (self.stage_config(), self.stage_work_areas());
+            self.stage_mgr.set_desktop(wins::current_desktop_id(), &[], 0, &cfg, &work, false);
             if !self.st.cfg.bar.stage.enabled {
                 self.stage_for_workspace = true;
                 self.set(|c| c.bar.stage.enabled = true);

@@ -182,9 +182,9 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
             let name = page_info(x).1;
             if on {
                 ui.p.fill(r, 6.0, c.text.alpha(0.08));
-                // The mark slides from page to page.
+                // The mark slides from page to page, inside an area that stays.
                 let h = (r.h * 0.52).round();
-                ui.moving("n", "page", rect(r.x, r.cy() - h / 2.0, 3.0, h), vec![(rect(0.0, 0.0, 3.0, h), 1.5, c.accent)], false);
+                ui.moving("n", "page", sidebar_bg, vec![(rect(r.x - sidebar_bg.x, r.cy() - h / 2.0 - sidebar_bg.y, 3.0, h), 1.5, c.accent)], false);
             }
             ui.spot(r, name, 6.0, Act::Open(What::Settings(x))).role = Role::Radio(on);
             let mut q = r.inset(10.0, 0.0);
@@ -204,9 +204,10 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
 /// The name of a page, after the one it belongs to, and what is on it.
 pub fn title(ui: &mut Ui, r: Rect, parent: Option<Page>, name: &str, sub: &str) {
     let c = ui.c;
-    let before = parent.map(|p| (p, page_info(p).1));
-    let width = |ui: &Ui, size: f32| ui.p.measure(name, size, 600) + before.map_or(0.0, |b| ui.p.measure(b.1, size, 600) + 32.0);
-    let size = [22.0, 19.0].into_iter().find(|s| width(ui, *s) <= r.w).unwrap_or(16.0);
+    let parent = parent.map(|p| (p, page_info(p).1));
+    let width = |size: f32| ui.p.measure(name, size, 600) + parent.map_or(0.0, |b| ui.p.measure(b.1, size, 600) + 32.0);
+    // Without room for both, its own name is the one that matters.
+    let (size, before) = [22.0, 19.0, 16.0].into_iter().find(|s| width(*s) <= r.w).map_or((19.0, None), |s| (s, parent));
     let mut row = rect(r.x, r.y, r.w, 29.0);
     if let Some((page, label)) = before {
         let w = ui.p.measure(label, size, 600) + 2.0;
@@ -366,7 +367,8 @@ pub struct Hit {
 fn collect_hits(ui: &mut Ui, query: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for p in Page::ALL {
-        let mut l = List { ui, a: rect(0.0, 0.0, 600.0, 1e5), mode: Mode::Collect { query, page: p, hits: &mut hits }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None };
+        let mut l =
+            List { ui, a: rect(0.0, 0.0, 600.0, 1e5), mode: Mode::Collect { query, page: p, hits: &mut hits }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None };
         rows(&mut l, p);
     }
     hits.sort_by(|a, b| b.score.cmp(&a.score).then((a.page as usize).cmp(&(b.page as usize))).then(a.seq.cmp(&b.seq)));
@@ -725,16 +727,18 @@ pub struct List<'u, 'a, 'p, 'q> {
     tags: &'static str,
     /// Of the row that is drawn now.
     icon: Option<char>,
+    /// The icon of the next row, where its words are not enough.
+    glyph: Option<char>,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
 impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn normal(ui: &'u mut Ui<'a, 'p>, a: Rect, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None }
+        Self { ui, a, mode: Mode::Normal { dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
     }
     fn single(ui: &'u mut Ui<'a, 'p>, a: Rect, target: usize, dry: bool) -> Self {
-        Self { ui, a, mode: Mode::Single { target, dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None }
+        Self { ui, a, mode: Mode::Single { target, dry }, section: "", seq: 0, in_group: false, sections: 0, tags: "", icon: None, glyph: None }
     }
     fn is_normal(&self) -> bool {
         matches!(self.mode, Mode::Normal { .. })
@@ -749,7 +753,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     /// Whether the next item is shown at all.
     fn begin_item(&mut self, title: &str, sub: &str) -> bool {
         let kw = std::mem::take(&mut self.tags);
-        self.icon = row_icon(kw);
+        self.icon = self.glyph.take().or_else(|| row_icon(kw));
         let idx = self.seq;
         self.seq += 1;
         match &mut self.mode {
@@ -883,7 +887,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         if matches!(act, Act::Open(_)) {
             if let Some(r) = self.card(title, sub, 20.0) {
                 self.ui.p.icon(g::RIGHT, rect(r.right() - ROW_PAD - 14.0, r.y, 14.0, r.h), 11.0, self.ui.c.dim);
-                self.ui.spot(r, title, ROW_RADIUS, act).detail = label.into();
+                self.ui.spot(r, title, ROW_RADIUS, act).detail = [sub, label].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
             }
             return;
         }
@@ -1030,7 +1034,8 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     /// Two columns of switches; single rows among search results.
     fn grid_toggles(&mut self, items: Vec<(char, &'static str, &'static str, bool, Act)>) {
         if !self.is_normal() {
-            for (_, title, kw, on, act) in items {
+            for (gl, title, kw, on, act) in items {
+                self.glyph = Some(gl);
                 self.tags(kw).switch(title, "", on, act);
             }
             return;
@@ -3053,7 +3058,7 @@ fn colour_row(l: &mut List, kind: ColorKind) {
     x -= 4.0;
     for hex in choices.iter().rev() {
         // On a narrow screen some are left out; the picker has them all.
-        if x - 26.0 < q.x {
+        if x - 26.0 < q.x + ROW_ICON + 88.0 {
             break;
         }
         let r = rect(x - 26.0, q.cy() - 13.0, 26.0, 26.0);

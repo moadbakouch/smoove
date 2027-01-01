@@ -1,7 +1,6 @@
 //! SmooveDrop UI (LocalSend v2 compatible LAN file & text sharing).
 //!
-//! Draws the custom left-to-right SmooveDrop wave icon, offline Mobile Store QR code,
-//! inline PC alias editor, incoming transfer Accept/Decline card, nearby devices list,
+//! Draws the offline Mobile Store QR code, inline PC alias editor, incoming transfer Accept/Decline card, nearby devices list,
 //! and live transfer progress bar.
 use crate::state::*;
 use crate::ui::{bytes, *};
@@ -59,7 +58,7 @@ pub fn panel_height(st: &State) -> f32 {
 pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
 
-    // Header: custom left-to-right icon + PC alias (inline rename) + Refresh + Mobile QR
+    // Header: icon + PC alias (inline rename) + Refresh + Mobile QR
     let mut head = a.cut_top(34.0);
     let ico = head.cut_left(26.0).center(22.0, 22.0);
     ui.p.icon(g::DROP, ico, 17.0, if st.cfg.lan_share.enabled { c.accent } else { c.dim });

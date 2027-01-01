@@ -366,17 +366,43 @@ pub fn find_mirror_hwnd() -> Option<isize> {
     }
 }
 
-/// Toggle Always-on-Top (`HWND_TOPMOST` / `HWND_NOTOPMOST`) live on the open `"Phone Mirroring"` window.
-pub fn set_mirror_topmost(topmost: bool) -> bool {
-    let Some(h) = find_mirror_hwnd() else { return false };
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
-    unsafe { SetWindowPos(HWND(h as _), Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok() }
+/// Which phone the programs started here show, by their process. Every window has the same title.
+static SHOWN: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(vec![]);
+
+/// The phone in this window; `None` if it was not started here.
+pub fn serial_of(window: isize) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(crate::util::hwnd(window), Some(&mut pid)) };
+    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    shown.iter().rev().find(|s| s.0 == pid).map(|s| s.1.clone())
+}
+
+/// The window that shows this phone, if there is one yet.
+pub fn find_mirror_of(serial: &str) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    let title = windows::core::HSTRING::from("Phone Mirroring");
+    let mut last = None;
+    // Not forever: windows come and go meanwhile.
+    for _ in 0..32 {
+        let h = unsafe { FindWindowExW(None, last, None, &title) }.ok()?;
+        if serial_of(h.0 as isize).is_some_and(|s| s == serial) {
+            return Some(h.0 as isize);
+        }
+        last = Some(h);
+    }
+    None
+}
+
+/// Keep the window of the phone above the others, or not. It is asked and not waited for: it belongs to another program.
+pub fn set_mirror_topmost(window: isize, topmost: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe { SetWindowPos(crate::util::hwnd(window), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok() }
 }
 
 /// Send an official scrcpy `Alt (+Shift) + VK` keyboard shortcut directly to the `"Phone Mirroring"` window.
-pub fn send_scrcpy_shortcut(vk: u16, shift: bool) -> bool {
-    let Some(h) = find_mirror_hwnd() else { return false };
+pub fn send_scrcpy_shortcut(h: isize, vk: u16, shift: bool) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LMENU, VK_LSHIFT};
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
@@ -456,15 +482,11 @@ pub fn push_files(serial: &str, paths: &[PathBuf]) -> Result<String, String> {
     })
 }
 
-/// Snap the live `"Phone Mirroring"` window to a clean aspect-preserving preset width so resizing never distorts.
-pub fn resize_mirror_window(preset: MirrorSize) -> Result<(), String> {
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
-    let title = windows::core::HSTRING::from("Phone Mirroring");
-    let hwnd = unsafe { FindWindowW(None, &title).unwrap_or(HWND::default()) };
-    if hwnd.0.is_null() {
-        return Err("Phone Mirroring window is not open".into());
-    }
+/// Snap the window of the phone to a clean aspect-preserving preset width so resizing never distorts.
+pub fn resize_mirror_window(window: isize, preset: MirrorSize) -> Result<(), String> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
+    let hwnd = crate::util::hwnd(window);
     let mut rc = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
         return Err("Could not read mirror window size".into());
@@ -479,7 +501,7 @@ pub fn resize_mirror_window(preset: MirrorSize) -> Result<(), String> {
     };
     let target_h = (target_w * aspect).round().clamp(360.0, 1200.0) as i32;
     unsafe {
-        let _ = SetWindowPos(hwnd, None, 0, 0, target_w as i32, target_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, None, 0, 0, target_w as i32, target_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
     Ok(())
 }
@@ -567,7 +589,12 @@ pub fn launch_scrcpy(serial: Option<&str>, preset: &ScrcpyPreset) -> Result<(), 
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map_err(|e| e.to_string())?;
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    shown.push((child.id(), serial.unwrap_or_default().into()));
+    let old = shown.len().saturating_sub(32);
+    shown.drain(..old);
+    drop(shown);
     apply_smoove_icon_to_mirror_window();
     Ok(())
 }

@@ -13,7 +13,6 @@ pub mod child;
 pub mod clipboard;
 pub mod controllers;
 pub mod convert;
-pub mod desktop_widgets;
 pub mod downloads;
 pub mod files;
 pub mod icon;

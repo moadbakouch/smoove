@@ -52,7 +52,9 @@ pub enum Msg {
     /// C4: Live inline video frame & audio playback progress update.
     PreviewMedia(os::preview_media::MediaUpdate),
     /// D: Desktop widget moved/resized or playback button clicked.
-    DesktopWidget(os::desktop_widgets::WidgetEvent),
+    DesktopWidget(crate::desktop_widgets::WidgetEvent),
+    /// The window of the mirrored phone is there: which phone, and the window.
+    Mirror(String, isize),
     /// Stage Manager edge-strip interaction.
     Stage(crate::stage::StageUiEvent),
     /// These files are opened by these programs.
@@ -443,7 +445,7 @@ pub fn phone_push_pick(link: &Link, serial: String) {
 pub fn phone_resize(link: &Link, preset: os::scrcpy::MirrorSize) {
     let link = link.clone();
     thread("phone-resize", move || {
-        if let Err(e) = os::scrcpy::resize_mirror_window(preset) {
+        if let Err(e) = os::scrcpy::find_mirror_hwnd().ok_or("Phone Mirroring window is not open".to_string()).and_then(|h| os::scrcpy::resize_mirror_window(h, preset)) {
             link.send(Msg::PhoneResult(Err(e)));
         }
     });

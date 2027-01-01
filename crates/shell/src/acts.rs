@@ -1179,8 +1179,9 @@ impl App {
                     if !self.stage_activate_hwnd(hwnd) {
                         wins::activate(hwnd);
                     }
-                    let serial = self.st.adb_devices.first().map(|d| d.serial.clone()).unwrap_or_default();
-                    self.attach_mirror_overlay(serial);
+                    // One that an earlier Smoove started: with several phones nobody knows which it shows.
+                    let serial = if let [only] = &self.st.adb_devices[..] { only.serial.clone() } else { String::new() };
+                    crate::mirror_overlay::open(&self.gfx, self.skin(), serial, hwnd);
                 } else if let Some(dev) = self.st.adb_devices.first().cloned() {
                     let serial = dev.serial.clone();
                     jobs::phone_launch(&self.link, Some(dev.serial), self.st.phone_preset.clone());
@@ -1325,8 +1326,8 @@ impl App {
                 jobs::adb_devices(&self.link);
             }
             Act::PhoneLaunch(serial) => {
-                let target_serial = serial.clone().or_else(|| self.st.adb_devices.first().map(|d| d.serial.clone())).unwrap_or_default();
-                jobs::phone_launch(&self.link, serial, self.st.phone_preset.clone());
+                let target_serial = serial.or_else(|| self.st.adb_devices.first().map(|d| d.serial.clone())).unwrap_or_default();
+                jobs::phone_launch(&self.link, Some(target_serial.clone()).filter(|s| !s.is_empty()), self.st.phone_preset.clone());
                 self.attach_mirror_overlay(target_serial);
             }
             Act::PhoneWirelessToggle => {

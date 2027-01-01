@@ -8,6 +8,7 @@
 //! - Full-monitor GPU 3D sideways transition animator with silky 36-step curves & crossfade handover.
 use crate::gfx::Gfx;
 use crate::painter::Bitmap;
+use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -74,8 +75,7 @@ pub struct StageCardSpec {
     pub count: usize,
     pub radius: f32,
     pub scale: f32,
-    pub dark: bool,
-    pub accent: (u8, u8, u8),
+    pub pal: Palette,
     /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
     pub icons: Vec<Rc<Bitmap>>,
 }
@@ -101,8 +101,7 @@ pub struct TransitionFlight {
     pub radius: f32,
     pub from_opacity: f32,
     pub to_opacity: f32,
-    pub dark: bool,
-    pub accent: (u8, u8, u8),
+    pub pal: Palette,
     /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
     pub icons: Vec<Rc<Bitmap>>,
 }
@@ -118,8 +117,7 @@ pub struct DragPreviewSpec {
     pub count: usize,
     pub radius: f32,
     pub scale: f32,
-    pub dark: bool,
-    pub accent: (u8, u8, u8),
+    pub pal: Palette,
     /// Deduplicated app icons for this stage (up to 3 distinct apps, frontmost last so it sits on top).
     pub icons: Vec<Rc<Bitmap>>,
 }
@@ -340,6 +338,9 @@ pub fn project_2axis_3d((w, h): (f32, f32), (px, py): (f32, f32), tilt_y_deg: f3
     (x2 / w_proj + cx, y2 / w_proj + cy)
 }
 
+fn d2d(c: Color) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a }
+}
 fn d2d_color(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a.clamp(0.0, 1.0) }
 }
@@ -379,7 +380,7 @@ fn make_shadow_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, pad: f32, s
 
 /// Paint subtle separation shadow + glass border around one individual layer in a multi-window stack
 /// so dark-on-dark bundled apps (e.g. VS Code + Terminal) never blur together.
-fn make_layer_frame_surface(tree: &DCompTree, lw: f32, lh: f32, rad: f32, scale: f32, dark: bool) -> Result<IDCompositionSurface> {
+fn make_layer_frame_surface(tree: &DCompTree, lw: f32, lh: f32, rad: f32, scale: f32, pal: &Palette) -> Result<IDCompositionSurface> {
     let pad = (10.0 * scale).round();
     let sw = (lw + pad * 2.0).ceil() as u32;
     let sh = (lh + pad * 2.0).ceil() as u32;
@@ -388,7 +389,7 @@ fn make_layer_frame_surface(tree: &DCompTree, lw: f32, lh: f32, rad: f32, scale:
             let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: pad - 3.0, top: pad - 1.0, right: pad + lw + 3.0, bottom: pad + lh + 5.0 }, radiusX: rad + 2.0, radiusY: rad + 2.0 };
             dc.FillRoundedRectangle(&srr, &sh_b);
         }
-        let stroke_col = if dark { d2d_color(255, 255, 255, 0.28) } else { d2d_color(0, 0, 0, 0.20) };
+        let stroke_col = d2d(pal.rim);
         let stroke_w = (1.25 * scale).max(1.0);
         if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
             let inset = stroke_w * 0.5;
@@ -407,8 +408,7 @@ fn make_base_chrome_surface(
     ch: f32,
     rad: f32,
     scale: f32,
-    dark: bool,
-    accent: (u8, u8, u8),
+    pal: Palette,
     count: usize,
     icons: &[Rc<Bitmap>],
     icon_on_right: bool,
@@ -421,7 +421,8 @@ fn make_base_chrome_surface(
     let (ox, oy) = (overhang, overhang);
     tree.create_surface(sw, sh, |dc| unsafe {
         if fallback_fill {
-            let fill = if dark { d2d_color(28, 30, 38, 0.90) } else { d2d_color(244, 245, 250, 0.92) };
+            // Nothing blurs what is behind it, so it is never as clear as the glass can be.
+            let fill = d2d(pal.solid.alpha(pal.tint.0.a.clamp(0.6, 0.94)));
             if let Ok(b) = dc.CreateSolidColorBrush(&fill, None) {
                 let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox, top: oy, right: ox + cw, bottom: oy + ch }, radiusX: rad, radiusY: rad };
                 dc.FillRoundedRectangle(&rr, &b);
@@ -435,7 +436,7 @@ fn make_base_chrome_surface(
 
         // For single-window cards draw the full outer glass rim; multi-window stacks draw per-layer rims!
         if stacked_layers <= 1 || fallback_fill {
-            let stroke_col = if dark { d2d_color(255, 255, 255, 0.24) } else { d2d_color(0, 0, 0, 0.16) };
+            let stroke_col = d2d(pal.rim);
             let stroke_w = (1.25 * scale).max(1.0);
             if let Ok(brush) = dc.CreateSolidColorBrush(&stroke_col, None) {
                 let inset = stroke_w * 0.5;
@@ -460,12 +461,12 @@ fn make_base_chrome_surface(
                     let srr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 2.5, top: iy, right: ix + isz + 2.5, bottom: iy + isz + 4.5 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
                     dc.FillRoundedRectangle(&srr, &sh_b);
                 }
-                let plate = if dark { d2d_color(24, 24, 30, 0.90) } else { d2d_color(250, 250, 253, 0.94) };
+                let plate = d2d(pal.solid.alpha(0.92));
                 if let Ok(pb) = dc.CreateSolidColorBrush(&plate, None) {
                     let prr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 3.0, top: iy - 3.0, right: ix + isz + 3.0, bottom: iy + isz + 3.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
                     dc.FillRoundedRectangle(&prr, &pb);
                 }
-                let rim = if dark { d2d_color(255, 255, 255, 0.22) } else { d2d_color(0, 0, 0, 0.14) };
+                let rim = d2d(pal.rim);
                 if let Ok(rb) = dc.CreateSolidColorBrush(&rim, None) {
                     let prr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ix - 3.0, top: iy - 3.0, right: ix + isz + 3.0, bottom: iy + isz + 3.0 }, radiusX: isz * 0.26, radiusY: isz * 0.26 };
                     dc.DrawRoundedRectangle(&prr, &rb, (1.0 * scale).max(1.0), None);
@@ -478,11 +479,11 @@ fn make_base_chrome_surface(
             let bsz = (22.0 * scale).round();
             let bx = if icon_on_right { ox + (6.0 * scale) } else { ox + cw - bsz - (6.0 * scale) };
             let by = oy + (6.0 * scale);
-            if let Ok(ab) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.95), None) {
+            if let Ok(ab) = dc.CreateSolidColorBrush(&d2d(pal.accent), None) {
                 let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: bx, top: by, right: bx + bsz, bottom: by + bsz }, radiusX: bsz * 0.5, radiusY: bsz * 0.5 };
                 dc.FillRoundedRectangle(&rr, &ab);
             }
-            if let Ok(fb) = dc.CreateSolidColorBrush(&d2d_color(18, 18, 22, 0.95), None) {
+            if let Ok(fb) = dc.CreateSolidColorBrush(&d2d(pal.on_accent), None) {
                 let u = bsz * 0.19;
                 let (cx, cy) = (bx + bsz * 0.5, by + bsz * 0.5);
                 let back = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - u * 1.1, top: cy - u * 1.2, right: cx + u * 0.7, bottom: cy + u * 0.6 }, radiusX: 1.5, radiusY: 1.5 };
@@ -522,18 +523,18 @@ fn make_snapshot_surface(tree: &DCompTree, w: f32, h: f32, rad: f32, bmp: &Bitma
 }
 
 /// Paint a separate 3D-aligned accent glow rim surface whose opacity animates `0.0 <-> 1.0` smoothly on hover/drag!
-fn make_hover_rim_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, scale: f32, accent: (u8, u8, u8)) -> Result<IDCompositionSurface> {
+fn make_hover_rim_surface(tree: &DCompTree, cw: f32, ch: f32, rad: f32, scale: f32, accent: Color) -> Result<IDCompositionSurface> {
     let overhang = (10.0 * scale).round();
     let sw = (cw + overhang * 2.0).ceil() as u32;
     let sh = (ch + overhang * 2.0).ceil() as u32;
     let (ox, oy) = (overhang, overhang);
     tree.create_surface(sw, sh, |dc| unsafe {
         let stroke_w = (2.5 * scale).max(2.0);
-        if let Ok(glow) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.32), None) {
+        if let Ok(glow) = dc.CreateSolidColorBrush(&d2d(accent.alpha(0.32)), None) {
             let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox - 1.5, top: oy - 1.5, right: ox + cw + 1.5, bottom: oy + ch + 1.5 }, radiusX: rad + 1.5, radiusY: rad + 1.5 };
             dc.DrawRoundedRectangle(&rr, &glow, stroke_w * 2.2, None);
         }
-        if let Ok(brush) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.96), None) {
+        if let Ok(brush) = dc.CreateSolidColorBrush(&d2d(accent.alpha(0.96)), None) {
             let inset = stroke_w * 0.5;
             let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: ox + inset, top: oy + inset, right: ox + cw - inset, bottom: oy + ch - inset }, radiusX: rad, radiusY: rad };
             dc.DrawRoundedRectangle(&rr, &brush, stroke_w, None);
@@ -659,8 +660,7 @@ struct StripCardNode {
     hovered: bool,
     dimmed: bool,
     count: usize,
-    dark: bool,
-    accent: (u8, u8, u8),
+    pal: Palette,
 }
 
 fn anchor_pos(r: Rect, pivot_x: f32) -> (f32, f32) {
@@ -764,8 +764,7 @@ impl StageStripScene {
                     && (n.pivot_x - spec.pivot_x).abs() < 0.05
                     && (!n.fallback_fill || n.fallback_retries >= 8)
                     && n.count == spec.count
-                    && n.dark == spec.dark
-                    && n.accent == spec.accent
+                    && n.pal == spec.pal
             });
 
             match (existing, same_content) {
@@ -818,8 +817,7 @@ impl StageStripScene {
                                     node.rect.h.max(32.0),
                                     spec.radius,
                                     spec.scale,
-                                    spec.dark,
-                                    spec.accent,
+                                    spec.pal,
                                     spec.count,
                                     &spec.icons,
                                     spec.pivot_x > 0.5,
@@ -909,7 +907,7 @@ impl StageStripScene {
             // Add crisp per-layer glass rim ON TOP of the thumbnail so dark-on-dark stacked apps stay clearly separated!
             if layers > 1 && tree.has_d2d {
                 let pad = (10.0 * spec.scale).round();
-                if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, w_each, h_each, spec.radius, spec.scale, spec.dark)) {
+                if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, w_each, h_each, spec.radius, spec.scale, &spec.pal)) {
                     unsafe {
                         let _ = lv.SetContent(&ls);
                         let _ = lv.SetOffsetX2(fx - pad);
@@ -926,10 +924,9 @@ impl StageStripScene {
         let mut hover_rim = None;
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
-            if let (Ok(ch_vis), Ok(ch_surf)) = (
-                unsafe { tree.dev.CreateVisual() },
-                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count, &spec.icons, spec.pivot_x > 0.5, layers, fallback_fill),
-            ) {
+            if let (Ok(ch_vis), Ok(ch_surf)) =
+                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.pal, spec.count, &spec.icons, spec.pivot_x > 0.5, layers, fallback_fill))
+            {
                 unsafe {
                     let _ = ch_vis.SetContent(&ch_surf);
                     let _ = ch_vis.SetOffsetX2(-overhang);
@@ -939,7 +936,7 @@ impl StageStripScene {
                 chrome_vis = Some(ch_vis);
             }
             // Pre-rendered separate hover glow rim (smoothly animated opacity on hover -> zero blink!).
-            if let (Ok(hr_vis), Ok(hr_surf)) = (unsafe { tree.dev.CreateVisual() }, make_hover_rim_surface(tree, cw, ch, spec.radius, spec.scale, spec.accent)) {
+            if let (Ok(hr_vis), Ok(hr_surf)) = (unsafe { tree.dev.CreateVisual() }, make_hover_rim_surface(tree, cw, ch, spec.radius, spec.scale, spec.pal.accent)) {
                 unsafe {
                     let _ = hr_vis.SetContent(&hr_surf);
                     let _ = hr_vis.SetOffsetX2(-overhang);
@@ -1011,8 +1008,7 @@ impl StageStripScene {
             hovered: spec.hovered,
             dimmed: spec.dimmed,
             count: spec.count,
-            dark: spec.dark,
-            accent: spec.accent,
+            pal: spec.pal,
         })
     }
 
@@ -1125,8 +1121,7 @@ impl StageTransitionScene {
             if content_vis.is_none() {
                 thumb = attach_cropped_thumb(self.win, tree, &root, f.source_hwnd, f.crop, rect(0.0, 0.0, base_w, base_h), f.radius, 1.0);
                 if thumb.is_none() && tree.has_d2d {
-                    if let (Ok(cv), Ok(cs)) =
-                        (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.dark, f.accent, f.icons.len().max(1), &f.icons, false, 1, true))
+                    if let (Ok(cv), Ok(cs)) = (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, base_w, base_h, f.radius, 1.0, f.pal, f.icons.len().max(1), &f.icons, false, 1, true))
                     {
                         unsafe {
                             let _ = cv.SetContent(&cs);
@@ -1332,10 +1327,9 @@ impl StageTransitionScene {
         if tree.has_d2d {
             let overhang = (10.0 * spec.scale).round();
             let icon_on_right = spec.tilt_y_deg < -0.5;
-            if let (Ok(cv), Ok(cs)) = (
-                unsafe { tree.dev.CreateVisual() },
-                make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.dark, spec.accent, spec.count.max(1), &spec.icons, icon_on_right, 1, thumb.is_none()),
-            ) {
+            if let (Ok(cv), Ok(cs)) =
+                (unsafe { tree.dev.CreateVisual() }, make_base_chrome_surface(tree, cw, ch, spec.radius, spec.scale, spec.pal, spec.count.max(1), &spec.icons, icon_on_right, 1, thumb.is_none()))
+            {
                 unsafe {
                     let _ = cv.SetContent(&cs);
                     let _ = cv.SetOffsetX2(-overhang);
@@ -1343,7 +1337,7 @@ impl StageTransitionScene {
                     let _ = root.AddVisual(&cv, false, None);
                 }
             }
-            if let (Ok(rv), Ok(rs)) = (unsafe { tree.dev.CreateVisual() }, make_hover_rim_surface(tree, cw, ch, spec.radius, spec.scale, spec.accent)) {
+            if let (Ok(rv), Ok(rs)) = (unsafe { tree.dev.CreateVisual() }, make_hover_rim_surface(tree, cw, ch, spec.radius, spec.scale, spec.pal.accent)) {
                 unsafe {
                     let _ = rv.SetContent(&rs);
                     let _ = rv.SetOffsetX2(-overhang);
@@ -1424,7 +1418,8 @@ impl StageTransitionScene {
 
     /// Show a sleek persistent frosted-glass glowing drop zone along the Stage Strip while dragging
     /// any active window toward the edge to park it in Stage Manager (reused in place -> zero flicker!).
-    pub fn show_drop_zone(&mut self, gfx: &Gfx, zone: Rect, radius: f32, scale: f32, accent: (u8, u8, u8), dark: bool) {
+    pub fn show_drop_zone(&mut self, gfx: &Gfx, zone: Rect, radius: f32, scale: f32, pal: &Palette) {
+        let accent = pal.accent;
         if !self.ensure_tree(gfx) || zone.w < 40.0 || zone.h < 60.0 {
             return;
         }
@@ -1439,15 +1434,15 @@ impl StageTransitionScene {
         let Ok(vis) = (unsafe { tree.dev.CreateVisual() }) else { return };
         let (zw, zh) = (zone.w.ceil().max(1.0), zone.h.ceil().max(1.0));
         let surf = tree.create_surface(zw as u32, zh as u32, |dc| unsafe {
-            let fill = if dark { d2d_color(accent.0, accent.1, accent.2, 0.16) } else { d2d_color(accent.0, accent.1, accent.2, 0.14) };
+            let fill = d2d(accent.alpha(0.15));
             let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 2.0, top: 2.0, right: zw - 2.0, bottom: zh - 2.0 }, radiusX: radius, radiusY: radius };
             if let Ok(fb) = dc.CreateSolidColorBrush(&fill, None) {
                 dc.FillRoundedRectangle(&rr, &fb);
             }
-            if let Ok(glow) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.34), None) {
+            if let Ok(glow) = dc.CreateSolidColorBrush(&d2d(accent.alpha(0.34)), None) {
                 dc.DrawRoundedRectangle(&rr, &glow, (5.0 * scale).max(4.0), None);
             }
-            if let Ok(rim) = dc.CreateSolidColorBrush(&d2d_color(accent.0, accent.1, accent.2, 0.92), None) {
+            if let Ok(rim) = dc.CreateSolidColorBrush(&d2d(accent.alpha(0.92)), None) {
                 dc.DrawRoundedRectangle(&rr, &rim, (2.2 * scale).max(2.0), None);
             }
         });

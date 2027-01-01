@@ -1,19 +1,36 @@
 //! Live window Peek: shows a hovered window in its real place and size while dimming the rest.
 //! Both windows are click-through, non-activating, excluded from Peek/Win+Tab, and automatically
 //! destroyed by Windows if Smoove exits.
+use smooth_core::color::{Color, Palette};
 use smooth_platform::util::hwnd;
 use std::sync::Once;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetStockObject, InvalidateRect, BLACK_BRUSH, HBRUSH, HDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("SmoovePeek");
 static REGISTERED: Once = Once::new();
 
+/// Marks that a colour was chosen: black is 0 too.
+const CHOSEN: isize = 1 << 32;
+
 unsafe extern "system" fn peek_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_ERASEBKGND {
+        let c = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) };
+        if c & CHOSEN != 0 {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetClientRect(h, &mut r);
+                let b = CreateSolidBrush(COLORREF(c as u32));
+                FillRect(HDC(w.0 as _), &r, b);
+                let _ = DeleteObject(b.into());
+            }
+            return LRESULT(1);
+        }
+    }
     unsafe { DefWindowProcW(h, m, w, l) }
 }
 
@@ -69,7 +86,7 @@ impl Peek {
     }
 
     /// Show `src_hwnd` in its real visible frame, directly below `below_hwnd` (our bar/previews window).
-    pub fn show(&mut self, src_hwnd: isize, below_hwnd: isize) -> bool {
+    pub fn show(&mut self, src_hwnd: isize, below_hwnd: isize, c: &Palette) -> bool {
         if src_hwnd == 0 {
             self.hide();
             return false;
@@ -107,6 +124,13 @@ impl Peek {
 
             let preview = hwnd(self.preview);
             let scrim = hwnd(self.scrim);
+            // The veil over the rest has the colour of the glass.
+            let veil = if c.dark { c.solid.mix(Color::BLACK, 0.5) } else { c.solid };
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as isize;
+            let veil = CHOSEN | q(veil.b) << 16 | q(veil.g) << 8 | q(veil.r);
+            if SetWindowLongPtrW(scrim, GWLP_USERDATA, veil) != veil {
+                let _ = InvalidateRect(Some(scrim), None, true);
+            }
             let Ok(thumb) = DwmRegisterThumbnail(preview, src) else {
                 self.hide();
                 return false;

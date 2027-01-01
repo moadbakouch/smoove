@@ -67,9 +67,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, super::live::height(st).min(max)),
             Island::Spaces => {
-                let stage_warn = if st.cfg.bar.stage.enabled { 56.0 } else { 0.0 };
                 let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
-                (416.0, (PAD * 2.0 + 34.0 + 34.0 + stage_warn + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
+                (416.0, (PAD * 2.0 + 34.0 + 34.0 + bar_row + 48.0 + if st.spaces.is_empty() { 114.0 } else { st.spaces.len() as f32 * SPACE }).min(max).min(620.0))
             }
             Island::Apps => {
                 let n = st.dock_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -372,22 +371,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.text(tr("Minimize other windows when switching"), rect(opt_r.x, opt_r.y, opt_r.w - 48.0, opt_r.h), 12.0, 400, c.dim);
             ui.toggle(opt_r, 0.0, 12.0, hide_others, tr("Minimize other windows when switching"), Act::Set(std::rc::Rc::new(|c| c.bar.space_hide_others ^= true)));
 
-            let stage_on = st.cfg.bar.stage.enabled;
-            if stage_on {
-                let warn_r = a.cut_top(48.0);
-                a.cut_top(8.0);
-                ui.p.fill(warn_r, 12.0, c.warn.alpha(0.14));
-                ui.p.stroke(warn_r, 12.0, 1.0, c.warn.alpha(0.45));
-                let mut wr = warn_r.inset(11.0, 7.0);
-                ui.p.icon(g::INFO, wr.cut_left(22.0), 15.0, c.warn);
-                wr.cut_left(6.0);
-                ui.p.text(
-                    tr("StageFlow is on. Opening a workspace will turn it off, and saving is disabled."),
-                    wr,
-                    smooth_compose::TextStyle { size: 11.8, weight: 500, align: smooth_compose::Align::Left, color: c.text, wrap: true },
-                );
-            }
-
             if let Some((bid, done, total)) = st.space_bringing {
                 let prog_r = a.cut_top(38.0);
                 a.cut_top(6.0);
@@ -404,21 +387,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
 
             let mut foot = a.cut_bottom(48.0);
             foot.cut_top(12.0);
-            if stage_on {
-                // Saving a workspace is disabled while StageFlow is active so tucked windows are never saved broken.
-                ui.p.fill(foot, 11.0, c.well);
-                ui.p.stroke(foot, 11.0, 1.0, c.line.alpha(c.line.a * 0.5));
-                ui.center(tr("Turn off StageFlow to save a workspace"), foot, 12.0, 500, c.faint);
-                let ds = ui.spot(foot, tr("Turn off StageFlow to save a workspace"), 11.0, Act::None);
-                ds.glow = None;
-                ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
-            } else {
-                let label = tr("Save what is open");
-                let w = ui.p.measure(label, 13.0, 600) + 32.0;
-                ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
-                foot.cut_right(8.0);
-                ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
-            }
+            let label = tr("Save what is open");
+            let w = ui.p.measure(label, 13.0, 600) + 32.0;
+            ui.button(foot.cut_right(w), None, label, Kind::Primary, Act::Submit(Field::SpaceName));
+            foot.cut_right(8.0);
+            ui.field(foot, Field::SpaceName, tr("Name"), None, 13.0);
             if st.spaces.is_empty() {
                 ui.empty(a, g::SPACES, tr("Arrange your windows, then save them"), tr("One click brings them all back"));
             } else {
@@ -475,7 +448,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let windows = plural(n as u64, "window", "windows", ["fenêtre", "fenêtres"]);
     let stage_on = st.cfg.bar.stage.enabled;
     let card_spot = ui.spot(r, &format!("{}, {windows}", s.name), 16.0, Act::SpaceOpen(s.id));
-    if stage_on {
+    if stage_on && s.stage.is_none() {
         card_spot.tip = Some(tr("Opening this workspace will turn off StageFlow").into());
     }
     for (glyph, label, act) in [(g::DELETE, tr("Delete"), Act::SpaceDelete(s.id, false)), (g::EDIT, tr("Rename"), Act::SpaceRename(Some(s.id)))] {
@@ -483,14 +456,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
         ui.icon_button(b, glyph, label, act).tip = Some(label.into());
     }
     let save_b = a.cut_right(32.0).center(30.0, 30.0);
-    if stage_on {
-        ui.p.icon(g::SAVE, save_b, 14.0, c.faint.alpha(0.45));
-        let ds = ui.spot(save_b, tr("Turn off StageFlow to save a workspace"), 9.0, Act::None);
-        ds.glow = None;
-        ds.tip = Some(tr("Turn off StageFlow to save a workspace").into());
-    } else {
-        ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
-    }
+    ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
     a.cut_right(8.0);
     let on = st.space_now == Some(s.id);
     ui.text(&s.name, rect(a.x, r.y + 10.0, a.w, 20.0), 13.5, 600, if on { c.accent } else { c.text });
@@ -1099,21 +1065,40 @@ mod app_media_tests {
     }
 
     #[test]
-    fn workspaces_disables_saving_and_warns_when_stage_manager_is_on() {
+    fn workspaces_allows_saving_and_warns_only_for_legacy_when_stage_manager_is_on() {
         let gfx = crate::views::switcher::tests::test_gfx();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
         let mut cfg = smooth_core::config::Config::default();
         cfg.bar.stage.enabled = true;
         let mut st = State::new(cfg, look);
-        st.spaces.push(Space { id: 1, name: "Coding".into(), windows: vec![] });
+        st.spaces.push(Space { id: 1, name: "Legacy".into(), windows: vec![], stage: None });
+        st.spaces.push(Space { id: 2, name: "StageFlow".into(), windows: vec![], stage: Some(smooth_core::spaces::SpaceStage { enabled: true, groups: vec![] }) });
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         let what = What::Widget(Island::Spaces);
         let s = size(&st, ctx, &what);
         let mut out = None;
-        gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| out = Some(crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1)))).unwrap();
+        let mut body_out = None;
+        gfx.offscreen(s.0.ceil() as u32, s.1.ceil() as u32, 1.0, |p| {
+            let o = crate::render::view(p, &st, ctx, &what, rect(0.0, 0.0, s.0, s.1));
+            if let Some((br, bh)) = o.body {
+                p.inner(rect(br.x, br.y, br.w, bh), |p| {
+                    let mut bui = Ui::new(p, &st, ctx);
+                    body(&mut bui, &what);
+                    body_out = Some(bui.out);
+                });
+            }
+            out = Some(o);
+        })
+        .unwrap();
         let spots = out.unwrap().spots;
-        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::Submit(Field::SpaceName))), "Save button must be disabled while Stage Manager is on");
-        assert!(!spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(_))), "Workspace overwrite must be disabled while Stage Manager is on");
+        assert!(spots.iter().any(|sp| matches!(sp.act, Act::Submit(Field::SpaceName))), "Save button must be enabled while StageFlow is on");
+        let body_spots = body_out.unwrap().spots;
+        assert!(body_spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(1))), "Workspace overwrite must be enabled while StageFlow is on");
+        assert!(body_spots.iter().any(|sp| matches!(sp.act, Act::SpaceUpdate(2))), "StageFlow workspace overwrite must be enabled");
+        let legacy_open = body_spots.iter().find(|sp| matches!(sp.act, Act::SpaceOpen(1))).unwrap();
+        assert_eq!(legacy_open.tip.as_deref(), Some(tr("Opening this workspace will turn off StageFlow")));
+        let stage_open = body_spots.iter().find(|sp| matches!(sp.act, Act::SpaceOpen(2))).unwrap();
+        assert_eq!(stage_open.tip, None, "StageFlow workspace must not warn about turning off StageFlow");
     }
 
     #[test]

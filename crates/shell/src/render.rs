@@ -1269,7 +1269,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     let space = |id, name: &str, apps: &[&str]| {
         let windows = apps.iter().map(|a| smooth_core::spaces::Kept { app: a.to_string(), ..Default::default() }).collect();
-        smooth_core::spaces::Space { id, name: name.into(), windows }
+        smooth_core::spaces::Space { id, name: name.into(), windows, stage: None }
     };
     st.spaces = vec![
         space(1, "Work", &["MSEdge", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "MSEdge"]),

@@ -236,10 +236,25 @@ impl App {
             Act::DesktopNextWallpaper => {
                 self.next_wall(at.monitor);
             }
-            Act::DesktopWindowsMenu | Act::ShellWindowsMenu => {
+            Act::ShellWindowsMenu => {
                 let (x, y) = if self.st.shell_click != (0, 0) { self.st.shell_click } else { self.st.desktop_click };
+                let select = if self.st.desktop_icon_selected && !self.st.explorer_files.is_empty() {
+                    smooth_platform::shell_menu::ClassicSelect::DesktopIcon
+                } else if self.st.explorer_files.len() == 1 && !self.st.cfg.general.explorer_normal_click {
+                    smooth_platform::shell_menu::ClassicSelect::ExplorerItem
+                } else {
+                    smooth_platform::shell_menu::ClassicSelect::None
+                };
                 self.close_menu();
                 util::thread("shell-win-menu", move || {
+                    std::thread::sleep(Duration::from_millis(35));
+                    smooth_platform::shell_menu::send_windows_classic_right_click(x, y, select);
+                });
+            }
+            Act::DesktopWindowsMenu | Act::ShellWindows11Menu => {
+                let (x, y) = if self.st.shell_click != (0, 0) { self.st.shell_click } else { self.st.desktop_click };
+                self.close_menu();
+                util::thread("shell-win11-menu", move || {
                     std::thread::sleep(Duration::from_millis(35));
                     smooth_platform::shell_menu::send_windows_right_click(x, y);
                 });

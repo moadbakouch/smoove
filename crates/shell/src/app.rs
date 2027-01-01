@@ -24,7 +24,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, winkey, wins};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -518,7 +518,7 @@ pub struct App {
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
     stage_snapshots: HashMap<isize, Rc<Bitmap>>,
     /// Windows parked off-screen when optional `stage.live_previews` is on: `hwnd -> (orig_monitor, orig_vis_rect, orig_maximized)`.
-    stage_offscreen: HashMap<isize, (isize, Rect, bool)>,
+    pub(crate) stage_offscreen: HashMap<isize, (isize, Rect, bool)>,
     /// Timestamp of each window's most recent `restore_silent` so rapid re-tucks don't BitBlt a half-painted frame.
     stage_last_restore: HashMap<isize, Instant>,
     /// Last StageFlow switch `(monitor, group_id, at)` to coalesce insane rapid duplicate clicks.
@@ -527,6 +527,10 @@ pub struct App {
     pub switch_stages_all: Vec<SwitchStage>,
     /// Set briefly when StageFlow is turned off automatically by opening a saved Workspace.
     pub stage_off_for_workspace: bool,
+    /// Set briefly when StageFlow is turned on automatically by opening a StageFlow Workspace.
+    pub stage_for_workspace: bool,
+    /// Monitors whose Stage Strip is currently shown on screen (used for snapshot strip-occlusion gating).
+    stage_strip_visible: HashSet<isize>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -742,6 +746,8 @@ impl App {
             stage_last_switch: None,
             switch_stages_all: Vec::new(),
             stage_off_for_workspace: false,
+            stage_for_workspace: false,
+            stage_strip_visible: HashSet::new(),
             voice_seq: 0,
             voice_recorder: None,
             voice_wake: None,
@@ -3104,7 +3110,7 @@ impl App {
                 self.leave_switcher(h);
             }
         }
-        if stage_enabled && refresh_pairs && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off {
+        if stage_enabled && refresh_pairs && !desk_changed && !self.game && !self.run.trial && !self.run.hands_off && !self.bringing.as_ref().is_some_and(|b| b.stage.is_some()) {
             let snap = self.stage_snapshot();
             let (pend_restore, pend_tuck) = self.stage_pending_lists();
             self.stage_mgr.sync_windows_with_pending(&snap, &self.st.cfg.bar.stage.excluded, self.st.cfg.bar.stage.grouping, &pend_restore, &pend_tuck);
@@ -3294,7 +3300,7 @@ impl App {
         } else {
             self.take_over();
             // Never re-engage StageFlow or reload multi-GB local models into VRAM during a brief `Win` key press in a game!
-            if self.called.is_none() && self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
+            if self.called.is_none() && self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off && !self.bringing.as_ref().is_some_and(|b| b.stage.is_some()) {
                 if !self.stage_mgr.is_current_desktop_engaged() {
                     self.stage_engage();
                 } else {
@@ -5984,22 +5990,25 @@ impl App {
         if was.bar.stage != now.bar.stage {
             self.reserve();
             if was.bar.stage.enabled != now.bar.stage.enabled {
-                let for_ws = std::mem::take(&mut self.stage_off_for_workspace);
+                let for_ws_off = std::mem::take(&mut self.stage_off_for_workspace);
+                let for_ws_on = std::mem::take(&mut self.stage_for_workspace);
                 if now.bar.stage.enabled {
-                    self.stage_engage();
-                    if !self.run.trial && !self.run.hands_off && !self.game {
-                        self.notify_self("toggle-stage", tr("StageFlow is on"), tr("Alt + Tab now switches stages. Drag cards from the edge to group apps."), 5, To::SelfToggle, None);
-                        // Offer the 8-step ELI5 StageFlow tutorial automatically once on very first enable.
-                        if !self.st.seen.iter().any(|s| s.starts_with("stageflow-")) {
-                            let mon = self.here();
-                            self.tour_go(Round::StageFlow, crate::acts::At { monitor: mon, slot: Slot::Pop, from: Rect::default(), x: 0.0, y: 0.0 });
+                    if !for_ws_on {
+                        self.stage_engage();
+                        if !self.run.trial && !self.run.hands_off && !self.game {
+                            self.notify_self("toggle-stage", tr("StageFlow is on"), tr("Alt + Tab now switches stages. Drag cards from the edge to group apps."), 5, To::SelfToggle, None);
+                            // Offer the 8-step ELI5 StageFlow tutorial automatically once on very first enable.
+                            if !self.st.seen.iter().any(|s| s.starts_with("stageflow-")) {
+                                let mon = self.here();
+                                self.tour_go(Round::StageFlow, crate::acts::At { monitor: mon, slot: Slot::Pop, from: Rect::default(), x: 0.0, y: 0.0 });
+                            }
                         }
                     }
                 } else {
                     self.stage_disengage();
                     if !self.run.trial && !self.run.hands_off && !self.game {
                         let body =
-                            if for_ws { tr("Turned off for your workspace. Alt + Tab now switches single windows.") } else { tr("All windows are back. Alt + Tab now switches single windows.") };
+                            if for_ws_off { tr("Turned off for your workspace. Alt + Tab now switches single windows.") } else { tr("All windows are back. Alt + Tab now switches single windows.") };
                         self.notify_self("toggle-stage", tr("StageFlow is off"), body, 4, To::SelfToggle, None);
                     }
                 }
@@ -6711,6 +6720,100 @@ impl App {
         self.stage_animate_and_execute(fx, active_mon, None);
     }
 
+    pub(crate) fn apply_workspace_stage_actions(&mut self, stage: &smooth_core::spaces::SpaceStage, got: &[Option<isize>], target_geoms: &[Option<smooth_core::stage::WindowGeometry>]) {
+        let snap = self.stage_snapshot();
+        let work = self.stage_work_areas();
+        let cfg = self.stage_config();
+        let hide_others = self.st.cfg.bar.space_hide_others;
+        let fx = self.stage_mgr.apply_workspace_stage(stage, got, target_geoms, &snap, &cfg, &work, hide_others);
+        wins::sync_stage_transitions(&self.stage_mgr.managed_hwnds(), true);
+
+        // Keep Windows' `rcNormalPosition` aligned with saved pre-tuck rects for already-minimized parked windows.
+        for (idx, h_opt) in got.iter().enumerate() {
+            let Some(h) = *h_opt else { continue };
+            if !fx.restore.contains(&h) && !fx.tuck.contains(&h) && wins::is_iconic(h) {
+                if let Some(gm) = target_geoms.get(idx).copied().flatten().filter(|g| !g.maximized) {
+                    let _ = wins::set_minimized_placement(h, gm.rect, Some(gm.insets));
+                }
+            }
+        }
+
+        let live_previews = self.st.cfg.bar.stage.live_previews;
+        let now = Instant::now();
+        let tuck_until = now + Duration::from_millis(400);
+        let restore_until = now + Duration::from_millis(450);
+
+        for &h in &fx.tuck {
+            self.stage_snapshots.remove(&h);
+            let ok = if live_previews {
+                if !self.stage_offscreen.contains_key(&h) {
+                    let mon = self.stage_mgr.group_for_hwnd(h).map(|(m, _)| m).or_else(|| self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor)).unwrap_or(0);
+                    if let Some(gm) = self.stage_mgr.remembered_geometry(h) {
+                        self.stage_offscreen.insert(h, (mon, gm.rect, gm.maximized));
+                    } else if let Some((vis_r, max)) = wins::frame_info(h).filter(|(r, _)| r.x > -16000.0 && r.y > -16000.0 && r.w >= 40.0) {
+                        self.stage_offscreen.insert(h, (mon, vis_r, max));
+                    }
+                }
+                wins::park_offscreen_silent(h)
+            } else {
+                wins::tuck_silent(h)
+            };
+            if !ok {
+                self.stage_offscreen.remove(&h);
+                self.stage_mgr.mark_unmanaged(h);
+            } else {
+                self.stage_pending_restore.retain(|&(x, _)| x != h);
+                self.stage_pending_tuck.retain(|&(x, _)| x != h);
+                self.stage_pending_tuck.push((h, tuck_until));
+            }
+        }
+
+        for &(h, r) in &fx.place {
+            self.stage_offscreen.remove(&h);
+            if !fx.restore.contains(&h) {
+                let _ = wins::place_visible_rect(h, r, false);
+            }
+        }
+
+        let mut ordered_restore: Vec<isize> = fx.restore.iter().copied().filter(|&h| Some(h) != fx.focus).collect();
+        if let Some(f) = fx.focus {
+            if fx.restore.contains(&f) {
+                ordered_restore.push(f);
+            }
+        }
+        for h in ordered_restore {
+            let off_saved = self.stage_offscreen.remove(&h);
+            let geom = self.stage_mgr.remembered_geometry(h);
+            let explicit = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
+            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect)).or_else(|| off_saved.filter(|(_, _, m)| !m).map(|(_, r, _)| r));
+            let insets = geom.map(|g| g.insets);
+            let restore_max = explicit.is_none() && (geom.is_some_and(|g| g.maximized) || (geom.is_none() && off_saved.is_some_and(|(_, _, m)| m)));
+            let _ = wins::restore_silent(h, Some(h) == fx.focus && !self.run.hands_off, target, insets, restore_max);
+            self.stage_pending_tuck.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.retain(|&(x, _)| x != h);
+            self.stage_pending_restore.push((h, restore_until));
+            self.stage_snapshots.remove(&h);
+        }
+
+        if !self.run.hands_off {
+            for s in &self.screens {
+                if let Some(g) = self.stage_mgr.active_group(s.m.id) {
+                    let stack: Vec<isize> = g.windows.iter().copied().filter(|h| !fx.restore.contains(h) && Some(*h) != fx.focus).collect();
+                    if !stack.is_empty() {
+                        wins::bring_stack_to_front(&stack);
+                    }
+                }
+            }
+            if let Some(f) = fx.focus {
+                if !fx.restore.contains(&f) {
+                    wins::activate(f);
+                }
+            }
+        }
+        self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(320));
+        self.stage_sync_strips();
+    }
+
     fn save_stage_sizes(&mut self) {
         if !self.st.cfg.bar.stage.enabled || !self.st.cfg.bar.stage.remember_sizes {
             return;
@@ -6765,6 +6868,7 @@ impl App {
         self.stage_pending_tuck.clear();
         self.stage_snapshots.clear();
         self.stage_last_restore.clear();
+        self.stage_strip_visible.clear();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
         // Restore any off-screen live-preview windows first so no window can ever remain off-screen.
@@ -6826,6 +6930,7 @@ impl App {
             || self.stage_wait.is_some()
             || self.stage_in_flight.contains(&h)
             || self.stage_focus_guard.is_some_and(|t| t > Instant::now())
+            || self.bringing.as_ref().is_some_and(|b| b.stage.is_some())
             || h == self.st.desk
             || self.stage_host.is_own_window(h)
         {
@@ -6953,8 +7058,8 @@ impl App {
 
         // Capture exact visible geometry, DWM border insets, maximized state & an immutable frozen snapshot
         // BEFORE tucking outgoing windows so they later restore to the exact pixel with ZERO blink!
-        // Only capture desktop `BitBlt` when tucking a single unobstructed foreground window whose rect does not
-        // intersect a currently visible Stage Strip (prevents baking occluding windows or the strip into snapshots).
+        // Check per-window higher-Z occlusion against `self.st.wins` and gate strip overlap on `strip_visible`
+        // so hidden `Auto`/`EdgeOnly` strips never block left-half split-screen snapshots.
         let strip_band = target_mon.and_then(|mid| self.screens.iter().find(|s| s.m.id == mid)).map(|s| {
             let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
             match self.st.cfg.bar.effective_stage_side() {
@@ -6962,14 +7067,23 @@ impl App {
                 smooth_core::config::StageSide::Right => rect((s.m.x + s.m.w) as f32 - sw, s.m.y as f32, sw, s.m.h as f32),
             }
         });
+        let strip_visible = target_mon.is_some_and(|mid| self.stage_strip_visible.contains(&mid));
+        let strip_visible_band = strip_visible.then_some(strip_band).flatten();
         let work_areas = self.stage_work_areas();
+        let wins_front_to_back: Vec<(isize, Rect)> = self
+            .st
+            .wins
+            .iter()
+            .filter(|w| !w.minimized && w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd))
+            .filter_map(|w| wins::frame_info(w.hwnd).filter(|(r, _)| r.w >= 40.0 && r.h >= 40.0 && r.x > -16000.0 && r.y > -16000.0).map(|(r, _)| (w.hwnd, r)))
+            .collect();
         // Collect visible always-on-top windows so we never bake a floating PiP/topmost tool into a tucked snapshot!
-        let topmost_rects: Vec<Rect> = self
+        let topmost_rects: Vec<(isize, Rect)> = self
             .st
             .wins
             .iter()
             .filter(|w| !w.minimized && w.hwnd != self.st.desk && !self.stage_host.is_own_window(w.hwnd) && wins::is_topmost(w.hwnd))
-            .filter_map(|w| wins::frame_info(w.hwnd).map(|(r, _)| r))
+            .filter_map(|w| wins::frame_info(w.hwnd).map(|(r, _)| (w.hwnd, r)))
             .collect();
         for &h in &fx.tuck {
             // CRITICAL: On rapid back-and-forth clicks, a window whose previous restore was cancelled mid-flight
@@ -6989,13 +7103,8 @@ impl App {
                         self.stage_mgr.remember_stage_size(h, &app_id, *work, vis_r, maximized);
                     }
                 }
-                let overlaps_strip = strip_band.is_some_and(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
-                let overlaps_topmost = topmost_rects.iter().any(|b| vis_r.x < b.right() && vis_r.right() > b.x && vis_r.y < b.bottom() && vis_r.bottom() > b.y);
-                let revealed_tuck = target_mon.is_some_and(|mid| self.stage_mgr.is_desktop_revealed(mid));
-                // Note: clicking empty desktop focuses Explorer before `DesktopLeft` fires, so `self.st.active` may
-                // have already shifted away from the tucked window; during desktop reveal it is still unobstructed!
                 let recently_restored = self.stage_last_restore.get(&h).is_some_and(|t| t.elapsed() < Duration::from_millis(160));
-                let unobstructed = fx.tuck.len() == 1 && !overlaps_strip && !overlaps_topmost && (h == self.st.active || revealed_tuck);
+                let unobstructed = smooth_core::stage::is_window_unobstructed_for_snapshot(h, vis_r, &wins_front_to_back, strip_visible_band, &topmost_rects);
                 if unobstructed && !recently_restored {
                     if let Some(px) = wins::capture_screen_rect(vis_r, 1600) {
                         self.stage_snapshots.insert(h, Bitmap::new(px.w, px.h, px.bgra));
@@ -7060,22 +7169,14 @@ impl App {
                 // Match `stage3d.rs` layer ordering: take the last 3 windows back-to-front so frontmost lands on top layer!
                 let out_tucks: Vec<isize> = fx.tuck.iter().copied().filter(|&h| !wins::is_iconic(h) && !self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor != m.id)).collect();
                 let show_tucks: Vec<isize> = out_tucks.iter().rev().take(3).rev().copied().collect();
-                let layers = show_tucks.len();
-                let fan_x = if layers > 1 { 20.0 * s.scale } else { 0.0 };
-                let fan_y = if layers > 1 { 14.0 * s.scale } else { 0.0 };
+                let out_layers = smooth_core::stage::stacked_layer_rects(out_slot.0, show_tucks.len(), s.scale);
                 for (li, &h) in show_tucks.iter().enumerate() {
                     let Some((vis_r, _)) = wins::frame_info(h) else { continue };
                     if vis_r.w < 40.0 || vis_r.h < 40.0 || vis_r.x < -16000.0 || vis_r.y < -16000.0 {
                         continue;
                     }
-                    let (base_dst, dst_ty, dst_tx) = out_slot;
-                    let dst_r = if layers > 1 {
-                        let w_each = (base_dst.w - fan_x * (layers.saturating_sub(1) as f32)).max(64.0);
-                        let h_each = (base_dst.h - fan_y * (layers.saturating_sub(1) as f32)).max(48.0);
-                        rect(base_dst.x + (li as f32) * fan_x, base_dst.y + ((layers - 1 - li) as f32) * fan_y, w_each, h_each)
-                    } else {
-                        base_dst
-                    };
+                    let (_, dst_ty, dst_tx) = out_slot;
+                    let dst_r = out_layers.get(li).copied().unwrap_or(out_slot.0);
                     let crop = wins::visible_source_insets(h);
                     // Lightweight blur only on compact thumbnails so 1440p/4K cross-screen transitions never stall the UI thread.
                     let outgoing_snap = self.stage_snapshots.get(&h).map(|b| {
@@ -7111,12 +7212,18 @@ impl App {
                 // Incoming windows on this monitor: swing sideways from clicked strip card (±18°) -> exact cached screen rect (0°)!
                 let (src_r, src_ty, src_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 let in_from_opacity = if src_r.x < -8.0 || src_r.right() > m.w as f32 + 8.0 { 0.72 } else { 0.96 };
-                for &h in &fx.restore {
-                    let on_this_mon = self.stage_mgr.group_of(h).and_then(|gid| self.stage_mgr.group(gid)).map(|g| g.monitor) == Some(m.id)
-                        || self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor == m.id);
-                    if !on_this_mon {
-                        continue;
-                    }
+                let in_restores: Vec<isize> = fx
+                    .restore
+                    .iter()
+                    .copied()
+                    .filter(|&h| {
+                        self.stage_mgr.group_of(h).and_then(|gid| self.stage_mgr.group(gid)).map(|g| g.monitor) == Some(m.id)
+                            || self.st.wins.iter().find(|w| w.hwnd == h).is_some_and(|w| w.monitor == m.id)
+                    })
+                    .collect();
+                let in_from_rects = restore_flight_from_rects(src_r, in_restores.len(), s.scale);
+                for (i, &h) in in_restores.iter().enumerate() {
+                    let from_rect = in_from_rects.get(i).copied().unwrap_or(src_r);
                     let cached = self.stage_mgr.remembered_geometry(h);
                     let dst_screen = fx.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r).or_else(|| cached.map(|g| g.rect)).unwrap_or_else(|| wins::target_restore_rect(h, work).0);
                     let crop = cached.map(|g| g.insets).or(Some((7, 0, 7, 7)));
@@ -7131,7 +7238,7 @@ impl App {
                         is_outgoing: false,
                         pivot_x: strip_pivot,
                         persp_d: strip_persp,
-                        from_rect: src_r,
+                        from_rect,
                         to_rect: to_local(dst_screen),
                         from_tilt_y: src_ty,
                         to_tilt_y: 0.0,
@@ -7179,12 +7286,21 @@ impl App {
 
         // Place already-visible active windows right away (instead of deferring 280 ms until `stage_finish_pending`)
         // so enabling StageFlow frames the active window immediately without a delayed flash or jump!
-        let mut remaining_place = Vec::with_capacity(fx.place.len());
+        // Keep target geometry (explicit or non-maximized remembered geometry) in `fx_place` for restored
+        // windows so `stage_wait_ready` verifies split-screen alignment asynchronously before crossfading.
+        let mut remaining_place = Vec::with_capacity(fx.place.len().max(fx.restore.len()));
         for (h, r) in fx.place {
             if fx.restore.contains(&h) {
                 remaining_place.push((h, r));
             } else {
-                let _ = wins::place_visible_rect(h, r, false);
+                let _ = wins::place_visible_rect_async(h, r, false);
+            }
+        }
+        for &h in &fx.restore {
+            if !remaining_place.iter().any(|(ph, _)| *ph == h) {
+                if let Some(g) = self.stage_mgr.remembered_geometry(h).filter(|g| !g.maximized) {
+                    remaining_place.push((h, g.rect));
+                }
             }
         }
         let fx_place = remaining_place;
@@ -7381,7 +7497,7 @@ impl App {
 
         for &(h, r) in &p.place {
             if !p.restore.contains(&h) {
-                let _ = wins::place_visible_rect(h, r, false);
+                let _ = wins::place_visible_rect_async(h, r, false);
             }
         }
         if p.restore.is_empty() {
@@ -7461,13 +7577,13 @@ impl App {
         let all_ready = w.hwnds.iter().all(|&h| wins::is_window_presented(h));
         if all_ready {
             if !w.places.is_empty() {
-                // If an explicit stage/cross-monitor rect drifted due to per-monitor DPI scaling on restore,
-                // align it ONCE while `fx_hwnd` is still covering it!
+                // If an explicit stage/cross-monitor/remembered rect drifted due to per-monitor DPI scaling on restore,
+                // align it ONCE asynchronously while `fx_hwnd` is still covering it!
                 for (h, target) in w.places.drain(..) {
                     if let Some((cur, max)) = wins::frame_info(h) {
                         let drift = (cur.x - target.x).abs().max((cur.y - target.y).abs()).max((cur.w - target.w).abs()).max((cur.h - target.h).abs());
-                        if max || drift > 6.0 {
-                            let _ = wins::place_visible_rect(h, target, false);
+                        if max || drift > 4.0 {
+                            let _ = wins::place_visible_rect_async(h, target, false);
                         }
                     }
                 }
@@ -7478,6 +7594,12 @@ impl App {
                 let fg_is_ours_or_none = fg == 0 || self.stage_host.is_own_window(fg) || self.screens.iter().any(|s| s.input == fg);
                 if fg != f && fg_is_ours_or_none && wins::exists(f) && !wins::is_iconic(f) {
                     wins::front(f);
+                }
+                if w.hwnds.len() > 1 && wins::exists(f) && !wins::is_iconic(f) {
+                    let live: Vec<isize> = w.hwnds.iter().copied().filter(|&h| wins::exists(h) && !wins::is_iconic(h)).collect();
+                    for (sibling, above) in smooth_core::stage::stack_behind_pairs(&live, f) {
+                        wins::stack_behind(sibling, above);
+                    }
                 }
             }
         }
@@ -7492,6 +7614,12 @@ impl App {
             let fg_is_ours_or_none = fg == 0 || self.stage_host.is_own_window(fg) || self.screens.iter().any(|s| s.input == fg);
             if fg != f && fg_is_ours_or_none && wins::exists(f) && !wins::is_iconic(f) {
                 wins::front(f);
+            }
+            if !all_ready && w.hwnds.len() > 1 && wins::exists(f) && !wins::is_iconic(f) {
+                let live: Vec<isize> = w.hwnds.iter().copied().filter(|&h| wins::exists(h) && !wins::is_iconic(h)).collect();
+                for (sibling, above) in smooth_core::stage::stack_behind_pairs(&live, f) {
+                    wins::stack_behind(sibling, above);
+                }
             }
         }
         let fade_ms = if self.motion.panel().is_none() { 12 } else { 45 };
@@ -8027,6 +8155,7 @@ impl App {
     pub(crate) fn stage_sync_strips(&mut self) {
         let cfg = self.stage_config();
         if !cfg.enabled || self.game || self.run.trial || self.run.hands_off {
+            self.stage_strip_visible.clear();
             self.stage_host.hide_all();
             return;
         }
@@ -8038,6 +8167,7 @@ impl App {
         let mut specs = Vec::with_capacity(self.screens.len());
         for s in &self.screens {
             if !self.stage_enabled_on(&s.m) {
+                self.stage_strip_visible.remove(&s.m.id);
                 continue;
             }
             let blocked = smooth_core::stage::strip_blocked_on_monitor(self.game, self.played.contains(&s.m.id), self.covered.contains(&s.m.id), self.stage_yielded_on(s.m.id));
@@ -8055,7 +8185,7 @@ impl App {
                     || self.stage_hover.is_some_and(|(m, _)| m == s.m.id)
                     || self.stage_dragging.is_some_and(|(m, _)| m == s.m.id)
                     || menu_here);
-            let cards = groups
+            let cards: Vec<crate::stage::StripCard> = groups
                 .into_iter()
                 .zip(layouts)
                 // Suppress a group whose windows are mid-flight toward the strip (zero double-card pop!).
@@ -8070,6 +8200,11 @@ impl App {
                 .collect();
             let hovered = if edge_peek { None } else { self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid)) };
             let keep_shown_if_empty = !self.stage_flying_out.is_empty();
+            if visible && !cards.is_empty() {
+                self.stage_strip_visible.insert(s.m.id);
+            } else if !(visible && keep_shown_if_empty && !edge_peek) {
+                self.stage_strip_visible.remove(&s.m.id);
+            }
             specs.push(crate::stage::MonitorStripSpec {
                 monitor: s.m.clone(),
                 bar_hwnd: s.show,
@@ -8111,6 +8246,22 @@ impl App {
     pub fn before(&self) -> isize {
         self.before
     }
+}
+
+/// Compute per-window Frame-0 `from_rect`s for `count` incoming restore flights on a monitor,
+/// matching the strip card's up-to-3 stacked layers and clamping any overflow backmost windows cleanly.
+fn restore_flight_from_rects(src_r: Rect, count: usize, scale: f32) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let layer_rects = smooth_core::stage::stacked_layer_rects(src_r, count.min(3), scale);
+    let overflow = count.saturating_sub(layer_rects.len());
+    (0..count)
+        .map(|i| {
+            let li = i.saturating_sub(overflow).min(layer_rects.len().saturating_sub(1));
+            layer_rects.get(li).copied().unwrap_or(src_r)
+        })
+        .collect()
 }
 
 fn sync_folder_menu_state(st: &mut State, what: &What) {
@@ -8314,5 +8465,20 @@ mod tests {
             f(&mut c);
             assert_ne!(keys_sync_signature(&c), sig0, "{name} toggle must trigger sync_keys()");
         }
+    }
+
+    #[test]
+    fn restore_flight_from_rects_fans_split_screen_and_clamps_overflow() {
+        let card = rect(28.0, 200.0, 240.0, 150.0);
+        assert!(restore_flight_from_rects(card, 0, 1.0).is_empty());
+        assert_eq!(restore_flight_from_rects(card, 1, 1.0), vec![card]);
+
+        let two = restore_flight_from_rects(card, 2, 1.0);
+        assert_eq!(two, smooth_core::stage::stacked_layer_rects(card, 2, 1.0));
+        assert_ne!(two[0], two[1]);
+
+        let four = restore_flight_from_rects(card, 4, 1.0);
+        let three = smooth_core::stage::stacked_layer_rects(card, 3, 1.0);
+        assert_eq!(four, vec![three[0], three[0], three[1], three[2]]);
     }
 }

@@ -573,8 +573,10 @@ pub enum Act {
     DesktopNew(os::shell_menu::NewItemKind),
     DesktopNextWallpaper,
     DesktopWindowsMenu,
-    /// Close Smoove's shell menu and open Windows' native right-click menu at the same cursor spot.
+    /// Close Smoove's shell menu and open Windows 10's classic right-click menu directly at the same cursor spot.
     ShellWindowsMenu,
+    /// Close Smoove's shell menu and open Windows 11's normal modern right-click menu at the same cursor spot.
+    ShellWindows11Menu,
     /// B3: Explorer / Desktop icon file context menu actions.
     FilesOpen,
     FilesRunAsAdmin,

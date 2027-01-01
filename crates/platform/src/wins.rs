@@ -907,6 +907,15 @@ pub fn is_owned_dialog(h: isize) -> bool {
 /// Move/size a window so its **visible** frame matches `vis` (compensating for invisible DWM borders),
 /// or re-maximize it if `maximize` is `true`.
 pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
+    place_visible_rect_inner(h, vis, maximize, true)
+}
+
+/// Non-blocking variant of `place_visible_rect` without synchronous cross-process `RedrawWindow(..., RDW_ALLCHILDREN)`.
+pub fn place_visible_rect_async(h: isize, vis: Rect, maximize: bool) -> bool {
+    place_visible_rect_inner(h, vis, maximize, false)
+}
+
+fn place_visible_rect_inner(h: isize, vis: Rect, maximize: bool, sync_redraw: bool) -> bool {
     unsafe {
         let w = hwnd(h);
         if !IsWindow(Some(w)).as_bool() {
@@ -957,13 +966,30 @@ pub fn place_visible_rect(h: isize, vis: Rect, maximize: bool) -> bool {
             let ok = SetWindowPlacement(w, &p).is_ok();
             if !is_cloaked {
                 let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
-                let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+                if sync_redraw {
+                    let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+                }
             }
             return ok;
         }
         let ok = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS).is_ok();
-        let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        if sync_redraw {
+            let _ = RedrawWindow(Some(w), None, None, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
         ok
+    }
+}
+
+/// Place `h` immediately behind `above` in Z-order without activating or moving either window.
+pub fn stack_behind(h: isize, above: isize) {
+    if h == 0 || above == 0 || h == above {
+        return;
+    }
+    unsafe {
+        let (w, a) = (hwnd(h), hwnd(above));
+        if IsWindow(Some(w)).as_bool() && IsWindow(Some(a)).as_bool() && !IsIconic(w).as_bool() {
+            let _ = SetWindowPos(w, Some(a), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
     }
 }
 
@@ -1973,6 +1999,20 @@ mod tests {
             assert!(set_transitions_disabled(hid, false));
             assert!(!stage_transitions().lock().unwrap().contains(&hid));
             let _ = DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn async_place_and_stack_behind_are_safe_on_invalid_or_hidden_windows() {
+        assert!(!place_visible_rect_async(0, rect(0.0, 0.0, 800.0, 600.0), false));
+        stack_behind(0, 0);
+        stack_behind(123, 123);
+        unsafe {
+            let a = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("smoove-test-a"), WS_OVERLAPPEDWINDOW, 0, 0, 200, 150, None, None, None, None).unwrap();
+            let b = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("smoove-test-b"), WS_OVERLAPPEDWINDOW, 40, 40, 200, 150, None, None, None, None).unwrap();
+            assert!(place_visible_rect_async(id(b), rect(100.0, 100.0, 400.0, 300.0), false));
+            stack_behind(id(b), id(a));
+            let _ = DestroyWindow(b);
+            let _ = DestroyWindow(a);
         }
     }
 }

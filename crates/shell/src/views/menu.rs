@@ -622,7 +622,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
                 }
             }
-            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu), i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu)]);
             v
         }
         Menu::DesktopIcon => {
@@ -665,7 +665,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::STASH, tr("Add to Shelf"), Act::ShelfAddPath(first.clone())));
             }
             v.extend([i(g::FOLDER, tr("Compress to ZIP"), Act::FilesZip), i(g::SETTINGS, tr("Properties"), Act::FilesProperties)]);
-            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([
+                None,
+                bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle),
+                None,
+                i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu),
+                i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu),
+            ]);
             v
         }
         Menu::DesktopView => {
@@ -732,7 +738,13 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if single {
                 v.push(i(g::SETTINGS, tr("Properties"), Act::FilesProperties));
             }
-            v.extend([None, bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([
+                None,
+                bad(g::DELETE, tr("Move to Recycle Bin"), Act::FilesRecycle),
+                None,
+                i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu),
+                i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu),
+            ]);
             v
         }
         Menu::ExplorerBg => {
@@ -750,7 +762,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(bmp_row(g::APPS, verb.icon_path.as_deref(), &verb.label, Act::BgInvokeVerb(verb.command.clone())));
                 }
             }
-            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu), i(g::WINDOW, tr("Show normal Windows 11 menu"), Act::ShellWindows11Menu)]);
             v
         }
         Menu::ExplorerBgNew => {
@@ -793,7 +805,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if st.monitors.len() > 1 {
                 v.push(sub(g::SCREEN, tr("Move to screen"), Menu::TitlebarMove(*h)));
             }
-            v.extend([None, bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)), None, i(g::MORE, tr("Show more options"), Act::ShellWindowsMenu)]);
+            v.extend([None, bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)), None, i(g::MORE, tr("Show more options"), Act::DesktopWindowsMenu)]);
             v
         }
         Menu::TitlebarSnap(h) => {
@@ -1252,10 +1264,14 @@ mod tests {
         st.explorer_dir = r"C:\Projects".into();
         st.shell_verbs = vec![smooth_core::shell_verbs::ShellVerb { label: "Open with Code".into(), command: r#""C:\Code.exe" "%1""#.into(), icon_path: Some(r"C:\Code.exe".into()) }];
         st.open_with_apps = vec![smooth_core::shell_verbs::OpenWithApp { name: "Notepad++".into(), command: r#""C:\npp.exe" "%1""#.into(), icon_path: r"C:\npp.exe".into() }];
-        for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg, Menu::Titlebar(123)] {
-            let w = words(&st, &m);
-            assert!(w.iter().any(|x| x == "Show more options"), "{m:?} missing Show more options: {w:?}");
+        for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg] {
+            let entries: Vec<Item> = items(&st, &m).into_iter().flatten().collect();
+            assert!(entries.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::ShellWindowsMenu)), "{m:?} missing Show more options -> ShellWindowsMenu");
+            assert!(entries.iter().any(|x| x.label == "Show normal Windows 11 menu" && matches!(x.act, Act::ShellWindows11Menu)), "{m:?} missing Show normal Windows 11 menu -> ShellWindows11Menu");
         }
+        let titlebar: Vec<Item> = items(&st, &Menu::Titlebar(123)).into_iter().flatten().collect();
+        assert!(titlebar.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::DesktopWindowsMenu)), "Titlebar missing Show more options -> DesktopWindowsMenu");
+        assert!(!titlebar.iter().any(|x| x.label == "Show normal Windows 11 menu"), "Titlebar should not show Windows 11 menu option");
         let desk_icon = words(&st, &Menu::DesktopIcon);
         assert!(desk_icon.iter().any(|x| x == "Run as administrator"));
         assert!(desk_icon.iter().any(|x| x == "Open file location"));

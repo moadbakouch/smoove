@@ -7,7 +7,7 @@ use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
-use smooth_core::spaces::{assign, fresh_name, Kept, Screen, Space};
+use smooth_core::spaces::{assign, fresh_name, Kept, Screen, Space, SpaceStage, SpaceStageGroup};
 use smooth_platform::{apps, util, wins};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ const PASSES_NEW: u8 = 8;
 
 pub struct Bringing {
     space: Space,
+    pub(crate) stage: Option<SpaceStage>,
     desktop: wins::DesktopId,
     got: Vec<Option<isize>>,
     asked: HashMap<String, (usize, Instant)>,
@@ -101,38 +102,161 @@ impl App {
         };
         self.st.wins.iter().filter_map(kept).enumerate().map(|(idx, k)| k.with_z_order(idx as u32)).collect()
     }
+    fn open_now_with_stage(&self) -> (Vec<Kept>, Option<SpaceStage>) {
+        if !self.st.cfg.bar.stage.enabled {
+            return (self.open_now(), None);
+        }
+        let monitors = util::monitors();
+        let details: Vec<(smooth_core::Rect, String)> = monitors.iter().map(util::monitor_details).collect();
+        let screen_at = |slot: usize| {
+            let m = &monitors[slot];
+            let (work, device_id) = &details[slot];
+            Screen { name: m.name.clone(), device_id: device_id.clone(), at: rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), work: *work, primary: m.primary }
+        };
+
+        let mut out_windows: Vec<Kept> = Vec::new();
+        let mut hwnd_to_idx: HashMap<isize, usize> = HashMap::new();
+        let mut stage_groups: Vec<SpaceStageGroup> = Vec::new();
+
+        for sg in self.stage_mgr.snapshot_current_desktop() {
+            for &h in sg.windows.iter().rev() {
+                let Some(w) = self.st.wins.iter().find(|w| w.hwnd == h) else { continue };
+                let is_offscreen = self.stage_offscreen.contains_key(&h);
+                if !w.minimized && !is_offscreen && (wins::fullscreen(h).is_some() || wins::is_topmost(h)) {
+                    continue;
+                }
+                let app = self.st.owner.get(&h).map(|s| s.trim()).unwrap_or("");
+                let exe = w.exe.trim();
+                if app.is_empty() && exe.is_empty() {
+                    continue;
+                }
+                let target_mon = self.stage_offscreen.get(&h).map(|&(m, _, _)| m).unwrap_or(w.monitor);
+                let Some(slot) = monitors.iter().position(|m| m.id == target_mon).or_else(|| monitors.iter().position(|m| m.id == sg.monitor)) else {
+                    continue;
+                };
+                let on = screen_at(slot);
+                let work_r = on.work_area();
+                let (vis, maximized, place) = if let Some(&(_, off_vis, off_max)) = self.stage_offscreen.get(&h) {
+                    (off_vis, off_max, off_vis)
+                } else if !w.minimized && !wins::is_parked_offscreen(h) {
+                    let Some((vis_r, max)) = wins::frame_info(h).or_else(|| wins::place_of(h)) else { continue };
+                    let place_r = wins::place_of(h).map(|(p, _)| p).unwrap_or(vis_r);
+                    (vis_r, max, place_r)
+                } else if let Some(gm) = self.stage_mgr.remembered_geometry(h) {
+                    (gm.rect, gm.maximized, gm.rect)
+                } else {
+                    let (r, max) = wins::target_restore_rect(h, work_r);
+                    (r, max, r)
+                };
+                let primary_id = if !app.is_empty() { app } else { exe };
+                let idx = out_windows.len();
+                out_windows.push(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe).with_visible(vis, &on, slot).with_z_order(idx as u32));
+                hwnd_to_idx.insert(h, idx);
+            }
+            let win_indices: Vec<usize> = sg.windows.iter().filter_map(|h| hwnd_to_idx.get(h).copied()).collect();
+            if !win_indices.is_empty() {
+                let active_window = hwnd_to_idx.get(&sg.last_active).copied().or_else(|| win_indices.last().copied());
+                stage_groups.push(SpaceStageGroup { windows: win_indices, active_window, active: sg.is_active, last_used: sg.last_used, parked_to_bar: sg.parked_to_bar });
+            }
+        }
+
+        // Also include remaining visible non-managed windows (e.g. on disabled monitors or excluded apps,
+        // or when StageFlow has not engaged on the current desktop yet).
+        let mut fallback_stage_wins: Vec<(usize, isize, String, bool)> = Vec::new();
+        for w in &self.st.wins {
+            if hwnd_to_idx.contains_key(&w.hwnd) {
+                continue;
+            }
+            if w.hwnd == self.st.desk || w.minimized || wins::fullscreen(w.hwnd).is_some() || wins::is_topmost(w.hwnd) {
+                continue;
+            }
+            let app = self.st.owner.get(&w.hwnd).map(|s| s.trim()).unwrap_or("");
+            let exe = w.exe.trim();
+            if app.is_empty() && exe.is_empty() {
+                continue;
+            }
+            let Some(slot) = monitors.iter().position(|m| m.id == w.monitor) else { continue };
+            let on = screen_at(slot);
+            let Some((place, maximized)) = wins::place_of(w.hwnd) else { continue };
+            let visible = if maximized { place } else { wins::visible_frame(w.hwnd).unwrap_or(place) };
+            let primary_id = if !app.is_empty() { app } else { exe };
+            let idx = out_windows.len();
+            out_windows.push(Kept::new(primary_id, &w.title, place, maximized, &on).with_exe(exe).with_visible(visible, &on, slot).with_z_order(idx as u32));
+            let mon_enabled = !self.st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&on.name));
+            let excluded = self.st.cfg.bar.stage.excluded.iter().any(|e| e.eq_ignore_ascii_case(primary_id));
+            if stage_groups.is_empty() && mon_enabled && !excluded {
+                fallback_stage_wins.push((idx, w.monitor, primary_id.to_string(), w.hwnd == self.st.active));
+            }
+        }
+
+        if stage_groups.is_empty() && !fallback_stage_wins.is_empty() {
+            let by_app = self.st.cfg.bar.stage.grouping == smooth_core::config::StageGrouping::ByApp;
+            let mut rank = 0u64;
+            let mut keys: Vec<(isize, String)> = Vec::new();
+            for (idx, mon, app_id, is_focused) in fallback_stage_wins.into_iter().rev() {
+                rank += 1;
+                let existing = if by_app { keys.iter().position(|(m, a)| *m == mon && a.eq_ignore_ascii_case(&app_id)) } else { None };
+                if let Some(pos) = existing {
+                    let g = &mut stage_groups[pos];
+                    g.windows.push(idx);
+                    g.active_window = Some(idx);
+                    g.last_used = rank;
+                    if is_focused {
+                        g.active = true;
+                    }
+                } else {
+                    keys.push((mon, app_id));
+                    stage_groups.push(SpaceStageGroup { windows: vec![idx], active_window: Some(idx), active: is_focused, last_used: rank, parked_to_bar: false });
+                }
+            }
+            // Ensure each monitor represented in `stage_groups` has at least one active center-stage group.
+            let mut mons_with_active = HashSet::new();
+            for (g, &(mon, _)) in stage_groups.iter().zip(&keys) {
+                if g.active {
+                    mons_with_active.insert(mon);
+                }
+            }
+            let mut best_per_mon: HashMap<isize, (usize, u64)> = HashMap::new();
+            for (pos, (g, &(mon, _))) in stage_groups.iter().zip(&keys).enumerate() {
+                if !mons_with_active.contains(&mon) && best_per_mon.get(&mon).is_none_or(|&(_, lu)| g.last_used > lu) {
+                    best_per_mon.insert(mon, (pos, g.last_used));
+                }
+            }
+            for (_, (pos, _)) in best_per_mon {
+                stage_groups[pos].active = true;
+            }
+            stage_groups.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| b.last_used.cmp(&a.last_used)));
+        }
+
+        (out_windows, Some(SpaceStage { enabled: true, groups: stage_groups }))
+    }
     pub fn spaces_changed(&mut self) {
         self.unsaved.spaces = true;
         self.after(Tick::Save, 300);
         self.dirty |= topic::VIEW | topic::LISTS;
     }
     pub fn space_save(&mut self, name: &str) {
-        if self.st.cfg.bar.stage.enabled {
-            return self.say(tr("StageFlow is on"), tr("Turn off StageFlow to save a workspace"));
-        }
         self.windows();
-        let windows = self.open_now();
+        let (windows, stage) = self.open_now_with_stage();
         if windows.is_empty() {
             return self.say(tr("There is no window to save"), tr("Open and arrange your apps first."));
         }
         let clean = name.trim();
         let name = if clean.is_empty() { fresh_name(tr("Workspace"), &self.st.spaces) } else { clean.to_string() };
         let id = self.st.spaces.iter().map(|s| s.id).max().unwrap_or(0).wrapping_add(1).max(1);
-        self.st.spaces.push(Space { id, name, windows });
+        self.st.spaces.push(Space { id, name, windows, stage });
         self.st.space_now = Some(id);
         self.spaces_changed();
     }
     pub fn space_update(&mut self, id: u64) {
-        if self.st.cfg.bar.stage.enabled {
-            return self.say(tr("StageFlow is on"), tr("Turn off StageFlow to save a workspace"));
-        }
         self.windows();
-        let windows = self.open_now();
+        let (windows, stage) = self.open_now_with_stage();
         if windows.is_empty() {
             return self.say(tr("There is no window to save"), tr("Open and arrange your apps first."));
         }
         if let Some(s) = self.st.spaces.iter_mut().find(|s| s.id == id) {
             s.windows = windows;
+            s.stage = stage;
             let name = s.name.clone();
             self.st.space_now = Some(id);
             self.say(&name, tr("Now remembers what is open"));
@@ -197,21 +321,29 @@ impl App {
         if space.windows.is_empty() {
             return self.say(&space.name, tr("This workspace has no saved windows"));
         }
-        // Workspaces and StageFlow manage window layout differently — cleanly turn off StageFlow first.
-        if self.st.cfg.bar.stage.enabled {
+        let want_stage = space.stage.as_ref().is_some_and(|s| s.enabled);
+        if want_stage {
+            if !self.st.cfg.bar.stage.enabled {
+                self.stage_for_workspace = true;
+                self.set(|c| c.bar.stage.enabled = true);
+            }
+        } else if self.st.cfg.bar.stage.enabled {
+            // Legacy non-StageFlow workspace — cleanly turn off StageFlow first.
             self.stage_off_for_workspace = true;
             self.set(|c| c.bar.stage.enabled = false);
         }
         self.close(false);
-        self.windows();
+        self.windows_for_switcher();
         self.st.space_now = Some(id);
         let total = space.windows.len();
         self.st.space_bringing = Some((id, 0, total));
         self.dirty |= topic::VIEW | topic::LISTS;
         let got = vec![None; total];
         let initial_wins: HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+        let stage = space.stage.clone().filter(|s| s.enabled);
         self.bringing = Some(Bringing {
             space,
+            stage,
             desktop: wins::current_desktop_id(),
             got,
             asked: HashMap::new(),
@@ -240,8 +372,23 @@ impl App {
             drop(b);
             return;
         }
+        if b.stage.is_some() && !self.st.cfg.bar.stage.enabled {
+            // User manually turned StageFlow OFF mid-restore: fall back cleanly to normal workspace restore.
+            b.stage = None;
+            b.raised_open = false;
+            for g in &mut b.got {
+                if g.is_some_and(wins::is_iconic) {
+                    *g = None;
+                }
+            }
+        }
         let first = b.asked.is_empty() && b.got.iter().all(|g| g.is_none());
-        self.windows();
+        let active_indices: HashSet<usize> = b.stage.as_ref().map(|st| st.groups.iter().filter(|g| g.active && !g.parked_to_bar).flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default();
+        if b.stage.is_some() {
+            self.windows_for_switcher();
+        } else {
+            self.windows();
+        }
         // A splash screen or hidden helper window leaves `st.wins` even while its HWND still exists.
         // Release any slot whose window is no longer a live taskbar window.
         let live_wins: HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
@@ -267,8 +414,20 @@ impl App {
             let Some(h) = h else { continue };
             b.got[i] = Some(h);
             let k = &b.space.windows[i];
+            let stage_parked = b.stage.is_some() && !active_indices.contains(&i);
+            if stage_parked && wins::is_iconic(h) {
+                if !k.maximized {
+                    if let Some((r, true)) = k.place_visible(&screens) {
+                        let _ = wins::set_minimized_placement(h, r, Some((7, 0, 7, 7)));
+                    }
+                }
+                continue;
+            }
             if b.suppressed.insert(h) {
                 wins::set_transitions_disabled(h, true);
+            }
+            if !stage_parked && b.stage.is_some() {
+                self.stage_offscreen.remove(&h);
             }
             let already_ok = k.place_visible(&screens).is_some_and(|(r, vis)| wins::is_in_place(h, r, vis, k.maximized));
             let placed = already_ok || k.place_visible(&screens).is_none_or(|(r, vis)| if vis { wins::put_visible(h, r, k.maximized) } else { wins::put(h, r, k.maximized) });
@@ -279,7 +438,9 @@ impl App {
                     b.settling.insert(h, (if first { PASSES_OPEN } else { PASSES_NEW }, first));
                 }
                 fresh.push(h);
-                wins::raise(h);
+                if !stage_parked {
+                    wins::raise(h);
+                }
             } else {
                 let id = k.identity().to_string();
                 if !b.refused.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
@@ -289,7 +450,9 @@ impl App {
         }
         // Optionally minimize unrelated windows from the initial snapshot (once normally, or twice when
         // disengaging StageFlow so async-restored tucked windows are caught — never minimizing newly opened user apps).
-        if self.st.cfg.bar.space_hide_others && !self.run.hands_off && b.hid_others > 0 {
+        // When restoring a StageFlow workspace, defer hiding unrelated windows to `apply_workspace_stage` so
+        // `tucked_by_us` and `parked_to_bar` track them properly.
+        if self.st.cfg.bar.space_hide_others && !self.run.hands_off && b.stage.is_none() && b.hid_others > 0 {
             b.hid_others -= 1;
             let claimed: HashSet<isize> = b.got.iter().flatten().copied().collect();
             for w in &self.st.wins {
@@ -325,11 +488,11 @@ impl App {
         }
         if first && b.settling.is_empty() && !b.raised_open && !self.run.hands_off {
             b.raised_open = true;
-            let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+            let stack: Vec<isize> = b.got.iter().enumerate().filter(|(i, _)| b.stage.is_none() || active_indices.contains(i)).filter_map(|(_, g)| *g).rev().collect();
             wins::bring_stack_to_front(&stack);
         } else if first {
-            if let Some(h) = b.got.iter().flatten().next().filter(|_| !self.run.hands_off) {
-                wins::front(*h);
+            if let Some(h) = b.got.iter().enumerate().filter(|(i, _)| b.stage.is_none() || active_indices.contains(i)).filter_map(|(_, g)| *g).next().filter(|_| !self.run.hands_off) {
+                wins::front(h);
             }
         }
 
@@ -371,7 +534,7 @@ impl App {
         // If already-open windows just finished settling while other apps are still launching, raise them right away.
         if !b.raised_open && b.settling.is_empty() && !b.got.iter().all(|g| g.is_none()) && !self.run.hands_off {
             b.raised_open = true;
-            let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+            let stack: Vec<isize> = b.got.iter().enumerate().filter(|(i, _)| b.stage.is_none() || active_indices.contains(i)).filter_map(|(_, g)| *g).rev().collect();
             wins::bring_stack_to_front(&stack);
         }
 
@@ -379,20 +542,43 @@ impl App {
         let total = b.got.len();
         let done = (!waiting_on_launch && b.settling.is_empty()) || Instant::now() > b.until;
         if done {
+            if b.stage.is_some() && !self.st.cfg.bar.stage.enabled {
+                b.stage = None;
+            }
             self.st.space_bringing = None;
             self.dirty |= topic::VIEW | topic::LISTS;
-            if !self.run.hands_off {
+            let stage_snap = b.stage.take();
+            let got = std::mem::take(&mut b.got);
+            let space_windows = std::mem::take(&mut b.space.windows);
+            let refused = std::mem::take(&mut b.refused);
+            if stage_snap.is_none() && !self.run.hands_off {
                 // Re-stack in saved back-to-front order using `bring_stack_to_front` (which transfers foreground
                 // as it walks back-to-front so BOTH sides of a split screen reliably rise above any background
                 // maximized window — unlike `SWP_NOACTIVATE` which Windows 11 ignores behind the foreground window!).
-                let stack: Vec<isize> = b.got.iter().flatten().rev().copied().collect();
+                let stack: Vec<isize> = got.iter().flatten().rev().copied().collect();
                 wins::bring_stack_to_front(&stack);
             }
             // Drop `b` now so its `Drop` impl restores `DWMWA_TRANSITIONS_FORCEDISABLED` cleanly.
-            let refused = std::mem::take(&mut b.refused);
             drop(b);
-            // Refresh window list and split-pair tracking after workspace settle completes.
-            self.windows();
+            if let Some(stage_snap) = stage_snap {
+                self.windows_for_switcher();
+                if self.st.cfg.bar.stage.enabled && !self.game && !self.run.trial && !self.run.hands_off {
+                    let target_geoms: Vec<Option<smooth_core::stage::WindowGeometry>> = space_windows
+                        .iter()
+                        .map(|k| {
+                            let (r, _vis) = k.place_visible(&screens)?;
+                            let work =
+                                screens.iter().find(|s| s.at.contains(r.cx(), r.cy())).or_else(|| screens.iter().find(|s| s.primary)).or_else(|| screens.first()).map(|s| s.work_area()).unwrap_or(r);
+                            let (geom_r, insets) = if k.maximized { (work, (8, 8, 8, 8)) } else { (r, (7, 0, 7, 7)) };
+                            Some(smooth_core::stage::WindowGeometry { rect: geom_r, insets, maximized: k.maximized })
+                        })
+                        .collect();
+                    self.apply_workspace_stage_actions(&stage_snap, &got, &target_geoms);
+                }
+            } else {
+                // Refresh window list and split-pair tracking after workspace settle completes.
+                self.windows();
+            }
             let names = |ids: &[String]| ids.iter().map(|a| self.st.app_name(a)).collect::<Vec<_>>().join(", ");
             if !short.is_empty() {
                 let missing_ids: Vec<String> = short.iter().map(|(_, a, e)| if !a.is_empty() { a.clone() } else { e.clone() }).collect();

@@ -280,6 +280,24 @@ fn build_3d_transform(
     }
 }
 
+/// Exact back-to-front layer rectangles for a single or stacked StageFlow card
+/// (subpixel-identical to `smooth_core::stage::stacked_layer_rects`).
+pub fn stacked_layer_rects(base: Rect, layers: usize, scale: f32) -> Vec<Rect> {
+    if layers == 0 {
+        return Vec::new();
+    }
+    let n = layers.clamp(1, 3);
+    if n == 1 {
+        return vec![base];
+    }
+    let s = scale.max(1.0);
+    let fan_x = 20.0 * s;
+    let fan_y = 14.0 * s;
+    let w_each = (base.w - fan_x * ((n - 1) as f32)).max(64.0);
+    let h_each = (base.h - fan_y * ((n - 1) as f32)).max(48.0);
+    (0..n).map(|li| rect(base.x + (li as f32) * fan_x, base.y + ((n - 1 - li) as f32) * fan_y, w_each, h_each)).collect()
+}
+
 /// Pure outer-hinge / centered perspective projection helper (mirrors `build_3d_transform` for unit tests).
 pub fn project_hinge_3d((w, h): (f32, f32), pivot_x_norm: f32, persp_d: f32, (px, py): (f32, f32), tilt_y_deg: f32) -> (f32, f32) {
     let (ax, cy) = (w * pivot_x_norm.clamp(0.0, 1.0), h * 0.5);
@@ -892,26 +910,22 @@ impl StageStripScene {
         // 2. Live DWM shared thumbnails (clearly staggered 3D stack with per-layer separation shadows & rims!).
         let show_wins: Vec<WindowThumb> = spec.windows.iter().rev().take(3).rev().copied().collect();
         let layers = show_wins.len();
-        let fan_x = if layers > 1 { 20.0 * spec.scale } else { 0.0 };
-        let fan_y = if layers > 1 { 14.0 * spec.scale } else { 0.0 };
-        let w_each = (cw - fan_x * (layers.saturating_sub(1) as f32)).max(64.0);
-        let h_each = (ch - fan_y * (layers.saturating_sub(1) as f32)).max(48.0);
+        let layer_rects = stacked_layer_rects(rect(0.0, 0.0, cw, ch), layers, spec.scale);
         let mut thumbs = Vec::new();
         for (li, &(wh, crop)) in show_wins.iter().enumerate() {
-            let fx = (li as f32) * fan_x;
-            let fy = ((layers - 1 - li) as f32) * fan_y;
+            let lr = layer_rects[li];
             let op = if li + 1 == layers { 1.0 } else { 0.90 };
-            if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, rect(fx, fy, w_each, h_each), spec.radius, op) {
+            if let Some(t) = attach_cropped_thumb(self.win, tree, &root, wh, crop, lr, spec.radius, op) {
                 thumbs.push(t);
             }
             // Add crisp per-layer glass rim ON TOP of the thumbnail so dark-on-dark stacked apps stay clearly separated!
             if layers > 1 && tree.has_d2d {
                 let pad = (10.0 * spec.scale).round();
-                if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, w_each, h_each, spec.radius, spec.scale, &spec.pal)) {
+                if let (Ok(lv), Ok(ls)) = (unsafe { tree.dev.CreateVisual() }, make_layer_frame_surface(tree, lr.w, lr.h, spec.radius, spec.scale, &spec.pal)) {
                     unsafe {
                         let _ = lv.SetContent(&ls);
-                        let _ = lv.SetOffsetX2(fx - pad);
-                        let _ = lv.SetOffsetY2(fy - pad);
+                        let _ = lv.SetOffsetX2(lr.x - pad);
+                        let _ = lv.SetOffsetY2(lr.y - pad);
                         let _ = root.AddVisual(&lv, false, None);
                     }
                 }
@@ -1535,5 +1549,14 @@ mod tests {
         assert!(l_top.0.abs() < 0.01 && l_bot.0.abs() < 0.01, "left outer edge must stay razor-straight");
         assert!(((l_bot.1 - l_top.1) - 150.0).abs() < 0.01, "outer hinge keeps exact height");
         assert!((r_bot.1 - r_top.1) < 146.0, "inner edge recedes cleanly toward center stage");
+    }
+
+    #[test]
+    fn stacked_layer_rects_matches_strip_fan_geometry() {
+        let base = rect(0.0, 0.0, 240.0, 150.0);
+        assert!(stacked_layer_rects(base, 0, 1.0).is_empty());
+        assert_eq!(stacked_layer_rects(base, 1, 1.0), vec![base]);
+        assert_eq!(stacked_layer_rects(base, 2, 1.0), vec![rect(0.0, 14.0, 220.0, 136.0), rect(20.0, 0.0, 220.0, 136.0)]);
+        assert_eq!(stacked_layer_rects(base, 4, 1.0).len(), 3);
     }
 }

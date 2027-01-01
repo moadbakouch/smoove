@@ -2101,6 +2101,7 @@ The player has ended several times. = Le lecteur s’est arrêté plusieurs fois
 Put a video on your desktop = Mettez une vidéo sur votre bureau
 Open the wallpaper pill and click a video of your folder. A right click on the pill pauses it, and it rests while you play. = Ouvrez la pilule du fond d’écran et cliquez sur une vidéo de votre dossier. Un clic droit sur la pilule la met en pause, et elle s’arrête pendant vos jeux.
 Show more options = Afficher plus d’options
+Show normal Windows 11 menu = Afficher le menu Windows 11 normal
 Choose another app… = Choisir une autre application…
 Always on top = Toujours au premier plan
 Snap to = Ancrer à

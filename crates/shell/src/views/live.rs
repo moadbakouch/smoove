@@ -30,7 +30,7 @@ fn time(secs: f64) -> String {
     smooth_core::preview::format_media_time((secs.max(0.0) * 1000.0) as u64)
 }
 fn percent(v: f32) -> String {
-    format!("{} %", (v * 100.0).round())
+    format!("{}%", (v * 100.0).round())
 }
 
 pub fn draw_panel(ui: &mut Ui, mut a: Rect) {

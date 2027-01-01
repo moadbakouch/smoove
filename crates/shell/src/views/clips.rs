@@ -78,7 +78,7 @@ pub fn draw(ui: &mut Ui) {
     ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
-    let mut foot = a.cut_bottom(if st.clip_selected.len() > 1 { 34.0 } else { 20.0 });
+    let mut foot = a.cut_bottom(if st.clip_selected.len() > 1 { 40.0 } else { 20.0 });
     a.cut_bottom(12.0);
     if st.clip_selected.len() > 1 {
         ui.p.fill(foot, 10.0, c.accent.alpha(0.14));
@@ -87,23 +87,23 @@ pub fn draw(ui: &mut Ui) {
         let cnt = format!("{} {}", st.clip_selected.len(), tr("selected"));
         let cw = ui.p.measure(&cnt, 12.0, 600) + 12.0;
         ui.text(&cnt, f.cut_left(cw), 12.0, 600, c.accent);
-        ui.button(f.cut_right(66.0), None, tr("Clear"), Kind::Quiet, Act::ClipsClearSelection);
+        ui.button(f.cut_right(ui.button_width(false, tr("Clear selection"))), None, tr("Clear selection"), Kind::Quiet, Act::ClipsClearSelection);
         f.cut_right(6.0);
-        ui.button(f.cut_right(76.0), Some(g::DELETE), tr("Delete"), Kind::Normal, Act::ClipsMultiDelete);
+        ui.button(f.cut_right(ui.button_width(true, tr("Delete"))), Some(g::DELETE), tr("Delete"), Kind::Normal, Act::ClipsMultiDelete);
         f.cut_right(6.0);
-        ui.button(f.cut_right(76.0), Some(g::PIN), tr("Keep"), Kind::Normal, Act::ClipsMultiPin);
+        ui.button(f.cut_right(ui.button_width(true, tr("Keep"))), Some(g::PIN), tr("Keep"), Kind::Normal, Act::ClipsMultiPin);
         f.cut_right(6.0);
-        ui.button(f.cut_right(86.0), Some(g::COPY), tr("Copy all"), Kind::Normal, Act::ClipsMultiCopy);
+        ui.button(f.cut_right(ui.button_width(true, tr("Copy all"))), Some(g::COPY), tr("Copy all"), Kind::Normal, Act::ClipsMultiCopy);
         f.cut_right(6.0);
-        ui.button(f.cut_right(92.0), None, tr("Paste all"), Kind::Primary, Act::ClipsMultiPaste);
+        ui.button(f.cut_right(ui.button_width(false, tr("Paste all"))), None, tr("Paste all"), Kind::Primary, Act::ClipsMultiPaste);
     } else {
         let n = plural(st.clips.len() as u64, "item", "items", ["élément", "éléments"]);
         let w = ui.p.measure(&n, 11.5, 400) + 4.0;
         ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
         for (key, what) in [("Enter", tr("Paste")), ("Ctrl/Shift + Click", tr("Multi-select")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
-            let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+            let k = foot.cut_left(ui.p.measure(tr(key), 11.0, 600) + 12.0);
             ui.p.fill(k, 6.0, c.track);
-            ui.center(key, k, 11.0, 600, c.dim);
+            ui.center(tr(key), k, 11.0, 600, c.dim);
             foot.cut_left(7.0);
             let w = ui.p.measure(what, 11.5, 400) + 18.0;
             ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
@@ -571,9 +571,9 @@ fn draw_extras(ui: &mut Ui, mut a: Rect, tab: ClipsTab) {
         ui.right(&h.name, foot.cut_right(w.min(260.0)), 11.5, 500, c.dim);
     }
     for (key, what) in [("Enter", tr("Insert")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + Tab", tr("Switch tab")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+        let k = foot.cut_left(ui.p.measure(tr(key), 11.0, 600) + 12.0);
         ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
+        ui.center(tr(key), k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
         let w = ui.p.measure(what, 11.5, 400) + 16.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);

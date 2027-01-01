@@ -2,18 +2,21 @@
 //! running LibreHardwareMonitor shares on this PC.
 //!
 //! Setting the speed of a fan happens in a program of its own (`smoove.exe --fans`), because Windows wants an administrator
-//! for it. It gives every fan back when Smoove ends, however it ends, and a second one does the same should it end itself.
+//! for it. It gives every fan back when Smoove ends, however it ends, and a second one does the same should it end or hang
+//! itself. The two have different file names, so that ending all programs of one name always leaves somebody.
 use smooth_core::fans::{decide, monitor, Chip, Fan, Heat, Hold, Order, Plan, Reading};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileNameW, FindNextFileNameW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetExitCodeProcess, OpenEventW, OpenProcess, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateEventW, GetExitCodeProcess, OpenEventW, OpenProcess, ResetEvent, SetEvent, SetProcessShutdownParameters, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
@@ -21,8 +24,12 @@ use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCL
 const CHANGED: PCWSTR = w!("Local\\SmooveFansChanged");
 /// Between two looks while a fan is being looked after.
 const BEAT: u32 = 2000;
+/// What a fan gets that does not go back to automatic: fast enough for anything, whoever looks after it then.
+const SAFE: u8 = 75;
 /// The driver did not take it.
 pub const REFUSED: u32 = 3;
+/// A fan stood still at the speed it was told.
+pub const STALLED: u32 = 5;
 /// A graphics card is in the plan, and this one is no administrator.
 pub const NEEDS_ADMIN: u32 = 4;
 const NV: &str = "nv:";
@@ -56,6 +63,10 @@ struct Nvidia {
     rpm: Option<Ask<Rpm>>,
     set: Option<unsafe extern "C" fn(Dev, c_uint, c_uint) -> c_int>,
     free: Option<unsafe extern "C" fn(Dev, c_uint) -> c_int>,
+    /// 0: the card decides by its heat. 1: somebody fixed the speed.
+    policy: Option<AskOf<c_uint>>,
+    set_policy: Option<unsafe extern "C" fn(Dev, c_uint, c_uint) -> c_int>,
+    limit: Option<AskOf<c_uint>>,
 }
 impl Nvidia {
     fn open() -> Option<Self> {
@@ -102,7 +113,10 @@ impl Nvidia {
         let rpm = entry!(l, "nvmlDeviceGetFanSpeedRPM", Ask<Rpm>);
         let set = entry!(l, "nvmlDeviceSetFanSpeed_v2", unsafe extern "C" fn(Dev, c_uint, c_uint) -> c_int);
         let free = entry!(l, "nvmlDeviceSetDefaultFanSpeed_v2", unsafe extern "C" fn(Dev, c_uint) -> c_int);
-        Some(Self { shut, cards, temp, speed, rpm, set, free })
+        let policy = entry!(l, "nvmlDeviceGetFanControlPolicy_v2", AskOf<c_uint>);
+        let set_policy = entry!(l, "nvmlDeviceSetFanControlPolicy", unsafe extern "C" fn(Dev, c_uint, c_uint) -> c_int);
+        let limit = entry!(l, "nvmlDeviceGetTemperatureThreshold", AskOf<c_uint>);
+        Some(Self { shut, cards, temp, speed, rpm, set, free, policy, set_policy, limit })
     }
     fn read(&self, out: &mut Reading) {
         for (d, id, name, fans, min) in &self.cards {
@@ -126,20 +140,39 @@ impl Nvidia {
                     rpm.push(r.speed);
                 }
             }
+            // The heat the card aims at under load.
+            const AIM: c_uint = 5;
+            let mut aim = 0;
+            let target = self.limit.filter(|f| unsafe { f(*d, AIM, &mut aim) } == 0).map(|_| aim as f32).filter(|t| (60.0..=100.0).contains(t)).or(Some(83.0));
             // Giving it back has to be possible, or it is never taken.
-            out.fans.push(Fan { id: id.clone(), name: name.clone(), rpm, percent, min: *min, temp, obeys: self.set.is_some() && self.free.is_some() });
+            let obeys = self.set.is_some() && self.free.is_some();
+            out.fans.push(Fan { id: id.clone(), name: name.clone(), rpm, percent, min: *min, temp, target, obeys, fixed: self.fixed(*d, *fans) });
         }
+    }
+    fn fixed(&self, d: Dev, fans: u32) -> bool {
+        let mut p = 0;
+        (0..fans).any(|i| self.policy.is_some_and(|f| unsafe { f(d, i, &mut p) } == 0 && p == 1))
     }
     /// All fans of a card turn together.
     fn order(&self, id: &str, o: Order) -> bool {
         let Some((d, _, _, n, _)) = self.cards.iter().find(|c| c.1 == id) else { return false };
-        (0..*n)
-            .map(|i| match (o, self.set, self.free) {
-                (Order::Percent(p), Some(f), _) => unsafe { f(*d, i, p as u32) == 0 },
-                (Order::Auto, _, Some(f)) => unsafe { f(*d, i) == 0 },
-                _ => false,
-            })
-            .fold(true, |a, b| a & b)
+        let all = |f: &dyn Fn(c_uint) -> c_int| (0..*n).fold(true, |ok, i| (f(i) == 0) & ok);
+        match (o, self.set, self.free) {
+            (Order::Percent(p), Some(f), _) => all(&|i| unsafe { f(*d, i, p as u32) }),
+            (Order::Auto, _, Some(f)) => {
+                let ok = all(&|i| unsafe { f(*d, i) });
+                if let Some(f) = self.set_policy.filter(|_| self.fixed(*d, *n)) {
+                    all(&|i| unsafe { f(*d, i, 0) });
+                }
+                // Not what it answered counts, but what it does now.
+                if self.policy.is_some() {
+                    !self.fixed(*d, *n)
+                } else {
+                    ok
+                }
+            }
+            _ => false,
+        }
     }
 }
 impl Drop for Nvidia {
@@ -217,6 +250,7 @@ impl Amd {
                         min: 0,
                         temp,
                         obeys: false,
+                        ..Fan::default()
                     });
                 }
             } else if let Some(temp) = heat(Self::CORES) {
@@ -240,9 +274,14 @@ fn ask_monitor(request: &str) -> Option<String> {
     s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(500))).ok()?;
     s.write_all(format!("{request} HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
-    let mut b = vec![];
-    // Some versions leave the line open. What came until then counts.
-    let _ = s.take(8 << 20).read_to_end(&mut b);
+    let (mut b, mut part, until) = (vec![], [0u8; 1 << 14], Instant::now() + Duration::from_secs(2));
+    // Some versions leave the line open. What came until then counts. And whoever sends one byte a second stops nobody.
+    while b.len() < 8 << 20 && Instant::now() < until {
+        match s.read(&mut part) {
+            Ok(n) if n > 0 => b.extend_from_slice(&part[..n]),
+            _ => break,
+        }
+    }
     let t = String::from_utf8_lossy(&b).into_owned();
     let (head, body) = t.split_once("\r\n\r\n")?;
     head.lines().next()?.contains(" 200").then(|| body.to_string())
@@ -261,10 +300,14 @@ pub struct Sensor {
     /// How often in a row the cards did not answer, and when they were opened again.
     silent: u8,
     opened: Instant,
+    /// The fans somebody wants something of.
+    keep: HashSet<String>,
+    /// What the monitor said last, and since when it is exactly that.
+    said: (u64, Instant),
 }
 impl Sensor {
     pub fn open() -> Self {
-        Self { nvidia: Nvidia::open(), amd: Amd::open(), monitor: false, looked: None, seen: HashSet::new(), silent: 0, opened: Instant::now() }
+        Self { nvidia: Nvidia::open(), amd: Amd::open(), monitor: false, looked: None, seen: HashSet::new(), silent: 0, opened: Instant::now(), keep: HashSet::new(), said: (0, Instant::now()) }
     }
     pub fn read(&mut self) -> Reading {
         let mut out = Reading::default();
@@ -284,19 +327,51 @@ impl Sensor {
         // While it is not there, looking for it now and then is enough.
         if self.monitor || self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
             self.looked = Some(Instant::now());
-            let said = ask_monitor("GET /data.json").map(|s| monitor(&s)).filter(|r| *r != Reading::default());
+            let text = ask_monitor("GET /data.json").unwrap_or_default();
+            let sum = {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                text.hash(&mut h);
+                h.finish()
+            };
+            if sum != self.said.0 {
+                self.said = (sum, Instant::now());
+            }
+            let said = Some(monitor(&text)).filter(|r| *r != Reading::default());
             self.monitor = said.is_some();
-            if let Some(r) = said {
+            if let Some(mut r) = said {
+                // Some number always moves. When none does, it stopped looking, and its temperatures are from another time.
+                if self.said.1.elapsed() > STALE {
+                    r.heats.clear();
+                    r.fans.iter_mut().for_each(|f| f.temp = None);
+                }
+                // The heat of a card stays in the case, so the fans of the case follow whoever is hotter.
+                let card = out.of(Chip::Gpu);
+                for f in r.fans.iter_mut().filter(|f| !f.of_cpu()) {
+                    f.temp = f.temp.map(|t| card.map_or(t, |c| t.max(c)));
+                }
                 // The real cores make the outer part of the processor uninteresting.
                 if r.of(Chip::Cpu).is_some() {
                     out.heats.retain(|h| h.chip == Chip::Gpu);
                 }
                 out.heats.extend(r.heats);
                 self.seen.extend(r.fans.iter().filter(|f| f.rpm.iter().any(|r| *r > 0)).map(|f| f.id.clone()));
-                out.fans.extend(r.fans.into_iter().filter(|f| self.seen.contains(&f.id)));
+                out.fans.extend(r.fans.into_iter().filter(|f| self.seen.contains(&f.id) || self.keep.contains(&f.id)));
             }
         }
         out
+    }
+    /// Back to automatic, or at least to a speed that harms nobody.
+    fn give_back(&self, id: &str) -> bool {
+        // The monitor says yes before it has done it. If that gets lost, this speed stays and not a slow one.
+        if !id.starts_with(NV) {
+            self.order(id, Order::Percent(SAFE));
+        }
+        if self.order(id, Order::Auto) || self.order(id, Order::Auto) {
+            return true;
+        }
+        self.order(id, Order::Percent(SAFE));
+        false
     }
     fn order(&self, id: &str, o: Order) -> bool {
         if id.starts_with(NV) {
@@ -309,6 +384,9 @@ impl Sensor {
         ask_monitor(&format!("POST /Sensor?action=Set&id={}&value={value}", escaped(id))).is_some_and(|s| !s.contains("fail"))
     }
 }
+
+/// How long the monitor may say exactly the same.
+const STALE: Duration = Duration::from_secs(30);
 
 /// The plan of Smoove, where the program with the fans reads it.
 fn plan_file(dir: &Path) -> PathBuf {
@@ -337,10 +415,89 @@ impl Drop for Line {
     }
 }
 
+/// The name of the program with the fans: another one for the same file, which takes no room.
+const HELPER: &str = "smoove-fans.exe";
+fn helper(me: &Path) -> PathBuf {
+    let it = me.with_file_name(HELPER);
+    if it == me || links(me).contains(&it) {
+        return it;
+    }
+    // From another version, or not there yet.
+    let _ = std::fs::remove_file(&it);
+    if std::fs::hard_link(me, &it).is_ok() {
+        it
+    } else {
+        me.into()
+    }
+}
+/// The other names of this file in the same folder, and its own.
+fn links(file: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let (mut buf, mut n) = ([0u16; 1024], 1024);
+    unsafe {
+        let Ok(h) = FindFirstFileNameW(&HSTRING::from(file.as_os_str()), 0, &mut n, PWSTR(buf.as_mut_ptr())) else { return out };
+        loop {
+            // They come without the drive.
+            let link = PathBuf::from(String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1).min(buf.len())]));
+            if let Some(name) = link.file_name().filter(|_| same_folder(&link, file)) {
+                out.push(file.with_file_name(name));
+            }
+            n = buf.len() as u32;
+            if FindNextFileNameW(h, &mut n, PWSTR(buf.as_mut_ptr())).is_err() {
+                break;
+            }
+        }
+        let _ = FindClose(h);
+    }
+    out
+}
+/// `link` has no drive, `file` may have one.
+fn same_folder(link: &Path, file: &Path) -> bool {
+    let plain = |p: &Path| p.parent().map(|d| d.components().filter(|c| !matches!(c, Component::Prefix(_))).collect::<PathBuf>().to_string_lossy().to_lowercase());
+    plain(link) == plain(file)
+}
+/// Before Smoove is removed, and when a new version came. One that still gives the fans back gets a moment.
+pub fn forget_helper(exe: &Path, wait: Duration) {
+    let (it, since) = (exe.with_file_name(HELPER), Instant::now());
+    while it != exe && it.exists() && std::fs::remove_file(&it).is_err() && since.elapsed() < wait {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// How the one with the fans shows the other that it is still there.
+struct Life {
+    /// Set for as long as a fan is not on automatic.
+    holds: HANDLE,
+    /// Said at every look.
+    beat: HANDLE,
+}
+impl Life {
+    fn names(of: u32) -> [HSTRING; 2] {
+        ["Holds", "Beat"].map(|n| HSTRING::from(format!("Local\\SmooveFans{n}-{of}")))
+    }
+    fn make() -> Option<Self> {
+        let [holds, beat] = Self::names(std::process::id());
+        unsafe { Some(Self { holds: CreateEventW(None, true, false, &holds).ok()?, beat: CreateEventW(None, false, false, &beat).ok()? }) }
+    }
+    fn find(of: u32) -> Option<Self> {
+        let [holds, beat] = Self::names(of);
+        unsafe { Some(Self { holds: OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &holds).ok()?, beat: OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &beat).ok()? }) }
+    }
+    /// Before the first fan is taken, and after the last one is back.
+    fn say(&self, holds: bool) {
+        unsafe {
+            let _ = SetEvent(self.beat);
+            let _ = if holds { SetEvent(self.holds) } else { ResetEvent(self.holds) };
+        }
+    }
+}
+/// Long enough for a driver that wakes up with the PC.
+const HANGS: u32 = 15_000;
+
 /// Start the program with the fans and wait until it ends. `admin`: Windows asks first.
 /// `began` is called as soon as it runs. `None`: nobody allowed it.
 pub fn work(admin: bool, began: impl FnOnce()) -> Option<u32> {
-    let me = HSTRING::from(std::env::current_exe().ok()?.as_os_str());
+    let me = HSTRING::from(helper(&std::env::current_exe().ok()?).as_os_str());
     let args = HSTRING::from(format!("--fans {} \"{}\"", std::process::id(), crate::util::data_dir().display()));
     unsafe {
         let mut i = SHELLEXECUTEINFOW {
@@ -365,39 +522,77 @@ pub fn work(admin: bool, began: impl FnOnce()) -> Option<u32> {
 pub fn run_worker(parent: u32, dir: &str) -> u32 {
     let Ok(parent) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent) }) else { return 1 };
     let Ok(changed) = (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, CHANGED) }) else { return 1 };
-    // Before anything else: somebody has to be there to give the fans back, and the program is still the one that was allowed.
-    if !start_guard("--fans-guard", std::process::id(), dir) {
+    let Some(life) = Life::make() else { return 1 };
+    let admin = crate::system_tools::is_elevated();
+    unsafe {
+        // When somebody logs off, the others end first.
+        let _ = SetProcessShutdownParameters(0x100, 0);
+    }
+    // Before anything else: somebody has to be there to give the fans back.
+    let Some(other) = Other::of_this() else { return 1 };
+    if !other.start(dir) {
         return 1;
     }
     let mut sensor = Sensor::open();
     let (mut taken, mut freed, mut failed) = (HashMap::<String, Hold>::new(), HashSet::<String>::new(), HashMap::<String, u8>::new());
-    let admin = crate::system_tools::is_elevated();
+    // What was ordered, how often in a row something else was seen, and how often it stood still.
+    let mut seen = HashMap::<String, (u8, u8, u8)>::new();
+    let mut first = true;
     let code = loop {
+        let round = Instant::now();
         let read = read_plan(dir);
         let broken = read.is_none();
         let plan = read.unwrap_or_default();
         if !admin && plan.admin {
             break NEEDS_ADMIN;
         }
-        if !plan.rules.is_empty() || !taken.is_empty() {
+        if !taken.is_empty() && !other.there() && !other.start(dir) {
+            break REFUSED;
+        }
+        if !plan.rules.is_empty() || !taken.is_empty() || first {
+            sensor.keep = plan.rules.iter().map(|r| r.id.clone()).chain(taken.keys().cloned()).collect();
             let now = sensor.read();
             let mut mine: Vec<String> = vec![];
+            let mut still = false;
             for fan in &now.fans {
-                let Some(rule) = plan.rule(&fan.id).filter(|r| admin || !r.id.starts_with(NV)) else { continue };
+                let rule = plan.rule(&fan.id).filter(|r| admin || !r.id.starts_with(NV));
+                // One that a Smoove before this one left behind.
+                if first && admin && fan.fixed && fan.obeys && rule.is_none_or(|r| r.preset == Default::default()) {
+                    sensor.give_back(&fan.id);
+                }
+                let Some(rule) = rule else { continue };
                 let mut next = taken.get(&fan.id).copied().unwrap_or_default();
                 match decide(rule, fan, plan.guard, &mut next) {
                     Order::Percent(p) => {
+                        life.say(true);
+                        let s = seen.entry(fan.id.clone()).or_insert((p, 0, 0));
+                        // Cards only tell what they were told, so there is nothing to compare.
+                        if fan.board() && taken.contains_key(&fan.id) {
+                            s.1 = if fan.percent.is_some_and(|n| n.abs_diff(s.0) > 8) { s.1 + 1 } else { 0 };
+                            s.2 = if fan.rpm.iter().all(|r| *r == 0) { s.2 + 1 } else { 0 };
+                        }
+                        if s.0.abs_diff(p) > 5 {
+                            s.1 = 0;
+                        }
+                        s.0 = p;
+                        still |= s.2 >= 8;
+                        if s.1 > 0 && s.1.is_multiple_of(3) {
+                            // The monitor only passes on what is new to it.
+                            sensor.order(&fan.id, Order::Percent(if p == 100 { 99 } else { p + 1 }));
+                        }
+                        let lost = s.1 >= 12;
                         taken.insert(fan.id.clone(), next);
-                        if sensor.order(&fan.id, Order::Percent(p)) {
+                        if sensor.order(&fan.id, Order::Percent(p)) && !lost {
                             failed.remove(&fan.id);
                             mine.push(fan.id.clone());
                         } else {
                             // It goes back at once, and is tried again the next time.
-                            *failed.entry(fan.id.clone()).or_default() += 1;
+                            s.1 = 0;
+                            *failed.entry(fan.id.clone()).or_default() += if lost { 5 } else { 1 };
                         }
                     }
                     // The monitor remembers what it was told, also from another day.
-                    Order::Auto if !taken.contains_key(&fan.id) && !fan.id.starts_with(NV) && !freed.contains(&fan.id) => {
+                    Order::Auto if !taken.contains_key(&fan.id) && fan.obeys && !fan.id.starts_with(NV) && !freed.contains(&fan.id) => {
                         if sensor.order(&fan.id, Order::Auto) {
                             freed.insert(fan.id.clone());
                         }
@@ -405,16 +600,22 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
                     Order::Auto => {}
                 }
             }
+            first = false;
+            if still {
+                break STALLED;
+            }
             if failed.values().any(|n| *n >= 5) {
                 break REFUSED;
             }
             let back: Vec<String> = taken.keys().filter(|k| !mine.contains(k)).cloned().collect();
             for id in &back {
-                if sensor.order(id, Order::Auto) {
+                if sensor.give_back(id) {
                     taken.remove(id);
+                    seen.remove(id);
                 }
             }
         }
+        life.say(!taken.is_empty());
         // With nothing wanted, it sleeps until somebody wants something. A fan that is not there now may come back.
         let wanted = plan.rules.iter().any(|r| r.preset != Default::default());
         let wait = match (taken.is_empty(), wanted) {
@@ -426,30 +627,99 @@ pub fn run_worker(parent: u32, dir: &str) -> u32 {
         if unsafe { WaitForMultipleObjects(&[parent, changed], false, wait) } == WAIT_OBJECT_0 {
             break 0;
         }
+        // Whoever calls without a pause does not keep it busy.
+        std::thread::sleep(Duration::from_millis(150).saturating_sub(round.elapsed()));
     };
     for id in taken.keys() {
-        let _ = sensor.order(id, Order::Auto) || sensor.order(id, Order::Auto);
+        sensor.give_back(id);
     }
     code
 }
-/// Another one that only waits for this one to end.
-fn start_guard(how: &str, of: u32, dir: &str) -> bool {
+/// The other name of this very file, for the one that only waits for this one to end.
+struct Other {
+    /// This program. Whatever happens to its name, this stays the file that Windows allowed.
+    this: std::fs::File,
+    me: PathBuf,
+}
+impl Other {
+    fn of_this() -> Option<Self> {
+        let me = std::env::current_exe().ok()?;
+        Some(Self { this: std::fs::File::open(&me).ok()?, me })
+    }
+    fn name(of: u32) -> HSTRING {
+        HSTRING::from(format!("Local\\SmooveFansGuard-{of}"))
+    }
+    fn there(&self) -> bool {
+        unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &Self::name(std::process::id())).map(|h| CloseHandle(h)).is_ok() }
+    }
+    /// The folder belongs to the user, so nobody may put another program there between looking and starting.
+    fn start(&self, dir: &str) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        let helper = self.me.with_file_name(HELPER);
+        let to = if self.me == helper { links(&self.me).into_iter().find(|l| *l != helper).unwrap_or(helper) } else { self.me.clone() };
+        let Ok(held) = std::fs::OpenOptions::new().read(true).share_mode(1).open(&to) else { return false };
+        if identity(&held).is_none() || identity(&held) != identity(&self.this) || !start_guard(&to, "--fans-guard", std::process::id(), dir) {
+            return false;
+        }
+        // The first one starts a second and ends. It is held until that one is there.
+        let since = Instant::now();
+        while !self.there() {
+            if since.elapsed() > Duration::from_secs(8) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+/// The disk and the number of a file on it.
+fn identity(f: &std::fs::File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    let mut i = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut i) }.ok()?;
+    Some((i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+}
+fn start_guard(exe: &Path, how: &str, of: u32, dir: &str) -> bool {
     use std::os::windows::process::CommandExt;
-    let Ok(me) = std::env::current_exe() else { return false };
     // Without a window, and in a group of its own.
-    std::process::Command::new(me).args([how, &of.to_string(), dir]).creation_flags(0x0800_0000 | 0x0000_0200).spawn().is_ok()
+    std::process::Command::new(exe).args([how, &of.to_string(), dir]).creation_flags(0x0800_0000 | 0x0000_0200).spawn().is_ok()
 }
 /// `--fans-guard <pid> <folder>`: ends at once. The guard then belongs to nobody, and "End process tree" does not reach it.
 pub fn detach_guard(of: u32, dir: &str) {
-    start_guard("--fans-watch", of, dir);
+    if let Ok(me) = std::env::current_exe() {
+        start_guard(&me, "--fans-watch", of, dir);
+    }
 }
 /// `--fans-watch <pid> <folder>`: give back what that one may have had. Doing so twice changes nothing.
 ///
 /// Neither of the two ever writes a file: they may be administrators, and the folders belong to everybody.
 pub fn run_guard(of: u32, dir: &str) {
-    if let Ok(h) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, of) } {
+    unsafe {
+        let _ = SetProcessShutdownParameters(0x100, 0);
+        // It says that there is one, for as long as this runs.
+        let _ = CreateEventW(None, true, false, &Other::name(of));
+    }
+    if let Ok(h) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, of) } {
         unsafe {
-            WaitForSingleObject(h, INFINITE);
+            match Life::find(of) {
+                // Asleep while it has no fan. With one, it has to show up again and again.
+                Some(l) => {
+                    while WaitForMultipleObjects(&[h, l.holds], false, INFINITE) != WAIT_OBJECT_0 {
+                        let r = WaitForMultipleObjects(&[h, l.beat], false, HANGS);
+                        if r == WAIT_OBJECT_0 {
+                            break;
+                        }
+                        if r == WAIT_TIMEOUT && WaitForSingleObject(l.holds, 0) == WAIT_OBJECT_0 {
+                            let _ = TerminateProcess(h, REFUSED);
+                            WaitForSingleObject(h, 2000);
+                            break;
+                        }
+                    }
+                }
+                None => {
+                    WaitForSingleObject(h, INFINITE);
+                }
+            }
             let _ = CloseHandle(h);
         }
     }
@@ -459,8 +729,12 @@ pub fn run_guard(of: u32, dir: &str) {
     let cards = sensor.nvidia.iter().filter(|_| admin).flat_map(|n| n.cards.iter().filter(|c| c.3 > 0).map(|c| c.1.clone()));
     let others = read_plan(dir).unwrap_or_default().rules.into_iter().map(|r| r.id).filter(|id| !id.starts_with(NV));
     for id in cards.chain(others) {
-        let _ = sensor.order(&id, Order::Auto) || sensor.order(&id, Order::Auto);
+        sensor.give_back(&id);
     }
+}
+/// A card whose speed is fixed though no Smoove holds it.
+pub fn left_behind() -> bool {
+    Nvidia::open().is_some_and(|n| n.cards.iter().any(|c| n.fixed(c.0, c.3)))
 }
 /// Half a file is no plan: everything goes back until there is a whole one.
 fn read_plan(dir: &str) -> Option<Plan> {
@@ -484,6 +758,26 @@ mod tests {
         for f in &r.fans {
             assert!(f.slowest() >= smooth_core::fans::SLOWEST && !f.id.is_empty(), "{f:?}");
         }
+    }
+    #[test]
+    fn the_helper_is_the_same_file_by_another_name() {
+        let d = std::env::temp_dir().join(format!("smoove-helper-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("else")).unwrap();
+        let me = d.join("Smoove (1).exe");
+        std::fs::write(&me, "one").unwrap();
+        // One of an older version is there, and the file has a name in another folder too.
+        std::fs::write(d.join(HELPER), "old").unwrap();
+        std::fs::hard_link(&me, d.join("else").join("x.exe")).unwrap();
+        for _ in 0..2 {
+            let it = helper(&me);
+            assert_eq!((it.file_name().unwrap().to_str(), std::fs::read_to_string(&it).unwrap()), (Some(HELPER), "one".into()));
+            let mut all = links(&it);
+            all.sort();
+            assert_eq!(all, [me.clone(), it]);
+        }
+        forget_helper(&me, Duration::ZERO);
+        assert_eq!(links(&me), std::slice::from_ref(&me));
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn names_go_through_an_address() {

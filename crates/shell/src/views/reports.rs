@@ -9,33 +9,24 @@ use smooth_core::{rect, Rect};
 
 const SIZE: f32 = 13.5;
 
-/// `1.4 MB`
-fn weight(b: u64) -> String {
-    match b {
-        0..1024 => format!("{b} B"),
-        1024..1_048_576 => format!("{} KB", b.div_ceil(1024)),
-        _ => format!("{:.1} MB", b as f64 / 1_048_576.0),
-    }
-}
-
 /// `about`: what goes along by itself.
 pub fn write(l: &mut List, about: &[String]) {
     let st = l.ui.st;
     let r = &st.report;
     if let Sending::Gone(whole, number) = &r.stage {
         l.group(tr("Thank you"), |l| {
-            l.button(
+            l.tags("report done").button(
                 tr("Your report has arrived"),
                 if *whole { tr("Only the maker of Smoove can read it") } else { tr("The text is there, but not every file made it") },
                 tr("Write another"),
                 Act::ReportBug,
             );
-            l.row(&tr("Its number is {}").replace("{}", number), tr("With it you can ask for it to be deleted"), 0.0);
+            l.tags("report number").row(&tr("Its number is {}").replace("{}", number), tr("With it you can ask for it to be deleted"), 0.0);
         });
         return;
     }
     l.group(tr("What happened"), |l| {
-        l.field(tr("Your name"), tr("You can leave this empty"), Field::ReportName, tr("Name"));
+        l.tags("report name").field(tr("Your name"), tr("You can leave this empty"), Field::ReportName, tr("Name"));
         let w = l.width() - 2.0 * ROW_PAD;
         let text = st.draft(Field::ReportText);
         // It grows with what is written, and the page scrolls.
@@ -50,10 +41,10 @@ pub fn write(l: &mut List, about: &[String]) {
     });
     l.group(tr("Files"), |l| {
         for (i, f) in r.files.iter().enumerate() {
-            l.button(&f.name, &weight(f.size), tr("Remove"), Act::ReportDetach(i));
+            l.tags("report file").button(&f.name, &bytes(f.size), tr("Remove"), Act::ReportDetach(i));
         }
         if r.files.len() < reports::FILES {
-            l.button(tr("Pictures, videos and logs"), tr("Up to three, 20 MB each"), tr("Add"), Act::ReportAttach);
+            l.tags("report add").button(tr("Pictures, videos and logs"), tr("Up to three, 20 MB each"), tr("Add"), Act::ReportAttach);
         }
     });
     l.group(tr("This goes along"), |l| l.note(&about.join("\n")));
@@ -96,9 +87,9 @@ pub fn users(l: &mut List) {
         };
         let sub = b.trouble.as_deref().unwrap_or(tr("Only this computer has the key to read them"));
         if b.busy {
-            l.row(&title, tr("Looking…"), 0.0);
+            l.tags("report inbox").row(&title, tr("Looking…"), 0.0);
         } else {
-            l.button(&title, sub, tr("Look again"), Act::Inbox(false));
+            l.tags("report inbox").button(&title, sub, tr("Look again"), Act::Inbox(false));
         }
     });
     if b.all.is_empty() {
@@ -109,7 +100,7 @@ pub fn users(l: &mut List) {
             one(l, r, b.open.as_ref() == Some(&r.id), b.asked.as_ref() == Some(&r.id));
         }
         if b.more && !b.busy {
-            l.button(tr("Older ones"), "", tr("Show"), Act::Inbox(true));
+            l.tags("report older").button(tr("Older ones"), "", tr("Show"), Act::Inbox(true));
         }
     });
 }
@@ -146,9 +137,9 @@ fn one(l: &mut List, r: &Report, open: bool, asked: bool) {
     }
     for (n, f) in r.files.iter().enumerate() {
         if f.arrived {
-            l.button(&f.name, &weight(f.size), tr("Save"), Act::InboxSave(r.id.clone(), n));
+            l.tags("report file").button(&f.name, &bytes(f.size), tr("Save"), Act::InboxSave(r.id.clone(), n));
         } else {
-            l.row(&f.name, tr("This file never arrived"), 0.0);
+            l.tags("report file").row(&f.name, tr("This file never arrived"), 0.0);
         }
     }
     if let Some(q) = l.space(52.0) {

@@ -122,7 +122,7 @@ pub fn draw(ui: &mut Ui) {
             HomeTabId::Shelf => (if st.shelf.items.is_empty() { tr("Shelf").to_string() } else { format!("{} · {}", tr("Shelf"), st.shelf.items.len()) }, HomeTab::Shelf),
             HomeTabId::Camera => (tr("Camera").to_string(), HomeTab::Camera),
             HomeTabId::SmooveDrop => (if !st.lan_peers.is_empty() || st.lan_offer.is_some() { format!("Drop · {}", st.lan_peers.len().max(1)) } else { "Drop".into() }, HomeTab::SmooveDrop),
-            HomeTabId::Phone => (if st.adb_devices.len() > 1 { format!("{} {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").to_string() }, HomeTab::Phone),
+            HomeTabId::Phone => (if st.adb_devices.len() > 1 { tr("Phone · {}").replace("{}", &st.adb_devices.len().to_string()) } else { tr("Phone").to_string() }, HomeTab::Phone),
         };
         top_tabs.push((lbl, st.home_tab == tab, Act::HomeTab(tab)));
     }

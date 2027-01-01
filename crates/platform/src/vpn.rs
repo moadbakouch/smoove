@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::*;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HLOCAL};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, CREATE_NO_WINDOW};
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
@@ -327,24 +330,48 @@ pub fn run_tunnel(file: &str) -> bool {
     if folder.is_empty() || !wg.is_file() {
         return false;
     }
-    let dir = Path::new(&folder).join(r"WireGuard\Data\Smoove");
+    // The folder of WireGuard itself belongs to Windows alone.
+    let dir = Path::new(&folder).join("Smoove tunnels");
+    // First the new one, so that nobody is left without a tunnel because of a bad file.
+    let mut new = None;
+    if !file.is_empty() {
+        // The file belongs to the user, so it is looked at again, and kept where only administrators can change or read it.
+        let Ok(text) = std::fs::read_to_string(file) else { return false };
+        let at = dir.join(format!("{}.conf", vpn::tunnel_name(file)));
+        if !vpn::good_tunnel(&text) || !locked_folder(&dir) || std::fs::write(&at, &text).is_err() {
+            return false;
+        }
+        new = Some(at);
+    }
     for t in tunnels(&dir).iter().filter(|t| t.kind == Kind::WireGuard) {
         let _ = run(&wg, &["/uninstalltunnelservice", &t.name], LONG);
     }
-    if file.is_empty() {
+    // There are keys in them.
+    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| Some(p) != new.as_ref() && p.extension().is_some_and(|e| e == "conf")) {
+        let _ = std::fs::remove_file(f);
+    }
+    let Some(at) = new else {
+        let _ = std::fs::remove_dir(&dir);
         return true;
-    }
-    // The file belongs to the user, so it is looked at again, and kept where only administrators can change it afterwards.
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
-    if !vpn::good_tunnel(&text) {
-        return false;
-    }
-    let at = dir.join(format!("{}.conf", vpn::tunnel_name(file)));
-    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&at, &text).is_err() {
-        return false;
-    }
+    };
     std::thread::sleep(Duration::from_millis(400));
     run(&wg, &["/installtunnelservice", &at.to_string_lossy()], LONG).is_ok()
+}
+/// A folder for Windows and administrators only.
+fn locked_folder(dir: &Path) -> bool {
+    if dir.is_dir() {
+        return true;
+    }
+    unsafe {
+        let mut rights = PSECURITY_DESCRIPTOR::default();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"), SDDL_REVISION_1, &mut rights, None).is_err() {
+            return false;
+        }
+        let a = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: rights.0, bInheritHandle: false.into() };
+        let ok = CreateDirectoryW(&HSTRING::from(dir.as_os_str()), Some(&a)).is_ok();
+        let _ = LocalFree(Some(HLOCAL(rights.0)));
+        ok
+    }
 }
 
 /// Keep copies of these tunnels. Returns how many were fit for it.

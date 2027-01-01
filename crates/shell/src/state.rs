@@ -243,7 +243,7 @@ impl Page {
             }
             Page::Devices => {
                 to.lan_share = c.lan_share;
-                to.camera = c.camera;
+                (to.camera, to.phone) = (c.camera, c.phone);
             }
             Page::Tools => {
                 (to.qos, to.vpn, to.fans) = (c.qos, c.vpn, c.fans);
@@ -1465,7 +1465,6 @@ pub struct State {
     pub adb_devices: Vec<os::scrcpy::AdbDevice>,
     pub phone_wireless_open: bool,
     pub phone_status: String,
-    pub phone_preset: smooth_core::lanshare::ScrcpyPreset,
     /// Connected Xbox / DualSense / DualShock / Switch Pro controllers & battery levels.
     pub controllers: Vec<os::controllers::ControllerInfo>,
     /// Live active partial downloads in the user's Downloads folder (populated only while relevant).
@@ -1846,7 +1845,6 @@ impl State {
             adb_devices: vec![],
             phone_wireless_open: false,
             phone_status: String::new(),
-            phone_preset: smooth_core::lanshare::ScrcpyPreset::default(),
             controllers: vec![],
             active_downloads: vec![],
             progress_vel: Default::default(),
@@ -2561,7 +2559,7 @@ impl State {
         let badge = direct.chain(by_exe).find(|m| m.1.is_some());
         let mut words = badge.map(|m| m.0.text.clone()).unwrap_or_default();
         if let Some(v) = p.part() {
-            words = format!("{}{}{:.0} %", words, if words.is_empty() { "" } else { ", " }, v * 100.0);
+            words = format!("{}{}{:.0}%", words, if words.is_empty() { "" } else { ", " }, v * 100.0);
         }
         (p, badge.and_then(|m| m.1.clone()), words)
     }
@@ -2727,11 +2725,20 @@ slide = true
 3-tap = "mute"
 [fans]
 accepted = true
+pc = "1"
 guard = 80
 warn = true
 warn_cpu = 80
 warn_gpu = 75
 rules = [{ id = "nv:0", preset = "manual", percent = 60 }]
+[phone]
+max_size = 1920
+bitrate_mbps = 20
+max_fps = 120
+audio = false
+turn_screen_off = true
+stay_awake = false
+always_on_top = true
 [vpn]
 kind = "mullvad"
 look_up = true

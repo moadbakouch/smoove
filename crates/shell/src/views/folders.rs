@@ -19,7 +19,7 @@ const CELL: f32 = 56.0;
 const CELL_ICON: f32 = 34.0;
 const BAR_RESERVE: f32 = 86.0;
 
-const MANAGE_PAD_X: f32 = 20.0;
+const MANAGE_PAD_X: f32 = 26.0;
 const MANAGE_PAD_Y: f32 = 16.0;
 const SIDEBAR_MIN: f32 = 158.0;
 const SIDEBAR_MAX: f32 = 196.0;
@@ -367,18 +367,22 @@ pub fn manage_draw(ui: &mut Ui) {
                 ui.p.stroke(row_r, 11.0, 1.2, c.accent.alpha(0.7));
             }
             let label = folder_name(f);
-            ui.spot(row_r, label, 11.0, Act::FolderSelect(f.id)).role = Role::Radio(on);
+            let s = ui.spot(row_r, label, 11.0, Act::FolderSelect(f.id));
+            (s.role, s.tip) = (Role::Radio(on), Some(contents(st, f)));
 
             let mut q = row_r.inset(8.0, 0.0);
             folder_buttons(ui, st, f, &mut q);
-            q.cut_right(4.0);
+            q.cut_right(2.0);
             let icon_r = q.cut_left(22.0).center(20.0, 20.0);
             draw_folder_icon(ui, f, icon_r, 15.0, if on { c.accent } else { c.dim });
-            q.cut_left(8.0);
+            q.cut_left(5.0);
             let weight = if on { 600 } else { 400 };
             if tall > 40.0 {
                 ui.text(label, rect(q.x, q.y + 4.0, q.w, 18.0), 13.0, weight, c.text);
-                ui.text(&contents(st, f), rect(q.x, q.y + 22.0, q.w, 15.0), 11.0, 400, c.faint);
+                let all = contents(st, f);
+                // Next to the buttons there is often only room for the first half.
+                let short = if ui.p.measure(&all, 11.0, 400) > q.w { all.split(" · ").next().unwrap_or(&all) } else { &all };
+                ui.text(short, rect(q.x, q.y + 22.0, q.w, 15.0), 11.0, 400, c.faint);
             } else {
                 ui.text(label, q, 13.0, weight, c.text);
             }

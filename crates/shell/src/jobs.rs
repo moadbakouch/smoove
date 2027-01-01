@@ -172,6 +172,7 @@ pub enum Msg {
     Vpn(crate::vpn::VpnNews),
     Fans(smooth_core::fans::Reading),
     FanWork(crate::fans::Work),
+    FansLeft,
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
     ShelfPicked(Vec<std::path::PathBuf>),

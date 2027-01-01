@@ -70,7 +70,7 @@ fn page_info(p: Page) -> (char, &'static str, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts and menus"), tr("System shortcuts, Smoove Preview, desktop and Explorer menus")),
         Page::Ai => (g::AI, tr("AI"), tr("Assistants, local models, usage limits and alerts")),
         Page::Devices => (g::PHONE, tr("Phone and devices"), tr("Phone Mirroring, SmooveDrop and Camera Mirror")),
-        Page::Tools => (g::SUN, tr("Tools and utilities"), tr("Admin Helper, Keep awake, File Shelf, Network display and BCU")),
+        Page::Tools => (g::SUN, tr("Tools and utilities"), tr("Admin Helper, Keep awake, File Shelf, network, fans and VPN")),
         Page::Feeds => (g::GLOBE, tr("Weather and calendars"), tr("Weather forecast and calendar feeds")),
         Page::Privacy => (g::SHIELD, tr("Privacy"), tr("Local storage, clipboard history and network use")),
         Page::Hints => (g::LAMP, tr("Hints"), tr("What is easy to miss, all in one place")),
@@ -487,11 +487,12 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
         }
         let card_r = a.cut_top(28.0 + item_h);
         ui.p.fill(card_r, ROW_RADIUS, c.card);
+        ui.p.stroke(card_r, ROW_RADIUS, 1.0, c.line);
 
         let pname = page_info(hit.page).1;
         let mut crumb = rect(card_r.x, card_r.y, card_r.w, 28.0).inset(ROW_PAD, 0.0);
         crumb.y += 2.0;
-        let open_w = ui.p.measure(tr("Open"), 11.5, 600) + 22.0;
+        let open_w = ui.p.measure(tr("Open"), 11.5, 600) + 26.0;
         let open_r = crumb.cut_right(open_w).center(open_w, 22.0);
         let mut oi = open_r.inset(6.0, 0.0);
         ui.p.icon(g::RIGHT, oi.cut_right(9.0), 9.0, c.accent);
@@ -513,6 +514,13 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
+    ("report done", g::CHECK),
+    ("report number", g::COPY),
+    ("report name", g::EDIT),
+    ("report file", g::FILE),
+    ("report add", g::PICTURE),
+    ("report inbox", g::REFRESH),
+    ("report older", g::DOWN),
     ("reset default", g::RESTART),
     ("gesture quiet", g::QUIET),
     ("gesture distance", g::WIDTH),
@@ -818,7 +826,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn is_dry(&self) -> bool {
         matches!(self.mode, Mode::Normal { dry: true } | Mode::Single { dry: true, .. } | Mode::Collect { .. })
     }
-    fn tags(&mut self, kw: &'static str) -> &mut Self {
+    pub(super) fn tags(&mut self, kw: &'static str) -> &mut Self {
         self.tags = kw;
         self
     }
@@ -1734,7 +1742,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Devices => {
             l.group(tr("Phone Mirroring"), |l| {
                 l.tags("scrcpy android phone mirror usb wireless screen").button(tr("Phone Mirroring"), "", tr("Open"), Act::OpenInMainPill(HomeTab::Phone));
-                let p = &st.phone_preset;
+                let p = &st.cfg.phone;
                 l.tags("scrcpy phone mirror resolution quality").pick_acts(
                     tr("Resolution"),
                     "",
@@ -2493,7 +2501,7 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Alt + Tab switcher"), |l| {
-                l.tags("alt tab window switcher preview hotkey").toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+                l.tags("alt tab window switcher preview hotkey").toggle("Alt + Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
                 if cfg.general.alt_tab {
                     l.tags("alt tab switcher style icons only macos cmd tab live previews").pick(
                         tr("Switcher style"),
@@ -2531,7 +2539,7 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Workspaces"), |l| {
                 l.tags("workspaces minimize hide other windows switch clean").toggle(
-                    tr("Minimize other windows when switching"),
+                    tr("Minimise other windows when switching"),
                     tr("Keep your screen clean when opening a saved workspace"),
                     cfg.bar.space_hide_others,
                     |c| c.bar.space_hide_others ^= true,
@@ -2570,7 +2578,7 @@ fn rows(l: &mut List, p: Page) {
                 }
                 l.tags("fn win lock gaming keyboard shortcut ctrl alt win disable windows key").toggle(
                     tr("Windows key lock shortcut"),
-                    tr("Press Ctrl+Alt+Win to lock or unlock the Windows key (like Fn+Win)"),
+                    tr("Press Ctrl + Alt + Win to lock or unlock the Windows key (like Fn + Win)"),
                     cfg.games.win_lock_key,
                     |c| c.games.win_lock_key ^= true,
                 );

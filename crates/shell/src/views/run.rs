@@ -48,10 +48,10 @@ pub fn draw(ui: &mut Ui) {
 
     let mut foot = a.cut_bottom(22.0);
     a.cut_bottom(10.0);
-    for (key, what) in [("Enter", tr("Run")), ("Ctrl + Shift + Enter", tr("Run as administrator")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+    for (key, what) in [("Enter", tr("Run")), ("Ctrl + Shift + Enter", tr("As administrator")), ("Esc", tr("Close"))] {
+        let k = foot.cut_left(ui.p.measure(tr(key), 11.0, 600) + 12.0);
         ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
+        ui.center(tr(key), k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
         let w = ui.p.measure(what, 11.5, 400) + 16.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);

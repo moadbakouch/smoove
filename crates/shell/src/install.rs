@@ -259,6 +259,7 @@ pub fn uninstall() -> Done {
     let _ = std::fs::remove_file(shortcut());
     let _ = std::fs::remove_file(phone_mirror_shortcut());
     let _ = std::fs::remove_file(phone_mirror_icon());
+    smooth_platform::fans::forget_helper(&to, Duration::from_secs(4));
     let is_self = same_path(&exe(), &to);
     if is_self {
         crate::update::clean();

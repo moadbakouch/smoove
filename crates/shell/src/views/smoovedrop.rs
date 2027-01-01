@@ -29,7 +29,7 @@ pub fn draw_qr(p: &Painter, r: Rect, link: StoreLink) {
 
 pub fn panel_height(st: &State) -> f32 {
     if !st.cfg.lan_share.enabled {
-        return 204.0;
+        return 164.0;
     }
     if st.lan_qr.is_some() {
         return 350.0;
@@ -113,14 +113,14 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
 
     // Disabled state — 1-click turn on.
     if !st.cfg.lan_share.enabled {
-        let card = a.cut_top(144.0);
+        let card = a.cut_top(120.0);
         ui.card(card);
         let mut q = card.inset(16.0, 14.0);
         ui.text(tr("Share files on your Wi-Fi"), q.cut_top(22.0), 14.0, 600, c.text);
         q.cut_top(4.0);
         let h = ui.para(tr("Send files and clipboard text with phones and PCs nearby."), q, 12.0, c.dim);
         q.cut_top(h + 14.0);
-        let mut btns = q.cut_top(34.0);
+        let mut btns = q.cut_top(32.0);
         ui.button(btns.cut_left(ui.button_width(true, tr("Turn on SmooveDrop"))), Some(g::SEND), tr("Turn on SmooveDrop"), Kind::Primary, Act::Set(Rc::new(|c| c.lan_share.enabled = true)));
         btns.cut_left(8.0);
         ui.button(btns.cut_left(ui.button_width(true, tr("Mobile QR"))), Some(g::QR), tr("Mobile QR"), Kind::Normal, Act::SmooveDropQr(Some(StoreLink::Ios)));

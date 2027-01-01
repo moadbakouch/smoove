@@ -689,21 +689,21 @@ fn results(ui: &mut Ui, mut a: Rect) {
         if ui.p.measure(key, 11.0, 600) + ui.p.measure(what, 11.5, 400) + 37.0 > foot.w {
             break;
         }
-        let w = ui.p.measure(key, 11.0, 600) + 12.0;
+        let w = ui.p.measure(tr(key), 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
-        ui.center(key, k, 11.0, 600, c.dim);
+        ui.center(tr(key), k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
         let w = ui.p.measure(what, 11.5, 400) + 18.0;
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
     a.cut_bottom(12.0);
-    let mut side = a.cut_right(a.w * 0.4);
-    a.cut_right(14.0);
     if st.results.is_empty() {
         ui.empty(a, g::SEARCH, if st.finding { tr("Looking…") } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
+    let mut side = a.cut_right(a.w * 0.4);
+    a.cut_right(14.0);
     // On a small screen not all of them have room: those around the chosen one.
     let fit = ((a.h + 1.0) / ROW).max(1.0) as usize;
     for (i, h) in st.results.iter().take(ROWS).enumerate().skip((st.selected + 1).saturating_sub(fit)).take(fit) {

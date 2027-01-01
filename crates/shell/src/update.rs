@@ -38,6 +38,7 @@ fn old(exe: &Path) -> PathBuf {
 }
 /// Once nobody needs them any more.
 pub fn clean() {
+    smooth_platform::fans::forget_helper(&exe(), Duration::ZERO);
     for f in [new(&exe()), old(&exe())] {
         let _ = std::fs::remove_file(f);
     }

@@ -23,6 +23,8 @@ pub enum Work {
     Waits,
     /// The card did not take it.
     Refused,
+    /// A fan stood still.
+    Stalled,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Fans {
@@ -36,6 +38,10 @@ pub struct Fans {
     pub open: Option<String>,
     /// The one that runs has no more rights than Smoove, so the cards wait.
     pub small: bool,
+    /// A card kept a fixed speed from the Smoove before this one.
+    pub left: bool,
+    /// How often in a row a fan of the board was not there though it has a speed from here.
+    gone: u8,
     again: bool,
     told: Option<Instant>,
     /// How often in a row it was too hot.
@@ -48,11 +54,24 @@ impl Fans {
     pub fn gpu(&self) -> Option<f32> {
         self.now.of(Chip::Gpu)
     }
+    /// The monitor ended while a fan of the board had a speed from here.
+    pub fn lost(&self, c: &Config) -> bool {
+        self.work == Work::On && c.fans.active() && c.fans.rules.iter().any(|r| r.id.starts_with('/') && r.preset != Preset::Auto && !self.now.fans.iter().any(|f| f.id == r.id))
+    }
     /// For pictures of it.
     pub fn example(monitor: bool) -> Self {
         use smooth_core::fans::Heat;
         let heat = |chip, name: &str, temp| Heat { chip, name: name.into(), temp };
-        let fan = |id: &str, name: &str, rpm: &[u32], percent, min, temp, obeys| Fan { id: id.into(), name: name.into(), rpm: rpm.into(), percent: Some(percent), min, temp: Some(temp), obeys };
+        let fan = |id: &str, name: &str, rpm: &[u32], percent, min, temp, obeys| Fan {
+            id: id.into(),
+            name: name.into(),
+            rpm: rpm.into(),
+            percent: Some(percent),
+            min,
+            temp: Some(temp),
+            obeys,
+            ..Fan::default()
+        };
         let mut now =
             Reading { heats: vec![heat(Chip::Gpu, "GeForce RTX 4060 Ti", 61.0), heat(Chip::Outer, "", 39.0)], fans: vec![fan("nv:0", "GeForce RTX 4060 Ti", &[1373, 1345], 46, 30, 61.0, true)] };
         if monitor {
@@ -122,6 +141,11 @@ impl App {
             self.dirty |= topic::STATS;
         }
         self.heat_warn();
+        let gone = self.st.fans.lost(&self.st.cfg);
+        self.st.fans.gone = if gone { self.st.fans.gone.saturating_add(1) } else { 0 };
+        if self.st.fans.gone == 3 {
+            self.say(tr("LibreHardwareMonitor is gone"), tr("Nobody looks after the fans of the board now. Start it again, or restart the PC."));
+        }
     }
     /// Three times in a row, so that a single wrong number wakes nobody up, and not again for a while.
     fn heat_warn(&mut self) {
@@ -140,7 +164,7 @@ impl App {
             return;
         }
         self.st.fans.told = Some(Instant::now());
-        let (what, t) = hot.unwrap_or_else(|| (tr("Graphics card"), gpu.or(cpu).unwrap_or(c.guard as f32)));
+        let (what, t) = hot.unwrap_or_else(|| if gpu >= cpu { (tr("Graphics card"), gpu.unwrap_or_default()) } else { (tr("Processor"), cpu.unwrap_or_default()) });
         let body = if kept { tr("The fans turn at full speed until it is cooler.") } else { tr("Check the fans and the dust in them, or close what keeps it busy.") };
         self.say(&format!("{what}: {t:.0} °C"), body);
     }
@@ -150,11 +174,16 @@ impl App {
         if self.run.hands_off {
             return;
         }
+        if self.st.cfg.fans.accepted && self.st.cfg.fans.pc != this_pc() {
+            // Settings from another PC, where these were other fans.
+            return self.set(|c| (c.fans.accepted, c.fans.rules) = (false, vec![]));
+        }
         let c = &self.st.cfg.fans;
         let card = |r: &Rule| r.id.starts_with("nv:");
         // The monitor is also told which fans are its own again.
         let rules: Vec<Rule> = if c.accepted { c.rules.iter().filter(|r| r.preset != Preset::Auto || !card(r)).cloned().collect() } else { vec![] };
         let set = |r: &&Rule| r.preset != Preset::Auto;
+        let left = self.st.fans.left;
         let (cards, others) = (rules.iter().filter(set).any(card), rules.iter().filter(set).any(|r| !card(r)));
         let mut plan = Plan { admin: false, rules, guard: c.guard };
         if matches!(self.st.fans.work, Work::On | Work::Asking) {
@@ -166,7 +195,7 @@ impl App {
             self.fan_plan(&plan);
             return;
         }
-        let admin = cards && clicked;
+        let admin = (cards || left) && clicked;
         if !admin && !others {
             self.st.fans.work = if cards { Work::Waits } else { Work::Off };
             self.fan_plan(&plan);
@@ -183,9 +212,40 @@ impl App {
             link.send(Msg::FanWork(match code {
                 None | Some(fans::NEEDS_ADMIN) => Work::Waits,
                 Some(fans::REFUSED) => Work::Refused,
+                Some(fans::STALLED) => Work::Stalled,
                 _ => Work::Off,
             }));
         });
+    }
+    /// The last Smoove may have been ended together with everybody who gives the fans back.
+    pub fn fans_left(&self) {
+        if self.run.hands_off || !mark().exists() {
+            return;
+        }
+        let link = self.link.clone();
+        util::thread("fans-left", move || {
+            // The one from before may be just about to do it.
+            std::thread::sleep(Duration::from_secs(5));
+            if fans::left_behind() {
+                link.send(Msg::FansLeft);
+            } else {
+                let _ = std::fs::remove_file(mark());
+            }
+        });
+    }
+    pub fn fans_were_left(&mut self) {
+        if matches!(self.st.fans.work, Work::On | Work::Asking) {
+            return;
+        }
+        self.st.fans.left = true;
+        self.say(tr("A fan of your graphics card has a fixed speed"), tr("It does not get faster with the heat. Open Temperatures and fans to give it back."));
+        self.dirty |= topic::VIEW;
+    }
+    /// Windows ends. Everybody else is ended in any order, so the fans go back first.
+    pub fn fans_end(&mut self) {
+        if self.st.fans.work == Work::On && self.fan_plan(&Plan { guard: self.st.cfg.fans.guard, ..Plan::default() }) {
+            std::thread::sleep(Duration::from_millis(700));
+        }
     }
     fn fan_plan(&mut self, p: &Plan) -> bool {
         if self.fan_line.is_none() {
@@ -203,6 +263,14 @@ impl App {
     }
     pub fn fan_work(&mut self, w: Work) {
         self.st.fans.work = w;
+        if w == Work::On && !self.st.fans.small {
+            // Stays until a start at which no card is found with a fixed speed.
+            let _ = std::fs::write(mark(), "");
+            self.st.fans.left = false;
+        }
+        if w == Work::Stalled {
+            self.say(tr("A fan stood still"), tr("It does not turn at the speed you chose, so all fans go back to automatic. Choose a higher one."));
+        }
         if w != Work::On {
             let small = std::mem::take(&mut self.st.fans.small);
             if std::mem::take(&mut self.st.fans.again) {
@@ -226,7 +294,7 @@ impl App {
             FanAct::Accept => {
                 if let Some((id, p)) = self.st.fans.ask.take() {
                     // Whoever turns fans by hand wants to know when it gets hot.
-                    self.set(|c| (c.fans.accepted, c.fans.warn) = (true, true));
+                    self.set(|c| (c.fans.accepted, c.fans.warn, c.fans.pc) = (true, true, this_pc()));
                     self.fan(FanAct::Preset(id, p));
                 }
             }
@@ -266,6 +334,14 @@ impl App {
         }
         self.dirty |= topic::VIEW | topic::STATS;
     }
+}
+fn mark() -> std::path::PathBuf {
+    crate::app::file("fans-held")
+}
+/// A number for this PC that says nothing about it, only to notice another one.
+fn this_pc() -> String {
+    let id = util::reg_text(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", "MachineGuid").unwrap_or_default();
+    format!("{:08x}", Fan { id, ..Fan::default() }.key())
 }
 /// Everything that says something about it, in one line.
 pub fn told(st: &State) -> String {

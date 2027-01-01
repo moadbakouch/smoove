@@ -379,7 +379,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             // Compact option row: optionally minimize unrelated windows when switching workspaces.
             type Flip = fn(&mut smooth_core::config::Config);
             let rows: [(&str, bool, Flip); 2] = [
-                (tr("Minimize other windows when switching"), st.cfg.bar.space_hide_others, |c| c.bar.space_hide_others ^= true),
+                (tr("Minimise other windows when switching"), st.cfg.bar.space_hide_others, |c| c.bar.space_hide_others ^= true),
                 (tr("Close other apps when switching"), st.cfg.bar.space_close_others, |c| c.bar.space_close_others ^= true),
             ];
             for (n, (label, on, flip)) in rows.into_iter().enumerate() {
@@ -476,8 +476,7 @@ fn space(ui: &mut Ui, r: Rect, s: &Space) {
     let save_b = a.cut_right(32.0).center(30.0, 30.0);
     ui.icon_button(save_b, g::SAVE, tr("Save what is open here"), Act::SpaceUpdate(s.id)).tip = Some(tr("Save what is open here").into());
     a.cut_right(8.0);
-    let on = st.space_now == Some(s.id);
-    ui.text(&s.name, rect(a.x, r.y + 10.0, a.w, 20.0), 13.5, 600, if on { c.accent } else { c.text });
+    ui.text(&s.name, rect(a.x, r.y + 10.0, a.w, 20.0), 13.5, 600, c.text);
     let mut row = rect(a.x, r.y + 33.0, a.w, 20.0);
     let apps = crate::spaces::apps_of(s);
     let fit = ((row.w - 70.0) / 25.0).max(1.0) as usize;

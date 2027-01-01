@@ -182,8 +182,8 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
     // Clickable segmented progress rail across the very top.
     if count > 1 {
         let rail = a.cut_top(6.0);
-        let gap = 5.0;
-        let seg_w = ((rail.w - gap * (count - 1) as f32) / count as f32).max(8.0);
+        let gap = if count > 40 { 3.0 } else { 5.0 };
+        let seg_w = ((rail.w - gap * (count - 1) as f32) / count as f32).max(4.0);
         for idx in 1..=count {
             let sr = rect(rail.x + (idx - 1) as f32 * (seg_w + gap), rail.y, seg_w, rail.h);
             let col = if idx == n {
@@ -565,7 +565,7 @@ fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
                     let m = t.main();
                     t.plate(m, 20.0);
                     t.ui.p.icon(g::MEMORY, rect(m.x + 40.0, m.y, 18.0, m.h), 13.0, c.accent);
-                    t.ui.text("48 %", rect(m.x + 66.0, m.y, 60.0, m.h), 13.0, 600, c.text);
+                    t.ui.text("48%", rect(m.x + 66.0, m.y, 60.0, m.h), 13.0, 600, c.text);
                     (m, [(g::SWITCH, tr("Switch pill…")), (g::SPEED, tr("Task Manager")), (g::HIDE, tr("Hide")), (g::SETTINGS, tr("Settings"))], 0)
                 }
             };
@@ -828,7 +828,7 @@ fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
         }
         Scene::Pills => {
             t.draw_bar(None);
-            for (i, (gl, v)) in [(g::MEMORY, "48 %"), (g::CPU, "12 %"), (g::NETWORK, "3 MB/s")].into_iter().enumerate() {
+            for (i, (gl, v)) in [(g::MEMORY, "48%"), (g::CPU, "12%"), (g::NETWORK, "3 MB/s")].into_iter().enumerate() {
                 if beat as usize > i || still {
                     let p = rect(r.cx() - 192.0 + i as f32 * 132.0, top + (room - 44.0) / 2.0, 120.0, 40.0);
                     t.plate(p, 20.0);

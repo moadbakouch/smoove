@@ -2442,3 +2442,17 @@ Another edge, other pills, other sizes. Click a screen on the map in the setting
 If you have more than one screen: = Si vous avez plusieurs écrans :
 Choose other sounds = Choisissez d’autres sons
 Three free sets can replace what Windows plays. Each sound can be changed or silent, and yours come back any time. = Trois jeux gratuits peuvent remplacer les sons de Windows. Chaque son peut être changé ou coupé, et les vôtres reviennent quand vous voulez.
+
+Zen = Zen
+Dreamy = Rêveur
+Clean = Épuré
+Organic = Organique
+Studio = Studio
+Modern = Moderne
+Ocean = Océan
+Tactile = Tactile
+Mechanical = Mécanique
+Cinematic = Cinématique
+Sci-Fi = Sci-Fi
+Arcade = Arcade
+Bright = Vif

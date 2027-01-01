@@ -319,10 +319,12 @@ mod tests {
     fn a_sound_of_the_user_becomes_a_short_wav() {
         let d = home("own");
         let from = d.join("My long ring.wav");
-        // Twelve seconds of it.
+        // More than eight seconds of it (repeated until > 10s so trimming to 8s is exercised).
         let one = SoundSet::Calm.wav(SoundEvent::Call).unwrap();
         let mut long = one.to_vec();
-        long.extend_from_slice(&one[44..]);
+        for _ in 0..3 {
+            long.extend_from_slice(&one[44..]);
+        }
         let n = long.len() as u32;
         long[4..8].copy_from_slice(&(n - 8).to_le_bytes());
         long[40..44].copy_from_slice(&(n - 44).to_le_bytes());

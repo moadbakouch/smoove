@@ -106,6 +106,27 @@ impl SoundEvent {
             Self::Admin => &["WindowsUAC"],
         }
     }
+    /// Position in `SoundEvent::ALL` (matches `sounds.adp` index).
+    pub const fn idx(self) -> u8 {
+        match self {
+            Self::Notification => 0,
+            Self::Message => 1,
+            Self::Mail => 2,
+            Self::Reminder => 3,
+            Self::Alarm => 4,
+            Self::Call => 5,
+            Self::Info => 6,
+            Self::Warning => 7,
+            Self::Error => 8,
+            Self::Question => 9,
+            Self::DeviceIn => 10,
+            Self::DeviceOut => 11,
+            Self::DeviceFailed => 12,
+            Self::BatteryLow => 13,
+            Self::BatteryEmpty => 14,
+            Self::Admin => 15,
+        }
+    }
     /// Where Windows looks for the file.
     pub fn places(self) -> impl Iterator<Item = String> {
         self.windows().iter().map(|n| format!(r"AppEvents\Schemes\Apps\.Default\{n}\.Current"))
@@ -128,29 +149,110 @@ pub enum SoundSet {
     Windows,
     Smoove,
     Calm,
+    Zen,
+    Dreamy,
+    Glass,
     Crystal,
     Minimal,
+    Clean,
+    Organic,
+    Studio,
+    Modern,
+    Ocean,
+    Oxygen,
+    Yaru,
+    Deepin,
+    Tactile,
+    Mechanical,
+    Cinematic,
+    #[serde(rename = "scifi")]
+    SciFi,
+    Arcade,
+    Bright,
 }
 impl SoundSet {
-    pub const ALL: [SoundSet; 5] = [Self::Windows, Self::Smoove, Self::Calm, Self::Crystal, Self::Minimal];
+    pub const ALL: [SoundSet; 22] = [
+        Self::Windows,
+        Self::Smoove,
+        Self::Calm,
+        Self::Zen,
+        Self::Dreamy,
+        Self::Glass,
+        Self::Crystal,
+        Self::Minimal,
+        Self::Clean,
+        Self::Organic,
+        Self::Studio,
+        Self::Modern,
+        Self::Ocean,
+        Self::Oxygen,
+        Self::Yaru,
+        Self::Deepin,
+        Self::Tactile,
+        Self::Mechanical,
+        Self::Cinematic,
+        Self::SciFi,
+        Self::Arcade,
+        Self::Bright,
+    ];
     pub const fn key(self) -> &'static str {
         match self {
             Self::Windows => "windows",
             Self::Smoove => "smoove",
             Self::Calm => "calm",
+            Self::Zen => "zen",
+            Self::Dreamy => "dreamy",
+            Self::Glass => "glass",
             Self::Crystal => "crystal",
             Self::Minimal => "minimal",
+            Self::Clean => "clean",
+            Self::Organic => "organic",
+            Self::Studio => "studio",
+            Self::Modern => "modern",
+            Self::Ocean => "ocean",
+            Self::Oxygen => "oxygen",
+            Self::Yaru => "yaru",
+            Self::Deepin => "deepin",
+            Self::Tactile => "tactile",
+            Self::Mechanical => "mechanical",
+            Self::Cinematic => "cinematic",
+            Self::SciFi => "scifi",
+            Self::Arcade => "arcade",
+            Self::Bright => "bright",
         }
+    }
+    const fn pack_idx(self) -> Option<u8> {
+        Some(match self {
+            Self::Windows | Self::Smoove => return None,
+            Self::Calm => 0,
+            Self::Zen => 1,
+            Self::Dreamy => 2,
+            Self::Glass => 3,
+            Self::Crystal => 4,
+            Self::Minimal => 5,
+            Self::Clean => 6,
+            Self::Organic => 7,
+            Self::Studio => 8,
+            Self::Modern => 9,
+            Self::Ocean => 10,
+            Self::Oxygen => 11,
+            Self::Yaru => 12,
+            Self::Deepin => 13,
+            Self::Tactile => 14,
+            Self::Mechanical => 15,
+            Self::Cinematic => 16,
+            Self::SciFi => 17,
+            Self::Arcade => 18,
+            Self::Bright => 19,
+        })
     }
     /// The sound itself, a WAV file. Nothing for what Windows has of its own.
     pub fn wav(self, e: SoundEvent) -> Option<Cow<'static, [u8]>> {
-        Some(Cow::Borrowed(match self {
-            Self::Windows => return None,
-            Self::Smoove => return Some(Cow::Owned(chime(e))),
-            Self::Calm => calm(e),
-            Self::Crystal => crystal(e),
-            Self::Minimal => minimal(e),
-        }))
+        match self {
+            Self::Windows => None,
+            Self::Smoove => Some(Cow::Owned(chime(e))),
+            _ => decode_pack_wav(self.pack_idx()?, e.idx()).map(Cow::Owned),
+        }
     }
 }
 
@@ -234,65 +336,75 @@ impl Sounds {
     }
 }
 
-fn calm(e: SoundEvent) -> &'static [u8] {
-    match e {
-        SoundEvent::Notification => include_bytes!("../assets/sounds/calm/notification.wav"),
-        SoundEvent::Message => include_bytes!("../assets/sounds/calm/message.wav"),
-        SoundEvent::Mail => include_bytes!("../assets/sounds/calm/mail.wav"),
-        SoundEvent::Reminder => include_bytes!("../assets/sounds/calm/reminder.wav"),
-        SoundEvent::Alarm => include_bytes!("../assets/sounds/calm/alarm.wav"),
-        SoundEvent::Call => include_bytes!("../assets/sounds/calm/call.wav"),
-        SoundEvent::Info => include_bytes!("../assets/sounds/calm/info.wav"),
-        SoundEvent::Warning => include_bytes!("../assets/sounds/calm/warning.wav"),
-        SoundEvent::Error => include_bytes!("../assets/sounds/calm/error.wav"),
-        SoundEvent::Question => include_bytes!("../assets/sounds/calm/question.wav"),
-        SoundEvent::DeviceIn => include_bytes!("../assets/sounds/calm/device-in.wav"),
-        SoundEvent::DeviceOut => include_bytes!("../assets/sounds/calm/device-out.wav"),
-        SoundEvent::DeviceFailed => include_bytes!("../assets/sounds/calm/device-failed.wav"),
-        SoundEvent::BatteryLow => include_bytes!("../assets/sounds/calm/battery-low.wav"),
-        SoundEvent::BatteryEmpty => include_bytes!("../assets/sounds/calm/battery-empty.wav"),
-        SoundEvent::Admin => include_bytes!("../assets/sounds/calm/admin.wav"),
+const PACK_DATA: &[u8] = include_bytes!("../assets/sounds.adp");
+
+const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
+    544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+    12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+fn decode_pack_wav(pack_id: u8, event_id: u8) -> Option<Vec<u8>> {
+    let b = PACK_DATA;
+    if b.len() < 8 || &b[..4] != b"SMAD" {
+        return None;
     }
+    let count = u16::from_le_bytes([b[6], b[7]]) as usize;
+    let payload_base = 8 + count * 16;
+    if b.len() < payload_base {
+        return None;
+    }
+    for i in 0..count {
+        let e = &b[8 + i * 16..8 + (i + 1) * 16];
+        if e[0] == pack_id && e[1] == event_id {
+            let rate = u16::from_le_bytes([e[2], e[3]]) as u32;
+            let samples = u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as usize;
+            let off = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let len = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            let chunk = b.get(payload_base + off..payload_base + off + len)?;
+            return Some(encode_wav_pcm16(&ima_decode(chunk, samples), rate));
+        }
+    }
+    None
 }
-fn crystal(e: SoundEvent) -> &'static [u8] {
-    match e {
-        SoundEvent::Notification => include_bytes!("../assets/sounds/crystal/notification.wav"),
-        SoundEvent::Message => include_bytes!("../assets/sounds/crystal/message.wav"),
-        SoundEvent::Mail => include_bytes!("../assets/sounds/crystal/mail.wav"),
-        SoundEvent::Reminder => include_bytes!("../assets/sounds/crystal/reminder.wav"),
-        SoundEvent::Alarm => include_bytes!("../assets/sounds/crystal/alarm.wav"),
-        SoundEvent::Call => include_bytes!("../assets/sounds/crystal/call.wav"),
-        SoundEvent::Info => include_bytes!("../assets/sounds/crystal/info.wav"),
-        SoundEvent::Warning => include_bytes!("../assets/sounds/crystal/warning.wav"),
-        SoundEvent::Error => include_bytes!("../assets/sounds/crystal/error.wav"),
-        SoundEvent::Question => include_bytes!("../assets/sounds/crystal/question.wav"),
-        SoundEvent::DeviceIn => include_bytes!("../assets/sounds/crystal/device-in.wav"),
-        SoundEvent::DeviceOut => include_bytes!("../assets/sounds/crystal/device-out.wav"),
-        SoundEvent::DeviceFailed => include_bytes!("../assets/sounds/crystal/device-failed.wav"),
-        SoundEvent::BatteryLow => include_bytes!("../assets/sounds/crystal/battery-low.wav"),
-        SoundEvent::BatteryEmpty => include_bytes!("../assets/sounds/crystal/battery-empty.wav"),
-        SoundEvent::Admin => include_bytes!("../assets/sounds/crystal/admin.wav"),
+
+fn ima_decode(chunk: &[u8], samples: usize) -> Vec<i16> {
+    if chunk.len() < 4 || samples == 0 {
+        return Vec::new();
     }
-}
-fn minimal(e: SoundEvent) -> &'static [u8] {
-    match e {
-        SoundEvent::Notification => include_bytes!("../assets/sounds/minimal/notification.wav"),
-        SoundEvent::Message => include_bytes!("../assets/sounds/minimal/message.wav"),
-        SoundEvent::Mail => include_bytes!("../assets/sounds/minimal/mail.wav"),
-        SoundEvent::Reminder => include_bytes!("../assets/sounds/minimal/reminder.wav"),
-        SoundEvent::Alarm => include_bytes!("../assets/sounds/minimal/alarm.wav"),
-        SoundEvent::Call => include_bytes!("../assets/sounds/minimal/call.wav"),
-        SoundEvent::Info => include_bytes!("../assets/sounds/minimal/info.wav"),
-        SoundEvent::Warning => include_bytes!("../assets/sounds/minimal/warning.wav"),
-        SoundEvent::Error => include_bytes!("../assets/sounds/minimal/error.wav"),
-        SoundEvent::Question => include_bytes!("../assets/sounds/minimal/question.wav"),
-        SoundEvent::DeviceIn => include_bytes!("../assets/sounds/minimal/device-in.wav"),
-        SoundEvent::DeviceOut => include_bytes!("../assets/sounds/minimal/device-out.wav"),
-        SoundEvent::DeviceFailed => include_bytes!("../assets/sounds/minimal/device-failed.wav"),
-        SoundEvent::BatteryLow => include_bytes!("../assets/sounds/minimal/battery-low.wav"),
-        SoundEvent::BatteryEmpty => include_bytes!("../assets/sounds/minimal/battery-empty.wav"),
-        SoundEvent::Admin => include_bytes!("../assets/sounds/minimal/admin.wav"),
+    let mut pred = i16::from_le_bytes([chunk[0], chunk[1]]) as i32;
+    let mut index = (chunk[2] as i32).clamp(0, 88);
+    let mut out = Vec::with_capacity(samples);
+    out.push(pred as i16);
+    for &byte in &chunk[4..] {
+        for shift in [0, 4] {
+            if out.len() >= samples {
+                break;
+            }
+            let code = ((byte >> shift) & 0x0F) as usize;
+            let step = IMA_STEP_TABLE[index as usize];
+            let mut diff = step >> 3;
+            if code & 4 != 0 {
+                diff += step;
+            }
+            if code & 2 != 0 {
+                diff += step >> 1;
+            }
+            if code & 1 != 0 {
+                diff += step >> 2;
+            }
+            if code & 8 != 0 {
+                pred -= diff;
+            } else {
+                pred += diff;
+            }
+            pred = pred.clamp(-32768, 32767);
+            index = (index + IMA_INDEX_TABLE[code]).clamp(0, 88);
+            out.push(pred as i16);
+        }
     }
+    out
 }
 
 /// A soft chime of glass, made from tones.

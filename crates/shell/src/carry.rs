@@ -27,6 +27,10 @@ pub enum Over {
     House,
     /// The pill that keeps things, or what it has opened.
     Home,
+    /// SmooveDrop pill, tab, or a nearby peer card inside it.
+    SmooveDrop,
+    /// Phone Mirroring pill, tab, or a connected Android device card inside it.
+    Phone,
     /// Between the pictures, or on the button that closes a window.
     Gap,
     /// The place between two icons that has opened for it.
@@ -53,6 +57,8 @@ pub enum Fall {
     OpenWith,
     Keep,
     Pin,
+    SmooveDrop,
+    Phone,
 }
 /// Where between the icons it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +102,8 @@ pub fn plan(over: Over, files: bool, ours: bool) -> (Rest, Fall) {
         Over::Gap => (Rest::Nothing, Fall::Nothing),
         Over::Between => (Rest::Nothing, Fall::Pin),
         Over::Desk => (Rest::Desktop, Fall::Nothing),
+        Over::SmooveDrop => (Rest::Nothing, Fall::SmooveDrop),
+        Over::Phone => (Rest::Nothing, Fall::Phone),
         Over::Home | Over::Elsewhere => (Rest::Nothing, keep),
     }
 }
@@ -245,6 +253,7 @@ impl App {
             self.point(n, None);
             self.no_place();
             self.light(None);
+            self.set_drop_target(None);
             self.home_again();
             // Only a panel this has opened: over a gap on the way to it, the pointer has left as well.
             return self.after(Tick::Unhover, 350);
@@ -282,12 +291,26 @@ impl App {
         } else {
             self.after(Tick::Unhover, 350);
         }
-        let Some((over, _)) = self.carry_judge(false) else { return };
+        let Some((over, aim)) = self.carry_judge(false) else { return };
         let Some((win, slot, place)) = self.hover else { return };
         let Some(n) = self.index(win) else { return };
         let ours = self.carry.as_ref().is_some_and(|c| c.ours);
-        if over == Over::Home && !ours {
-            self.shelf_comes(n, slot);
+        match over {
+            Over::Home if !ours => {
+                self.set_drop_target(None);
+                self.shelf_comes(n, slot);
+            }
+            Over::SmooveDrop => {
+                let fp = (!aim.id.is_empty()).then(|| aim.id.clone());
+                self.set_drop_target(Some(DropHighlight::SmooveDrop(fp)));
+                self.drop_comes(n, slot);
+            }
+            Over::Phone => {
+                let serial = (!aim.id.is_empty()).then(|| aim.id.clone());
+                self.set_drop_target(Some(DropHighlight::Phone(serial)));
+                self.phone_comes(n, slot);
+            }
+            _ => self.set_drop_target(None),
         }
         if plan(over, true, ours).0 == Rest::Nothing || self.game {
             return;
@@ -306,7 +329,7 @@ impl App {
         let (ours, files) = (c.ours, c.files.is_some());
         let (over, aim, r) = self.under()?;
         let (rest, fall) = plan(over, files, ours);
-        crate::drop::verdict(fall != Fall::Nothing, fall == Fall::Keep);
+        crate::drop::verdict(fall != Fall::Nothing, matches!(fall, Fall::Keep | Fall::SmooveDrop | Fall::Phone));
         // Files are only fetched from the program they come from once that matters.
         if (matches!(over, Over::App { .. }) || matches!(self.hover, Some((_, Slot::Bar(Island::Apps), _)))) && !ours && !files {
             crate::drop::want();
@@ -314,6 +337,10 @@ impl App {
         let text = match over {
             Over::Between => tr("Pin {} here").replace("{}", &aim.name),
             Over::Desk => tr("Hold to show the desktop").into(),
+            Over::SmooveDrop if !aim.name.is_empty() => tr("Send to {}").replace("{}", &aim.name),
+            Over::SmooveDrop => tr("Drop to send via SmooveDrop").into(),
+            Over::Phone if !aim.name.is_empty() => tr("Send to {}").replace("{}", &aim.name),
+            Over::Phone => tr("Drop to send to phone").into(),
             Over::App { .. } if fall == Fall::OpenWith => format!("{} {}", tr("Open with"), aim.name),
             Over::App { admin: true, windows: 1.., .. } | Over::Window { admin: true } => tr("Runs as administrator: Windows lets nothing be dropped there").into(),
             Over::App { .. } if rest != Rest::Nothing => tr("Hold to bring {} forward").replace("{}", &aim.name),
@@ -371,15 +398,38 @@ impl App {
             Some(Act::Window(h)) => (Over::Window { admin: self.above_us(*h) }, Aim { windows: vec![*h], ..Default::default() }, r),
             Some(Act::Toggle(What::Widget(Island::Apps) | What::FolderMenu(_)) | Act::FolderEnter(_) | Act::FolderPage(_)) => (Over::Door, Aim::default(), r),
             Some(Act::Fold) if st.cfg.bar.folded => (Over::House, Aim::default(), r),
-            _ => {
-                let over = match (slot, self.panel()) {
-                    (Slot::Bar(i), _) if i == home || i == Island::Shelf => Over::Home,
-                    (Slot::Pop, Some(What::Home | What::Widget(Island::Shelf))) => Over::Home,
-                    (Slot::Pop | Slot::Sheet, Some(What::Windows(_) | What::Switcher | What::Widget(Island::Apps) | What::FolderMenu(_))) => Over::Gap,
-                    _ => Over::Elsewhere,
-                };
-                (over, Aim::default(), r)
+            Some(Act::SmooveDropPeerSend(fp) | Act::SmooveDropSendPick(fp)) => {
+                let name = st.lan_peers.iter().find(|p| p.fingerprint == *fp).map(|p| p.alias.clone()).unwrap_or_default();
+                (Over::SmooveDrop, Aim { id: fp.clone(), name, ..Default::default() }, r)
             }
+            Some(Act::PhoneLaunch(Some(serial))) => {
+                let name = st.adb_devices.iter().find(|d| d.serial == *serial).map(|d| d.model.clone()).unwrap_or_default();
+                (Over::Phone, Aim { id: serial.clone(), name, ..Default::default() }, r)
+            }
+            Some(Act::HomeTab(HomeTab::SmooveDrop)) => (Over::SmooveDrop, Aim::default(), r),
+            Some(Act::HomeTab(HomeTab::Phone)) => {
+                let first = st.adb_devices.first();
+                let aim = Aim { id: first.map(|d| d.serial.clone()).unwrap_or_default(), name: first.map(|d| d.model.clone()).unwrap_or_default(), ..Default::default() };
+                (Over::Phone, aim, r)
+            }
+            _ => match (slot, self.panel()) {
+                (Slot::Bar(Island::SmooveDrop), _) | (Slot::Pop, Some(What::Widget(Island::SmooveDrop))) => (Over::SmooveDrop, Aim::default(), r),
+                (Slot::Pop, Some(What::Home)) if st.home_tab == HomeTab::SmooveDrop => (Over::SmooveDrop, Aim::default(), r),
+                (Slot::Bar(Island::PhoneMirror), _) | (Slot::Pop, Some(What::Widget(Island::PhoneMirror))) => {
+                    let first = st.adb_devices.first();
+                    let aim = Aim { id: first.map(|d| d.serial.clone()).unwrap_or_default(), name: first.map(|d| d.model.clone()).unwrap_or_default(), ..Default::default() };
+                    (Over::Phone, aim, r)
+                }
+                (Slot::Pop, Some(What::Home)) if st.home_tab == HomeTab::Phone => {
+                    let first = st.adb_devices.first();
+                    let aim = Aim { id: first.map(|d| d.serial.clone()).unwrap_or_default(), name: first.map(|d| d.model.clone()).unwrap_or_default(), ..Default::default() };
+                    (Over::Phone, aim, r)
+                }
+                (Slot::Bar(i), _) if i == home || i == Island::Shelf => (Over::Home, Aim::default(), r),
+                (Slot::Pop, Some(What::Home | What::Widget(Island::Shelf))) => (Over::Home, Aim::default(), r),
+                (Slot::Pop | Slot::Sheet, Some(What::Windows(_) | What::Switcher | What::Widget(Island::Apps) | What::FolderMenu(_))) => (Over::Gap, Aim::default(), r),
+                _ => (Over::Elsewhere, Aim::default(), r),
+            },
         })
     }
     /// Windows lets nothing be dropped into a program that runs as administrator, unless we do too.
@@ -448,6 +498,60 @@ impl App {
                     c.unfolded = true;
                 }
                 self.dirty |= topic::VIEW;
+            }
+        }
+    }
+
+    /// Update the live highlight on SmooveDrop or Phone panels while dragging files.
+    fn set_drop_target(&mut self, next: Option<DropHighlight>) {
+        if self.st.drop_target != next {
+            self.st.drop_target = next;
+            self.dirty |= topic::VIEW;
+        }
+    }
+    /// Open SmooveDrop under dragged files so the user can drop straight onto a device card.
+    fn drop_comes(&mut self, n: usize, slot: Slot) {
+        if self.panel() == Some(&What::Home) && self.over_panel() {
+            if self.st.home_tab != HomeTab::SmooveDrop {
+                self.tab_was.get_or_insert(self.st.home_tab);
+                self.st.home_tab = HomeTab::SmooveDrop;
+                if let Some(svc) = &self.smoovedrop {
+                    svc.announce_now();
+                }
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
+        if slot == Slot::Bar(Island::SmooveDrop) {
+            let m = self.screens[n].m.id;
+            let what = What::Widget(Island::SmooveDrop);
+            let free = self.shown.panel.as_ref().is_none_or(|p| self.soft && (p.what != what || p.monitor != m));
+            if let Some(r) = self.screens[n].island(Island::SmooveDrop).filter(|_| free) {
+                if let Some(svc) = &self.smoovedrop {
+                    svc.announce_now();
+                }
+                self.open_soft(what, m, r);
+            }
+        }
+    }
+    /// Open Phone Mirroring under dragged files so the user can drop straight onto their phone.
+    fn phone_comes(&mut self, n: usize, slot: Slot) {
+        if self.panel() == Some(&What::Home) && self.over_panel() {
+            if self.st.home_tab != HomeTab::Phone {
+                self.tab_was.get_or_insert(self.st.home_tab);
+                self.st.home_tab = HomeTab::Phone;
+                jobs::adb_devices(&self.link);
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
+        if slot == Slot::Bar(Island::PhoneMirror) {
+            let m = self.screens[n].m.id;
+            let what = What::Widget(Island::PhoneMirror);
+            let free = self.shown.panel.as_ref().is_none_or(|p| self.soft && (p.what != what || p.monitor != m));
+            if let Some(r) = self.screens[n].island(Island::PhoneMirror).filter(|_| free) {
+                jobs::adb_devices(&self.link);
+                self.open_soft(what, m, r);
             }
         }
     }
@@ -547,7 +651,7 @@ impl App {
         new += f.text.is_some_and(|t| shelf.add_text(&t, now)) as usize;
         if let Some(l) = f.later {
             self.st.shelf_waits += 1;
-            jobs::read_later(&self.link, l, false);
+            jobs::read_later(&self.link, l, jobs::CameTarget::Shelf);
             self.dirty |= topic::VIEW;
         }
         if new < wanted && self.st.shelf.full() {
@@ -605,32 +709,55 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::VIEW | topic::PILL;
     }
-    /// Send files to the device that is nearby.
-    pub fn beam(&mut self, files: Vec<String>) {
-        match (self.st.lan_peers.first().cloned(), &self.smoovedrop) {
-            (Some(peer), Some(svc)) => svc.send_files(peer, files.into_iter().map(Into::into).collect()),
-            _ => self.say("SmooveDrop", tr("Open LocalSend on your phone first so it appears under Nearby devices")),
+    /// Send files to a specific SmooveDrop peer, the sole nearby peer, or stage them ready for 1-click send.
+    pub fn beam_to(&mut self, peer_fp: Option<String>, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
+        if !self.st.cfg.lan_share.enabled {
+            self.set(|c| c.lan_share.enabled = true);
+        }
+        let target = peer_fp.and_then(|fp| self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned()).or_else(|| (self.st.lan_peers.len() == 1).then(|| self.st.lan_peers[0].clone()));
+        match (target, &self.smoovedrop) {
+            (Some(peer), Some(svc)) => {
+                self.st.lan_staged.clear();
+                svc.send_files(peer, files.into_iter().map(Into::into).collect());
+                self.dirty |= topic::VIEW;
+            }
+            _ => {
+                self.st.lan_staged = files;
+                self.soft = false;
+                if self.panel() != Some(&What::Widget(Island::SmooveDrop)) && !(self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop) {
+                    let m = self.here();
+                    self.open(What::Widget(Island::SmooveDrop), Some(m), None);
+                }
+                if let Some(svc) = &self.smoovedrop {
+                    svc.announce_now();
+                }
+                self.dirty |= topic::VIEW;
+            }
+        }
+    }
+    /// Push one or more dropped files directly to a connected Android phone.
+    pub fn push_to_phone(&mut self, serial: Option<String>, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
+        let dev = serial.and_then(|s| self.st.adb_devices.iter().find(|d| d.serial == s).cloned()).or_else(|| self.st.adb_devices.first().cloned());
+        match dev {
+            Some(d) => {
+                let count = plural(files.len() as u64, "file", "files", ["fichier", "fichiers"]);
+                self.say(&d.model, &tr("Sending {}…").replace("{}", &count));
+                jobs::phone_push_files(&self.link, d.serial, files);
+            }
+            None => {
+                jobs::adb_devices(&self.link);
+                self.say(tr("Phone Mirroring"), tr("No Android phone connected"));
+            }
         }
     }
 
     pub fn dropped(&mut self, fell: Fell) {
-        let drop_panel = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
-        if drop_panel && self.over_panel() && (!fell.files.is_empty() || fell.later.is_some()) {
-            let c = self.carry.take().unwrap_or_default();
-            self.back_to(c.order);
-            self.carry_end(c.unfolded);
-            match fell.later {
-                Some(l) => {
-                    self.st.shelf_waits += 1;
-                    jobs::read_later(&self.link, l, true);
-                }
-                None => {
-                    self.beam(fell.files);
-                    self.missed(fell.lost);
-                }
-            }
-            return;
-        }
         let found = self.under();
         let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
         let at = self.hover.zip(self.pointer).filter(|_| self.over_panel()).and_then(|((win, slot, _), (_, x, y))| {
@@ -647,6 +774,32 @@ impl App {
         self.carry_end(c.unfolded);
         match fall {
             Fall::Nothing | Fall::Pin => {}
+            Fall::SmooveDrop => {
+                let fp = (!aim.id.is_empty()).then_some(aim.id);
+                match fell.later {
+                    Some(l) => {
+                        self.st.shelf_waits += 1;
+                        jobs::read_later(&self.link, l, jobs::CameTarget::SmooveDrop(fp));
+                    }
+                    None => {
+                        self.beam_to(fp, fell.files);
+                        self.missed(fell.lost);
+                    }
+                }
+            }
+            Fall::Phone => {
+                let serial = (!aim.id.is_empty()).then_some(aim.id);
+                match fell.later {
+                    Some(l) => {
+                        self.st.shelf_waits += 1;
+                        jobs::read_later(&self.link, l, jobs::CameTarget::Phone(serial));
+                    }
+                    None => {
+                        self.push_to_phone(serial, fell.files);
+                        self.missed(fell.lost);
+                    }
+                }
+            }
             Fall::OpenWith => {
                 self.close(false);
                 wins::let_forward();
@@ -681,6 +834,7 @@ impl App {
     }
     fn carry_end(&mut self, unfolded: bool) {
         self.light(None);
+        self.set_drop_target(None);
         self.cancel(Tick::Carry);
         self.cancel(Tick::Carried);
         self.hide_tip();
@@ -712,6 +866,8 @@ mod tests {
                     assert_eq!(plan(over, files, ours), (Rest::Nothing, keep));
                 }
                 assert_eq!(plan(Over::Gap, files, ours), (Rest::Nothing, Fall::Nothing), "not on the X either");
+                assert_eq!(plan(Over::SmooveDrop, files, ours), (Rest::Nothing, Fall::SmooveDrop));
+                assert_eq!(plan(Over::Phone, files, ours), (Rest::Nothing, Fall::Phone));
                 assert_eq!(plan(Over::Door, files, ours), (Rest::Open, Fall::Nothing));
                 assert_eq!(plan(Over::House, files, ours), (Rest::Unfold, Fall::Nothing));
                 assert_eq!(plan(Over::Window { admin: false }, files, ours), (Rest::Front, Fall::Nothing));

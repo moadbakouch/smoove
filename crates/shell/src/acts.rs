@@ -63,6 +63,12 @@ impl App {
                 };
                 self.open(w, Some(at.monitor), from)
             }
+            Act::OpenSetting(page, section) => {
+                self.st.settings_focus = Some(section);
+                self.st.settings_focus_pending = true;
+                self.after(Tick::SettingFocus, 2800);
+                self.open(What::Settings(page), Some(at.monitor), None);
+            }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.dots_shut = matches!(w, What::Widget(smooth_core::config::Island::Apps));
@@ -1370,6 +1376,18 @@ impl App {
             Act::SmooveDropSendPick(fp) => {
                 jobs::pick_smoovedrop_files(&self.link, fp);
             }
+            Act::SmooveDropPeerSend(fp) => {
+                if !self.st.lan_staged.is_empty() {
+                    let files = std::mem::take(&mut self.st.lan_staged);
+                    self.beam_to(Some(fp), files);
+                } else {
+                    jobs::pick_smoovedrop_files(&self.link, fp);
+                }
+            }
+            Act::SmooveDropClearStaged => {
+                self.st.lan_staged.clear();
+                self.dirty |= topic::VIEW;
+            }
             Act::SmooveDropSendClipboard(fp) => {
                 if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == fp).cloned() {
                     let clip = match smooth_platform::clipboard::read(0) {
@@ -1509,6 +1527,18 @@ impl App {
                     1600 => 1920,
                     _ => 1200,
                 };
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetRes(v) => {
+                self.st.phone_preset.max_size = v;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetBitrate(v) => {
+                self.st.phone_preset.bitrate_mbps = v;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PhoneSetFps(v) => {
+                self.st.phone_preset.max_fps = v;
                 self.dirty |= topic::VIEW;
             }
             Act::ClipSelect(id, ctrl, shift) => self.select_clip(id, ctrl, shift),

@@ -14,7 +14,7 @@ use smooth_platform::{util, wins};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// What the buttons of a film do.
+/// What the buttons of a film or wallpaper do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reel {
     Play,
@@ -27,8 +27,15 @@ pub enum Reel {
     Fit(Fit),
     On(On),
     Speed(f32),
-    /// Look at a film of the list before it is put up.
+    /// Apply a video wallpaper immediately.
+    PlayPath(String),
+    /// Open framing & playback options for a video.
     Choose(String),
+    /// Open framing & screen options for a static image wallpaper.
+    ImageEdit(String),
+    ImageFit(smooth_platform::wallpaper::WallpaperFit),
+    ImageOn(Option<String>),
+    ImageApply,
     /// Change the one that plays.
     Edit,
     Back,
@@ -43,12 +50,18 @@ impl Reel {
         matches!(self, Reel::Play | Reel::Step(_) | Reel::Beside(_) | Reel::Mute | Reel::Fit(_))
     }
 }
-/// Which film the panel is about.
+/// Which wallpaper the panel options view is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     New(Film),
     /// The one that plays there. What is changed can be seen at once.
     Running(On),
+    /// A static image wallpaper with framing & screen options.
+    Image {
+        path: String,
+        fit: smooth_platform::wallpaper::WallpaperFit,
+        on: Option<String>,
+    },
 }
 /// What the panel and the menu know about the films.
 #[derive(Default)]
@@ -92,6 +105,14 @@ impl State {
         match self.films.edit.as_ref()? {
             Edit::New(f) => Some((f, false)),
             Edit::Running(on) => self.cfg.wallpaper.films.iter().find(|f| f.on == *on).map(|f| (f, true)),
+            Edit::Image { .. } => None,
+        }
+    }
+    /// The static image wallpaper currently open in the options view, if any.
+    pub fn image_edit(&self) -> Option<(&str, smooth_platform::wallpaper::WallpaperFit, Option<&str>)> {
+        match self.films.edit.as_ref()? {
+            Edit::Image { path, fit, on } => Some((path.as_str(), *fit, on.as_deref())),
+            _ => None,
         }
     }
     /// The places a film plays in.
@@ -421,11 +442,62 @@ impl App {
                     self.film_go(f, n);
                 }
             }
+            Reel::PlayPath(path) => {
+                self.film_retry(&path);
+                self.wall_pick(m, path, true);
+            }
             Reel::Choose(path) => {
                 self.film_retry(&path);
                 let runs = self.st.film_at(m).filter(|f| f.path == path).map(|f| f.on.clone());
                 self.st.films.edit = Some(runs.map_or_else(|| Edit::New(self.st.film_for(m, path)), Edit::Running));
                 self.dirty |= topic::WALL;
+            }
+            Reel::ImageEdit(path) => {
+                let fit = smooth_platform::wallpaper::get_position();
+                self.st.films.edit = Some(Edit::Image { path, fit, on: None });
+                self.dirty |= topic::WALL;
+            }
+            Reel::ImageFit(fit) => {
+                if let Some(Edit::Image { fit: f, .. }) = &mut self.st.films.edit {
+                    *f = fit;
+                }
+                if !self.run.hands_off {
+                    util::thread_sta("wall-fit", move || {
+                        smooth_platform::wallpaper::set_position(fit);
+                    });
+                }
+                self.dirty |= topic::WALL;
+            }
+            Reel::ImageOn(on) => {
+                if let Some(Edit::Image { on: o, .. }) = &mut self.st.films.edit {
+                    *o = on;
+                }
+                self.dirty |= topic::WALL;
+            }
+            Reel::ImageApply => {
+                if let Some(Edit::Image { path, fit, on }) = self.st.films.edit.take() {
+                    if !self.run.hands_off {
+                        let target_xy = on.as_deref().and_then(|name| self.st.films.screens.iter().find(|s| s.1.name == name)).map(|s| (s.1.x + s.1.w / 2, s.1.y + s.1.h / 2));
+                        let here = on.clone().or_else(|| self.st.films.screens.iter().find(|s| s.0 == m).map(|s| s.1.name.clone()));
+                        self.set(|c| {
+                            if let Some(name) = &here {
+                                if let Some(i) = c.wallpaper.at(name) {
+                                    c.wallpaper.films.remove(i);
+                                }
+                            } else {
+                                c.wallpaper.films.clear();
+                            }
+                        });
+                        let folder = self.st.cfg.wallpaper.folder.clone();
+                        let link = self.link.clone();
+                        util::thread_sta("wall-apply", move || {
+                            smooth_platform::wallpaper::set_position(fit);
+                            smooth_platform::wallpaper::set_on(&path, target_xy);
+                            jobs::wallpapers(&link, folder);
+                        });
+                    }
+                    self.dirty |= topic::WALL | topic::VIEW;
+                }
             }
             Reel::Edit => {
                 let Some(on) = self.st.film(m).map(|f| f.on.clone()) else { return };

@@ -508,11 +508,20 @@ pub enum Take {
     App(String),
 }
 
+/// Highlighted drop target while dragging files over SmooveDrop or Phone Mirroring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropHighlight {
+    SmooveDrop(Option<String>),
+    Phone(Option<String>),
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
     None,
     Open(What),
+    /// Open Settings directly on a page, auto-scroll to the named section, and highlight it briefly.
+    OpenSetting(Page, &'static str),
     Toggle(What),
     Close,
     App(String),
@@ -743,6 +752,9 @@ pub enum Act {
     SmooveDropRenameToggle,
     SmooveDropQr(Option<smooth_core::lanshare::StoreLink>),
     SmooveDropSendPick(String),
+    /// Send files staged via drag-and-drop to a specific SmooveDrop peer (or pick files if none staged).
+    SmooveDropPeerSend(String),
+    SmooveDropClearStaged,
     SmooveDropSendClipboard(String),
     SmooveDropOfferRespond(String, bool),
     SmooveDropCancel(String),
@@ -769,6 +781,9 @@ pub enum Act {
     PhoneCycleFps,
     PhoneCycleBitrate,
     PhoneCycleRes,
+    PhoneSetRes(u16),
+    PhoneSetBitrate(u8),
+    PhoneSetFps(u8),
     PhoneToggleAudio,
     PhoneToggleScreenOff,
     PhoneToggleStayAwake,
@@ -1413,6 +1428,7 @@ pub struct State {
     pub home_tab: HomeTab,
     /// SmooveDrop (LocalSend v2) live peer list, incoming offer, active transfer, QR view, and error.
     pub lan_peers: Vec<smooth_core::lanshare::Peer>,
+    pub lan_staged: Vec<String>,
     pub lan_offer: Option<smooth_core::lanshare::IncomingOffer>,
     pub lan_transfer: Option<smooth_core::lanshare::LanTransfer>,
     pub lan_qr: Option<smooth_core::lanshare::StoreLink>,
@@ -1708,6 +1724,12 @@ pub struct State {
     pub shelf: smooth_core::shelf::Shelf,
     /// Something is held over it.
     pub shelf_drop: bool,
+    /// Highlighted SmooveDrop or Phone drop target while dragging files over it.
+    pub drop_target: Option<DropHighlight>,
+    /// Section key currently highlighted inside Settings after jumping from a pill.
+    pub settings_focus: Option<&'static str>,
+    /// True until Settings has scrolled to `settings_focus` once.
+    pub settings_focus_pending: bool,
     pub shelf_falls: Option<Falls>,
     /// How many drops are still being read out of another program.
     pub shelf_waits: usize,
@@ -1783,6 +1805,7 @@ impl State {
             frozen_net_order: vec![],
             home_tab: HomeTab::Home,
             lan_peers: vec![],
+            lan_staged: vec![],
             lan_offer: None,
             lan_transfer: None,
             lan_qr: None,
@@ -1998,6 +2021,9 @@ impl State {
             keep_awake_pick: 60,
             shelf: smooth_core::shelf::Shelf::default(),
             shelf_drop: false,
+            drop_target: None,
+            settings_focus: None,
+            settings_focus_pending: false,
             shelf_falls: None,
             shelf_waits: 0,
             adb_mdns: vec![],

@@ -133,12 +133,12 @@ pub fn ordered_network_apps(st: &State) -> Vec<smooth_platform::stats::NetApp> {
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
 }
-pub fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, page: Option<Page>) {
+pub fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, target: Option<(Page, &'static str)>) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
-    if let Some(p) = page {
+    if let Some((p, section)) = target {
         let b = h.cut_right(28.0);
-        ui.icon_button(rect(b.x, b.cy() - 14.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(p)));
+        ui.icon_button(rect(b.x, b.cy() - 14.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(p, section));
         h.cut_right(4.0);
     }
     if !right.is_empty() {
@@ -167,12 +167,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title_settings(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), Some((Page::Bar, "What is on it")));
             big(ui, &mut a, v, tr("in use"));
             top(ui, a, true);
         }
         Island::Cpu => {
-            title_settings(ui, &mut a, tr("Processor"), "", Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Processor"), "", Some((Page::Bar, "What is on it")));
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -211,7 +211,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     }
                 }
             };
-            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some(Page::Tools));
+            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some((Page::Tools, "Network display")));
             let r = a.cut_top(132.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -262,7 +262,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         Island::Disk => {
-            title_settings(ui, &mut a, tr("Disks"), "", Some(Page::Bar));
+            title_settings(ui, &mut a, tr("Disks"), "", Some((Page::Bar, "What is on it")));
             a.cut_top(4.0);
             for d in &st.stats.disks {
                 let r = a.cut_top(72.0).inset(0.0, 4.0);
@@ -290,7 +290,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Shelf => super::shelf::draw_panel(ui, a),
         Island::KeepAwake => {
             use smooth_core::shutdown as sd;
-            title_settings(ui, &mut a, tr("Keep awake"), "", Some(Page::Tools));
+            title_settings(ui, &mut a, tr("Keep awake"), "", Some((Page::Tools, "Keep awake and File Shelf")));
             a.cut_top(4.0);
             if st.keep_awake {
                 let r = a.cut_top(54.0);
@@ -575,7 +575,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     let gear = h.cut_right(28.0);
-    ui.icon_button(rect(gear.x, gear.y + 6.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Feeds)));
+    ui.icon_button(rect(gear.x, gear.y + 6.0, 28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Feeds, "Weather"));
     h.cut_right(6.0);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
@@ -663,12 +663,12 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 62.0, 24.0), 12.5, 400, ui.c.faint);
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(refresh, g::RESTART, tr("Refresh limits"), Act::LimitsRefresh).tip = Some(tr("Refresh limits").into());
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Ai, "Usage limits"));
     a.cut_top(4.0);
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
-        ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
+        ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::OpenSetting(Page::Ai, "Usage limits"));
         return;
     }
     ui.out.body = Some((a, plans_height(st)));

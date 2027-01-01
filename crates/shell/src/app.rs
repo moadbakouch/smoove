@@ -167,6 +167,8 @@ pub enum Tick {
     HiddenTip,
     /// 1-second countdown for the 5-second safety guard on the one-time bar customizer prompt.
     BarPrompt,
+    /// One-shot timer that clears the Settings section highlight glow (zero idle polling).
+    SettingFocus,
 }
 
 struct PendingStageLaunch {
@@ -966,6 +968,9 @@ impl App {
                 self.stage_sync_strips();
             }
         }
+        if self.st.settings_focus_pending && self.shown.desk.is_some() {
+            self.st.settings_focus_pending = false;
+        }
         if dirty == topic::PLACE {
             // A step of a drag. Letting go looks at everything again.
             return;
@@ -1505,6 +1510,12 @@ impl App {
             Tick::VoiceFrame => self.voice_tick(),
             Tick::HiddenTip => self.fire_hidden_tip(),
             Tick::BarPrompt => self.tick_bar_prompt(),
+            Tick::SettingFocus => {
+                if self.st.settings_focus.take().is_some() {
+                    self.st.settings_focus_pending = false;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Tick::Leave => {
                 self.still_wanted();
                 if self.revealed.is_none() {
@@ -2223,16 +2234,25 @@ impl App {
                 let list = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 self.shelve(crate::incoming::Fell { files: list, ..Default::default() }, None);
             }
-            Msg::CameIn(files, lost, send) => {
+            Msg::CameIn(files, lost, target) => {
                 self.st.shelf_waits = self.st.shelf_waits.saturating_sub(1);
                 self.dirty |= topic::VIEW;
                 if files.is_empty() {
                     self.say(tr("File Shelf"), tr("The other program did not hand over its files"));
-                } else if send {
-                    self.beam(files);
-                    self.missed(lost);
                 } else {
-                    self.shelve(crate::incoming::Fell { files, lost, ..Default::default() }, None);
+                    match target {
+                        jobs::CameTarget::Shelf => {
+                            self.shelve(crate::incoming::Fell { files, lost, ..Default::default() }, None);
+                        }
+                        jobs::CameTarget::SmooveDrop(fp) => {
+                            self.beam_to(fp, files);
+                            self.missed(lost);
+                        }
+                        jobs::CameTarget::Phone(serial) => {
+                            self.push_to_phone(serial, files);
+                            self.missed(lost);
+                        }
+                    }
                 }
             }
             Msg::Camera(ev) => match ev {
@@ -3632,6 +3652,10 @@ impl App {
         }
         if let Desk::Settings(page) = desk {
             (self.st.reset_ask, self.st.talks_doomed, self.st.wipe) = (None, false, None);
+            if !self.st.settings_focus_pending {
+                self.st.settings_focus = None;
+                self.cancel(Tick::SettingFocus);
+            }
             if page == Page::Ai {
                 self.ask_look();
             }
@@ -3683,6 +3707,9 @@ impl App {
         self.cancel(Tick::Desk);
         self.cancel(Tick::DeskOpen);
         self.cancel(Tick::DeskLand);
+        self.cancel(Tick::SettingFocus);
+        self.st.settings_focus = None;
+        self.st.settings_focus_pending = false;
         self.launch = None;
         self.set_field(None);
         self.show_focus(None);

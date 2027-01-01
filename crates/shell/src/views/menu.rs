@@ -84,6 +84,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
 }
 fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
     let page = |label: &str, p| Some(Item::new(g::SETTINGS, label, Act::Open(What::Settings(p))));
+    let setting = |label: &str, p, section: &'static str| Some(Item::new(g::SETTINGS, label, Act::OpenSetting(p, section)));
     let focus = || Some(Item::new(g::FOCUS, format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), Act::Focus));
     let i = |glyph, label: &str, act| Some(Item::new(glyph, label, act));
     let sub = |glyph, label: &str, menu: Menu| {
@@ -382,10 +383,19 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             };
             v.push(None);
             v.extend(match id {
-                Island::Notifications => vec![page(tr("Notification settings"), Page::Alerts)],
-                Island::Apps => vec![page(tr("App settings"), Page::Apps)],
-                Island::Ai => vec![page(tr("AI limits settings"), Page::Ai)],
-                Island::Wallpaper => vec![windows(g::PICTURE, tr("Wallpaper in Windows"), "personalization-background"), page(tr("Colours and theme"), Page::Look)],
+                Island::Notifications => vec![setting(tr("Notification settings"), Page::Alerts, "Delivery and position")],
+                Island::Apps => vec![setting(tr("App settings"), Page::Apps, "Place")],
+                Island::Folders => vec![setting(tr("App folders"), Page::Apps, "Custom folders")],
+                Island::Ai => vec![setting(tr("AI limits settings"), Page::Ai, "Limits on the bar")],
+                Island::Wallpaper => vec![setting(tr("Wallpaper settings"), Page::Look, "Wallpaper"), setting(tr("Colours and theme"), Page::Look, "Theme")],
+                Island::SmooveDrop => vec![setting(tr("SmooveDrop settings"), Page::Devices, "SmooveDrop")],
+                Island::Camera => vec![setting(tr("Camera settings"), Page::Devices, "Camera Mirror")],
+                Island::PhoneMirror => vec![setting(tr("Phone Mirroring settings"), Page::Devices, "Phone Mirroring")],
+                Island::KeepAwake => vec![setting(tr("Keep awake settings"), Page::Tools, "Keep awake and File Shelf")],
+                Island::Shelf => vec![setting(tr("File Shelf settings"), Page::Tools, "Keep awake and File Shelf")],
+                Island::Network => vec![setting(tr("Network settings"), Page::Tools, "Network display")],
+                Island::Spaces => vec![setting(tr("Workspace settings"), Page::Windows, "Workspaces")],
+                Island::Memory | Island::Cpu | Island::Disk | Island::ScreenTime => vec![setting(tr("Bar settings"), Page::Bar, "What is on it")],
                 _ => vec![],
             });
             v.push(i(g::LOCK, if st.cfg.bar.locked { tr("Unlock pills") } else { tr("Lock pills") }, Act::Set(Rc::new(|c| c.bar.locked ^= true))));
@@ -396,7 +406,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Folded => vec![i(g::UP, tr("Show the bar"), Act::Fold), None, page(tr("Bar settings"), Page::Bar)],
+        Menu::Folded => vec![i(g::UP, tr("Show the bar"), Act::Fold), None, setting(tr("Bar settings"), Page::Bar, "Hiding")],
         Menu::Main(shown) => {
             let mut v = match shown {
                 Pill::Media => st.track.as_ref().map_or(vec![], |t| {
@@ -417,10 +427,10 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Pill::Shutdown => vec![i(g::TIMER, tr("Change the time…"), Act::Open(What::Shutdown)), i(g::CLOSE, tr("Cancel the shutdown"), Act::ShutdownStop)],
                 Pill::Volume | Pill::Lock => vec![mute(st), i(g::SPEAKER, tr("Sound"), Act::Open(What::Quick(Quick::Sound)))],
                 Pill::Code => vec![i(g::COPY, tr("Copy"), Act::CopyCode)],
-                Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), page(tr("Weather and calendars"), Page::Feeds)],
+                Pill::Next(_) => vec![i(g::CALENDAR, tr("Calendar"), Act::Open(What::Home)), setting(tr("Weather and calendars"), Page::Feeds, "Calendars")],
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
             };
-            v.extend([None, page(tr("Pill settings"), Page::Bar)]);
+            v.extend([None, setting(tr("Pill settings"), Page::Bar, "Pill")]);
             if st.floating() {
                 v.push(i(g::HIDE, tr("Hide the bar"), Act::Fold));
             }
@@ -431,7 +441,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let (unit, label) = if st.cfg.weather.units == Units::Celsius { (Units::Fahrenheit, tr("Show in °F")) } else { (Units::Celsius, tr("Show in °C")) };
             vec![
                 i(g::SUN, label, Act::Set(Rc::new(move |c| c.weather.units = unit))),
-                i(g::PLACE, tr("Another town…"), Act::Open(What::Settings(Page::Feeds))),
+                i(g::PLACE, tr("Another town…"), Act::OpenSetting(Page::Feeds, "Weather")),
                 None,
                 i(g::HIDE, tr("Hide from the bar"), Act::Set(Rc::new(|c| c.weather.show_on_bar = false))),
             ]

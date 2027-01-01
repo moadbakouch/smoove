@@ -17,6 +17,8 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     ui.p.circle(head.x + 7.0, head.cy(), 4.5, if live { c.good } else { c.dim });
     head.cut_left(18.0);
 
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Devices, "Camera Mirror")).tip = Some(tr("Settings").into());
+    head.cut_right(4.0);
     let flip_lbl = if st.cfg.camera.mirrored { tr("Mirrored") } else { tr("Natural") };
     let fw = ui.button_width(true, flip_lbl);
     ui.button(head.cut_right(fw).center(fw, 32.0), Some(g::FLIP), flip_lbl, Kind::Normal, Act::CameraFlip);

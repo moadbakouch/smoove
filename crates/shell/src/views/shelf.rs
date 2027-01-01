@@ -17,8 +17,8 @@ fn rows(n: usize) -> usize {
     n.div_ceil(COLS)
 }
 pub fn panel_height(st: &State) -> f32 {
-    // While something is over it, there is a good place to let go, also when the shelf is empty.
-    88.0 + if st.shelf.items.is_empty() { 132.0 } else { rows(st.shelf.items.len()).min(3) as f32 * (CELL + GAP) }
+    let extra = if st.shelf_drop || st.shelf_waits > 0 { 48.0 } else { 0.0 };
+    44.0 + extra + if st.shelf.items.is_empty() { 132.0 } else { rows(st.shelf.items.len()).min(3) as f32 * (CELL + GAP) }
 }
 /// Where the picture of one of them is, in a list that starts at `a`.
 fn cell(a: Rect, n: usize) -> Rect {
@@ -42,6 +42,8 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     let mut head = a.cut_top(32.0);
     ui.p.icon(g::FOLDER, head.cut_left(22.0), 16.5, c.accent);
     head.cut_left(6.0);
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::OpenSetting(Page::Tools, "Keep awake and File Shelf")).tip = Some(tr("Settings").into());
+    head.cut_right(4.0);
     if n > 0 {
         ui.icon_button(head.cut_right(32.0), g::DELETE, tr("Clear shelf"), Act::ShelfClear).tip = Some(tr("Clear shelf").into());
         head.cut_right(4.0);
@@ -61,27 +63,26 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     ui.text(&title, head, 13.5, 600, c.text);
     a.cut_top(8.0);
 
-    let bar = a.cut_bottom(36.0);
-    a.cut_bottom(12.0);
-    let (back, line, ink) = if st.shelf_drop { (c.accent.alpha(0.22), c.accent, c.text) } else { (c.well, c.line, c.dim) };
-    ui.p.fill(bar, 12.0, back);
-    ui.p.stroke(bar, 12.0, if st.shelf_drop { 1.5 } else { 1.0 }, line);
-    let words = match (st.shelf_drop, st.shelf_waits > 0) {
-        (true, _) => tr("Let go to keep it here"),
-        (_, true) => tr("Saving the files…"),
-        _ if n == 0 => tr("Files, folders, links and text"),
-        _ => tr("Drag something out to use it"),
-    };
-    ui.center(words, bar.inset(10.0, 0.0), 12.0, if st.shelf_drop { 600 } else { 400 }, ink);
+    let mut glow_bar = a;
+    if st.shelf_drop || st.shelf_waits > 0 {
+        let bar = a.cut_bottom(36.0);
+        a.cut_bottom(10.0);
+        glow_bar = bar;
+        let (back, line, ink) = if st.shelf_drop { (c.accent.alpha(0.22), c.accent, c.text) } else { (c.well, c.line, c.dim) };
+        ui.p.fill(bar, 12.0, back);
+        ui.p.stroke(bar, 12.0, if st.shelf_drop { 1.5 } else { 1.0 }, line);
+        let words = if st.shelf_drop { tr("Let go to keep it here") } else { tr("Saving the files…") };
+        ui.center(words, bar.inset(10.0, 0.0), 12.0, if st.shelf_drop { 600 } else { 400 }, ink);
+    }
 
     if n == 0 {
         ui.p.fill(a, 16.0, if st.shelf_drop { c.accent.alpha(0.12) } else { c.card });
-        ui.empty(a, g::FOLDER, tr("Shelf is empty"), tr("Drop something here to keep it at hand"));
+        ui.empty(a, g::FOLDER, tr("Drop files here"), "");
     } else {
         ui.out.body = Some((a, rows(n) as f32 * (CELL + GAP) - GAP));
     }
     if st.shelf_drop {
-        let r = bar.center(180.0, 180.0);
+        let r = glow_bar.center(180.0, 180.0);
         ui.out.sprites.push(Sprite { key: GLOW.into(), r, draw: Drawn::Glow(c.accent), magnify: false });
     }
     let Some(f) = &st.shelf_falls else { return };

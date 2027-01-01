@@ -54,9 +54,15 @@ All bundled binaries remain private inside `%LOCALAPPDATA%\Smoove\tools\phone-mi
 It stays inside `%LOCALAPPDATA%\Smoove\tools\player\`, is unpacked only when a video wallpaper needs it, and is checked against its known SHA-256 every time it is loaded.
 
 ## Sound sets
-The sounds in `crates/core/assets/sounds` were trimmed, brought to the same loudness, and in part changed in pitch and put together by `tools/sounds.py`.
-- **Calm**: from *Notifications* by Aarni Koskela (`https://github.com/akx/Notifications`, `db184d3`). Free to use under CC0 or Creative Commons Attribution 3.0 Unported (`https://creativecommons.org/licenses/by/3.0/`), whichever you choose.
-- **Crystal** and **Minimal**: from *Interface Sounds* 1.0 by Kenney (`https://www.kenney.nl`), taken from `https://github.com/Calinou/kenney-interface-sounds` (`4596a49`). Creative Commons Zero, CC0 1.0 (`https://creativecommons.org/publicdomain/zero/1.0/`).
+The sounds in `crates/core/assets/sounds.adp` were trimmed, normalized to Windows loudness, and packed by `tools/sounds.py`.
+- **Calm, Zen, Dreamy, Glass, Clean, Organic, Studio, Tactile, Mechanical, Cinematic, Sci-Fi, Arcade**: from *uisfx* (`https://github.com/romainsimon/uisfx`). Audio assets dedicated to the public domain under Creative Commons Zero, CC0 1.0 (`https://creativecommons.org/publicdomain/zero/1.0/`).
+- **Crystal** and **Minimal**: from *Interface Sounds* 1.0 by Kenney (`https://www.kenney.nl`), taken from `https://github.com/Calinou/kenney-interface-sounds` (`4596a49`). Creative Commons Zero, CC0 1.0.
+- **Ocean**: from *KDE Ocean Sound Theme* (`https://github.com/KDE/ocean-sound-theme`), CC-BY-SA 4.0 / GPL.
+- **Oxygen**: from *KDE Oxygen Sounds* (`https://github.com/KDE/oxygen-sounds`), GNU General Public License v2 or later.
+- **Yaru**: from *Ubuntu Yaru* (`https://github.com/ubuntu/yaru`), CC-BY-SA 4.0.
+- **Deepin**: from *Deepin Sound Theme* (`https://github.com/linuxdeepin/deepin-sound-theme`), GNU General Public License v3.
+- **Modern**: from *Modern Minimal UI Sounds* (`https://github.com/cadecomposer/modern-minimal-ui-sounds`), CC-BY-SA 4.0.
+- **Bright**: from *Notifications* by Aarni Koskela (`https://github.com/akx/Notifications`, `db184d3`), CC0 / CC-BY 3.0 Unported.
 - **Smoove**: made by Smoove itself from tones.
 
 ## Optional Deep Uninstaller (On-Demand)

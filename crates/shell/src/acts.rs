@@ -1190,12 +1190,12 @@ impl App {
             }
             Act::SoundPlay(e) => self.play_sound(e),
             Act::SoundSet(s) => {
-                self.set(|c| c.sounds.set = s);
-                // One that is as the set has it, or nothing of the set would be heard.
-                let own = &self.st.cfg.sounds.own;
-                if let Some(e) = smooth_core::sounds::SoundEvent::ALL.into_iter().find(|e| !own.contains_key(e)) {
-                    self.play_sound(e);
-                }
+                // Switching to a pack applies it to all events so earlier per-event picks don't stay stuck.
+                self.set(|c| {
+                    c.sounds.set = s;
+                    c.sounds.own.clear();
+                });
+                self.play_sound(smooth_core::sounds::SoundEvent::Notification);
             }
             Act::SoundFor(e, c) => self.choose_sound(e, c),
             Act::SoundPick(e) => jobs::pick_sound(&self.link, e),

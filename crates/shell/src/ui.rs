@@ -126,6 +126,7 @@ pub mod g {
     pub const CHAT: char = '\u{F70C}';
     pub const QUIET: char = '\u{F70D}';
     pub const SCREENSHOT: char = '\u{F70E}';
+    pub const FILM: char = '\u{F70F}';
     pub const CLIP: char = '\u{F70F}';
     pub const DEGREES: char = '\u{F711}';
     pub const IMPORT: char = '\u{F712}';

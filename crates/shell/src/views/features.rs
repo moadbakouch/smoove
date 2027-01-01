@@ -375,6 +375,16 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("motion", 5, g::SPEED, tr("Choose how it moves"), tr("Calm or springy, and how fast. You see it right here."), Scene::Move).pick(Pick::Motion).page(Page::Look),
         f("colours", 5, g::BRUSH, tr("Choose colours and size"), tr("More of it is in the settings: glass, corners, fonts and your own colour."), Scene::Look).pick(Pick::Colours).page(Page::Look),
         f(
+            "live-wallpaper",
+            5,
+            g::FILM,
+            tr("Put a video on your desktop"),
+            tr("Open the wallpaper pill and click a video of your folder. A right click on the pill pauses it, and it rests while you play."),
+            Scene::Open(false),
+        )
+        .since(smooth_core::release::Version(1, 5, 0))
+        .page(Page::Look),
+        f(
             "match-windows",
             5,
             g::BRUSH,

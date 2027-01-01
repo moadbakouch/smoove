@@ -7,6 +7,7 @@ pub mod emoji;
 pub mod features;
 pub mod folders;
 pub mod home;
+pub mod live;
 pub mod menu;
 pub mod notes;
 pub mod phone_mirror;
@@ -124,6 +125,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
+        What::Menu(Menu::Pill(I::Wallpaper)) => WALL | VIEW,
         What::Island(I::Spaces) => VIEW | LISTS,
         What::Island(I::Folders) => VIEW | ICONS,
         What::Island(I::SmooveDrop | I::Camera | I::PhoneMirror | I::KeepAwake | I::Shelf) => VIEW | NET | ICONS | TIMER,

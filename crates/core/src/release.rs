@@ -30,8 +30,8 @@ pub fn own_name() -> String {
     name(Version::own(), own_patch())
 }
 
-/// Nothing this program has a reason to be bigger than.
-pub const LARGEST: u64 = 64 << 20;
+/// Nothing this program has a reason to be bigger than. Copies up to 1.4.0 stop at 64 MiB.
+pub const LARGEST: u64 = 128 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);

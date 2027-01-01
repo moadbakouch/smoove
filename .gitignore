@@ -2,6 +2,7 @@
 *.pdb
 /out/
 /crates/platform/assets/phone_mirror.zip
+/crates/platform/assets/player.7z
 
 # Private planning and AI-agent notes; keep public project documentation tracked.
 /AGENTS.md

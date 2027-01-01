@@ -21,6 +21,7 @@ pub mod jump;
 pub mod kbd;
 pub mod keys;
 pub mod lanshare;
+pub mod live;
 pub mod local;
 pub mod match_win;
 pub mod media;

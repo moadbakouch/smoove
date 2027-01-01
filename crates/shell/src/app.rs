@@ -295,6 +295,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    pub reels: crate::live::Reels,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     // The pointer and the keyboard.
@@ -355,7 +356,10 @@ pub struct App {
     pub game_win_override: Option<bool>,
     /// When the Windows key was pressed in a game, for as long as what it opened is there.
     pub(crate) called: Option<Instant>,
-    visible: bool,
+    /// Somebody can see what we draw: the display is on and nobody has to log in.
+    pub visible: bool,
+    display_on: bool,
+    locked: bool,
     listening: bool,
     used: (String, i64),
     /// The last notification shown (id, aumid, text, when).
@@ -605,6 +609,7 @@ impl App {
             unsaved: Unsaved { stash: codes, ..Default::default() },
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            reels: Default::default(),
             used_up: HashMap::new(),
             slid: None,
             heard: None,
@@ -640,6 +645,8 @@ impl App {
             game_win_override: None,
             called: None,
             visible: true,
+            display_on: true,
+            locked: false,
             listening: false,
             used: (String::new(), util::now()),
             said: (0, String::new(), String::new(), Instant::now()),
@@ -1609,13 +1616,23 @@ impl App {
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
             }
-            Ev::Visible(on) => {
+            e @ (Ev::Visible(_) | Ev::Locked(_)) => {
                 self.screen_time();
-                self.visible = on;
+                match e {
+                    // The password is asked for on a display that is on.
+                    Ev::Visible(on) => self.display_on = on,
+                    Ev::Locked(on) => (self.locked, self.display_on) = (on, self.display_on || !on),
+                    _ => {}
+                }
+                self.visible = self.display_on && !self.locked;
                 self.sync_camera();
+                self.sync_films();
                 self.dirty |= topic::CLOCK;
             }
-            Ev::Power => self.power(),
+            Ev::Power => {
+                self.power();
+                self.sync_films();
+            }
             Ev::Explorer => {
                 // A new taskbar knows nothing about the old one, nor about our strips.
                 if !self.run.trial {
@@ -2413,7 +2430,9 @@ impl App {
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            // One that was asked for earlier took longer.
+            Msg::Wallpaper(n, ..) if n != self.reels.asked.get() => {}
+            Msg::Wallpaper(_, small, accent, blurred) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
@@ -2429,8 +2448,10 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::Wallpapers(v, now) => {
-                (st.wallpapers, st.wallpaper_now) = (v, now);
+            Msg::Wallpapers(folder, ..) if folder != st.cfg.wallpaper.folder => {}
+            Msg::Wallpapers(_, v, now) => {
+                st.films.moving = v.iter().filter(|w| w.1).map(|w| w.0.clone()).collect();
+                (st.wallpapers, st.wallpaper_now) = (v.into_iter().map(|w| w.0).collect(), now);
                 self.dirty |= topic::WALL;
             }
             Msg::ChosenIcon(id, path) => self.set(|c| {
@@ -2450,6 +2471,10 @@ impl App {
                 }
             }
             Msg::MatchFolder(None) => {}
+            Msg::Film(n) => self.film_news(n),
+            Msg::FilmFollows(on, was, path) => self.film_follows(on, &was, path),
+            Msg::NextWall(monitor, path, film) => self.wall_pick(monitor, path, film),
+            Msg::WallFolder(to, back) => self.wall_folder(to, back),
             Msg::AiShown(None) => self.say(tr("That is none of them"), tr("Look for claude.exe, codex.exe, agy.exe, gemini.cmd, ollama.exe or lms.exe.")),
             Msg::AiShown(Some((t, path))) => {
                 self.set(|c| {
@@ -2597,9 +2622,12 @@ impl App {
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
-        let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        let w = &self.st.cfg.wallpaper;
+        let spot = |m: &util::Monitor| (m.x + m.w / 2, m.y + m.h / 2, w.at(&self.wall_name(m)).map(|i| w.films[i].path.clone()));
+        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, spot(&s.m), s.m.w, s.m.h)).collect() } else { vec![] };
+        let main = self.screens.first().map_or((0, 0, None), |s| spot(&s.m));
+        self.reels.asked.set(self.reels.asked.get() + 1);
+        jobs::wallpaper(&self.link, self.reels.asked.get(), main, v);
     }
 
     fn has_bar(&self, n: usize) -> bool {
@@ -2649,6 +2677,7 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
+        self.reels.names.borrow_mut().clear();
         let same = {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
@@ -3162,6 +3191,7 @@ impl App {
                 self.stage_sync_strips();
             }
         }
+        self.sync_films();
         self.tell_clips();
         // Where our own message has to wait, that of the Game Bar is the only one.
         let clips = self.st.cfg.alerts.clips && self.st.cfg.alerts.place != AlertPlace::Off;
@@ -4025,7 +4055,11 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Shutdown => drop(self.st.drafts.remove(&Field::Shutdown)),
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Wallpaper) => {
+                self.st.films.edit = None;
+                jobs::wallpapers(&self.link, self.st.cfg.wallpaper.folder.clone());
+                self.sync_films();
+            }
             What::Widget(Island::Ai) => jobs::limits(&self.link, &self.st.cfg.ai, true),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -4241,6 +4275,7 @@ impl App {
         smooth_core::pairs::update(&mut self.st.pairs, &frames, &works, self.st.active);
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.st.films.menu_on = monitor;
         self.end_peek();
         self.clear_tray_menu();
         prepare_open_menu(&mut self.shown, &mut self.focus, &mut self.dirty, &mut self.timers, what, monitor, x, y);
@@ -5654,6 +5689,7 @@ impl App {
             return;
         }
         self.keep_config();
+        self.walls_changed(&was.wallpaper);
         self.pills_changed(&was, &now);
         if was.lan_share != now.lan_share {
             self.sync_smoovedrop();
@@ -6316,6 +6352,7 @@ impl App {
             os::power::set_keep_awake(false, false);
         }
         self.camera = None;
+        self.reels = Default::default();
         if let Some(svc) = self.smoovedrop.take() {
             svc.stop();
         }

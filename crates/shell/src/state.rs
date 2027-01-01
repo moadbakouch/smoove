@@ -240,7 +240,8 @@ impl Page {
             Page::Tools => {
                 to.qos = c.qos;
             }
-            Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
+            // The film that plays has a button of its own.
+            Page::Look => (to.look, to.general.size, to.wallpaper.folder) = (c.look, c.general.size, c.wallpaper.folder),
             Page::Bar => {
                 // Where the apps live (bar vs inside pill) belongs to `Page::Apps`.
                 let apps_on_bar = to.bar.order.contains(&Island::Apps);
@@ -441,6 +442,11 @@ pub enum Slide {
     Seek,
     PreviewSeek,
     PreviewVolume,
+    FilmSeek,
+    FilmZoom,
+    FilmX,
+    FilmY,
+    FilmVolume,
     PillSize,
     Corners,
     Tint,
@@ -754,6 +760,7 @@ pub enum Act {
     /// Toggle Focus Mode (hides non-task pills on the bar).
     FocusModeToggle,
     Wallpaper(String),
+    Film(crate::live::Reel),
     ScreenDay(i64),
     Url(String),
     /// Open an OAuth sign-in URL via `jobs::open_oauth_url` (Edge on Parallels) without closing Settings.
@@ -1533,6 +1540,7 @@ pub struct State {
     pub wallpapers: Vec<String>,
     /// Which of them is on the desktop.
     pub wallpaper_now: String,
+    pub films: crate::live::Films,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
     pub shutdown: Option<Shutdown>,
@@ -1858,6 +1866,7 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             wallpaper_now: String::new(),
+            films: Default::default(),
             recent: vec![],
             timer: None,
             shutdown: None,
@@ -2606,6 +2615,10 @@ mod tests {
         use smooth_core::config::*;
         let mut c = Config::parse(
             r##"
+[wallpaper]
+folder = "D:/Wall"
+[[wallpaper.films]]
+path = "D:/Wall/sea.mp4"
 [general]
 language = "fr"
 name = "Ola"
@@ -2906,7 +2919,7 @@ warn = false
         // The quick settings have a button of their own.
         let (a, b) = (flat(&c), flat(&Config::default()));
         let left: Vec<_> = a.iter().filter(|(k, v)| b.get(*k) != Some(v)).map(|(k, _)| k.as_str()).collect();
-        assert_eq!(left, ["general.welcomed", "quick.controls", "quick.sizes"]);
+        assert_eq!(left, ["general.welcomed", "quick.controls", "quick.sizes", "wallpaper.films"]);
     }
     #[test]
     fn a_reset_page_comes_back_whole() {
@@ -2924,7 +2937,7 @@ warn = false
         Page::Look.copy(&Config::default(), &mut c);
         let (now, was) = (flat(&c), flat(&changed()));
         for k in now.keys().filter(|k| now[*k] != was[*k]) {
-            assert!(k.starts_with("look.") || k == "general.size", "{k}");
+            assert!(k.starts_with("look.") || k == "general.size" || k == "wallpaper.folder", "{k}");
         }
         // The apps stay in the pill when only the bar starts afresh.
         let mut c = changed();

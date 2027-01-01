@@ -31,8 +31,14 @@ jobs:
           mkdir -p crates/platform/assets
           curl -fsSL -o crates/platform/assets/phone_mirror.zip https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-win64-v5.2.zip
           echo "f5f70ed1f7fa09577f1b6d79743623bfd52f325c5e4d3c37eec6771d8234e0fa  crates/platform/assets/phone_mirror.zip" | sha256sum -c -
+      - name: Fetch the verified video player
+        run: |
+          curl -fsSL -o crates/platform/assets/player.7z https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z
+          echo "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5  crates/platform/assets/player.7z" | sha256sum -c -
       - run: cargo build --release --locked -p smooth-shell
       - name: It says what it should
         run: test "$(target/release/smoove.exe --version | tr -d '\r')" = "Smoove ${TAG#v}"
+      - name: Older copies accept no update above 64 MiB
+        run: test "$(stat -c %s target/release/smoove.exe)" -le 67108864
       # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
       - run: gh release create "$TAG" target/release/smoove.exe --verify-tag --title "Smoove ${TAG#v}" --notes-file notes.md

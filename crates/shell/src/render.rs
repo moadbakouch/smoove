@@ -170,7 +170,7 @@ fn own(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
 
 /// Every view, to find what does not fit.
 const VIEWS: &str = "\
-    bar bar-seconds bar-marks bar-floating home home-clocks home-own home-camera home-smoovedrop home-phone phone-on phone-set phone-keys phone-locked drop-busy menu-power settings-zones shelf shelf-drop shelf-empty \
+menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     bar bar-seconds bar-marks bar-floating home home-clocks home-own home-camera home-smoovedrop home-phone phone-on phone-set phone-keys phone-locked drop-busy menu-power settings-zones shelf shelf-drop shelf-empty \
     pill-apps month notes notes-time menu-note quick-edit quick-mixer quick-add app-volume start start-apps search search-files search-media ask ask-new ask-thinking \
     ask-signed-out ask-limit ask-long ask-pill ask-who ask-none ask-past ask-local start-big start-asked start-last start-last-small settings-ask-models settings-ask-app \
     code update updating updated stuck clips clips-pictures clips-search clips-empty shot pill-shot run emoji preview about newer shutdown shutdown-runs switcher \
@@ -719,6 +719,38 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-ai" => What::Menu(Menu::Pill(Island::Ai)),
         "menu-screen" => What::Menu(Menu::Pill(Island::ScreenTime)),
         "menu-wall" => What::Menu(Menu::Pill(Island::Wallpaper)),
+        "menu-film" | "wall-plays" | "wall-waits" | "wall-new" | "wall-edit" | "wall-across" | "wall-empty" => {
+            use crate::live::Edit;
+            use smooth_core::live::{Film, Fit, On, Screen};
+            let screen = |n: &str, x, w, h| Screen { name: n.into(), x, y: 0, w, h, hidden: false };
+            st.films.screens = vec![(1, screen("A", 0, 1920, 1080)), (2, screen("B", -1080, 1080, 1920))];
+            let path = st.wallpapers.first().cloned().unwrap_or_default();
+            st.films.moving = st.wallpapers.iter().step_by(3).cloned().collect();
+            st.films.at.insert("A".into(), (83.0, 214.0));
+            let film = Film { path, ..Default::default() };
+            match name {
+                "wall-new" => st.films.edit = Some(Edit::New(Film { zoom: 1.4, x: -0.5, ..film })),
+                "wall-empty" => {
+                    st.wallpapers.clear();
+                    st.cfg.wallpaper.folder = r"D:\Pictures\Wallpapers for both of the screens".into();
+                }
+                _ => {
+                    let on = if name == "wall-across" { On::Span } else { On::All };
+                    if name == "wall-edit" || name == "wall-across" {
+                        st.films.edit = Some(Edit::Running(on.clone()));
+                    }
+                    if name == "wall-waits" {
+                        st.films.resting = ["A", "B"].map(String::from).into();
+                    }
+                    st.cfg.wallpaper.films = vec![Film { on, fit: if name == "wall-edit" { Fit::Whole } else { Fit::Fill }, muted: name != "wall-edit", ..film }];
+                }
+            }
+            if name == "menu-film" {
+                What::Menu(Menu::Pill(Island::Wallpaper))
+            } else {
+                What::Widget(Island::Wallpaper)
+            }
+        }
         "menu-spaces" => What::Menu(Menu::Pill(Island::Spaces)),
         "menu-home" => What::Menu(Menu::Home),
         "menu-pill" => What::Menu(Menu::Pill(Island::Cpu)),
@@ -1482,7 +1514,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
-    st.wallpapers = os::wallpaper::choices(12);
+    st.wallpapers = os::wallpaper::choices("", 12);
     st.wallpaper_now = st.wallpapers.get(1).cloned().unwrap_or_default();
     st.towns = vec![];
     st

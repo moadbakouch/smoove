@@ -17,4 +17,6 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+# Only to unpack the player of the live wallpapers.
+sevenz-rust2 = { version = "0.30", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -493,6 +493,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
     ("reset default", g::RESTART),
+    ("live wallpaper", g::PICTURE),
     ("voice microphone", g::MIC),
     ("voice speaker", g::SPEAKER),
     ("voice refresh", g::REFRESH),
@@ -1725,6 +1726,15 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Look => {
+            l.group(tr("Wallpaper"), |l| {
+                let folder = cfg.wallpaper.folder.as_str();
+                l.tags("live wallpaper video folder background").button(
+                    tr("Wallpaper folder"),
+                    if folder.is_empty() { tr("Your pictures and those of Windows") } else { folder },
+                    tr("Choose folder…"),
+                    Act::Film(crate::live::Reel::Folder),
+                );
+            });
             l.group(tr("Theme"), |l| {
                 l.tags("dark light mode appearance theme system").pick(
                     tr("Theme"),

@@ -395,6 +395,16 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         p
     }
 }
+/// The picture Windows shows for a file, if it has one that is more than an icon.
+pub fn thumbnail(path: &str, px: i32) -> Option<Pixels> {
+    unsafe {
+        let f: IShellItemImageFactory = item(path).ok()?.cast().ok()?;
+        let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let p = image::from_hbitmap(b);
+        let _ = DeleteObject(b.into());
+        p
+    }
+}
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
 pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {

@@ -25,6 +25,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Updates** (`update.json`): which version ran last, which pages of the introduction you have seen, and which version of this text you accepted and when.
 - **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
 - **Optional tools** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`): optional local binaries (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extracted or downloaded privately into `%LOCALAPPDATA%\Smoove\tools` only when you use local media conversion, Android Phone Mirroring, or Deep Uninstall.
+- **Live wallpapers** (`tools/player`, `cache/films`): the video player that comes with Smoove, unpacked when you first use a video as wallpaper, and small pictures of your videos for the list. Your videos are only read, never copied or sent anywhere.
 - **SmooveDrop & Admin Helper** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`): your local self-signed TLS certificate for LAN transfers, and temporary local handoff files used only while the optional one-time Admin Helper runs an allowlisted action.
 
 What you type into the search is never written to disk, unless you ask an AI with it.

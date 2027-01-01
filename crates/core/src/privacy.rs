@@ -31,14 +31,14 @@ pub fn text(french: bool) -> Vec<(Kind, String)> {
 pub const LIBRARIES: [(&str, &str); 9] = [
     (
         "MIT / Apache-2.0",
-        "adler2, arbitrary, base64, bumpalo, cc, cfg-if, crc32fast, crossbeam-utils, deranged, derive_arbitrary, equivalent, find-msvc-tools, flate2, getrandom, hashbrown, indexmap, itoa, libc, log, miniz_oxide, num-conv, once_cell, powerfmt, proc-macro2, quote, rcgen, rustls-pki-types, serde, serde_core, serde_derive, serde_json, serde_spanned, shlex, syn, time, time-core, toml, toml_datetime, toml_parser, toml_writer, unicode-ident, wasi, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, yasna, zeroize",
+        "adler2, arbitrary, base64, bumpalo, cc, cfg-if, crc32fast, crossbeam-utils, deranged, derive_arbitrary, equivalent, find-msvc-tools, flate2, futures-core, futures-task, futures-util, getrandom, hashbrown, indexmap, itoa, js-sys, libc, log, miniz_oxide, num-conv, once_cell, pin-project-lite, powerfmt, proc-macro2, quote, rcgen, rustls-pki-types, rustversion, serde, serde_core, serde_derive, serde_json, serde_spanned, shlex, syn, time, time-core, toml, toml_datetime, toml_parser, toml_writer, unicode-ident, wasi, wasm-bindgen, wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, yasna, zeroize",
     ),
-    ("Apache-2.0", "zopfli"),
+    ("Apache-2.0", "lzma-rust2, sevenz-rust2, zopfli"),
     ("Apache-2.0 / ISC", "ring"),
     ("Apache-2.0 / ISC / MIT", "rustls, rustls-pemfile"),
     ("BSD-3-Clause", "subtle"),
     ("ISC", "rustls-webpki, untrusted"),
-    ("MIT", "pem, simd-adler32, winnow, zip, zmij"),
+    ("MIT", "pem, simd-adler32, slab, tokio, winnow, zip, zmij"),
     ("Unlicense / MIT", "memchr"),
     ("Zlib", "foldhash"),
 ];

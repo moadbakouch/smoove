@@ -23,7 +23,10 @@ pub fn load(key: &str) -> Option<Pixels> {
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
     }
     if let Some(p) = key.strip_prefix("wall:") {
-        return image::load(p, 280).ok();
+        return if smooth_platform::wallpaper::moves(p) { smooth_platform::wallpaper::film_picture(p, 320) } else { image::load(p, 280).ok() };
+    }
+    if let Some(p) = key.strip_prefix("film:") {
+        return smooth_platform::wallpaper::film_picture(p, 800);
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();

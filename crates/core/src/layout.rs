@@ -78,48 +78,158 @@ fn unpin(at: f32, w: f32, width: f32, margin: f32) -> f32 {
     margin + at * (width - 2.0 * margin - w).max(0.0)
 }
 
-/// How near an island has to come to an end of the bar to be drawn there.
+/// How near an island has to come to an end of the bar to go there when it is let go, and how near to the middle.
 const END_PULL: f32 = 12.0;
-/// The middle reaches further, and holds an island still while it is within `MIDDLE_HOLD`.
-const MIDDLE_PULL: f32 = 36.0;
-const MIDDLE_HOLD: f32 = 20.0;
+const MIDDLE_PULL: f32 = 24.0;
 
-/// Where a dragged island is drawn, and where it goes when it is let go there.
+/// Where a dragged island goes when it is let go. In the hand it is always where the pointer is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pull {
-    pub x: f32,
     /// The end or the middle it is close enough to.
     pub to: Option<f32>,
     pub middle: bool,
 }
 
-/// The ends and the middle of the bar attract an island of width `w` whose left side the pointer has
-/// at `x`. It never jumps on the way: the nearer it is, the less it leaves them.
+/// The ends and the middle of the bar attract an island of width `w` whose left side the pointer has at `x`.
 pub fn pull(x: f32, w: f32, width: f32, margin: f32) -> Pull {
     let (first, middle, last) = (margin, (width - w) / 2.0, width - margin - w);
     // An island nearly as wide as the bar has its ends close to each other, so they share what is between them.
     let ends = END_PULL.min(middle - first);
     if let Some(end) = [first, last].into_iter().find(|e| (e - x).abs() < ends) {
-        return Pull { x: end + (x - end) * (x - end).abs() / ends, to: Some(end), middle: false };
+        return Pull { to: Some(end), middle: false };
     }
-    let reach = MIDDLE_PULL.min(middle - first - ends);
-    let (off, hold) = (x - middle, reach * MIDDLE_HOLD / MIDDLE_PULL);
-    if off.abs() >= reach {
-        return Pull { x, to: None, middle: false };
+    let middle = Some(middle).filter(|m| (x - m).abs() < MIDDLE_PULL.min(m - first - ends));
+    Pull { to: middle, middle: middle.is_some() }
+}
+
+/// How far past the middle of another one an island has to be carried for the two to trade places, so that a shaking hand does not
+/// send it to and fro.
+const PAST: f32 = 6.0;
+
+/// An island in the hand. It glides above the others, which stay where they are as long as there is a place for it between them.
+/// Only where there is none does the one it has been carried past take the place that it left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glide<K> {
+    pub who: K,
+    /// The left side of the place that is kept for it.
+    pub x: f32,
+    /// Where the bar attracts it. Nobody makes room there before it is let go, or they would duck each time it comes by.
+    pub to: Option<f32>,
+    /// Who is on the left of that place.
+    pub before: Vec<K>,
+    /// Where the others are to somebody who looks, and where they would be without it.
+    others: Vec<Placed<K>>,
+    homes: Vec<Placed<K>>,
+    /// It has been taken to this end of the bar, the right one if true.
+    end: Option<bool>,
+}
+impl<K: Copy + PartialEq> Glide<K> {
+    /// `seen`: how they all stand when it is taken. `homes`: how the others stand without it.
+    pub fn new(who: K, seen: &[Placed<K>], homes: Vec<Placed<K>>) -> Self {
+        let x = seen.iter().find(|p| p.kind == who).map_or(0.0, |p| p.x);
+        let others: Vec<_> = seen.iter().filter(|p| p.kind != who).copied().collect();
+        let before = others.iter().filter(|p| p.x < x).map(|p| p.kind).collect();
+        let homes = homes.into_iter().filter(|h| others.iter().any(|o| o.kind == h.kind)).collect();
+        Self { who, x, to: None, before, others, homes, end: None }
     }
-    let left = ((off.abs() - hold).max(0.0) * reach / (reach - hold)).copysign(off);
-    let near = left.abs() < END_PULL;
-    Pull { x: middle + left, to: near.then_some(middle), middle: near }
+    /// The pointer has its left side at `x`. `to`: where the bar attracts it.
+    pub fn step(&mut self, x: f32, w: f32, to: Option<f32>, width: f32, gap: f32, margin: f32) {
+        let x = x.clamp(margin, (width - margin - w).max(margin));
+        // In the open the others are back where they belong.
+        if self.homes.iter().all(|h| h.x + h.w + gap <= x + 0.5 || x + w + gap <= h.x + 0.5) {
+            self.others.clone_from(&self.homes);
+        }
+        // At an end of the bar it has passed everybody. By its middle it never could pass one that is as narrow as itself or narrower.
+        let (to_first, to_last) = (x - margin, width - margin - w - x);
+        let reach = |end: bool| if self.end == Some(end) { END_PULL * 2.0 } else { END_PULL };
+        self.end = match () {
+            _ if to_first + to_last < END_PULL * 4.0 => None,
+            _ if to_last < reach(true) => Some(true),
+            _ if to_first < reach(false) => Some(false),
+            _ => None,
+        };
+        let centre = x + w / 2.0;
+        let mut passed = None;
+        let mut before = vec![];
+        for o in &self.others {
+            let (mid, was) = (o.x + o.w / 2.0, self.before.contains(&o.kind));
+            let is = self.end.unwrap_or(mid < if was { centre + PAST } else { centre - PAST });
+            if is {
+                before.push(o.kind);
+            }
+            // Of several the last one counts: it is the one it has come to lie over.
+            passed = match passed {
+                _ if is && !was => Some(passed.unwrap_or(f32::MIN).max(o.x + o.w - w)),
+                None if was && !is => Some(o.x),
+                old => old,
+            };
+        }
+        self.before = before;
+        let (mut first, mut last) = (margin, width - margin - w);
+        // How much there is on each side, which has to fit there as well.
+        let (mut left, mut right) = (0.0, 0.0);
+        for o in &self.others {
+            if self.before.contains(&o.kind) {
+                first = first.max(o.x + o.w + gap);
+                left += o.w + gap;
+            } else {
+                last = last.min(o.x - gap - w);
+                right += o.w + gap;
+            }
+        }
+        self.to = to.filter(|t| margin + left <= t + 0.5 && t + w + right <= width - margin + 0.5);
+        if first <= last + 0.5 {
+            self.x = self.to.unwrap_or(x).clamp(first, last.max(first));
+        } else if let Some(at) = passed {
+            self.x = at.clamp(margin, (width - margin - w).max(margin));
+        }
+    }
+    /// It is let go: now they do make room.
+    pub fn land(&mut self) {
+        self.x = self.to.take().unwrap_or(self.x);
+    }
+}
+
+/// The islands stand in the order of `row`, each with the place of its own in `at`, and the one at `who` has just been put at `new`.
+/// Who has to get another place for the order to stay like that, and which. The others keep theirs and go back there when there is
+/// room.
+pub fn rewritten<K: Copy>(row: &[(Placed<K>, f32)], who: usize, new: f32, width: f32, margin: f32) -> Vec<(K, f32)> {
+    /// As little as two places have to differ.
+    const LESS: f32 = 1e-5;
+    let mut out = vec![];
+    let mut limit = new;
+    for (p, at) in row[..who].iter().rev() {
+        if *at >= limit {
+            limit = pin(p.x, p.w, width, margin).min(limit - LESS);
+            out.push((p.kind, limit));
+        } else {
+            limit = *at;
+        }
+    }
+    limit = new;
+    for (p, at) in &row[who + 1..] {
+        if *at <= limit {
+            limit = pin(p.x, p.w, width, margin).max(limit + LESS);
+            out.push((p.kind, limit));
+        } else {
+            limit = *at;
+        }
+    }
+    out
 }
 
 /// Every island at its own place, moved no further than it takes to keep `gap` between them. `first`
 /// stays and the others step aside. Who does not fit is left out, the furthest from it first.
 pub fn free<K: Copy + PartialEq>(items: &[Pinned<K>], first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
-    let centre = |i: &Pinned<K>| unpin(i.at, i.rest, width, margin) + i.rest / 2.0;
     let mut list = items.to_vec();
     // Not by their middles: those move with the width, and two neighbours would trade places because one of them has more to
     // say. `at` orders islands that stand next to each other the same way, whatever they are as wide as.
     list.sort_by(|a, b| a.at.total_cmp(&b.at));
+    in_order(list, first, width, gap, margin)
+}
+/// The same for islands that are in the order they are to stand in.
+pub fn in_order<K: Copy + PartialEq>(mut list: Vec<Pinned<K>>, first: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let centre = |i: &Pinned<K>| unpin(i.at, i.rest, width, margin) + i.rest / 2.0;
     let total = |l: &[Pinned<K>]| l.iter().map(|i| i.w + gap).sum::<f32>() - gap;
     let room = width - 2.0 * margin;
     // The gap may have been chosen so that they just fit; a rounding error is no reason to leave one out.
@@ -322,27 +432,130 @@ mod tests {
         assert_eq!(free::<char>(&[], None, 1000.0, 8.0, 8.0), []);
     }
     #[test]
-    fn the_middle_holds_what_comes_near() {
+    fn the_ends_and_the_middle_attract_what_is_let_go_near_them() {
         let at = |x: f32| pull(x, 200.0, 1920.0, 8.0);
         for off in [-20.0, -7.0, 0.0, 13.0, 20.0] {
-            assert_eq!(at(860.0 + off), Pull { x: 860.0, to: Some(860.0), middle: true }, "{off}");
+            assert_eq!(at(860.0 + off), Pull { to: Some(860.0), middle: true }, "{off}");
         }
-        // Let go a little further out it still goes there, and beyond that it stays where it is.
-        assert!(at(884.0).x > 860.0 && at(884.0).to == Some(860.0));
-        assert!(at(890.0).to.is_none());
-        assert_eq!(at(897.0), Pull { x: 897.0, to: None, middle: false });
-        assert_eq!((at(8.0).to, at(1715.0).to, at(8.0).middle), (Some(8.0), Some(1712.0), false));
+        assert_eq!(at(890.0), Pull { to: None, middle: false });
+        assert_eq!((at(12.0).to, at(1715.0).to, at(8.0).middle), (Some(8.0), Some(1712.0), false));
+        // As wide as the bar there is only one place for it.
+        assert!(pull(8.0, 1904.0, 1920.0, 8.0).to.is_none_or(|x| x == 8.0));
+    }
+    /// Carry `who` to each of `xs` and say where everybody stands then.
+    fn carried(items: &[Pinned<char>], who: char, xs: impl IntoIterator<Item = f32>) -> Vec<Vec<(char, f32)>> {
+        let (width, gap, m) = (1000.0, 8.0, 8.0);
+        let others: Vec<_> = items.iter().filter(|i| i.kind != who).copied().collect();
+        let held = *items.iter().find(|i| i.kind == who).unwrap();
+        let mut g = Glide::new(who, &free(items, None, width, gap, m), free(&others, None, width, gap, m));
+        let mut all = vec![];
+        for x in xs {
+            g.step(x, held.w, None, width, gap, m);
+            let mut list = others.clone();
+            list.push(Pinned { at: pin(g.x, held.w, width, m), ..held });
+            list.sort_by(|a, b| a.at.total_cmp(&b.at));
+            list.sort_by_key(|i| {
+                if i.kind == who {
+                    1
+                } else if g.before.contains(&i.kind) {
+                    0
+                } else {
+                    2
+                }
+            });
+            let p = in_order(list, Some(who), width, gap, m);
+            assert!(p.len() == items.len() && p.windows(2).all(|w| w[1].x - w[0].x - w[0].w >= 7.0), "{x}: {p:?}");
+            all.push(p.iter().map(|p| (p.kind, p.x)).collect());
+        }
+        all
     }
     #[test]
-    fn a_pulled_island_never_jumps_or_turns_back() {
-        for w in [60.0, 200.0, 1500.0, 1850.0, 1890.0, 1904.0] {
-            let mut was = pull(-20.0, w, 1920.0, 8.0).x;
-            for step in 1..19400 {
-                let x = pull(-20.0 + step as f32 / 10.0, w, 1920.0, 8.0).x;
-                assert!(x >= was - 0.01 && x - was < 0.5, "{was} to {x}, {w} wide");
-                was = x;
+    fn nobody_moves_for_an_island_that_glides_over_with_room_on_both_sides() {
+        let n = own('n', pin(450.0, 100.0, 1000.0, 8.0), 100.0);
+        let h = own('h', 1.0, 150.0);
+        for step in carried(&[n, h], 'h', (0..85).map(|i| 842.0 - i as f32 * 10.0)) {
+            assert!(step.contains(&('n', 450.0)), "{step:?}");
+        }
+        // Let go over the edge of the other one, it lies beside it.
+        let p = carried(&[n, h], 'h', [700.0, 530.0]);
+        assert_eq!(p[1], [('n', 450.0), ('h', 558.0)]);
+    }
+    #[test]
+    fn the_middle_is_taken_when_it_is_let_go_and_not_on_the_way() {
+        // `n` lies over the middle, and the other one comes near that.
+        let n = Placed { kind: 'n', x: 360.0, w: 120.0 };
+        let mut g = Glide::new('h', &[n, Placed { kind: 'h', x: 600.0, w: 200.0 }], vec![n]);
+        g.step(410.0, 200.0, pull(410.0, 200.0, 1000.0, 8.0).to, 1000.0, 8.0, 8.0);
+        assert_eq!((g.x, g.to, g.before.as_slice()), (488.0, Some(400.0), &['n'][..]));
+        g.land();
+        assert_eq!(g.x, 400.0);
+        // Not where the others leave no room for it.
+        let wide = [Placed { kind: 'n', x: 8.0, w: 500.0 }, Placed { kind: 'h', x: 516.0, w: 200.0 }];
+        let mut g = Glide::new('h', &wide, wide[..1].to_vec());
+        g.step(410.0, 200.0, Some(400.0), 1000.0, 8.0, 8.0);
+        assert_eq!((g.x, g.to), (516.0, None));
+    }
+    #[test]
+    fn what_was_put_down_leaves_the_order_as_it_was_seen() {
+        let (width, gap, m) = (1920.0, 8.0, 8.0);
+        let at = |k: char, x: f32, w: f32| own(k, pin(x, w, width, m), w);
+        let rows = [vec![at('h', 300.0, 230.0), at('b', 1636.0, 80.0), at('c', 1724.0, 80.0), at('d', 1812.0, 100.0)], vec![at('h', 8.0, 300.0), at('b', 316.0, 60.0), at('c', 384.0, 1528.0)]];
+        for row in rows {
+            for who in 0..row.len() {
+                for x in (0..192).map(|i| i as f32 * 10.0) {
+                    let held = row[who];
+                    let others: Vec<_> = row.iter().filter(|i| i.kind != held.kind).copied().collect();
+                    let mut g = Glide::new(held.kind, &free(&row, None, width, gap, m), free(&others, None, width, gap, m));
+                    g.step(x, held.w, pull(x, held.w, width, m).to, width, gap, m);
+                    g.land();
+                    let new = pin(g.x, held.w, width, m);
+                    let mut list: Vec<_> = others.iter().filter(|i| g.before.contains(&i.kind)).copied().collect();
+                    let k = list.len();
+                    list.push(Pinned { at: new, ..held });
+                    list.extend(others.iter().filter(|i| !g.before.contains(&i.kind)));
+                    let seen = in_order(list.clone(), Some(held.kind), width, gap, m);
+                    let new_places = rewritten(&seen.iter().zip(&list).map(|(p, i)| (*p, i.at)).collect::<Vec<_>>(), k, new, width, m);
+                    for (kind, at) in new_places {
+                        list.iter_mut().find(|i| i.kind == kind).unwrap().at = at;
+                    }
+                    list[k].firm = 1;
+                    let after = free(&list, None, width, gap, m);
+                    assert!(after.iter().map(|p| p.kind).eq(seen.iter().map(|p| p.kind)), "{} at {x}: {seen:?} then {after:?}", held.kind);
+                }
             }
         }
+    }
+    #[test]
+    fn a_wide_one_gets_past_a_narrow_one_at_the_end() {
+        let items = [own('a', 0.3, 600.0), own('s', 1.0, 100.0)];
+        let p = carried(&items, 'a', [200.0, 381.0, 384.0, 372.0, 392.0]);
+        assert_eq!(p.iter().map(|p| p[0].0).collect::<String>(), "assss");
+    }
+    #[test]
+    fn in_a_full_row_each_takes_the_place_that_was_left_and_moves_once() {
+        // a, b and c side by side from one end to the other, of three widths.
+        let mut x = 8.0;
+        let row: Vec<_> = [('a', 300.0), ('b', 60.0), ('c', 608.0)]
+            .map(|(k, w)| {
+                let i = own(k, pin(x, w, 1000.0, 8.0), w);
+                x += w + 8.0;
+                i
+            })
+            .to_vec();
+        let steps = carried(&row, 'a', (0..69).map(|i| 8.0 + i as f32 * 10.0));
+        let b: Vec<f32> = steps.iter().map(|s| s.iter().find(|p| p.0 == 'b').unwrap().1).collect();
+        assert_eq!((b[0], *b.last().unwrap()), (316.0, 8.0));
+        assert_eq!(b.windows(2).filter(|w| w[0] != w[1]).count(), 1, "{b:?}");
+        let c: Vec<f32> = steps.iter().map(|s| s.iter().find(|p| p.0 == 'c').unwrap().1).collect();
+        assert!(c.windows(2).filter(|w| w[0] != w[1]).count() <= 1, "{c:?}");
+        assert_eq!(steps.last().unwrap().iter().map(|p| p.0).collect::<String>(), "bca");
+    }
+    #[test]
+    fn a_shaking_hand_does_not_send_the_others_to_and_fro() {
+        let items = [own('a', pin(8.0, 200.0, 1000.0, 8.0), 200.0), own('b', pin(216.0, 200.0, 1000.0, 8.0), 200.0)];
+        let shake = (0..40).map(|i| 216.0 + if i % 2 == 0 { 4.0 } else { -4.0 });
+        let steps = carried(&items, 'a', [200.0].into_iter().chain(shake));
+        assert!(steps.windows(2).filter(|w| w[0][0].0 != w[1][0].0).count() <= 1);
     }
     #[test]
     fn overflow_keeps_room_for_more() {

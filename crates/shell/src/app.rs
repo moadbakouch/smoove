@@ -905,7 +905,9 @@ impl App {
             if std::mem::take(&mut self.recolour) {
                 self.restyle();
             }
-            self.aside();
+            if self.dirty != topic::PLACE {
+                self.aside();
+            }
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
         }
@@ -941,6 +943,10 @@ impl App {
             if self.st.cfg.bar.stage.enabled && !self.game {
                 self.stage_sync_strips();
             }
+        }
+        if dirty == topic::PLACE {
+            // A step of a drag. Letting go looks at everything again.
+            return;
         }
         self.launch_desk();
         self.shown.still = None;
@@ -2644,6 +2650,7 @@ impl App {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.shown.desk = desk;
         self.grab = crate::input::Grab::None;
+        (self.st.lead, self.st.glide) = (None, None);
         self.gfx.recover();
         self.desk_again();
         if self.build().is_ok() {
@@ -5657,6 +5664,13 @@ impl App {
             self.st.folder_edit = None;
             self.st.folder_item_edit = None;
         }
+    }
+    /// Change a setting in the middle of a drag, which only moves something. `set` compares every setting and paints everything,
+    /// so the pointer would get ahead of what it carries.
+    pub fn set_dragged(&mut self, dirty: u32, f: impl FnOnce(&mut Config)) {
+        f(&mut self.st.cfg);
+        self.keep_config();
+        self.dirty |= dirty;
     }
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {

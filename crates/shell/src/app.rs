@@ -492,6 +492,10 @@ pub struct App {
     stage_launch: Option<PendingStageLaunch>,
     stage_anim: Option<PendingStageTransition>,
     stage_wait: Option<PendingStageWait>,
+    /// The games and fullscreen windows that were already open when the running switch began, and until when that counts.
+    /// Putting the front window away makes Windows activate the next one, which is the game: that is not the player going
+    /// back to it, so it neither ends the switch nor starts game mode.
+    stage_behind: Option<(Instant, Vec<isize>)>,
     stage_win_drag: Option<(isize, Option<smooth_core::stage::WindowGeometry>, Option<isize>)>,
     stage_in_flight: Vec<isize>,
     /// Windows currently mid-flight or waking up asynchronously via `restore_silent` (prevents `windows()` from evicting `active[mon]`).
@@ -711,6 +715,7 @@ impl App {
             stage_launch: None,
             stage_anim: None,
             stage_wait: None,
+            stage_behind: None,
             stage_win_drag: None,
             stage_in_flight: Vec::new(),
             stage_pending_restore: Vec::new(),
@@ -3111,7 +3116,8 @@ impl App {
                 }
                 found
             };
-            if let Some(h) = full_h {
+            // A screen that was covered before the switch stays so: there the game can really be seen.
+            if let Some(h) = full_h.filter(|&h| !self.stage_passes_over(h) || self.covered.contains(&s.m.id)) {
                 covered.push(s.m.id);
                 // Only block mouse-at-edge reveal (`played`) when the game actually has foreground focus (`h == front`).
                 // When a borderless fullscreen game is in the background, moving the mouse to the screen bezel still reveals the bar!
@@ -3128,8 +3134,10 @@ impl App {
         // Keep Smoove awake while a panel opened via Windows key is still in use over the game.
         let coming = self.called.is_some_and(|t| t.elapsed() < CALLED || self.shown.panel.is_some());
         // Never tear down the keyboard hook or toggle game mode while Alt+Tab is actively open.
-        let switching = keys::SWITCHING.load(Relaxed) || self.panel() == Some(&What::Switcher);
+        let switching = keys::SWITCHING.load(Relaxed) || self.panel() == Some(&What::Switcher) || self.stage_passes_over(front);
         let game = next_game_state(self.game, detected, coming, switching);
+        // Before `play`, which arranges the windows again by what is on the screens now.
+        let prev_screens = (std::mem::replace(&mut self.covered, covered), std::mem::replace(&mut self.played, played));
         if game != self.game {
             // Windows drops a hook without a word when it was kept waiting, so begin with a new one, on the way in as well:
             // it has to last for the whole game.
@@ -3142,13 +3150,11 @@ impl App {
         if !self.run.trial && self.st.cfg.general.replace_taskbar && !self.game {
             taskbar::cover();
         }
-        let prev_screens = (self.covered.clone(), self.played.clone());
-        (self.covered, self.played) = (covered, played);
         if prev_screens != (self.covered.clone(), self.played.clone()) {
             self.sync_match_dwm();
             if self.st.cfg.bar.stage.enabled && !self.game {
                 let active_mon = self.stage_launch.as_ref().map(|l| l.monitor).or_else(|| self.stage_anim.as_ref().map(|p| p.monitor)).or_else(|| self.stage_wait.as_ref().map(|w| w.monitor));
-                if active_mon.is_some_and(|m| self.covered.contains(&m) || self.played.contains(&m)) {
+                if active_mon.is_some_and(|m| self.stage_transition_blocked(m)) {
                     self.stage_abort_pending();
                 }
                 self.stage_sync_strips();
@@ -6400,6 +6406,11 @@ impl App {
 
     fn stage_snapshot(&self) -> Vec<smooth_core::stage::StageWindow> {
         let work = self.stage_work_areas();
+        // A game that keeps itself on top stays in the list, so that what is on its screen is known.
+        let topmost_game = |w: &wins::Win| {
+            let full = !w.minimized && wins::fullscreen(w.hwnd).is_some();
+            full || self.plays(w.hwnd, full).2
+        };
         self.st
             .wins
             .iter()
@@ -6408,7 +6419,7 @@ impl App {
             .filter(|w| {
                 w.hwnd != self.st.desk
                     && !self.stage_host.is_own_window(w.hwnd)
-                    && !wins::is_topmost(w.hwnd)
+                    && (!wins::is_topmost(w.hwnd) || topmost_game(w))
                     && self.screens.iter().find(|s| s.m.id == w.monitor).is_none_or(|s| self.stage_enabled_on(&s.m))
             })
             .map(|w| {
@@ -6434,7 +6445,7 @@ impl App {
                     wins::frame_info(w.hwnd).unwrap_or((Rect::default(), false))
                 };
                 let fullscreen = !w.minimized && wins::fullscreen(w.hwnd).is_some();
-                let is_game = self.plays(w.hwnd, fullscreen).2;
+                let is_game = wins::is_topmost(w.hwnd) || self.plays(w.hwnd, fullscreen).2;
                 let resizable = wins::is_resizable(w.hwnd);
                 smooth_core::stage::StageWindow { hwnd: w.hwnd, app_id, monitor: w.monitor, minimized: w.minimized, maximized, fullscreen, is_game, resizable, rect }
             })
@@ -6653,14 +6664,11 @@ impl App {
         if !self.st.cfg.bar.stage.enabled || self.game || self.run.trial || self.run.hands_off {
             return;
         }
-        // Synchronously check if the newly focused window is a game or fullscreen app BEFORE
-        // `look_around()` runs on its next tick, so StageFlow never tucks/resizes a launching game!
+        // A game or fullscreen app is left alone. Whether game mode begins is up to `look_around`, which also knows
+        // about the switches, Start and the settings that hold it back.
         let full = wins::fullscreen(h).is_some();
-        if self.plays(h, full).2 {
-            self.play(true);
-            return;
-        }
-        if full || !self.played.is_empty() {
+        if full || self.plays(h, full).2 {
+            self.after(Tick::Look, 40);
             return;
         }
         if wins::current_desktop_id() != self.stage_mgr.current_desktop() {
@@ -6774,11 +6782,14 @@ impl App {
             self.stage_interrupt_pending(&fx.tuck, mon_hint);
         }
         if fx.is_empty() {
+            self.stage_switch_over();
             self.stage_sync_strips();
             return;
         }
         let dur = self.stage_flight_duration();
         let now = Instant::now();
+        let behind = self.stage_games_open();
+        self.stage_behind = (!behind.is_empty()).then(|| (now + dur + Duration::from_millis(900), behind));
         self.stage_focus_guard = Some(now + dur + Duration::from_millis(320));
         let restore_until = now + dur + Duration::from_millis(600);
         let tuck_until = now + dur + Duration::from_millis(400);
@@ -7133,16 +7144,46 @@ impl App {
         self.stage_sync_strips();
     }
 
-    /// True if an in-flight StageFlow transition on `mon` must abort (game/fullscreen or Virtual Desktop changed).
+    /// Is a window in front that does not belong to the stage of this monitor: a game, a fullscreen app or a floating one?
+    pub fn stage_outside_in_front(&self, monitor: isize) -> bool {
+        let h = wins::root_owner(wins::foreground());
+        h != self.st.desk && self.st.wins.iter().any(|w| w.hwnd == h) && self.stage_mgr.active_group(monitor).is_some_and(|g| !g.windows.contains(&h))
+    }
+    /// The games and fullscreen windows that are open now.
+    fn stage_games_open(&self) -> Vec<isize> {
+        self.st
+            .wins
+            .iter()
+            .filter(|w| !w.minimized && w.hwnd != self.st.desk)
+            .filter(|w| {
+                let full = wins::fullscreen(w.hwnd).is_some();
+                full || self.plays(w.hwnd, full).2
+            })
+            .map(|w| w.hwnd)
+            .collect()
+    }
+    /// Is this a game that only shows because a switch has just put away the window in front of it?
+    fn stage_passes_over(&self, h: isize) -> bool {
+        h != 0 && self.stage_behind.as_ref().is_some_and(|(until, v)| Instant::now() < *until && v.contains(&h))
+    }
+    /// The switch is done: from now on a game in front is being played.
+    fn stage_switch_over(&mut self) {
+        if self.stage_behind.take().is_some() {
+            self.after(Tick::Look, 60);
+        }
+    }
+
+    /// True if an in-flight StageFlow transition on `mon` must abort: a game or fullscreen app that was not there when it
+    /// began came to the front, or the Virtual Desktop changed.
     fn stage_transition_blocked(&self, mon: isize) -> bool {
-        if self.game || self.covered.contains(&mon) || self.played.contains(&mon) {
+        if self.game {
             return true;
         }
         if wins::current_desktop_id() != self.stage_mgr.current_desktop() {
             return true;
         }
         let fg = wins::foreground();
-        if fg != 0 && !self.stage_host.is_own_window(fg) && !self.screens.iter().any(|s| s.input == fg) {
+        if fg != 0 && !self.stage_passes_over(fg) && !self.stage_host.is_own_window(fg) && !self.screens.iter().any(|s| s.input == fg) {
             let fg_full = wins::fullscreen(fg);
             if fg_full == Some(mon) || (self.st.cfg.games.step_aside && self.plays(fg, fg_full.is_some()).2) {
                 return true;
@@ -7343,6 +7384,7 @@ impl App {
         self.stage_pending_tuck.clear();
         self.stage_host.cancel_drag_capture();
         self.stage_host.finish_fx(None);
+        self.stage_switch_over();
     }
 
     /// Clear landed flight visuals and `SW_HIDE` `fx_hwnd` (only if no card drag or drop zone is active!)
@@ -7362,6 +7404,7 @@ impl App {
         self.stage_host.finish_flights(None);
         self.stage_in_flight.clear();
         self.stage_focus_guard = Some(Instant::now() + Duration::from_millis(180));
+        self.stage_switch_over();
     }
 
     pub fn stage_merge(&mut self, monitor: isize, group_id: u64) {
@@ -7465,6 +7508,12 @@ impl App {
             }
         }
         if self.stage_mgr.active_group_id(monitor) == Some(group_id) && !self.stage_mgr.is_desktop_revealed(monitor) && focus_hwnd.is_none() {
+            // It has the stage, but a game or another window that is on no stage may be in front of it.
+            if self.stage_outside_in_front(monitor) {
+                if let Some(h) = self.stage_mgr.group(group_id).map(|g| g.last_active).filter(|h| *h != 0) {
+                    wins::activate(h);
+                }
+            }
             return;
         }
         self.stage_last_switch = Some((monitor, group_id, Instant::now()));

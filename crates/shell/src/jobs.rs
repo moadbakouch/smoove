@@ -113,7 +113,14 @@ pub enum Msg {
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     /// Those to choose from, and the one that is there.
-    Wallpapers(Vec<String>, String),
+    Wallpapers(Vec<(String, bool)>, String),
+    Film(os::live::News),
+    /// The film that comes next in the place of another.
+    FilmFollows(smooth_core::live::On, String),
+    /// The picture or film that comes next on this screen.
+    NextWall(isize, String, bool),
+    /// The folder for wallpapers, and the screen the panel was open on.
+    WallFolder(Option<String>, Option<isize>),
     ChosenIcon(String, String),
     MatchFolder(Option<String>),
     ChosenMediaBlock(Option<String>),
@@ -677,9 +684,38 @@ pub fn jump_list(link: &Link, seq: u64, app_id: String, app_target: String, extr
         link.send(Msg::JumpList(seq, app_id, list));
     });
 }
-pub fn wallpapers(link: &Link) {
+/// More than anybody looks through.
+const WALLS: usize = 1000;
+fn walls(folder: &str) -> Vec<(String, bool)> {
+    os::wallpaper::choices(folder, WALLS).into_iter().map(|p| (p.clone(), os::wallpaper::moves(&p))).collect()
+}
+pub fn wallpapers(link: &Link, folder: String) {
     let link = link.clone();
-    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60), wallpaper_now())));
+    thread("wallpapers", move || link.send(Msg::Wallpapers(walls(&folder), wallpaper_now())));
+}
+/// The film `step` places further in the folder.
+pub fn film_beside(link: &Link, folder: String, now: String, step: isize, on: smooth_core::live::On) {
+    let link = link.clone();
+    thread("film-beside", move || {
+        let list: Vec<String> = walls(&folder).into_iter().filter(|w| w.1).map(|w| w.0).collect();
+        let next = smooth_core::live::beside(&list, &now, step).cloned().unwrap_or(now);
+        link.send(Msg::FilmFollows(on, next));
+    });
+}
+/// The one after `now`, or after the picture of Windows.
+pub fn next_wall(link: &Link, folder: String, now: Option<String>, monitor: isize) {
+    let link = link.clone();
+    thread("next-wallpaper", move || {
+        let Some(p) = os::wallpaper::after(&os::wallpaper::choices(&folder, WALLS), &now.unwrap_or_else(wallpaper_now)).cloned() else { return };
+        let film = os::wallpaper::moves(&p);
+        link.send(Msg::NextWall(monitor, p, film));
+    });
+}
+pub fn pick_wall_folder(link: &Link, back: Option<isize>) {
+    let link = link.clone();
+    thread("wallpaper folder", move || {
+        link.send(Msg::WallFolder(crate::pick::folder(), back));
+    });
 }
 fn wallpaper_now() -> String {
     match os::wallpaper::current(0, 0) {
@@ -687,13 +723,11 @@ fn wallpaper_now() -> String {
         os::wallpaper::Picture::Colour(..) => String::new(),
     }
 }
-/// `None`: the one after the one that is there.
-pub fn set_wallpaper(link: &Link, to: Option<String>) {
+pub fn set_wallpaper(link: &Link, p: String, folder: String) {
     let link = link.clone();
     thread("set-wallpaper", move || {
-        let Some(p) = to.or_else(|| os::wallpaper::after(&os::wallpaper::choices(500), &wallpaper_now()).cloned()) else { return };
         if os::wallpaper::set(&p) {
-            link.send(Msg::Wallpapers(os::wallpaper::choices(60), p));
+            link.send(Msg::Wallpapers(walls(&folder), p));
         }
     });
 }
@@ -2603,16 +2637,22 @@ fn codex() -> Option<Plan> {
     })
 }
 
-/// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// A place on the desktop, and the film that plays there.
+pub type Spot = (i32, i32, Option<String>);
+fn seen(at: &Spot, w: u32, h: u32) -> Pixels {
+    let film = at.2.as_ref().and_then(|f| os::wallpaper::film_picture(f, w.max(h) * 2));
+    film.map_or_else(|| os::wallpaper::pixels(&os::wallpaper::current(at.0, at.1), w, h), |p| os::wallpaper::crop(&p, w, h))
+}
+/// `screens`: the ones that need a blurred picture, as id, middle, width, height.
+pub fn wallpaper(link: &Link, main: Spot, screens: Vec<(isize, Spot, i32, i32)>) {
     let link = link.clone();
     thread("wallpaper", move || {
-        let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
+        let small = seen(&main, 320, 180);
         let accent = smooth_core::color::accent(&small.rgba());
         let blurred = screens
             .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
+            .map(|(id, at, w, h)| {
+                let mut p = seen(&at, (w / 8).max(1) as u32, (h / 8).max(1) as u32);
                 p.blur(9);
                 (id, p)
             })

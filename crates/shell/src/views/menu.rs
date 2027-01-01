@@ -315,7 +315,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }
                 Island::Ai => vec![i(g::AI, tr("Ask an AI"), Act::Open(What::Start))],
                 Island::ScreenTime => vec![focus()],
-                Island::Wallpaper => vec![windows(g::PICTURE, tr("Wallpaper in Windows"), "personalization-background")],
+                Island::Wallpaper => films(st, st.films.menu_on),
                 Island::Spaces => {
                     st.spaces.iter().take(8).map(|s| i(g::SPACES, &s.name, Act::SpaceOpen(s.id))).chain([None, i(g::SAVE, tr("Save open windows…"), Act::Open(What::Widget(Island::Spaces)))]).collect()
                 }
@@ -360,7 +360,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::Notifications => vec![page(tr("Notification settings"), Page::Alerts)],
                 Island::Apps => vec![page(tr("App settings"), Page::Apps)],
                 Island::Ai => vec![page(tr("AI limits settings"), Page::Ai)],
-                Island::Wallpaper => vec![page(tr("Colours and theme"), Page::Look)],
+                Island::Wallpaper => vec![windows(g::PICTURE, tr("Wallpaper in Windows"), "personalization-background"), page(tr("Colours and theme"), Page::Look)],
                 _ => vec![],
             });
             v.push(i(g::LOCK, if st.cfg.bar.locked { tr("Unlock pills") } else { tr("Lock pills") }, Act::Set(Rc::new(|c| c.bar.locked ^= true))));
@@ -804,6 +804,39 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let h = items_height(&v);
     let max_h = (ctx.h - 24.0).max(ROW * 3.0 + 14.0);
     (w.ceil() + 68.0, (h + 14.0).min(max_h))
+}
+
+/// What can be done with the film on the desktop, or with the picture.
+fn films(st: &State, monitor: isize) -> Vec<Option<Item>> {
+    use crate::live::Reel;
+    use smooth_core::live::Fit;
+    let i = |glyph, label: &str, r| Some(Item { glyph, label: label.into(), act: Act::Film(r), bad: false, off: false, extra: vec![] });
+    let folder = i(g::FOLDER, tr("Choose folder…"), Reel::Folder);
+    let Some(f) = st.film(monitor) else {
+        return vec![Some(Item { glyph: g::NEXT, label: tr("Next wallpaper").into(), act: Act::DesktopNextWallpaper, bad: false, off: false, extra: vec![] }), folder];
+    };
+    // Back and on again, beside what they are about.
+    let skip = |label: &str, n: i32, back: &'static str, on: &'static str| {
+        let to = |n| Act::Film(Reel::Step(n));
+        Some(Item { glyph: g::TIMER, label: label.into(), act: to(n), bad: false, off: false, extra: vec![(g::LEFT, back, to(-n), false), (g::RIGHT, on, to(n), false)] })
+    };
+    let fit = |label: &str, x: Fit| i(if f.fit == x { g::CHECK } else { '\u{a0}' }, label, Reel::Fit(x));
+    vec![
+        if f.stopped { i(g::PLAY, tr("Play"), Reel::Play) } else { i(g::PAUSE, tr("Pause"), Reel::Play) },
+        i(g::NEXT, tr("Next video"), Reel::Beside(1)),
+        i(g::PREV, tr("Previous video"), Reel::Beside(-1)),
+        skip(tr("Skip 5 seconds"), 5, tr("Back 5 seconds"), tr("Forward 5 seconds")),
+        skip(tr("Skip 10 seconds"), 10, tr("Back 10 seconds"), tr("Forward 10 seconds")),
+        if f.muted { i(g::VOLUME[2], tr("Sound on"), Reel::Mute) } else { i(g::MUTE, tr("Mute"), Reel::Mute) },
+        None,
+        fit(tr("Fill"), Fit::Fill),
+        fit(tr("Fit"), Fit::Whole),
+        fit(tr("Stretch"), Fit::Stretch),
+        None,
+        i(g::SETTINGS, tr("Options for this video"), Reel::Edit),
+        i(g::CLOSE, tr("Stop the video"), Reel::Stop),
+        folder,
+    ]
 }
 
 fn items_height(v: &[Option<Item>]) -> f32 {

@@ -36,6 +36,7 @@ Needs Windows 11 on x64.
 - **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, sounds, lock screen and folder icons to Windows, with a 15-second preview and full undo.
 - **Smoove Preview.** Hold or tap Space on any file in Explorer, the desktop, or supported file managers to preview images, code, Markdown, PDFs, video, audio, archives and fonts in an isolated process.
 - **Menus, pop-ups & snap zones.** Smoove-styled `Win + X`, empty desktop menu, `Ctrl + right-click` file menu, `Win + R` Run, `Win + .` Emoji picker, Caps/Num Lock pill, and `Shift`-drag glass Snap Zones.
+- **Live wallpapers.** Put a video on your desktop (MP4, MKV, WebM, MOV, GIF and more), on one screen, on all, or across them. Choose how it is framed, and control it from the wallpaper pill. It rests during games, on battery saver, and when a window covers it.
 - **Desktop widgets.** Optional clock, weather and music glass widgets anchored quietly on the desktop.
 - **A pill** that shows music, timers and notifications. Open it for your apps, clipboard, to-dos and calendar, in the order you like.
 - **Shaped by hand.** Pull the edges of the app pill and the main pill to resize them, drag apps between the bar and the box behind the dots, and turn one pill into another with a right click.

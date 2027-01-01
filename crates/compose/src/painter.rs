@@ -668,6 +668,24 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// The whole image stretched to `to`, of which only what lies in the frame can be seen.
+    pub fn image_at(&mut self, b: &Bitmap, to: Rect, frame: Rect, radius: f32) {
+        if !self.sees(frame) {
+            return;
+        }
+        let Some(img) = self.upload(b) else { return };
+        let radius = self.corner(frame, radius);
+        let m = Matrix3x2 { M11: to.w / b.w as f32, M12: 0.0, M21: 0.0, M22: to.h / b.h as f32, M31: to.x, M32: to.y };
+        // Beside the image there is nothing, instead of its last row of pixels.
+        self.clip(to);
+        unsafe {
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            if let Ok(br) = self.dc.CreateBitmapBrush(&img, Some(&props), Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: m })) {
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(frame), radiusX: radius, radiusY: radius }, &br);
+            }
+        }
+        self.unclip();
+    }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
         if !self.sees(a) {

@@ -45,6 +45,14 @@ SOFTWARE.
 
 All bundled binaries remain private inside `%LOCALAPPDATA%\Smoove\tools\phone-mirror\` and are only extracted on demand when Phone Mirroring is used.
 
+## Bundled video player for live wallpapers
+- **mpv / libmpv** (`https://github.com/mpv-player/mpv`), GNU General Public License v2 or later
+- **FFmpeg** (`https://ffmpeg.org`), GNU General Public License v3 in this build, with the codec libraries it contains
+- Built by `https://github.com/shinchiro/mpv-winbuild-cmake` (release `20261210`, file `mpv-dev-x86_64-20261210-git-afd386480c.7z`). The build scripts are there, and the sources at the two addresses above. Smoove uses the library as it is.
+- Unpacked with **sevenz-rust2** (`https://github.com/hasenbanck/sevenz-rust2`), Apache License 2.0
+
+It stays inside `%LOCALAPPDATA%\Smoove\tools\player\`, is unpacked only when a video wallpaper needs it, and is checked against its known SHA-256 every time it is loaded.
+
 ## Optional Deep Uninstaller (On-Demand)
 - **Bulk Crap Uninstaller (BCU)** (`https://github.com/Klocman/Bulk-Crap-Uninstaller`) — Apache License 2.0
 - Downloaded privately on demand into `%LOCALAPPDATA%\Smoove\tools\bcu\` when you choose Deep Uninstall, keeping your system PATH and Windows Search clean.

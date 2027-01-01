@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- **Live wallpapers**: choose a folder for your wallpapers, with pictures and videos in one place. A click on a video shows it the way it will look: fill, fit or stretch, zoom, position, one screen or all of them, speed, sound and repeat. Right-click the wallpaper pill to pause, skip or go to the next video. Videos rest during games, on battery saver, and when a window covers the desktop.
+- **Your own shortcuts**: every shortcut of Smoove can have other keys, under *Settings → Shortcuts*. Smoove tells you when a combination is taken.
+- **Drop files on the pill**: drag a file over the main pill and it opens into the shelf. The shelf takes everything Windows can drag, and shows all of it.
+
+### Better
+
+- **Settings look like those of Windows**, with real Fluent icons everywhere.
+- **Dragging pills is smooth**: the pill stays under your pointer and glides over the others.
+- **One look everywhere**: phone mirroring, desktop widgets, snap zones and StageFlow cards follow your colours, glass and corners.
+- **Tidier screens**: buttons fit their text, and what is still too long shows in full when you point at it.
+
+### Fixed
+
+- **StageFlow with a game open**: you can switch to other windows again, and the game stays where it is.
+- **A bar on the left or right** shows codes, volume, notifications and the other messages of the pill.
+
 ## 1.4.0
 
 ### New

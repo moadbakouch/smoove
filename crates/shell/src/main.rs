@@ -18,6 +18,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod live;
 mod mail;
 mod mirror_overlay;
 mod overlay;
@@ -114,6 +115,8 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--preview-worker" => smooth_platform::preview::run_worker(),
+        "--live-wallpaper" => smooth_platform::live::run_worker(),
+        "--film-pictures" => smooth_platform::live::run_pictures(&args[1..]),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => {
             smooth_platform::match_win::undo_all();

@@ -149,7 +149,7 @@ fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
         Slide::AppMixer(_) => (r.bottom() - y, r.h, 20.0, 0.0),
         _ if thick => (x - r.x, r.w, r.h, 0.0),
         Slide::App(_) => (x - r.x, r.w, 6.0, 6.0),
-        Slide::Seek | Slide::PreviewSeek | Slide::PreviewVolume => (x - r.x, r.w, 4.0, 0.0),
+        Slide::Seek | Slide::PreviewSeek | Slide::PreviewVolume | Slide::FilmSeek | Slide::FilmX | Slide::FilmY => (x - r.x, r.w, 4.0, 0.0),
         Slide::ColorHue(_) | Slide::ColorSat(_) | Slide::ColorLit(_) => (x - r.x, r.w, 6.5, 6.5),
         _ => (x - r.x, r.w, 0.0, 0.0),
     };
@@ -1147,6 +1147,7 @@ impl App {
                 self.preview_media_send(smooth_platform::preview_media::MediaCmd::SetVolume(v));
                 self.dirty |= topic::VIEW;
             }
+            Slide::FilmSeek | Slide::FilmZoom | Slide::FilmX | Slide::FilmY | Slide::FilmVolume => self.film_slide(s, v),
             Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
             Slide::Tint => self.set(|c| c.look.tint = (0.15 + 0.85 * v).clamp(0.15, 1.0)),

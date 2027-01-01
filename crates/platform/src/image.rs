@@ -135,6 +135,23 @@ fn copy_out(f: &IWICImagingFactory, src: &IWICBitmapSource, max: u32) -> Result<
         Ok(Pixels { w, h, bgra })
     }
 }
+/// The endings of all files Windows has a decoder for, as `.jpg,.png`.
+pub fn endings() -> String {
+    unsafe {
+        let Ok(all) = wic().and_then(|f| f.CreateComponentEnumerator(WICDecoder.0 as u32, WICComponentEnumerateDefault.0 as u32)) else { return String::new() };
+        let mut out = String::new();
+        let mut one = [None];
+        while all.Next(&mut one, None).is_ok() {
+            let Some(i) = one[0].take().and_then(|x| x.cast::<IWICBitmapCodecInfo>().ok()) else { break };
+            let (mut b, mut n) = ([0u16; 512], 0);
+            if i.GetFileExtensions(&mut b, &mut n).is_ok() {
+                out += &String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1).min(b.len())]);
+                out.push(',');
+            }
+        }
+        out
+    }
+}
 /// Decode a picture file, scaled down so that its longer side is at most `max` (0: as it is).
 pub fn load(path: &str, max: u32) -> Result<Pixels> {
     unsafe {

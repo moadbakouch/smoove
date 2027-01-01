@@ -478,6 +478,7 @@ pub struct Config {
     pub qos: crate::qos::QosCfg,
     pub camera: CameraCfg,
     pub shortcuts: crate::shortcuts::Shortcuts,
+    pub wallpaper: crate::live::WallCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1337,6 +1338,7 @@ impl Config {
             qos: section(&t, "qos"),
             camera: section(&t, "camera"),
             shortcuts: section(&t, "shortcuts"),
+            wallpaper: section(&t, "wallpaper"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1374,6 +1376,7 @@ impl Config {
         }
     }
     pub fn repair(&mut self) {
+        self.wallpaper.repair();
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
         self.bar.folds.retain(|_, v| v.is_finite());

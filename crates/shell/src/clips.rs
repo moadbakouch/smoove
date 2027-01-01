@@ -142,7 +142,11 @@ impl App {
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
         let open = matches!(self.panel(), Some(What::Clips | What::Shot));
+        let walls = self.panel() == Some(&What::Widget(smooth_core::config::Island::Wallpaper));
         let mut icons = self.st.icons.borrow_mut();
+        if !walls {
+            icons.retain(|k, _| !k.starts_with("wall:") && !k.starts_with("film:"));
+        }
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
         if !open && n > 0 || n > LARGE {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));

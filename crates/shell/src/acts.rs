@@ -36,7 +36,7 @@ impl App {
             }
         }
         // A menu is gone once something was chosen from it (except inline pin/remove toggles inside a menu).
-        if at.slot == Slot::Menu && !matches!(a, Act::AppRecentPin(..) | Act::AppRecentRemove(..)) {
+        if at.slot == Slot::Menu && !matches!(&a, Act::AppRecentPin(..) | Act::AppRecentRemove(..)) && !matches!(&a, Act::Film(r) if r.stays()) {
             self.close_menu();
         }
         match a {
@@ -226,9 +226,7 @@ impl App {
                 });
             }
             Act::DesktopNextWallpaper => {
-                if !self.run.hands_off {
-                    jobs::set_wallpaper(&self.link, None);
-                }
+                self.next_wall(at.monitor);
             }
             Act::DesktopWindowsMenu => {
                 let (x, y) = self.st.desktop_click;
@@ -942,11 +940,8 @@ impl App {
                 }
             }
 
-            Act::Wallpaper(p) => {
-                if !self.run.hands_off {
-                    jobs::set_wallpaper(&self.link, Some(p));
-                }
-            }
+            Act::Wallpaper(p) => self.wall_pick(at.monitor, p, false),
+            Act::Film(r) => self.reel(r, at),
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;

@@ -62,7 +62,8 @@ pub fn pixels(p: &Picture, w: u32, h: u32) -> Pixels {
         },
     }
 }
-fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
+/// The middle of a picture, as large as it can be at this shape.
+pub fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     let k = (w as f32 / i.w as f32).max(h as f32 / i.h as f32);
     let (sw, sh) = ((w as f32 / k) as u32, (h as f32 / k) as u32);
     let (x, y) = ((i.w - sw.min(i.w)) / 2, (i.h - sh.min(i.h)) / 2);
@@ -91,30 +92,50 @@ pub fn after<'a>(list: &'a [String], now: &str) -> Option<&'a String> {
     all.get(at % all.len().max(1)).copied()
 }
 
-/// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.
-pub fn choices(max: usize) -> Vec<String> {
+/// The endings of pictures this computer can decode.
+fn decodes(ending: &str) -> bool {
+    static LIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    smooth_core::live::PICTURES.contains(&ending)
+        || smooth_core::live::MAYBE_PICTURES.contains(&ending) && LIST.get_or_init(|| image::endings().to_lowercase()).split(',').any(|e| e.trim_start_matches('.') == ending)
+}
+/// Can this be on the desktop, as a picture or as a film?
+fn fits(p: &std::path::Path) -> bool {
+    let ending = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    p.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.')) && (decodes(&ending) || moves(&p.to_string_lossy()))
+}
+/// Is it a film, or a picture that moves?
+pub fn moves(path: &str) -> bool {
+    crate::live::has_player()
+        && (smooth_core::live::is_film(path)
+            || path.to_lowercase().ends_with(".webp") && {
+                let mut head = [0u8; 32];
+                std::fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && smooth_core::live::webp_moves(&head)
+            })
+}
+
+/// Pictures and films to choose from: those in `folder`, or without one those next to the current picture, in
+/// Pictures\Wallpapers, and the ones that come with Windows.
+pub fn choices(folder: &str, max: usize) -> Vec<String> {
     let mut dirs = vec![];
-    if let Picture::File(f) = current(0, 0) {
-        dirs.extend(std::path::Path::new(&f).parent().filter(|p| !p.ends_with("Themes")).map(|p| p.to_path_buf()));
-    }
-    if let Some(h) = std::env::var_os("USERPROFILE") {
-        dirs.push(std::path::Path::new(&h).join(r"Pictures\Wallpapers"));
-    }
-    if let Some(w) = std::env::var_os("WINDIR") {
-        let web = std::path::Path::new(&w).join(r"Web\Wallpaper");
-        dirs.extend(std::fs::read_dir(web).into_iter().flatten().flatten().map(|d| d.path()));
+    if !folder.is_empty() {
+        dirs.push(std::path::PathBuf::from(folder));
+    } else {
+        if let Picture::File(f) = current(0, 0) {
+            dirs.extend(std::path::Path::new(&f).parent().filter(|p| !p.ends_with("Themes")).map(|p| p.to_path_buf()));
+        }
+        if let Some(h) = std::env::var_os("USERPROFILE") {
+            dirs.push(std::path::Path::new(&h).join(r"Pictures\Wallpapers"));
+        }
+        if let Some(w) = std::env::var_os("WINDIR") {
+            let web = std::path::Path::new(&w).join(r"Web\Wallpaper");
+            dirs.extend(std::fs::read_dir(web).into_iter().flatten().flatten().map(|d| d.path()));
+        }
     }
     let mut out: Vec<String> = vec![];
     for d in dirs {
-        let mut v: Vec<_> = std::fs::read_dir(d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|f| f.path())
-            .filter(|p| p.extension().is_some_and(|e| ["jpg", "jpeg", "png", "bmp", "webp", "jxl"].contains(&e.to_string_lossy().to_lowercase().as_str())))
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        v.sort();
+        let files = std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path());
+        let mut v: Vec<String> = files.filter(|p| fits(p)).map(|p| p.to_string_lossy().into_owned()).collect();
+        v.sort_by_key(|p| p.to_lowercase());
         for p in v {
             if !out.contains(&p) {
                 out.push(p);
@@ -123,6 +144,33 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+/// What a film looks like: what Windows shows for it, or a picture taken by the player, which knows more formats.
+pub fn film_picture(path: &str, max: u32) -> Option<Pixels> {
+    if let Some(p) = crate::apps::thumbnail(path, max as i32) {
+        return Some(p);
+    }
+    let about = std::fs::metadata(path).ok()?;
+    let name = crate::util::sha256(format!("{path}|{}|{:?}", about.len(), about.modified().ok()).as_bytes());
+    let all = crate::util::data_dir().join("cache").join("films");
+    let dir = all.join(&name[..24]);
+    let file = dir.join("00000001.jpg");
+    if !file.is_file() {
+        // What could not be taken once is not tried again until the file changes.
+        if dir.is_dir() {
+            return None;
+        }
+        // One player at a time is enough.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if std::fs::read_dir(&all).is_ok_and(|d| d.count() > 300) {
+            let _ = std::fs::remove_dir_all(&all);
+        }
+        std::fs::create_dir_all(&dir).ok()?;
+        crate::live::take_picture(path, &dir);
+    }
+    image::load(&file.to_string_lossy(), max).ok()
 }
 
 #[cfg(test)]

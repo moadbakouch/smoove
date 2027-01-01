@@ -65,7 +65,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
-            Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Wallpaper => (440.0, super::live::height(st).min(max)),
             Island::Spaces => {
                 let stage_warn = if st.cfg.bar.stage.enabled { 56.0 } else { 0.0 };
                 let bar_row = if st.space_bringing.is_some() { 44.0 } else { 0.0 };
@@ -133,7 +133,7 @@ pub fn ordered_network_apps(st: &State) -> Vec<smooth_platform::stats::NetApp> {
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
 }
-fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, page: Option<Page>) {
+pub fn title_settings(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, page: Option<Page>) {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
     if let Some(p) = page {
@@ -283,14 +283,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::ScreenTime => screen(ui, a),
-        Island::Wallpaper => {
-            title_settings(ui, &mut a, tr("Wallpaper"), "", Some(Page::Look));
-            a.cut_top(4.0);
-            let foot = a.cut_bottom(34.0);
-            a.cut_bottom(10.0);
-            ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
-            ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
-        }
+        Island::Wallpaper => super::live::draw_panel(ui, a),
         Island::SmooveDrop => super::smoovedrop::draw_panel(ui, a),
         Island::Camera => super::camera::draw_panel(ui, a),
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
@@ -1043,27 +1036,8 @@ pub fn body(ui: &mut Ui, w: &What) {
     if *w == What::Widget(Island::PhoneMirror) {
         return super::phone_mirror::body(ui);
     }
-    if *w != What::Widget(Island::Wallpaper) {
-        return;
-    }
-    for row in st.wallpapers.chunks(3) {
-        for (p, r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
-            let r = rect(r.x, r.y, r.w, r.h - 8.0);
-            match st.icon(&format!("wall:{p}")) {
-                Some(b) => ui.p.image(&b, r, 12.0, 1.0),
-                None => ui.p.fill(r, 12.0, ui.c.card),
-            }
-            let (name, on) = (smooth_platform::util::file_stem(p), *p == st.wallpaper_now);
-            if on {
-                ui.p.stroke(r.inset(1.0, 1.0), 11.0, 2.0, ui.c.accent);
-                let mark = rect(r.right() - 24.0, r.bottom() - 24.0, 18.0, 18.0);
-                ui.p.circle(mark.cx(), mark.cy(), 9.0, ui.c.accent);
-                ui.p.icon(g::CHECK, mark, 10.0, ui.c.on_accent);
-            }
-            let s = ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
-            s.role = Role::Radio(on);
-            s.tip = Some(name);
-        }
+    if *w == What::Widget(Island::Wallpaper) {
+        super::live::body(ui);
     }
 }
 

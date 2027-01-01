@@ -25,6 +25,7 @@ Tout ce que Smoove retient est dans un seul dossier, `%LOCALAPPDATA%\Smoove`. *P
 - **Mises à jour** (`update.json`) : quelle version a tourné en dernier, quelles pages de l'introduction vous avez vues, et quelle version de ce texte vous avez acceptée et quand.
 - **Voix locale** (`voice`) : moteur Whisper et modèles vocaux locaux optionnels, téléchargés uniquement si vous choisissez d'activer la voix locale. L'audio du micro reste en RAM uniquement pendant que vous parlez et n'est jamais envoyé.
 - **Outils optionnels** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`) : binaires locaux optionnels (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extraits ou téléchargés en privé dans `%LOCALAPPDATA%\Smoove\tools` uniquement lorsque vous utilisez la conversion média locale, la recopie d'écran Android ou la désinstallation complète.
+- **Fonds d’écran animés** (`tools/player`, `cache/films`) : le lecteur vidéo fourni avec Smoove, décompressé lorsque vous utilisez une vidéo comme fond d’écran pour la première fois, et de petites images de vos vidéos pour la liste. Vos vidéos sont seulement lues, jamais copiées ni envoyées.
 - **SmooveDrop et Assistant Admin** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`) : votre certificat TLS auto-signé local pour les transferts LAN, ainsi que des fichiers temporaires locaux utilisés uniquement pendant que l'Assistant Admin exécute une action autorisée.
 
 Ce que vous tapez dans la recherche n'est jamais écrit sur le disque, sauf si vous le demandez à une IA.

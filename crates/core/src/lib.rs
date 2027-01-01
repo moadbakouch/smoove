@@ -22,6 +22,7 @@ pub mod kbd;
 pub mod kept;
 pub mod lanshare;
 pub mod layout;
+pub mod live;
 pub mod match_win;
 pub mod notes;
 pub mod pairs;

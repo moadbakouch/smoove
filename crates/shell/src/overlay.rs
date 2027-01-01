@@ -961,9 +961,13 @@ impl Overlay {
                 let x = p.from.x.clamp(8.0, (self.ctx.w - w - 8.0).max(8.0));
                 let y = if p.from.y + h + 8.0 <= self.ctx.h { p.from.y } else { (p.from.y - h).clamp(8.0, (self.ctx.h - h - 8.0).max(8.0)) };
                 let r = rect(x, y, w, h);
-                let s = Surface::new(&cx, &self.style, size, &p.what, r, (0.0, 0.0))?;
+                let ax = ((p.from.x - x) / w.max(1.0)).clamp(0.0, 1.0);
+                let ay = ((p.from.y - y) / h.max(1.0)).clamp(0.0, 1.0);
+                let s = Surface::new(&cx, &self.style, size, &p.what, r, (ax, ay))?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
-                s.glass.grow_in((p.from.x * self.scale, p.from.y * self.scale), POP, motion.popover())?;
+                let cx_px = p.from.x.clamp(x, x + w) * self.scale;
+                let cy_px = p.from.y.clamp(y, y + h) * self.scale;
+                s.glass.spring_in((cx_px, cy_px), motion.panel(), motion.popover())?;
                 self.menu = Some(s);
             }
             (Some(_), None) => {

@@ -21,6 +21,15 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+/// Which shell right-click menu to open once async selection/verb discovery completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellMenuKind {
+    DesktopBg,
+    DesktopIcon,
+    ExplorerFiles,
+    ExplorerBg,
+}
+
 /// Everything that arrives from other threads.
 pub enum Msg {
     Key(os::keys::Key),
@@ -41,8 +50,20 @@ pub enum Msg {
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
-    /// B2/B3 mouse hook intercepted right-click on empty desktop or Ctrl+right-click in Explorer.
+    /// B2/B3/Titlebar mouse hook intercepted right-click on desktop, Explorer, or a window titlebar.
     MouseMenu(os::shell_menu::MouseHit),
+    /// Async shell context menu payload resolved off the UI thread (selection, folder, static verbs, open-with apps).
+    ShellMenuReady {
+        kind: ShellMenuKind,
+        hwnd: isize,
+        px: i32,
+        py: i32,
+        files: Vec<String>,
+        dir: String,
+        verbs: Vec<smooth_core::shell_verbs::ShellVerb>,
+        open_with: Vec<smooth_core::shell_verbs::OpenWithApp>,
+        desktop_state: Option<os::shell_menu::DesktopState>,
+    },
     /// C4: Isolated preview worker returned payload (and optional decoded image pixels) for request `seq`.
     PreviewReady(u64, smooth_core::preview::PreviewPayload, Option<Pixels>),
     /// C4: Async selection probe for Windows Explorer & Desktop: `(seq, selected, precomputed_siblings)`.

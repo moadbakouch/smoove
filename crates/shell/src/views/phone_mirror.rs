@@ -1,6 +1,5 @@
 //! Phone Mirroring (Android only): the bundled `scrcpy` and `adb`, with
 //! - phones found on the Wi-Fi by themselves, the step from USB to Wi-Fi, and a short guide
-//! - a place for the PIN of a locked phone (masked, never saved)
 //! - buttons for the phone: Home, Back, Recents, Power, volume, notifications, sending files
 //! - quality: resolution, bitrate, frames, sound, screen off, stay awake, on top
 //! - every keyboard shortcut of `scrcpy`
@@ -23,7 +22,6 @@ enum Part {
     Status,
     Wireless,
     Guide,
-    Unlock,
     Phones,
     Remote,
     Found,
@@ -39,7 +37,6 @@ impl Part {
             Part::Status => ROW,
             Part::Wireless => 20.0 + 22.0 + 6.0 + ROW * 2.0 + 6.0,
             Part::Guide => 20.0 + 4.0 * 34.0,
-            Part::Unlock => 20.0 + 34.0 + 6.0 + ROW,
             Part::Phones => rows(st.adb_devices.len(), 52.0),
             Part::Remote => ROW * 2.0 + 6.0,
             Part::Found => rows(st.adb_mdns.len(), 46.0),
@@ -55,7 +52,6 @@ fn parts(st: &State) -> Vec<Part> {
         (Part::Status, !st.phone_status.is_empty()),
         (Part::Wireless, st.phone_wireless_open),
         (Part::Guide, st.phone_guide_open),
-        (Part::Unlock, phone && (st.phone_unlock_open || st.adb_devices.iter().any(|d| d.locked))),
         (Part::Phones, phone),
         (Part::Nobody, !phone),
         (Part::Found, !st.adb_mdns.is_empty()),
@@ -115,7 +111,6 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
             }
             Part::Wireless => wireless(ui, r),
             Part::Guide => guide(ui, r),
-            Part::Unlock => unlock(ui, r),
             Part::Phones => phones(ui, r),
             Part::Found => found(ui, r),
             Part::Nobody => nobody(ui, r),
@@ -197,20 +192,6 @@ fn guide(ui: &mut Ui, r: Rect) {
     }
 }
 
-fn unlock(ui: &mut Ui, r: Rect) {
-    let c = ui.c;
-    let Some(serial) = ui.st.adb_devices.first().map(|d| d.serial.clone()) else { return };
-    ui.p.fill(r, 14.0, c.warn.alpha(0.12));
-    ui.p.stroke(r, 14.0, 1.0, c.warn.alpha(0.40));
-    let mut a = r.inset(12.0, 10.0);
-    ui.para(tr("Phone locked. Android hides its lock screen, so enter the PIN here:"), a.cut_top(34.0), 12.0, c.warn);
-    a.cut_top(6.0);
-    let w = ui.button_width(false, tr("Unlock"));
-    ui.button(a.cut_right(w), None, tr("Unlock"), Kind::Primary, Act::PhoneUnlockSend(serial));
-    a.cut_right(6.0);
-    ui.field(a, Field::PhoneUnlockPin, tr("PIN or password (never saved)"), None, 13.0);
-}
-
 /// What the keys of the phone do.
 fn remote(ui: &mut Ui, r: Rect) {
     let c = ui.c;
@@ -274,10 +255,9 @@ fn phones(ui: &mut Ui, mut a: Rect) {
         a.cut_top(6.0);
         ui.card(r);
         let mut q = r.inset(12.0, 0.0);
-        let (glyph, col) = if d.locked { (g::LOCK, c.warn) } else { (g::PHONE, c.good) };
         let ico = q.cut_left(28.0).center(28.0, 28.0);
-        ui.p.circle(ico.cx(), ico.cy(), 14.0, col.alpha(0.18));
-        ui.p.icon(glyph, ico, 14.0, col);
+        ui.p.circle(ico.cx(), ico.cy(), 14.0, c.accent.alpha(0.16));
+        ui.p.icon(g::PHONE, ico, 14.0, c.accent);
         q.cut_left(10.0);
         let w = ui.button_width(true, tr("Mirror"));
         ui.button(q.cut_right(w).center(w, ROW), Some(g::PLAY), tr("Mirror"), Kind::Primary, Act::PhoneLaunch(Some(d.serial.clone())));
@@ -286,16 +266,14 @@ fn phones(ui: &mut Ui, mut a: Rect) {
             let w = ui.button_width(false, tr("Wi-Fi"));
             ui.button(q.cut_right(w).center(w, ROW), None, tr("Wi-Fi"), Kind::Normal, Act::PhoneUsbToWifi(d.serial.clone()));
         }
-        q.cut_right(2.0);
-        ui.icon_button(q.cut_right(ROW).center(ROW, ROW), g::LOCK, tr("Unlock PIN"), Act::PhoneUnlockToggle).tip = Some(tr("Unlock PIN").into());
-        q.cut_right(4.0);
+        q.cut_right(6.0);
         let how = match (d.wireless, d.has_wifi) {
             (true, _) => tr("Wi-Fi"),
             (_, true) => tr("USB + Wi-Fi"),
             _ => tr("USB"),
         };
         ui.text(&d.model, rect(q.x, q.cy() - 19.0, q.w, 20.0), 13.5, 600, c.text);
-        ui.text(&format!("{how} · {}", if d.locked { tr("Locked") } else { &d.serial }), rect(q.x, q.cy() + 2.0, q.w, 16.0), 11.5, 400, c.dim);
+        ui.text(&format!("{how} · {}", d.serial), rect(q.x, q.cy() + 2.0, q.w, 16.0), 11.5, 400, c.dim);
     }
 }
 

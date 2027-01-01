@@ -525,8 +525,14 @@ pub struct General {
     pub emoji_key: bool,
     /// B2: Right-clicking the empty desktop opens Smoove's desktop menu.
     pub desktop_menu: bool,
-    /// B3: Ctrl + right-clicking files in Explorer opens Smoove's file menu.
+    /// Right-clicking icons on the desktop (including third-party apps) opens Smoove's Glass menu.
+    pub desktop_icons: bool,
+    /// B3: Right-clicking files and folders in Explorer opens Smoove's file menu.
     pub file_menu: bool,
+    /// When true, normal right-click in File Explorer opens Smoove's menu (Shift+Right-click for native Windows); when false, requires Ctrl+Right-click.
+    pub explorer_normal_click: bool,
+    /// Optional: right-clicking non-game app titlebars opens Smoove's Glass window menu.
+    pub titlebar_menu: bool,
     /// C4: Hold or tap Space on a file in Explorer/Desktop to preview it (QuickLook replacement).
     pub preview_key: bool,
     /// One-time migration marker so v1.2 turns on shortcuts & menus once while preserving user opt-outs.
@@ -583,6 +589,10 @@ pub struct MatchWindows {
     pub borders: bool,
     /// A4: DWM title bars matching Smoove's theme.
     pub title_bars: bool,
+    /// Match desktop window corner rounding to Smoove's corners setting via DWM.
+    pub corners: bool,
+    /// Match Win11-compatible window backdrops (Acrylic/Mica when Glass is on, Solid when off).
+    pub backdrop: bool,
     /// A5: Smoove mouse pointers (off by default to preserve custom cursor packs).
     pub pointers: bool,
     /// A6: Smoove system sounds.
@@ -595,7 +605,7 @@ pub struct MatchWindows {
 
 impl MatchWindows {
     pub fn any_active(&self) -> bool {
-        self.enabled && (self.accent || self.theme || self.borders || self.title_bars || self.pointers || self.sounds || self.lock_screen || self.folders)
+        self.enabled && (self.accent || self.theme || self.borders || self.title_bars || self.corners || self.backdrop || self.pointers || self.sounds || self.lock_screen || self.folders)
     }
 }
 
@@ -1035,7 +1045,10 @@ impl Default for General {
             lock_keys: true,
             emoji_key: true,
             desktop_menu: true,
+            desktop_icons: true,
             file_menu: true,
+            explorer_normal_click: true,
+            titlebar_menu: false,
             preview_key: true,
             shortcuts_v12: true,
             tips_enabled: true,

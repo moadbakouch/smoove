@@ -21,15 +21,27 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Events posted by the optional low-level mouse hook (installed ONLY when B2, B3, or Stage Manager desktop-click is enabled and NOT in a game).
+/// Events posted by the optional low-level mouse hook (installed ONLY when B2, B3, Titlebar menu, or Stage Manager desktop-click is enabled and NOT in a game).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseHit {
     /// Right-click on the desktop at screen physical pixels `(x, y)`.
     Desktop(i32, i32),
     /// Clean single left-click on empty desktop wallpaper at `(x, y)` (Stage Manager Reveal Desktop).
     DesktopLeft(i32, i32),
-    /// Ctrl+Right-click inside an Explorer window (`hwnd`) at screen physical pixels `(x, y)`.
+    /// Right-click (or Ctrl+Right-click) inside an Explorer window (`hwnd`) at screen physical pixels `(x, y)`.
     Explorer(isize, i32, i32),
+    /// Right-click on a normal desktop window's titlebar (`HTCAPTION`) at screen physical pixels `(x, y)`.
+    Titlebar(isize, i32, i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapHalf {
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +73,10 @@ pub struct DesktopState {
 }
 
 pub static DESKTOP_MENU: AtomicBool = AtomicBool::new(false);
+pub static DESKTOP_ICONS: AtomicBool = AtomicBool::new(true);
 pub static FILE_MENU: AtomicBool = AtomicBool::new(false);
+pub static EXPLORER_NORMAL_CLICK: AtomicBool = AtomicBool::new(true);
+pub static TITLEBAR_MENU: AtomicBool = AtomicBool::new(false);
 pub static STAGE_DESKTOP_CLICK: AtomicBool = AtomicBool::new(false);
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -103,9 +118,10 @@ fn is_desktop_hwnd(h: HWND) -> bool {
 }
 
 /// Fast-path classification used inside `WH_MOUSE_LL`: returns `Some(MouseHit)` ONLY on
-/// right-button-down when B2 or B3 applies; every `WM_MOUSEMOVE` exits in one integer check.
+/// right-button-down when B2, B3, or Titlebar menu applies; every `WM_MOUSEMOVE` exits in one integer check.
 #[inline(always)]
-fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: bool, shift: bool, ctrl: bool) -> Option<MouseHit> {
+#[allow(clippy::too_many_arguments)]
+fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: bool, file_normal: bool, titlebar_on: bool, shift: bool, ctrl: bool) -> Option<MouseHit> {
     if msg != WM_RBUTTONDOWN || extra == OURS {
         return None;
     }
@@ -120,10 +136,22 @@ fn classify_mouse(msg: u32, extra: usize, pt: POINT, desktop_on: bool, file_on: 
     if desktop_on && !ctrl && is_desktop_hwnd(h) {
         return Some(MouseHit::Desktop(pt.x, pt.y));
     }
-    if file_on && ctrl {
-        let root = unsafe { GetAncestor(h, GA_ROOT) };
-        if !root.is_invalid() && class_of(root) == "CabinetWClass" && matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView" | "UIItemsView") {
-            return Some(MouseHit::Explorer(id(root), pt.x, pt.y));
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    if file_on && (file_normal || ctrl) && !root.is_invalid() && class_of(root) == "CabinetWClass" && matches!(cls.as_str(), "DirectUIHWND" | "SysListView32" | "SHELLDLL_DefView" | "UIItemsView") {
+        return Some(MouseHit::Explorer(id(root), pt.x, pt.y));
+    }
+    if titlebar_on && !ctrl && !root.is_invalid() && !is_desktop_hwnd(root) {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(root, Some(&mut pid));
+        }
+        if pid != 0 && pid != std::process::id() {
+            let lparam = LPARAM((((pt.y as u16 as usize) << 16) | (pt.x as u16 as usize)) as isize);
+            let mut hit = 0usize;
+            let ok = unsafe { SendMessageTimeoutW(root, WM_NCHITTEST, WPARAM(0), lparam, SMTO_ABORTIFHUNG | SMTO_BLOCK, 15, Some(&mut hit)) };
+            if ok.0 != 0 && hit == HTCAPTION as usize {
+                return Some(MouseHit::Titlebar(id(root), pt.x, pt.y));
+            }
         }
     }
     None
@@ -155,10 +183,12 @@ unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
             } else if msg == WM_RBUTTONDOWN {
                 let d_on = DESKTOP_MENU.load(Relaxed);
                 let f_on = FILE_MENU.load(Relaxed);
-                if d_on || f_on {
+                let t_on = TITLEBAR_MENU.load(Relaxed);
+                if d_on || f_on || t_on {
                     let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                     let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
-                    if let Some(hit) = classify_mouse(msg, info.dwExtraInfo, info.pt, d_on, f_on, shift, ctrl) {
+                    let f_normal = EXPLORER_NORMAL_CLICK.load(Relaxed);
+                    if let Some(hit) = classify_mouse(msg, info.dwExtraInfo, info.pt, d_on, f_on, f_normal, t_on, shift, ctrl) {
                         SWALLOW_UP.store(true, Relaxed);
                         POST.with_borrow(|p| {
                             if let Some(p) = p {
@@ -276,6 +306,20 @@ pub fn send_windows_right_click(x: i32, y: i32) {
     }
 }
 
+/// Forward a tagged left-click at `(x, y)` to select an unselected item under the cursor before querying selection.
+pub fn send_windows_left_click(x: i32, y: i32) {
+    unsafe {
+        let _ = SetCursorPos(x, y);
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let (down_flag, up_flag) = if swapped { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+        let inputs = [
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: down_flag, dwExtraInfo: OURS, ..Default::default() } } },
+            INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: up_flag, dwExtraInfo: OURS, ..Default::default() } } },
+        ];
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
 /// Acquire Explorer's desktop `IFolderView2` and `IShellView` through documented `IShellWindows`.
 unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Option<T>) -> Option<T> {
     let _com = crate::util::ComGuard::sta();
@@ -292,15 +336,19 @@ unsafe fn with_desktop_view<T>(f: impl FnOnce(&IShellView, &IFolderView2) -> Opt
     }
 }
 
-/// Check whether screen point `(x, y)` hits a desktop icon (via `IFolderView2::GetItemPosition`, zero Explorer injection).
-/// Caches icon rectangles for 1.5 s so rapid back-and-forth desktop clicks never stall the UI thread with repeated COM RPCs.
-pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
+#[derive(Clone)]
+struct DesktopIconEntry {
+    rect: (i32, i32, i32, i32),
+    path: Option<String>,
+}
+
+fn desktop_icon_entries(x: i32, y: i32) -> Vec<DesktopIconEntry> {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     struct IconRectCache {
         at: Instant,
-        rects: Vec<(i32, i32, i32, i32)>,
+        entries: Vec<DesktopIconEntry>,
     }
     static CACHE: OnceLock<Mutex<Option<IconRectCache>>> = OnceLock::new();
     let cell = CACHE.get_or_init(|| Mutex::new(None));
@@ -308,12 +356,12 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
     if let Ok(guard) = cell.lock() {
         if let Some(c) = guard.as_ref() {
             if c.at.elapsed() < Duration::from_millis(1500) {
-                return c.rects.iter().any(|&(l, t, r, b)| x >= l && x <= r && y >= t && y <= b);
+                return c.entries.clone();
             }
         }
     }
 
-    let rects: Vec<(i32, i32, i32, i32)> = unsafe {
+    let entries: Vec<DesktopIconEntry> = unsafe {
         with_desktop_view(|view, fv2| {
             // If "Show desktop icons" is off, icons are hidden and must not intercept clicks.
             if (fv2.GetCurrentFolderFlags().unwrap_or(0) & FWF_NOICONS.0 as u32) != 0 {
@@ -329,6 +377,7 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
             if target.is_invalid() {
                 return Some(Vec::new());
             }
+            let sf: Option<IShellFolder> = fv2.GetFolder().ok();
             let mut origin = POINT { x: 0, y: 0 };
             let _ = ClientToScreen(target, &mut origin);
             let count = fv2.ItemCount(SVGIO_ALLVIEW).ok()?;
@@ -346,11 +395,16 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
             for idx in 0..count.min(400) {
                 if let Ok(pidl) = fv2.Item(idx) {
                     let pt = fv2.GetItemPosition(pidl as *const ITEMIDLIST).ok();
+                    let path = sf
+                        .as_ref()
+                        .and_then(|folder| SHCreateItemWithParent::<_, IShellItem>(None, folder, pidl as *const ITEMIDLIST).ok())
+                        .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take))
+                        .filter(|p| !p.is_empty());
                     CoTaskMemFree(Some(pidl as *const _));
                     if let Some(pt) = pt {
                         let sx = origin.x + pt.x;
                         let sy = origin.y + pt.y;
-                        out.push((sx - pad_x, sy - pad_y, sx + cell_w, sy + cell_h));
+                        out.push(DesktopIconEntry { rect: (sx - pad_x, sy - pad_y, sx + cell_w, sy + cell_h), path });
                     }
                 }
             }
@@ -359,11 +413,58 @@ pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
         .unwrap_or_default()
     };
 
-    let hit = rects.iter().any(|&(l, t, r, b)| x >= l && x <= r && y >= t && y <= b);
     if let Ok(mut guard) = cell.lock() {
-        *guard = Some(IconRectCache { at: Instant::now(), rects });
+        *guard = Some(IconRectCache { at: Instant::now(), entries: entries.clone() });
     }
-    hit
+    entries
+}
+
+/// Check whether screen point `(x, y)` hits a desktop icon (via `IFolderView2::GetItemPosition`, zero Explorer injection).
+pub fn desktop_point_has_icon(x: i32, y: i32) -> bool {
+    desktop_icon_entries(x, y).iter().any(|e| {
+        let (l, t, r, b) = e.rect;
+        x >= l && x <= r && y >= t && y <= b
+    })
+}
+
+/// Return the filesystem path of the desktop icon under screen point `(x, y)`, if any.
+/// Returns `Some(None)` when a virtual shell icon (e.g. Recycle Bin / This PC) is hit with no filesystem path,
+/// or `None` when empty wallpaper was clicked.
+pub fn desktop_item_at(x: i32, y: i32) -> Option<Option<String>> {
+    desktop_icon_entries(x, y).into_iter().find_map(|e| {
+        let (l, t, r, b) = e.rect;
+        (x >= l && x <= r && y >= t && y <= b).then_some(e.path)
+    })
+}
+
+/// Select `path` on the Desktop and enter Explorer's native inline rename mode.
+pub fn desktop_rename_item(path: &str) {
+    let Some(file_name) = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return;
+    };
+    let name_w: Vec<u16> = file_name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = with_desktop_view(|view, fv2| {
+            let sf: IShellFolder = fv2.GetFolder().ok()?;
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let mut attrs = 0u32;
+            if sf.ParseDisplayName(HWND::default(), None, PCWSTR(name_w.as_ptr()), None, &mut pidl, &mut attrs).is_err() || pidl.is_null() {
+                return None;
+            }
+            let def_view = view.GetWindow().ok().unwrap_or_default();
+            let list_view = FindWindowExW(Some(def_view), None, w!("SysListView32"), None).ok().unwrap_or_default();
+            if !def_view.0.is_null() {
+                let _ = SetForegroundWindow(def_view);
+            }
+            if !list_view.0.is_null() {
+                let _ = SetForegroundWindow(list_view);
+            }
+            let sel_flags = (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_EDIT.0) as u32;
+            let _ = view.SelectItem(pidl as *const ITEMIDLIST, sel_flags);
+            CoTaskMemFree(Some(pidl as *const _));
+            Some(())
+        });
+    }
 }
 
 /// Read current desktop view state (icon size, auto-arrange, show icons).
@@ -442,6 +543,11 @@ pub fn desktop_refresh() {
         });
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
+}
+
+/// Current user's Desktop folder path (UTF-8).
+pub fn desktop_path() -> String {
+    desktop_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn desktop_dir() -> Option<PathBuf> {
@@ -581,9 +687,8 @@ unsafe fn clipboard_is_cut_open() -> bool {
     }
 }
 
-/// Paste files from the clipboard onto the user's Desktop (respects Cut `DROPEFFECT_MOVE` vs Copy via `SHFileOperationW`).
-pub fn desktop_paste(owner: isize) -> bool {
-    let Some(dir) = desktop_dir() else { return false };
+/// Paste files from the clipboard into `dir` (respects Cut `DROPEFFECT_MOVE` vs Copy via `SHFileOperationW`).
+pub fn folder_paste(owner: isize, dir: &Path) -> bool {
     let (is_cut, files) = {
         let Some(_open) = crate::clipboard::Open::new(owner) else { return false };
         unsafe {
@@ -609,17 +714,216 @@ pub fn desktop_paste(owner: isize) -> bool {
         ..Default::default()
     };
     let ok = unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() };
-    if ok {
-        if is_cut {
-            if let Some(_open) = crate::clipboard::Open::new(owner) {
-                unsafe {
-                    let _ = EmptyClipboard();
-                }
+    if ok && is_cut {
+        if let Some(_open) = crate::clipboard::Open::new(owner) {
+            unsafe {
+                let _ = EmptyClipboard();
             }
         }
+    }
+    ok
+}
+
+/// Paste files from the clipboard onto the user's Desktop (respects Cut `DROPEFFECT_MOVE` vs Copy via `SHFileOperationW`).
+pub fn desktop_paste(owner: isize) -> bool {
+    let Some(dir) = desktop_dir() else { return false };
+    let ok = folder_paste(owner, &dir);
+    if ok {
         desktop_refresh();
     }
     ok
+}
+
+/// Create a new non-colliding folder or text file inside `dir`, notify Explorer, and return its path.
+pub fn folder_create_new(dir: &Path, kind: NewItemKind, base_name: &str) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let (default_base, ext) = match kind {
+        NewItemKind::Folder => ("New folder", ""),
+        NewItemKind::TextFile => ("New Text Document", ".txt"),
+    };
+    let base = if base_name.trim().is_empty() { default_base } else { base_name.trim() };
+    let mut created: Option<PathBuf> = None;
+    for i in 0..200 {
+        let name = if i == 0 { format!("{base}{ext}") } else { format!("{base} ({}){ext}", i + 1) };
+        let path = dir.join(&name);
+        if !path.exists() {
+            let ok = match kind {
+                NewItemKind::Folder => std::fs::create_dir(&path).is_ok(),
+                NewItemKind::TextFile => std::fs::write(&path, b"").is_ok(),
+            };
+            if ok {
+                created = Some(path);
+                break;
+            }
+        }
+    }
+    let path = created?;
+    unsafe {
+        let event = match kind {
+            NewItemKind::Folder => SHCNE_MKDIR,
+            NewItemKind::TextFile => SHCNE_CREATE,
+        };
+        let path_w: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        let dir_w: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, Some(path_w.as_ptr() as *const _), None);
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, Some(dir_w.as_ptr() as *const _), None);
+    }
+    Some(path)
+}
+
+/// Open Windows Terminal (or `cmd.exe` fallback) in `dir`.
+pub fn open_terminal_in(dir: &str) {
+    crate::util::earn_foreground();
+    crate::wins::let_forward();
+    let dir_h = HSTRING::from(dir);
+    let args = HSTRING::from(format!(r#"-d "{dir}""#));
+    let res = unsafe { ShellExecuteW(None, w!("open"), w!("wt.exe"), &args, &dir_h, SW_SHOWNORMAL) };
+    if res.0 as isize <= 32 {
+        unsafe {
+            let _ = ShellExecuteW(None, w!("open"), w!("cmd.exe"), PCWSTR::null(), &dir_h, SW_SHOWNORMAL);
+        }
+    }
+}
+
+/// Refresh an active Explorer window's folder view.
+pub fn folder_refresh(target_hwnd: isize) {
+    let _com = crate::util::ComGuard::sta();
+    unsafe {
+        let Ok(sw): Result<IShellWindows> = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) else { return };
+        let active_tab = active_explorer_tab(target_hwnd);
+        let count = sw.Count().unwrap_or(0);
+        for i in 0..count {
+            let Ok(disp) = sw.Item(&VARIANT::from(i)) else { continue };
+            let Ok(sp): Result<IServiceProvider> = disp.cast() else { continue };
+            let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { continue };
+            let Ok(bh) = browser.GetWindow() else { continue };
+            let root = GetAncestor(bh, GA_ROOT);
+            let matches = active_tab.map_or(id(bh) == target_hwnd || id(root) == target_hwnd, |tab| id(bh) == tab);
+            if matches {
+                if let Ok(view) = browser.QueryActiveShellView() {
+                    let _ = view.Refresh();
+                }
+                break;
+            }
+        }
+    }
+}
+
+unsafe fn active_explorer_tab(target_hwnd: isize) -> Option<isize> {
+    unsafe {
+        let mut active_tab = None;
+        let mut first_tab = None;
+        let mut after: Option<HWND> = None;
+        while let Ok(child) = FindWindowExW(Some(hwnd(target_hwnd)), after, w!("ShellTabWindowClass"), None) {
+            if child.is_invalid() {
+                break;
+            }
+            if first_tab.is_none() {
+                first_tab = Some(id(child));
+            }
+            if IsWindowVisible(child).as_bool() {
+                active_tab = Some(id(child));
+                break;
+            }
+            after = Some(child);
+        }
+        active_tab.or(first_tab)
+    }
+}
+
+/// Read the filesystem folder path of an Explorer window's currently active tab (e.g. `C:\Users\...\Documents`).
+pub fn explorer_folder_path(target_hwnd: isize) -> Option<String> {
+    let _com = crate::util::ComGuard::sta();
+    unsafe {
+        let sw: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let active_tab = active_explorer_tab(target_hwnd);
+        let count = sw.Count().unwrap_or(0);
+        for i in 0..count {
+            let Ok(disp) = sw.Item(&VARIANT::from(i)) else { continue };
+            let Ok(sp): Result<IServiceProvider> = disp.cast() else { continue };
+            let Ok(browser): Result<IShellBrowser> = sp.QueryService(&SID_STopLevelBrowser) else { continue };
+            let Ok(bh) = browser.GetWindow() else { continue };
+            let root = GetAncestor(bh, GA_ROOT);
+            let matches = active_tab.map_or(id(bh) == target_hwnd || id(root) == target_hwnd, |tab| id(bh) == tab);
+            if matches {
+                let Ok(view) = browser.QueryActiveShellView() else { continue };
+                let Ok(fv): Result<IFolderView> = view.cast() else { continue };
+                let Ok(pf): Result<IPersistFolder2> = fv.GetFolder() else { continue };
+                if let Ok(pidl) = pf.GetCurFolder() {
+                    let mut buf = [0u16; 260];
+                    let ok = SHGetPathFromIDListW(pidl as *const ITEMIDLIST, &mut buf).as_bool();
+                    CoTaskMemFree(Some(pidl as *const _));
+                    if ok {
+                        let s = crate::util::text(&buf);
+                        if !s.is_empty() {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Whether `target_hwnd` is currently pinned Always-on-Top (`WS_EX_TOPMOST`).
+pub fn is_window_topmost(target_hwnd: isize) -> bool {
+    if target_hwnd == 0 {
+        return false;
+    }
+    let ex = unsafe { GetWindowLongW(hwnd(target_hwnd), GWL_EXSTYLE) } as u32;
+    (ex & WS_EX_TOPMOST.0) != 0
+}
+
+/// Toggle Always-on-Top (`WS_EX_TOPMOST`) on `target_hwnd`, returning the new state.
+pub fn toggle_window_topmost(target_hwnd: isize) -> bool {
+    if target_hwnd == 0 || !crate::wins::exists(target_hwnd) {
+        return false;
+    }
+    let next = !is_window_topmost(target_hwnd);
+    let after = if next { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(hwnd(target_hwnd), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    next
+}
+
+/// Snap `target_hwnd` cleanly to a half or quarter of monitor `mon_id`'s work area.
+pub fn snap_window_to(target_hwnd: isize, mon_id: isize, half: SnapHalf) {
+    let mons = crate::util::monitors();
+    let Some(m) = mons.iter().find(|m| m.id == mon_id).or(mons.first()) else {
+        return;
+    };
+    let work = crate::wins::work_area(m.id).unwrap_or_else(|| smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32));
+    let (wx, wy, ww, wh) = (work.x, work.y, work.w, work.h);
+    let r = match half {
+        SnapHalf::Left => smooth_core::rect(wx, wy, ww * 0.5, wh),
+        SnapHalf::Right => smooth_core::rect(wx + ww * 0.5, wy, ww * 0.5, wh),
+        SnapHalf::TopLeft => smooth_core::rect(wx, wy, ww * 0.5, wh * 0.5),
+        SnapHalf::TopRight => smooth_core::rect(wx + ww * 0.5, wy, ww * 0.5, wh * 0.5),
+        SnapHalf::BottomLeft => smooth_core::rect(wx, wy + wh * 0.5, ww * 0.5, wh * 0.5),
+        SnapHalf::BottomRight => smooth_core::rect(wx + ww * 0.5, wy + wh * 0.5, ww * 0.5, wh * 0.5),
+    };
+    let _ = crate::wins::place_visible_rect(target_hwnd, r, false);
+    crate::wins::activate(target_hwnd);
+}
+
+/// Move `target_hwnd` cleanly onto monitor `mon_id`, preserving its relative size or maximized state.
+pub fn move_window_to_monitor(target_hwnd: isize, mon_id: isize) {
+    let mons = crate::util::monitors();
+    let Some(m) = mons.iter().find(|m| m.id == mon_id) else {
+        return;
+    };
+    let work = crate::wins::work_area(m.id).unwrap_or_else(|| smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32));
+    let (w, h, max) = crate::wins::frame_info(target_hwnd).map_or((work.w * 0.7, work.h * 0.7, false), |(r, max)| (r.w, r.h, max));
+    let nw = w.min(work.w).max(320.0);
+    let nh = h.min(work.h).max(240.0);
+    let nx = work.x + ((work.w - nw) * 0.5).max(0.0);
+    let ny = work.y + ((work.h - nh) * 0.5).max(0.0);
+    let _ = crate::wins::place_visible_rect(target_hwnd, smooth_core::rect(nx, ny, nw, nh), max);
+    crate::wins::activate(target_hwnd);
 }
 
 fn double_null(items: &[String]) -> Vec<u16> {
@@ -896,7 +1200,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         let mut hits = 0usize;
         for i in 0..10_000 {
-            if classify_mouse(WM_MOUSEMOVE, 0, POINT { x: i, y: i }, true, true, false, false).is_some() {
+            if classify_mouse(WM_MOUSEMOVE, 0, POINT { x: i, y: i }, true, true, true, true, false, false).is_some() {
                 hits += 1;
             }
         }

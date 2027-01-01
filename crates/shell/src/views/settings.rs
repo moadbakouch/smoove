@@ -1838,6 +1838,14 @@ fn rows(l: &mut List, p: Page) {
                         .toggle(tr("Window borders"), tr("Accent colour around the active window, off during games"), cfg.look.match_win.borders, |c| c.look.match_win.borders ^= true);
                     l.tags("title bar caption header window dwm")
                         .toggle(tr("Window title bars"), tr("Standard Windows title bars match Smoove's theme"), cfg.look.match_win.title_bars, |c| c.look.match_win.title_bars ^= true);
+                    l.tags("window border corners rounded sharp dwm")
+                        .toggle(tr("Window corners"), tr("Match non-game window and classic popup corners to Smoove"), cfg.look.match_win.corners, |c| c.look.match_win.corners ^= true);
+                    l.tags("window border glass backdrop mica acrylic solid dwm").toggle(
+                        tr("Window glass backdrop"),
+                        tr("Applies frosted Acrylic on compatible Windows 11 apps when Glass is on (opaque apps like browsers stay unchanged)"),
+                        cfg.look.match_win.backdrop,
+                        |c| c.look.match_win.backdrop ^= true,
+                    );
                     l.tags("mouse cursor pointer accent arrow volantes").toggle(
                         tr("Mouse pointer"),
                         tr("Smoove's own pointer set in your accent colour; restores your previous set when off"),
@@ -2755,15 +2763,37 @@ fn rows(l: &mut List, p: Page) {
                 }
                 l.tags("desktop right click menu view sort refresh new wallpaper windows").toggle(
                     tr("Desktop right-click menu"),
-                    tr("Smoove menu on the empty desktop, with View, Sort, New and Windows menu"),
+                    tr("Smoove Glass menu on the desktop with third-party actions and Show more options"),
                     cfg.general.desktop_menu,
                     |c| c.general.desktop_menu ^= true,
                 );
+                if cfg.general.desktop_menu {
+                    l.tags("desktop right click icons apps shortcuts").toggle(
+                        tr("Desktop app and file icons"),
+                        tr("Use Smoove's menu on desktop icons too, with Show more options for Windows"),
+                        cfg.general.desktop_icons,
+                        |c| c.general.desktop_icons ^= true,
+                    );
+                }
                 l.tags("explorer files ctrl right click menu zip recycle bin properties").toggle(
-                    tr("Explorer file menu (Ctrl + right click)"),
-                    tr("Quick actions for selected files, sending deleted files to the Recycle Bin only"),
+                    tr("File Explorer right-click menu"),
+                    tr("Smoove Glass menu for files, folders, and third-party apps (Shift + right click for Windows)"),
                     cfg.general.file_menu,
                     |c| c.general.file_menu ^= true,
+                );
+                if cfg.general.file_menu {
+                    l.tags("explorer files normal right click ctrl").toggle(
+                        tr("Use normal right-click in File Explorer"),
+                        tr("Turn off to require Ctrl + right click instead"),
+                        cfg.general.explorer_normal_click,
+                        |c| c.general.explorer_normal_click ^= true,
+                    );
+                }
+                l.tags("title bar right click menu window snap always on top").toggle(
+                    tr("Window titlebar right-click menu"),
+                    tr("Smoove Glass menu on non-game titlebars with Always on top, Snap, and Show more options"),
+                    cfg.general.titlebar_menu,
+                    |c| c.general.titlebar_menu ^= true,
                 );
             });
             l.group(tr("Always the same"), |l| {

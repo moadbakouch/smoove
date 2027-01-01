@@ -1254,11 +1254,16 @@ impl Surface {
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
+                let slide_x = if matches!(what, What::Menu(_)) && self.page.toward != 0.0 { Some((self.page.toward * 16.0 * cx.scale).round()) } else { None };
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
-                    v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    if let Some(dx) = slide_x {
+                        go(v, h!("Offset.X"), Some(dx), 0.0, cx.motion.panel(), Duration::ZERO)?;
+                    } else {
+                        // It opens up together with the glass.
+                        v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
+                        zoom(v, Some(0.95), 1.0, into * 3)?;
+                    }
                 }
             }
             let was = std::mem::replace(&mut self.page, next);

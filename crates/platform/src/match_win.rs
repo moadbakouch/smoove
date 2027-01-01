@@ -8,15 +8,20 @@ use smooth_core::assets::{self, CursorRole, SoundEvent};
 use smooth_core::match_win::{abgr, accent_palette, dwm_argb, readable_accent, FileTarget, MatchBackup, Part, PartBackup, RegTarget, RegValue};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+};
 use windows::Win32::Storage::FileSystem::{GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, INVALID_FILE_ATTRIBUTES};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEDIR, SHCNF_PATHW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -550,22 +555,116 @@ fn set_dwm_attr(hwnd: isize, attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRI
 }
 
 static HAS_TOUCHED_DWM: AtomicBool = AtomicBool::new(false);
+static POPUP_BORDER: AtomicU32 = AtomicU32::new(DWMWA_COLOR_DEFAULT);
+static POPUP_CORNERS: AtomicU32 = AtomicU32::new(0);
+static POPUP_HOOK_TID: AtomicU32 = AtomicU32::new(0);
+static POPUP_HOOK_WANT: AtomicBool = AtomicBool::new(false);
 
-/// A3/A4: Synchronize DWM border and title bar colours on open normal windows.
+/// Map Smoove's corner slider (`0.0..=1.0`) to a Windows 11 `DWM_WINDOW_CORNER_PREFERENCE` value.
+pub fn corner_pref(corners: f32) -> u32 {
+    if corners < 0.25 {
+        DWMWCP_DONOTROUND.0 as u32
+    } else if corners < 0.65 {
+        DWMWCP_ROUNDSMALL.0 as u32
+    } else {
+        DWMWCP_ROUND.0 as u32
+    }
+}
+
+/// Map Smoove's Glass ON/OFF state to a Windows 11 `DWM_SYSTEMBACKDROP_TYPE` value.
+pub fn backdrop_pref(glass_on: bool) -> u32 {
+    if glass_on {
+        DWMSBT_TRANSIENTWINDOW.0 as u32
+    } else {
+        DWMSBT_NONE.0 as u32
+    }
+}
+
+unsafe extern "system" fn popup_event_proc(_hook: HWINEVENTHOOK, _event: u32, h: HWND, id_object: i32, _id_child: i32, _tid: u32, _time: u32) {
+    if id_object != OBJID_WINDOW.0 || h.is_invalid() {
+        return;
+    }
+    let mut cls = [0u16; 32];
+    let n = unsafe { GetClassNameW(h, &mut cls) };
+    if n <= 0 || cls[..n as usize] != ['#', '3', '2', '7', '6', '8'].map(|c| c as u16) {
+        return;
+    }
+    let border = POPUP_BORDER.load(Relaxed);
+    if border != DWMWA_COLOR_DEFAULT {
+        let _ = unsafe { DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &border as *const u32 as _, 4) };
+    }
+    let corners = POPUP_CORNERS.load(Relaxed);
+    if corners != 0 {
+        let _ = unsafe { DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const u32 as _, 4) };
+    }
+}
+
+fn sync_popup_hook(border: Option<u32>, corners: Option<u32>, in_game: bool) {
+    let want = !in_game && (border.is_some() || corners.is_some());
+    POPUP_BORDER.store(border.unwrap_or(DWMWA_COLOR_DEFAULT), Relaxed);
+    POPUP_CORNERS.store(corners.unwrap_or(0), Relaxed);
+    POPUP_HOOK_WANT.store(want, Relaxed);
+    if want {
+        if POPUP_HOOK_TID.load(Relaxed) != 0 {
+            return;
+        }
+        util::thread("dwm-popup-style", || unsafe {
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let tid = GetCurrentThreadId();
+            if POPUP_HOOK_TID.compare_exchange(0, tid, Relaxed, Relaxed).is_err() {
+                return;
+            }
+            let hook = if POPUP_HOOK_WANT.load(Relaxed) {
+                SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(popup_event_proc), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+            } else {
+                HWINEVENTHOOK::default()
+            };
+            if !hook.is_invalid() && POPUP_HOOK_WANT.load(Relaxed) {
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if !hook.is_invalid() {
+                let _ = UnhookWinEvent(hook);
+            }
+            POPUP_HOOK_TID.compare_exchange(tid, 0, Relaxed, Relaxed).ok();
+        });
+    } else {
+        let tid = POPUP_HOOK_TID.swap(0, Relaxed);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn reset_window_dwm(h: isize) {
+    let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
+    let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+    let _ = set_dwm_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT.0 as u32);
+    let _ = set_dwm_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO.0 as u32);
+}
+
+/// A3/A4+: Synchronize DWM border, title bar, corner preference, and Win11 backdrop on open normal windows.
 ///
 /// - `borders`: `Some((active_bgr, inactive_bgr))` when A3 is enabled, `None` when off.
 /// - `caption`: `Some(caption_bgr)` when A4 is enabled, `None` when off.
-/// - `in_game`: when true, immediately resets all touched windows to `DWMWA_COLOR_DEFAULT` and does nothing.
-pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, caption: Option<u32>, in_game: bool) {
-    let off = in_game || (borders.is_none() && caption.is_none());
+/// - `corners`: `Some(DWMWCP_*)` when window corners matching is enabled, `None` when off.
+/// - `backdrop`: `Some(DWMSBT_*)` when window glass backdrop matching is enabled, `None` when off.
+/// - `in_game`: when true, immediately resets all touched windows to defaults and unhooks popup styling.
+pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, caption: Option<u32>, corners: Option<u32>, backdrop: Option<u32>, in_game: bool) {
+    sync_popup_hook(borders.map(|(a, _)| a), corners, in_game);
+    let off = in_game || (borders.is_none() && caption.is_none() && corners.is_none() && backdrop.is_none());
     if off && !HAS_TOUCHED_DWM.load(Relaxed) {
         return;
     }
     let mut set = touched_dwm().lock().unwrap_or_else(|e| e.into_inner());
     if off {
         for &h in set.iter() {
-            let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
-            let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+            reset_window_dwm(h);
         }
         set.clear();
         HAS_TOUCHED_DWM.store(false, Relaxed);
@@ -574,7 +673,7 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
 
     let own_pid = std::process::id();
     // Prune only genuinely destroyed windows — keep cloaked windows on other Virtual Desktops so
-    // turning A3/A4 off or entering a game resets them too.
+    // turning matching off or entering a game resets them too.
     set.retain(|&h| unsafe { IsWindow(Some(util::hwnd(h))).as_bool() });
 
     // Reset windows previously touched that are no longer in `hwnds` (e.g. went borderless fullscreen on
@@ -582,8 +681,7 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
     let mut prune = Vec::new();
     for &h in set.iter() {
         if !hwnds.contains(&h) {
-            let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
-            let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+            reset_window_dwm(h);
             prune.push(h);
         }
     }
@@ -611,6 +709,16 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
         } else if set.contains(&h) {
             let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
         }
+        if let Some(cp) = corners {
+            touched |= set_dwm_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, cp);
+        } else if set.contains(&h) {
+            let _ = set_dwm_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT.0 as u32);
+        }
+        if let Some(bp) = backdrop {
+            touched |= set_dwm_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, bp);
+        } else if set.contains(&h) {
+            let _ = set_dwm_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO.0 as u32);
+        }
         if touched {
             set.insert(h);
         }
@@ -618,14 +726,14 @@ pub fn sync_dwm(hwnds: &[isize], active: isize, borders: Option<(u32, u32)>, cap
     HAS_TOUCHED_DWM.store(!set.is_empty(), Relaxed);
 }
 
-/// Reset `DWMWA_BORDER_COLOR` and `DWMWA_CAPTION_COLOR` back to `DWMWA_COLOR_DEFAULT` on every visible
+/// Reset DWM borders, title bars, corners, and backdrop back to Windows defaults on every visible
 /// top-level window. Called on clean exit, `--restore`, `--uninstall`, and by the guard process on crash.
 pub fn reset_all_dwm() {
+    sync_popup_hook(None, None, true);
     crate::wins::reset_all_stage_transitions();
     if let Ok(mut set) = touched_dwm().lock() {
         for &h in set.iter() {
-            let _ = set_dwm_attr(h, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT);
-            let _ = set_dwm_attr(h, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT);
+            reset_window_dwm(h);
         }
         set.clear();
         HAS_TOUCHED_DWM.store(false, Relaxed);
@@ -634,8 +742,12 @@ pub fn reset_all_dwm() {
         unsafe {
             if IsWindowVisible(h).as_bool() {
                 let def = DWMWA_COLOR_DEFAULT;
+                let cp = DWMWCP_DEFAULT.0 as u32;
+                let bp = DWMSBT_AUTO.0 as u32;
                 let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &def as *const u32 as _, 4);
                 let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &def as *const u32 as _, 4);
+                let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &cp as *const u32 as _, 4);
+                let _ = DwmSetWindowAttribute(h, DWMWA_SYSTEMBACKDROP_TYPE, &bp as *const u32 as _, 4);
             }
             true.into()
         }

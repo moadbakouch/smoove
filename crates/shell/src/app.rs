@@ -356,7 +356,10 @@ pub struct App {
     pub game_win_override: Option<bool>,
     /// When the Windows key was pressed in a game, for as long as what it opened is there.
     pub(crate) called: Option<Instant>,
+    /// Somebody can see what we draw: the display is on and nobody has to log in.
     pub visible: bool,
+    display_on: bool,
+    locked: bool,
     listening: bool,
     used: (String, i64),
     /// The last notification shown (id, aumid, text, when).
@@ -642,6 +645,8 @@ impl App {
             game_win_override: None,
             called: None,
             visible: true,
+            display_on: true,
+            locked: false,
             listening: false,
             used: (String::new(), util::now()),
             said: (0, String::new(), String::new(), Instant::now()),
@@ -1611,9 +1616,15 @@ impl App {
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
             }
-            Ev::Visible(on) => {
+            e @ (Ev::Visible(_) | Ev::Locked(_)) => {
                 self.screen_time();
-                self.visible = on;
+                match e {
+                    // The password is asked for on a display that is on.
+                    Ev::Visible(on) => self.display_on = on,
+                    Ev::Locked(on) => (self.locked, self.display_on) = (on, self.display_on || !on),
+                    _ => {}
+                }
+                self.visible = self.display_on && !self.locked;
                 self.sync_camera();
                 self.sync_films();
                 self.dirty |= topic::CLOCK;
@@ -2419,7 +2430,9 @@ impl App {
                 self.st.update.stage = Stage::Failed(e);
                 self.dirty |= topic::UPDATE;
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            // One that was asked for earlier took longer.
+            Msg::Wallpaper(n, ..) if n != self.reels.asked.get() => {}
+            Msg::Wallpaper(_, small, accent, blurred) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
@@ -2435,7 +2448,8 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::Wallpapers(v, now) => {
+            Msg::Wallpapers(folder, ..) if folder != st.cfg.wallpaper.folder => {}
+            Msg::Wallpapers(_, v, now) => {
                 st.films.moving = v.iter().filter(|w| w.1).map(|w| w.0.clone()).collect();
                 (st.wallpapers, st.wallpaper_now) = (v.into_iter().map(|w| w.0).collect(), now);
                 self.dirty |= topic::WALL;
@@ -2458,7 +2472,7 @@ impl App {
             }
             Msg::MatchFolder(None) => {}
             Msg::Film(n) => self.film_news(n),
-            Msg::FilmFollows(on, path) => self.film_follows(on, path),
+            Msg::FilmFollows(on, was, path) => self.film_follows(on, &was, path),
             Msg::NextWall(monitor, path, film) => self.wall_pick(monitor, path, film),
             Msg::WallFolder(to, back) => self.wall_folder(to, back),
             Msg::AiShown(None) => self.say(tr("That is none of them"), tr("Look for claude.exe, codex.exe, agy.exe, gemini.cmd, ollama.exe or lms.exe.")),
@@ -2609,10 +2623,11 @@ impl App {
     }
     pub fn wallpaper(&self) {
         let w = &self.st.cfg.wallpaper;
-        let spot = |m: &util::Monitor| (m.x + m.w / 2, m.y + m.h / 2, w.at(&m.name).map(|i| w.films[i].path.clone()));
+        let spot = |m: &util::Monitor| (m.x + m.w / 2, m.y + m.h / 2, w.at(&self.wall_name(m)).map(|i| w.films[i].path.clone()));
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, spot(&s.m), s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0, None), |s| spot(&s.m));
-        jobs::wallpaper(&self.link, main, v);
+        self.reels.asked.set(self.reels.asked.get() + 1);
+        jobs::wallpaper(&self.link, self.reels.asked.get(), main, v);
     }
 
     fn has_bar(&self, n: usize) -> bool {
@@ -2662,6 +2677,7 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
+        self.reels.names.borrow_mut().clear();
         let same = {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)

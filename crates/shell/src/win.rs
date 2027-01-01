@@ -46,7 +46,9 @@ pub enum Ev {
     /// A USB or hardware device was plugged in or removed (`WM_DEVICECHANGE`).
     DeviceChange,
     /// The screen went on or off, or the session was locked or unlocked.
+    /// The display is on.
     Visible(bool),
+    Locked(bool),
     Power,
     Explorer,
     /// Explorer reported that appbar positions changed (`ABN_POSCHANGED`).
@@ -259,8 +261,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::DeviceChange);
             }
             WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
+                WTS_SESSION_LOCK => push(Ev::Locked(true)),
+                WTS_SESSION_UNLOCK => push(Ev::Locked(false)),
                 _ => {}
             },
             WM_QUERYENDSESSION => {

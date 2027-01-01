@@ -71,10 +71,21 @@ impl State {
     pub fn film_index(&self, monitor: isize) -> Option<usize> {
         let w = &self.cfg.wallpaper;
         let here = self.films.screens.iter().find(|s| s.0 == monitor).and_then(|s| w.at(&s.1.name));
-        here.or((!w.films.is_empty()).then_some(0))
+        // One for a screen that is not there cannot be seen by anybody.
+        here.or_else(|| w.films.iter().position(|f| !matches!(&f.on, On::Screen(n) if !self.films.screens.iter().any(|s| s.1.name == *n))))
     }
     pub fn film(&self, monitor: isize) -> Option<&Film> {
         self.film_index(monitor).map(|i| &self.cfg.wallpaper.films[i])
+    }
+    /// The film on exactly this screen.
+    pub fn film_at(&self, monitor: isize) -> Option<&Film> {
+        let name = &self.films.screens.iter().find(|s| s.0 == monitor)?.1.name;
+        self.cfg.wallpaper.at(name).map(|i| &self.cfg.wallpaper.films[i])
+    }
+    /// A new one for this screen: everywhere, unless there are others already.
+    fn film_for(&self, monitor: isize, path: String) -> Film {
+        let here = self.films.screens.iter().find(|s| s.0 == monitor).filter(|_| !self.cfg.wallpaper.films.is_empty());
+        Film { path, on: here.map_or(On::All, |s| On::Screen(s.1.name.clone())), ..Default::default() }
     }
     /// The film the panel is about, and whether it plays already.
     pub fn film_edit(&self) -> Option<(&Film, bool)> {
@@ -121,6 +132,12 @@ pub struct Reels {
     fell: Option<Instant>,
     /// It does not work here; nothing more is tried until somebody chooses a film.
     off: bool,
+    /// Somebody is looking for the next film in this place, and how many more steps were asked for since.
+    seeking: Option<(On, isize)>,
+    /// What screens are called, also after they were unplugged.
+    pub names: std::cell::RefCell<Vec<(util::Monitor, String)>>,
+    /// How often the picture of the desktop was asked for.
+    pub asked: std::cell::Cell<u64>,
 }
 
 /// Is so little of a screen left that nobody looks at the desktop? `tops`: the windows on it.
@@ -134,6 +151,17 @@ pub fn hides(screen: Rect, tops: &[Rect]) -> bool {
 }
 
 impl App {
+    /// Windows numbers its screens anew when they are plugged in again; the name of the device stays.
+    pub fn wall_name(&self, m: &util::Monitor) -> String {
+        let mut names = self.reels.names.borrow_mut();
+        if let Some(n) = names.iter().find(|n| n.0 == *m) {
+            return n.1.clone();
+        }
+        let id = util::monitor_details(m).1;
+        let name = if id.is_empty() { m.name.clone() } else { id };
+        names.push((m.clone(), name.clone()));
+        name
+    }
     /// Tell the player what is to be seen now. Cheap when nothing has changed.
     pub fn sync_films(&mut self) {
         let any = !self.st.cfg.wallpaper.films.is_empty();
@@ -146,9 +174,10 @@ impl App {
                 && !bare
                 && (self.covered.contains(&m.id) || {
                     let tops: Vec<Rect> = self.st.wins.iter().filter(|w| !w.minimized && w.monitor == m.id).filter_map(|w| wins::frame_info(w.hwnd)).map(|f| f.0).collect();
-                    hides(smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32), &tops)
+                    // What is kept for the bar is never covered.
+                    hides(wins::work_area(m.id).unwrap_or(smooth_core::rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32)), &tops)
                 });
-            screens.push((m.id, Screen { name: m.name.clone(), x: m.x, y: m.y, w: m.w, h: m.h, hidden }));
+            screens.push((m.id, Screen { name: self.wall_name(m), x: m.x, y: m.y, w: m.w, h: m.h, hidden }));
         }
         let rest = if self.game {
             Rest::Game
@@ -203,7 +232,9 @@ impl App {
         }
     }
     fn films_off(&mut self, why: &str) {
-        self.reels = Reels { off: true, ..Default::default() };
+        self.reels.live = None;
+        self.reels.shown.clear();
+        (self.reels.off, self.reels.watched) = (true, false);
         self.say(tr("Live wallpapers do not work here"), why);
     }
     /// The player has something to say.
@@ -218,13 +249,20 @@ impl App {
             News::Over(key) => {
                 let Some(f) = self.st.cfg.wallpaper.films.iter().find(|f| !f.again && self.st.film_keys(f).contains(&key)).cloned() else { return };
                 // The same film on several screens is over on all of them.
-                if self.reels.shown.iter().find(|s| s.film.on == f.on).is_some_and(|s| s.key == key) {
-                    jobs::film_beside(&self.link, self.st.cfg.wallpaper.folder.clone(), f.path, 1, f.on);
+                // Where it cannot be seen it does not get there.
+                let mut there = self.reels.shown.iter().filter(|s| s.film.on == f.on);
+                let first = there.clone().find(|s| !s.paused).or_else(|| there.next());
+                if first.is_some_and(|s| s.key == key) && self.reels.seeking.is_none() {
+                    self.film_go(f, 1);
                 }
             }
             News::Bad { path, .. } => {
                 if self.st.films.bad.insert(path.clone()) {
                     self.say(tr("This video cannot be played"), &util::file_stem(&path));
+                    // In a row of films the next one takes its place.
+                    if let Some(f) = self.st.cfg.wallpaper.films.iter().find(|f| !f.again && f.path == path).cloned() {
+                        self.film_go(f, 1);
+                    }
                 }
                 self.sync_films();
             }
@@ -242,6 +280,26 @@ impl App {
                 self.sync_films();
             }
         }
+    }
+    /// Look for the film so many places further. While that takes time, more steps are added up.
+    fn film_go(&mut self, f: Film, by: isize) {
+        match &mut self.reels.seeking {
+            Some((on, more)) if *on == f.on => *more += by,
+            _ => {
+                self.reels.seeking = Some((f.on.clone(), 0));
+                jobs::film_beside(&self.link, self.st.cfg.wallpaper.folder.clone(), f.path, by, f.on, self.st.films.bad.clone());
+            }
+        }
+    }
+    /// Try again what did not work.
+    fn film_retry(&mut self, path: &str) -> bool {
+        let was = self.reels.off | self.st.films.bad.remove(path);
+        (self.reels.off, self.reels.falls) = (false, 0);
+        if was {
+            self.sync_films();
+            self.dirty |= topic::WALL;
+        }
+        was
     }
     fn film_ask(&mut self, f: &Film, ask: impl Fn(String) -> Ask) {
         for k in self.st.film_keys(f) {
@@ -294,7 +352,7 @@ impl App {
     /// A picture or a film for this screen, with what was set for the one before it.
     pub fn wall_pick(&mut self, monitor: isize, path: String, film: bool) {
         if film {
-            let was = self.st.film(monitor).cloned().unwrap_or_default();
+            let was = self.st.film_at(monitor).cloned().unwrap_or_else(|| self.st.film_for(monitor, String::new()));
             self.film_put(Film { path, stopped: false, ..was });
             return;
         }
@@ -310,12 +368,14 @@ impl App {
         jobs::set_wallpaper(&self.link, path, self.st.cfg.wallpaper.folder.clone());
     }
     pub fn next_wall(&mut self, monitor: isize) {
-        let now = self.st.film(monitor).map(|f| f.path.clone());
+        let now = self.st.film_at(monitor).map(|f| f.path.clone());
         jobs::next_wall(&self.link, self.st.cfg.wallpaper.folder.clone(), now, monitor);
     }
     /// The film that follows was found.
-    pub fn film_follows(&mut self, on: On, path: String) {
-        let Some(i) = self.st.cfg.wallpaper.films.iter().position(|f| f.on == on) else { return };
+    pub fn film_follows(&mut self, on: On, was: &str, path: String) {
+        let more = self.reels.seeking.take_if(|s| s.0 == on).map_or(0, |s| s.1);
+        // Something else may have been chosen in the meantime.
+        let Some(i) = self.st.cfg.wallpaper.films.iter().position(|f| f.on == on && f.path == was) else { return };
         if self.st.cfg.wallpaper.films[i].path == path {
             // There is no other: once more.
             let f = self.st.cfg.wallpaper.films[i].clone();
@@ -325,6 +385,10 @@ impl App {
         self.set(move |c| {
             (c.wallpaper.films[i].path, c.wallpaper.films[i].stopped) = (path, false);
         });
+        if more != 0 {
+            let f = self.st.cfg.wallpaper.films[i].clone();
+            self.film_go(f, more);
+        }
     }
     pub fn wall_folder(&mut self, to: Option<String>, back: Option<isize>) {
         if let Some(d) = to {
@@ -338,7 +402,10 @@ impl App {
         let m = at.monitor;
         let panel = at.slot != Slot::Menu;
         match r {
-            Reel::Play => self.film_change(m, panel, |f| f.stopped ^= true),
+            Reel::Play => {
+                let again = self.st.film(m).map(|f| f.path.clone()).is_some_and(|p| self.film_retry(&p));
+                self.film_change(m, panel, |f| f.stopped = !again && !f.stopped);
+            }
             Reel::Mute => self.film_change(m, panel, |f| f.muted ^= true),
             Reel::Again => self.film_change(m, panel, |f| f.again ^= true),
             Reel::Fit(x) => self.film_change(m, panel, |f| f.fit = x),
@@ -351,12 +418,13 @@ impl App {
             }
             Reel::Beside(n) => {
                 if let Some(f) = self.st.film(m).cloned() {
-                    jobs::film_beside(&self.link, self.st.cfg.wallpaper.folder.clone(), f.path, n, f.on);
+                    self.film_go(f, n);
                 }
             }
             Reel::Choose(path) => {
-                let runs = self.st.cfg.wallpaper.films.iter().find(|f| f.path == path).map(|f| f.on.clone());
-                self.st.films.edit = Some(runs.map_or_else(|| Edit::New(Film { path, ..Default::default() }), Edit::Running));
+                self.film_retry(&path);
+                let runs = self.st.film_at(m).filter(|f| f.path == path).map(|f| f.on.clone());
+                self.st.films.edit = Some(runs.map_or_else(|| Edit::New(self.st.film_for(m, path)), Edit::Running));
                 self.dirty |= topic::WALL;
             }
             Reel::Edit => {
@@ -411,7 +479,13 @@ impl App {
             Slide::FilmZoom => self.film_change(m, true, |f| f.zoom = from_zoom(v)),
             Slide::FilmX => self.film_change(m, true, |f| f.x = from_place(v)),
             Slide::FilmY => self.film_change(m, true, |f| f.y = from_place(v)),
-            Slide::FilmVolume => self.film_change(m, true, |f| (f.volume, f.muted) = (v, v <= 0.001)),
+            Slide::FilmVolume => self.film_change(m, true, |f| {
+                f.muted = v <= 0.001;
+                // Silence is no volume: what was set before comes back with the sound.
+                if !f.muted {
+                    f.volume = v;
+                }
+            }),
             _ => {}
         }
     }
@@ -464,6 +538,8 @@ mod tests {
         let s = rect(0.0, 0.0, 1920.0, 1080.0);
         let (left, right) = (rect(0.0, 0.0, 960.0, 1040.0), rect(960.0, 0.0, 960.0, 1040.0));
         assert!(hides(s, &[rect(0.0, 0.0, 1920.0, 1040.0)]) && hides(s, &[left, right]));
+        // A bar that keeps its space is not part of it.
+        assert!(hides(rect(0.0, 0.0, 1920.0, 1022.0), &[rect(0.0, 0.0, 1920.0, 1022.0)]));
         assert!(!hides(s, &[left]) && !hides(s, &[]) && !hides(s, &[rect(200.0, 100.0, 1500.0, 900.0)]));
     }
     #[test]

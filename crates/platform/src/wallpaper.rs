@@ -135,14 +135,16 @@ pub fn choices(folder: &str, max: usize) -> Vec<String> {
     for d in dirs {
         let files = std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path());
         let mut v: Vec<String> = files.filter(|p| fits(p)).map(|p| p.to_string_lossy().into_owned()).collect();
-        v.sort_by_key(|p| p.to_lowercase());
+        v.sort_by_cached_key(|p| p.to_lowercase());
         for p in v {
+            if out.len() == max {
+                return out;
+            }
             if !out.contains(&p) {
                 out.push(p);
             }
         }
     }
-    out.truncate(max);
     out
 }
 
@@ -154,21 +156,32 @@ pub fn film_picture(path: &str, max: u32) -> Option<Pixels> {
     let about = std::fs::metadata(path).ok()?;
     let name = crate::util::sha256(format!("{path}|{}|{:?}", about.len(), about.modified().ok()).as_bytes());
     let all = crate::util::data_dir().join("cache").join("films");
-    let dir = all.join(&name[..24]);
-    let file = dir.join("00000001.jpg");
+    let (file, none) = (all.join(format!("{}.jpg", &name[..24])), all.join(format!("{}.none", &name[..24])));
     if !file.is_file() {
-        // What could not be taken once is not tried again until the file changes.
-        if dir.is_dir() {
-            return None;
-        }
-        // One player at a time is enough.
+        // One player at a time is enough. Who waited may find the work done.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        if std::fs::read_dir(&all).is_ok_and(|d| d.count() > 300) {
-            let _ = std::fs::remove_dir_all(&all);
+        if !file.is_file() {
+            // What could not be taken is tried again the next day.
+            let lately = |m: std::fs::Metadata| m.modified().ok()?.elapsed().ok().map(|t| t.as_secs() < 86_400);
+            if std::fs::metadata(&none).ok().and_then(lately) == Some(true) {
+                return None;
+            }
+            if std::fs::read_dir(&all).is_ok_and(|d| d.count() > 1200) {
+                let _ = std::fs::remove_dir_all(&all);
+            }
+            let dir = all.join("new");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).ok()?;
+            let done = crate::live::take_picture(path, &dir);
+            // Put in its place whole, or not at all.
+            if std::fs::rename(dir.join("00000001.jpg"), &file).is_err() {
+                if done {
+                    let _ = std::fs::write(&none, b"");
+                }
+                return None;
+            }
         }
-        std::fs::create_dir_all(&dir).ok()?;
-        crate::live::take_picture(path, &dir);
     }
     image::load(&file.to_string_lossy(), max).ok()
 }

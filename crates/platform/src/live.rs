@@ -79,6 +79,13 @@ fn library() -> std::result::Result<PathBuf, String> {
             return Err("player: wrong sum".into());
         }
         std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| say(&e))?;
+        // Left behind by a process that was ended while it wrote.
+        for f in std::fs::read_dir(file.parent().unwrap()).into_iter().flatten().flatten() {
+            let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 3600);
+            if old && f.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
         // Two processes can get here together: each writes a file of its own.
         let part = file.with_extension(format!("{}.part", std::process::id()));
         let put = std::fs::write(&part, &dll).and_then(|_| std::fs::rename(&part, &file));
@@ -201,6 +208,8 @@ impl Mpv {
                 ("media-controls", "no"),
                 ("stop-screensaver", "no"),
                 ("access-references", "no"),
+                // A file can hold the description of a broadcast: nothing is ever fetched or listened to.
+                ("demuxer-lavf-o", "protocol_whitelist=file"),
                 ("autoload-files", "no"),
                 ("sid", "no"),
                 ("save-position-on-quit", "no"),
@@ -226,12 +235,15 @@ impl Mpv {
 }
 
 /// A picture of a film into `00000001.jpg` in a folder, by a process that may take its time but not forever.
-pub fn take_picture(film: &str, dir: &Path) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let (Some(leash), true) = (Leash::new(), has_player()) else { return };
+/// False when it is worth trying again soon.
+pub fn take_picture(film: &str, dir: &Path) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let (Some(leash), true) = (Leash::new(), has_player()) else { return false };
+    // The first time the library has to be unpacked, which can take all the time there is.
+    let ready = data_dir().join("tools").join("player").join(DLL).is_file();
     let mut c = Command::new(exe);
     c.arg("--film-pictures").arg(film).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
-    let Ok(mut p) = c.spawn() else { return };
+    let Ok(mut p) = c.spawn() else { return false };
     leash.attach(&p);
     let since = Instant::now();
     while matches!(p.try_wait(), Ok(None)) {
@@ -239,21 +251,27 @@ pub fn take_picture(film: &str, dir: &Path) {
             leash.cut();
             let _ = p.kill();
             let _ = p.wait();
-            return;
+            return ready;
         }
         std::thread::sleep(Duration::from_millis(30));
     }
+    true
 }
 /// One picture of each film, as `00000001.jpg` in a folder of its own. `args`: film, folder, film, folder…
 pub fn run_pictures(args: &[String]) {
     let Ok(mpv) = Mpv::load() else { return };
-    for p in args.as_chunks::<2>().0 {
+    let all = args.as_chunks::<2>().0.iter();
+    // Some short ones show nothing but at their beginning.
+    for (p, start) in all.flat_map(|p| [(p, "10%"), (p, "none")]) {
+        if start == "none" && Path::new(&p[1]).join("00000001.jpg").is_file() {
+            continue;
+        }
         let more = [
             ("vo", "image"),
             ("vo-image-format", "jpg"),
             ("vo-image-outdir", p[1].as_str()),
             ("frames", "1"),
-            ("start", "10%"),
+            ("start", start),
             ("ao", "null"),
             ("aid", "no"),
             ("hwdec", "no"),
@@ -277,6 +295,7 @@ const EVENTS: u32 = WM_APP + 2;
 const LOST: u32 = WM_APP + 3;
 const WATCH: usize = 1;
 const SEARCH: usize = 2;
+const SETTLED: usize = 77;
 /// The window that hears everything.
 static EAR: AtomicIsize = AtomicIsize::new(0);
 static WAITING: AtomicBool = AtomicBool::new(false);
@@ -388,11 +407,13 @@ impl Player {
         for (n, v) in settings(&to.film).into_iter().filter(|x| !old.contains(x)) {
             mpv.set(self.ctx, n, &v);
         }
-        if was.film.path != to.film.path || self.over && to.film.again {
+        let again = self.over && to.film.again;
+        if was.film.path != to.film.path || again {
             self.over = false;
             mpv.run(self.ctx, &["loadfile", &to.film.path, "replace"]);
         }
-        if was.paused != to.paused || was.film.path != to.film.path {
+        // At its end the player has paused it.
+        if was.paused != to.paused || was.film.path != to.film.path || again {
             mpv.set(self.ctx, "pause", if to.paused { "yes" } else { "no" });
         }
     }
@@ -427,8 +448,10 @@ impl Stage {
     }
     /// Close one, and remember where it was.
     fn part(&mut self, p: Player) {
-        self.left.retain(|l| l.0 != p.show.key);
-        self.left.extend(self.mpv.number(p.ctx, c"time-pos").map(|at| (p.show.key.clone(), p.show.film.path.clone(), at)));
+        let at = self.mpv.number(p.ctx, c"time-pos");
+        // One that has not begun yet knows nothing better than what was remembered.
+        self.left.retain(|l| l.0 != p.show.key || at.is_none() && l.1 == p.show.film.path);
+        self.left.extend(at.map(|at| (p.show.key.clone(), p.show.film.path.clone(), at)));
         p.close(&self.mpv);
     }
     fn was(&self, s: &Show) -> Option<f64> {
@@ -440,9 +463,6 @@ impl Stage {
         self.desk = None;
         self.searched += 1;
         let Some(d) = desktop() else {
-            if self.searched == 120 {
-                say(&News::Cannot("desktop".into()));
-            }
             unsafe { SetTimer(Some(ear()), SEARCH, if self.searched < 120 { 500 } else { 5000 }, None) };
             return;
         };
@@ -574,6 +594,18 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }),
         WM_TIMER if w.0 == WATCH => with(&|s| s.tell()),
         WM_TIMER if w.0 == SEARCH => with(&|s| s.again()),
+        // The desktop begins at the leftmost screen: with another one there, everything on it has moved.
+        WM_DISPLAYCHANGE => _ = SetTimer(Some(h), SETTLED, 1000, None),
+        WM_TIMER if w.0 == SETTLED => {
+            let _ = KillTimer(Some(h), SETTLED);
+            with(&|s| {
+                if s.there() {
+                    s.agree();
+                } else if s.desk.is_some() {
+                    s.again();
+                }
+            });
+        }
         m if m == taskbar => with(&|s| {
             if !s.there() {
                 s.again();
@@ -596,10 +628,7 @@ pub fn run_worker() {
         // A real window, though never shown: Windows tells only those about a new taskbar.
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("SmooveFilms"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None) else { return };
         EAR.store(h.0 as isize, SeqCst);
-        match Mpv::load() {
-            Ok(mpv) => STAGE.with(|s| *s.borrow_mut() = Some(Stage { mpv, shows: vec![], players: vec![], desk: None, searched: 0, left: vec![] })),
-            Err(e) => return say(&News::Cannot(e)),
-        }
+        // Listening comes first: loading takes a while, and who speaks must not have to wait for it.
         std::thread::spawn(|| {
             for l in std::io::stdin().lock().lines().map_while(std::result::Result::ok) {
                 LINES.lock().unwrap_or_else(|e| e.into_inner()).push(l);
@@ -607,6 +636,10 @@ pub fn run_worker() {
             }
             let _ = PostMessageW(Some(ear()), WM_CLOSE, WPARAM(0), LPARAM(0));
         });
+        match Mpv::load() {
+            Ok(mpv) => STAGE.with(|s| *s.borrow_mut() = Some(Stage { mpv, shows: vec![], players: vec![], desk: None, searched: 0, left: vec![] })),
+            Err(e) => return say(&News::Cannot(e)),
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);

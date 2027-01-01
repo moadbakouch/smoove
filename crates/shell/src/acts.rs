@@ -1184,11 +1184,16 @@ impl App {
                 self.st.sound_open = (self.st.sound_open != Some(e)).then_some(e);
                 self.dirty |= topic::VIEW;
             }
-            Act::SoundPlay(e) => {
-                if !self.run.hands_off {
-                    smooth_platform::sounds::play(self.st.cfg.sounds.clone(), e);
+            Act::SoundPlay(e) => self.play_sound(e),
+            Act::SoundSet(s) => {
+                self.set(|c| c.sounds.set = s);
+                // One that is as the set has it, or nothing of the set would be heard.
+                let own = &self.st.cfg.sounds.own;
+                if let Some(e) = smooth_core::sounds::SoundEvent::ALL.into_iter().find(|e| !own.contains_key(e)) {
+                    self.play_sound(e);
                 }
             }
+            Act::SoundFor(e, c) => self.choose_sound(e, c),
             Act::SoundPick(e) => jobs::pick_sound(&self.link, e),
             Act::GestureRecord(x) => self.record_gesture((self.st.gesture_keys != Some(x)).then_some(x)),
             Act::Vpn(a) => self.vpn(a),

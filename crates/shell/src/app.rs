@@ -1714,6 +1714,7 @@ impl App {
             }
             Ev::Ending => {
                 self.revert_match_try_on_exit();
+                self.sounds_loud();
                 self.screen_time();
                 self.save_stage_sizes();
                 self.save();
@@ -2539,7 +2540,7 @@ impl App {
                 }
             }
             Msg::MatchFolder(None) => {}
-            Msg::OwnSound(e, Some(f)) => self.set(|c| c.sounds.choose(e, Some(smooth_core::sounds::Choice::Own(f)))),
+            Msg::OwnSound(e, Some(f)) => self.choose_sound(e, Some(smooth_core::sounds::Choice::Own(f))),
             Msg::OwnSound(_, None) => self.say(tr("This file cannot be used"), tr("Windows cannot read it as a sound. MP3, WAV, M4A and FLAC files usually work.")),
             Msg::Film(n) => self.film_news(n),
             Msg::FilmFollows(on, was, path) => self.film_follows(on, &was, path),
@@ -6031,14 +6032,6 @@ impl App {
         if was.gestures != now.gestures {
             self.sync_trackpad();
         }
-        // Whoever chooses one wants to hear it.
-        if was.sounds != now.sounds && matches!(self.panel(), Some(What::Settings(_))) && !self.run.hands_off {
-            use smooth_core::sounds::SoundEvent;
-            let one = SoundEvent::ALL.into_iter().find(|e| was.sounds.own.get(e) != now.sounds.own.get(e));
-            if let Some(e) = one.or((was.sounds.set != now.sounds.set).then_some(SoundEvent::Notification)) {
-                os::sounds::play(now.sounds.clone(), e);
-            }
-        }
         let other_keys = was.general.start_key != now.general.start_key || was.shortcuts != now.shortcuts;
         if other_keys {
             self.record_keys(None);
@@ -6508,6 +6501,23 @@ impl App {
         self.sounds_done = Some(now);
     }
 
+    /// Nobody is there afterwards to end the silence. Should Windows go on after all, it begins anew.
+    fn sounds_loud(&mut self) {
+        if self.sounds_done.take().is_some_and(|d| d.1) {
+            os::sounds::leave(&self.st.cfg.sounds);
+        }
+    }
+    /// Whoever chooses one wants to hear it.
+    pub fn choose_sound(&mut self, e: smooth_core::sounds::SoundEvent, c: Option<smooth_core::sounds::Choice>) {
+        self.set(|cfg| cfg.sounds.choose(e, c));
+        self.play_sound(e);
+    }
+    pub fn play_sound(&self, e: smooth_core::sounds::SoundEvent) {
+        if !self.run.hands_off {
+            os::sounds::play(self.st.cfg.sounds.clone(), e);
+        }
+    }
+
     fn revert_match_try_on_exit(&mut self) {
         if let Some((prev, _)) = self.st.match_try.take() {
             self.st.cfg.look.match_win = prev;
@@ -6537,9 +6547,7 @@ impl App {
     fn leave(&mut self) {
         self.revert_match_try_on_exit();
         os::match_win::reset_all_dwm();
-        if self.sounds_done.as_ref().is_some_and(|d| d.1) {
-            os::sounds::leave(&self.st.cfg.sounds);
-        }
+        self.sounds_loud();
         if let Some(d) = self.voice_duck.take() {
             d.restore_sync();
         }

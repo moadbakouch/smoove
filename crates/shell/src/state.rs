@@ -743,6 +743,9 @@ pub enum Act {
     /// Show what can be heard for this, or hide that.
     SoundOpen(smooth_core::sounds::SoundEvent),
     SoundPlay(smooth_core::sounds::SoundEvent),
+    SoundSet(smooth_core::sounds::SoundSet),
+    /// What is heard for this. `None`: what the set has.
+    SoundFor(smooth_core::sounds::SoundEvent, Option<smooth_core::sounds::Choice>),
     /// Ask for a file to hear instead.
     SoundPick(smooth_core::sounds::SoundEvent),
     /// Only show what the fingers do, without doing it.

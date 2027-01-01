@@ -26,6 +26,9 @@ fn file(dir: &Path, c: &Choice, e: SoundEvent, set: SoundSet) -> Option<PathBuf>
         Choice::Own(_) => set,
         Choice::Set(s) => *s,
     };
+    // Somebody may be about to play the same one that is written here.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let wav = set.wav(e)?;
     let path = dir.join(format!("{}-{}.wav", set.key(), e.key()));
     if std::fs::read(&path).ok().as_deref() != Some(&*wav) && smooth_core::store::write_atomic(&path, &wav).is_err() && !path.is_file() {
@@ -65,9 +68,7 @@ pub fn apply_soon(s: Sounds, quiet: bool) {
 /// Smoove ends, so nobody is there any more to end the silence of "Do not disturb".
 pub fn leave(s: &Sounds) {
     *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if match_win::is_part_active(Part::Sounds) {
-        apply(s, false);
-    }
+    match_win::mend_part(Part::Sounds, &targets(&dir(), s, false));
 }
 
 /// Play it once, the way it is set.
@@ -107,20 +108,20 @@ pub fn take_in(from: &Path, e: SoundEvent) -> Option<String> {
     }
     std::fs::create_dir_all(&dir).ok()?;
     let part = format!("{mark:08x}.part");
-    let made = convert(&from, &dir, &part, most);
+    // Windows does not know how long some are, and then cannot cut them either.
+    let made = convert(&from, &dir, &part, Some(most)).or_else(|e| if from.metadata().is_ok_and(|m| m.len() < 2 << 20) { convert(&from, &dir, &part, None) } else { Err(e) });
     let fine = made.is_ok() && std::fs::metadata(dir.join(&part)).is_ok_and(|m| m.len() > 1000) && std::fs::rename(dir.join(&part), dir.join(&name)).is_ok();
     if !fine {
         let _ = std::fs::remove_file(dir.join(&part));
     }
     fine.then_some(name)
 }
-fn convert(from: &Path, dir: &Path, name: &str, most: Duration) -> Result<()> {
+fn convert(from: &Path, dir: &Path, name: &str, most: Option<Duration>) -> Result<()> {
     let src = StorageFile::GetFileFromPathAsync(&HSTRING::from(from))?.join()?;
     let to = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(dir))?.join()?.CreateFileAsync(&HSTRING::from(name), CreationCollisionOption::ReplaceExisting)?.join()?;
     let job = MediaTranscoder::new()?;
     let long = src.Properties()?.GetMusicPropertiesAsync()?.join()?.Duration()?.Duration;
-    let most = TimeSpan { Duration: most.as_nanos() as i64 / 100 };
-    if long == 0 || long > most.Duration {
+    if let Some(most) = most.map(|m| TimeSpan { Duration: m.as_nanos() as i64 / 100 }).filter(|m| long == 0 || long > m.Duration) {
         job.SetTrimStopTime(most)?;
     }
     let ready = job.PrepareFileTranscodeAsync(&src, &to, &MediaEncodingProfile::CreateWav(AudioEncodingQuality::Medium)?)?.join()?;
@@ -172,14 +173,16 @@ mod tests {
         long[40..44].copy_from_slice(&(n - 44).to_le_bytes());
         std::fs::write(&from, long).unwrap();
         let out = d.clone();
-        let made = std::thread::spawn(move || convert(&from, &out, "x.part", SHORT)).join().unwrap();
+        let made = std::thread::spawn(move || convert(&from, &out, "x.part", Some(SHORT))).join().unwrap();
         assert!(made.is_ok(), "{made:?}");
         let w = std::fs::read(d.join("x.part")).unwrap();
-        let rate = u32::from_le_bytes(w[28..32].try_into().unwrap());
+        // Windows leaves some room before it.
+        let fmt = w.windows(4).position(|x| x == b"fmt ").unwrap();
+        let rate = u32::from_le_bytes(w[fmt + 16..fmt + 20].try_into().unwrap());
         let seconds = w.len() as f32 / rate as f32;
         assert!(&w[..4] == b"RIFF" && (7.5..8.6).contains(&seconds), "{seconds}");
         std::fs::write(d.join("text.mp3"), "no sound at all").unwrap();
-        assert!(convert(&d.join("text.mp3"), &d, "y.part", SHORT).is_err());
+        assert!(convert(&d.join("text.mp3"), &d, "y.part", Some(SHORT)).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

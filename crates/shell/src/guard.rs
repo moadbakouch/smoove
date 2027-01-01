@@ -49,6 +49,10 @@ pub fn leaving() {
 
 /// "Do not disturb" ends with Smoove.
 fn sounds_back() {
+    // The next copy looks after that itself.
+    if running() {
+        return;
+    }
     smooth_platform::sounds::leave(&smooth_core::config::Config::load(&crate::app::file("config.toml")).sounds);
 }
 

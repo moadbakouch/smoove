@@ -1120,11 +1120,15 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.ui.spot(b, &label, 10.0, act).detail = name.into();
         }
     }
+    /// What belongs to this row is to be seen below it, on its page and among what was searched for.
+    fn shows(&self, row: usize) -> bool {
+        self.is_normal() || matches!(self.mode, Mode::Single { target, .. } if target == row)
+    }
     /// One of several that need more room than `pick` has: they are on a line of their own.
     fn several(&mut self, title: &str, sub: &str, items: Vec<(String, bool, Act)>) {
         let first = self.seq;
         _ = self.card(title, sub, 0.0);
-        if self.is_normal() || matches!(self.mode, Mode::Single { target, .. } if target == first) {
+        if self.shows(first) {
             self.chips(title, items.into_iter().map(|(l, on, act)| (l, on, act, 0)).collect());
         }
     }
@@ -1139,6 +1143,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn sound(&mut self, e: smooth_core::sounds::SoundEvent) {
         use smooth_core::sounds::{own_name, Choice, SoundSet};
         let st = self.ui.st;
+        let first = self.seq;
         let (name, glyph) = sound_name(e);
         let (open, now) = (st.sound_open == Some(e), st.cfg.sounds.own.get(&e));
         let heard = match st.cfg.sounds.of(e) {
@@ -1160,10 +1165,10 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             let s = self.ui.icon_button(q.cut_right(32.0).center(32.0, 32.0), g::PLAY, tr("Play"), Act::SoundPlay(e));
             (s.detail, s.tip) = (name.into(), Some(tr("Play").into()));
         }
-        if !open || !self.is_normal() {
+        if !open || !self.shows(first) {
             return;
         }
-        let set = |c: Option<Choice>| Act::Set(Rc::new(move |cfg: &mut Config| cfg.sounds.choose(e, c.clone())));
+        let set = |c: Option<Choice>| Act::SoundFor(e, c);
         let mut list = vec![(tr("As in the set").to_string(), now.is_none(), set(None), 0)];
         list.extend(SoundSet::ALL.iter().map(|&s| (sound_set_name(s).to_string(), now == Some(&Choice::Set(s)), set(Some(Choice::Set(s))), 0)));
         list.push((tr("Silent").into(), now == Some(&Choice::Silent), set(Some(Choice::Silent)), 0));
@@ -2840,7 +2845,7 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("sound set system notification custom audio chime tone ringtone alert windows").several(
                     tr("Sound set"),
                     tr("What Windows plays for notifications, calls, errors and devices. Click one to hear it"),
-                    SoundSet::ALL.iter().map(|&s| (sound_set_name(s).to_string(), now.set == s, Act::Set(Rc::new(move |c: &mut Config| c.sounds.set = s)))).collect(),
+                    SoundSet::ALL.iter().map(|&s| (sound_set_name(s).to_string(), now.set == s, Act::SoundSet(s))).collect(),
                 );
                 let own = now.own.len();
                 let sub = if own == 0 { tr("Another one, one of your files, or none at all").to_string() } else { tr("Changed: {}").replace("{}", &own.to_string()) };

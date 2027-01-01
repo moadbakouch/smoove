@@ -58,7 +58,7 @@ pub fn height(st: &State) -> f32 {
         h += 62.0 + GAP;
     }
     if st.fans.ask.is_some() {
-        return h + 156.0;
+        return h + 176.0;
     }
     if trouble(st).is_some() {
         h += 62.0 + GAP;

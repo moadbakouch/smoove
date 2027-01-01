@@ -7,7 +7,7 @@
 //!
 //! Runs on a dedicated lightweight Win32 thread ONLY while `"Phone Mirroring"` is open — 0% CPU and 0 RAM at rest.
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Arc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -21,6 +21,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static STOP_REQ: AtomicBool = AtomicBool::new(false);
 static DARK_MODE: AtomicBool = AtomicBool::new(true);
 static ACCENT_BGR: AtomicU32 = AtomicU32::new(0x00FF_840A); // BGR
+static ORIG_EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
 
 const CLASS_BURGER: PCWSTR = w!("SmooveMirrorBurger");
 const CLASS_DRAWER: PCWSTR = w!("SmooveMirrorDrawer");
@@ -64,7 +65,6 @@ struct OverlayState {
     drawer: HWND,
     unlock: HWND,
     pin_edit: HWND,
-    orig_edit_proc: isize,
     drawer_open: bool,
     topmost: bool,
     locked_now: Arc<AtomicBool>,
@@ -236,7 +236,8 @@ fn run_overlay_thread(serial: String) {
         )
         .unwrap_or(HWND::default());
         let _ = SendMessageW(pin_edit, WM_SETFONT, Some(WPARAM(font_ui.0 as usize)), Some(LPARAM(1)));
-        let orig_edit_proc = SetWindowLongPtrW(pin_edit, GWLP_WNDPROC, pin_edit_proc as *const () as usize as isize);
+        let orig = SetWindowLongPtrW(pin_edit, GWLP_WNDPROC, pin_edit_proc as *const () as usize as isize);
+        ORIG_EDIT_PROC.store(orig, Ordering::Release);
 
         let unlock_btn = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -284,7 +285,6 @@ fn run_overlay_thread(serial: String) {
                 drawer,
                 unlock,
                 pin_edit,
-                orig_edit_proc,
                 drawer_open: false,
                 topmost: false,
                 locked_now: locked_flag,
@@ -312,18 +312,18 @@ fn run_overlay_thread(serial: String) {
         }
 
         poller_stop.store(true, Ordering::Relaxed);
-        STATE.with(|s| {
-            if let Some(st) = s.borrow_mut().take() {
-                let _ = KillTimer(Some(st.burger), TIMER_TRACK);
-                let _ = DestroyWindow(st.unlock);
-                let _ = DestroyWindow(st.drawer);
-                let _ = DestroyWindow(st.burger);
-                let _ = DeleteObject(st.font_ui.into());
-                let _ = DeleteObject(st.font_bold.into());
-                let _ = DeleteObject(st.font_small.into());
-                let _ = DeleteObject(st.bg_brush.into());
-            }
-        });
+        let st = STATE.with(|s| s.borrow_mut().take());
+        if let Some(st) = st {
+            let _ = KillTimer(Some(st.burger), TIMER_TRACK);
+            let _ = DestroyWindow(st.unlock);
+            let _ = DestroyWindow(st.drawer);
+            let _ = DestroyWindow(st.burger);
+            let _ = DeleteObject(st.font_ui.into());
+            let _ = DeleteObject(st.font_bold.into());
+            let _ = DeleteObject(st.font_small.into());
+            let _ = DeleteObject(st.bg_brush.into());
+        }
+        ORIG_EDIT_PROC.store(0, Ordering::Release);
     }
 }
 
@@ -397,136 +397,199 @@ fn build_drawer_layout() -> Vec<HitAction> {
     items
 }
 
+enum SyncAction {
+    Quit,
+    Hide { burger: HWND, drawer: HWND, unlock: Option<HWND> },
+    Place { burger: HWND, drawer: HWND, unlock: HWND, pin_edit: HWND, bx: i32, by: i32, moved: bool, drawer_pos: Option<(i32, i32)>, unlock_op: UnlockOp },
+}
+
+enum UnlockOp {
+    Keep,
+    Show { x: i32, y: i32, just_opened: bool },
+    Hide,
+}
+
 fn sync_positions() {
-    STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(st) = guard.as_mut() else { return };
+    // Compute the entire layout & mutate `STATE` WITHOUT holding `RefCell` across ANY Win32 call
+    // that dispatches synchronous messages (`SetWindowPos`, `ShowWindow`, `SetForegroundWindow`, `SetFocus`, etc.).
+    let plan: Option<SyncAction> = STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
         unsafe {
             if STOP_REQ.load(Ordering::Relaxed) || !IsWindow(Some(st.mirror)).as_bool() {
-                PostQuitMessage(0);
-                return;
+                return Some(SyncAction::Quit);
             }
             let minimized = IsIconic(st.mirror).as_bool() || !IsWindowVisible(st.mirror).as_bool();
             let fg = GetForegroundWindow();
             let mirror_related = fg == st.mirror || fg == st.burger || fg == st.drawer || fg == st.unlock || GetParent(fg).ok() == Some(st.unlock);
             if minimized || (!mirror_related && !st.topmost && !st.drawer_open && !st.unlock_shown) {
-                let _ = ShowWindow(st.burger, SW_HIDE);
-                let _ = ShowWindow(st.drawer, SW_HIDE);
-                if minimized {
-                    let _ = ShowWindow(st.unlock, SW_HIDE);
+                let hide_unlock = if minimized {
                     st.unlock_shown = false;
-                }
-                return;
+                    Some(st.unlock)
+                } else {
+                    None
+                };
+                return Some(SyncAction::Hide { burger: st.burger, drawer: st.drawer, unlock: hide_unlock });
             }
 
             let mut rc = RECT::default();
             if GetWindowRect(st.mirror, &mut rc).is_err() {
-                return;
+                return None;
             }
             let moved = rc != st.last_rect;
             st.last_rect = rc;
 
-            // Place floating top-right burger button cleanly inside the mirror window's top-right corner.
             let bx = (rc.right - BURGER_SZ - 14).max(rc.left + 8);
             let by = rc.top + 38;
-            let _ = SetWindowPos(st.burger, Some(HWND_TOPMOST), bx, by, BURGER_SZ, BURGER_SZ, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            if moved {
-                let _ = InvalidateRect(Some(st.burger), None, false);
-            }
 
-            // Place slide-out companion drawer next to right edge (or left edge if near right monitor edge).
-            if st.drawer_open {
+            let drawer_pos = if st.drawer_open {
                 let mon_w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1920);
                 let mon_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
                 let dx = if rc.right + 8 + DRAWER_W <= mon_x + mon_w { rc.right + 8 } else { (rc.left - DRAWER_W - 8).max(mon_x + 8) };
                 let dy = rc.top.max(8);
-                let _ = SetWindowPos(st.drawer, Some(HWND_TOPMOST), dx, dy, DRAWER_W, DRAWER_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                Some((dx, dy))
             } else {
-                let _ = ShowWindow(st.drawer, SW_HIDE);
-            }
+                None
+            };
 
-            // Automatic single-entry Lockscreen Passcode overlay!
             let locked = st.locked_now.load(Ordering::Relaxed);
             if !locked {
                 st.unlock_dismissed_for_cycle = false;
             }
             let want_unlock = (locked && !st.unlock_dismissed_for_cycle) || st.unlock_forced;
-            if want_unlock {
+            let unlock_op = if want_unlock {
                 let ux = rc.left + ((rc.right - rc.left) - UNLOCK_W) / 2;
                 let uy = rc.top + ((rc.bottom - rc.top) - UNLOCK_H) / 2;
                 let just_opened = !st.unlock_shown;
                 st.unlock_shown = true;
-                let flags = if just_opened { SWP_SHOWWINDOW } else { SWP_NOACTIVATE | SWP_SHOWWINDOW };
-                let _ = SetWindowPos(st.unlock, Some(HWND_TOPMOST), ux, uy, UNLOCK_W, UNLOCK_H, flags);
-                if just_opened {
-                    let _ = SetForegroundWindow(st.unlock);
-                    let _ = SetFocus(Some(st.pin_edit));
-                }
+                UnlockOp::Show { x: ux, y: uy, just_opened }
             } else if st.unlock_shown {
                 st.unlock_shown = false;
-                let _ = SetWindowTextW(st.pin_edit, w!(""));
-                let _ = ShowWindow(st.unlock, SW_HIDE);
-            }
-        }
-    });
-}
+                UnlockOp::Hide
+            } else {
+                UnlockOp::Keep
+            };
 
-fn submit_unlock_pin() {
-    let payload: Option<(String, String, HWND)> = STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let st = guard.as_mut()?;
-        unsafe {
-            let mut buf = [0u16; 128];
-            let len = GetWindowTextW(st.pin_edit, &mut buf) as usize;
-            let pin = String::from_utf16_lossy(&buf[..len]).trim().to_string();
-            // Wipe edit field & stack buffer immediately.
-            let _ = SetWindowTextW(st.pin_edit, w!(""));
-            buf.fill(0);
-            if pin.is_empty() {
-                return None;
-            }
-            st.unlock_dismissed_for_cycle = true;
-            st.unlock_forced = false;
-            st.unlock_shown = false;
-            let _ = ShowWindow(st.unlock, SW_HIDE);
-            let _ = SetForegroundWindow(st.mirror);
-            Some((st.serial.clone(), pin, st.mirror))
+            Some(SyncAction::Place { burger: st.burger, drawer: st.drawer, unlock: st.unlock, pin_edit: st.pin_edit, bx, by, moved, drawer_pos, unlock_op })
         }
     });
-    if let Some((serial, mut pin, mirror)) = payload {
-        let mirror_raw = mirror.0 as isize;
-        let _ = std::thread::Builder::new().name("mirror-unlock-send".into()).spawn(move || {
-            let _ = smooth_platform::scrcpy::unlock_with_pin(&serial, &pin);
-            // Zero sensitive bytes out of RAM.
-            unsafe {
-                for b in pin.as_bytes_mut() {
-                    std::ptr::write_volatile(b, 0);
+
+    // All `STATE` borrows are now dropped — safe to invoke Win32 windowing calls freely!
+    let Some(plan) = plan else { return };
+    unsafe {
+        match plan {
+            SyncAction::Quit => PostQuitMessage(0),
+            SyncAction::Hide { burger, drawer, unlock } => {
+                let _ = ShowWindow(burger, SW_HIDE);
+                let _ = ShowWindow(drawer, SW_HIDE);
+                if let Some(u) = unlock {
+                    let _ = ShowWindow(u, SW_HIDE);
                 }
-                let _ = SetForegroundWindow(HWND(mirror_raw as _));
             }
-        });
+            SyncAction::Place { burger, drawer, unlock, pin_edit, bx, by, moved, drawer_pos, unlock_op } => {
+                let _ = SetWindowPos(burger, Some(HWND_TOPMOST), bx, by, BURGER_SZ, BURGER_SZ, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if moved {
+                    let _ = InvalidateRect(Some(burger), None, false);
+                }
+                if let Some((dx, dy)) = drawer_pos {
+                    let _ = SetWindowPos(drawer, Some(HWND_TOPMOST), dx, dy, DRAWER_W, DRAWER_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                } else {
+                    let _ = ShowWindow(drawer, SW_HIDE);
+                }
+                match unlock_op {
+                    UnlockOp::Keep => {}
+                    UnlockOp::Show { x, y, just_opened } => {
+                        let flags = if just_opened { SWP_SHOWWINDOW } else { SWP_NOACTIVATE | SWP_SHOWWINDOW };
+                        let _ = SetWindowPos(unlock, Some(HWND_TOPMOST), x, y, UNLOCK_W, UNLOCK_H, flags);
+                        if just_opened {
+                            let _ = SetForegroundWindow(unlock);
+                            let _ = SetFocus(Some(pin_edit));
+                        }
+                    }
+                    UnlockOp::Hide => {
+                        let _ = SetWindowTextW(pin_edit, w!(""));
+                        let _ = ShowWindow(unlock, SW_HIDE);
+                    }
+                }
+            }
+        }
     }
 }
 
+fn dismiss_unlock_overlay() {
+    let handles = STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
+        st.unlock_dismissed_for_cycle = true;
+        st.unlock_forced = false;
+        st.unlock_shown = false;
+        Some((st.pin_edit, st.unlock))
+    });
+    if let Some((pin_edit, unlock)) = handles {
+        unsafe {
+            let _ = SetWindowTextW(pin_edit, w!(""));
+            let _ = ShowWindow(unlock, SW_HIDE);
+        }
+    }
+}
+
+fn submit_unlock_pin() {
+    // Grab handles without holding `STATE` across `GetWindowTextW` / `SetWindowTextW` / `ShowWindow`.
+    let handles = STATE.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let st = guard.as_ref()?;
+        Some((st.pin_edit, st.unlock, st.mirror, st.serial.clone()))
+    });
+    let Some((pin_edit, unlock, mirror, serial)) = handles else { return };
+    let mut pin = unsafe {
+        let mut buf = [0u16; 128];
+        let len = GetWindowTextW(pin_edit, &mut buf) as usize;
+        let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+        let _ = SetWindowTextW(pin_edit, w!(""));
+        buf.fill(0);
+        s
+    };
+    if pin.is_empty() {
+        return;
+    }
+    STATE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.unlock_dismissed_for_cycle = true;
+                st.unlock_forced = false;
+                st.unlock_shown = false;
+            }
+        }
+    });
+    unsafe {
+        let _ = ShowWindow(unlock, SW_HIDE);
+        let _ = SetForegroundWindow(mirror);
+    }
+    let mirror_raw = mirror.0 as isize;
+    let _ = std::thread::Builder::new().name("mirror-unlock-send".into()).spawn(move || {
+        let _ = smooth_platform::scrcpy::unlock_with_pin(&serial, &pin);
+        // Zero sensitive bytes out of RAM.
+        unsafe {
+            for b in pin.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+            let _ = SetForegroundWindow(HWND(mirror_raw as _));
+        }
+    });
+}
+
 fn run_drawer_action(kind: ActionKind) {
-    let (serial, mirror) = STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(st) = guard.as_mut() else { return (String::new(), HWND::default()) };
+    let info = STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
+        let mut toggled_topmost = None;
         match kind {
             ActionKind::CloseDrawer => {
                 st.drawer_open = false;
-                unsafe {
-                    let _ = ShowWindow(st.drawer, SW_HIDE);
-                    let _ = InvalidateRect(Some(st.burger), None, false);
-                }
             }
             ActionKind::ToggleTopmost => {
                 st.topmost ^= true;
-                let on = st.topmost;
-                smooth_platform::scrcpy::set_mirror_topmost(on);
-                unsafe {
-                    let _ = InvalidateRect(Some(st.drawer), None, false);
-                }
+                toggled_topmost = Some(st.topmost);
             }
             ActionKind::OpenUnlock => {
                 st.unlock_forced = true;
@@ -534,11 +597,23 @@ fn run_drawer_action(kind: ActionKind) {
             }
             _ => {}
         }
-        (st.serial.clone(), st.mirror)
+        Some((st.serial.clone(), st.mirror, st.burger, st.drawer, toggled_topmost))
     });
+    let Some((serial, mirror, burger, drawer, toggled_topmost)) = info else { return };
 
     match kind {
-        ActionKind::CloseDrawer | ActionKind::ToggleTopmost => {}
+        ActionKind::CloseDrawer => unsafe {
+            let _ = ShowWindow(drawer, SW_HIDE);
+            let _ = InvalidateRect(Some(burger), None, false);
+        },
+        ActionKind::ToggleTopmost => {
+            if let Some(on) = toggled_topmost {
+                smooth_platform::scrcpy::set_mirror_topmost(on);
+            }
+            unsafe {
+                let _ = InvalidateRect(Some(drawer), None, false);
+            }
+        }
         ActionKind::OpenUnlock => sync_positions(),
         ActionKind::AdbKey(code) => {
             if !serial.is_empty() {
@@ -587,42 +662,52 @@ unsafe extern "system" fn burger_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.drawer_open ^= true;
-                    let _ = InvalidateRect(Some(st.burger), None, false);
-                }
+            let burger = STATE.with(|cell| {
+                let mut guard = cell.try_borrow_mut().ok()?;
+                let st = guard.as_mut()?;
+                st.drawer_open ^= true;
+                Some(st.burger)
             });
+            if let Some(b) = burger {
+                let _ = InvalidateRect(Some(b), None, false);
+            }
             sync_positions();
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    if !st.hover_burger {
-                        st.hover_burger = true;
-                        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                        let _ = TrackMouseEvent(&mut tme);
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
+            let changed = STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else { return false };
+                let Some(st) = guard.as_mut() else { return false };
+                if !st.hover_burger {
+                    st.hover_burger = true;
+                    true
+                } else {
+                    false
                 }
             });
+            if changed {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tme);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.hover_burger = false;
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.hover_burger = false;
+                    }
                 }
             });
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let (bg, _card, hover, text, _dim, accent) = theme_colors();
-            let (open, hovered) = STATE.with(|c| c.borrow().as_ref().map_or((false, false), |s| (s.drawer_open, s.hover_burger)));
+            let (open, hovered) = STATE.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| (s.drawer_open, s.hover_burger))).unwrap_or((false, false)));
             let fill_col = if open {
                 accent
             } else if hovered {
@@ -656,32 +741,41 @@ unsafe extern "system" fn drawer_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     match msg {
         WM_MOUSEMOVE => {
             let pt = POINT { x: (l.0 & 0xffff) as i16 as i32, y: ((l.0 >> 16) & 0xffff) as i16 as i32 };
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    let hit = st.drawer_items.iter().position(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom);
-                    if hit != st.hover_drawer_idx {
-                        st.hover_drawer_idx = hit;
-                        let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                        let _ = TrackMouseEvent(&mut tme);
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
+            let changed = STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else { return false };
+                let Some(st) = guard.as_mut() else { return false };
+                let hit = st.drawer_items.iter().position(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom);
+                if hit != st.hover_drawer_idx {
+                    st.hover_drawer_idx = hit;
+                    true
+                } else {
+                    false
                 }
             });
+            if changed {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tme);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.hover_drawer_idx = None;
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.hover_drawer_idx = None;
+                    }
                 }
             });
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let pt = POINT { x: (l.0 & 0xffff) as i16 as i32, y: ((l.0 >> 16) & 0xffff) as i16 as i32 };
             let clicked = STATE.with(|cell| {
-                cell.borrow().as_ref().and_then(|st| st.drawer_items.iter().find(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom).map(|it| it.kind))
+                cell.try_borrow().ok().and_then(|g| {
+                    g.as_ref().and_then(|st| st.drawer_items.iter().find(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom).map(|it| it.kind))
+                })
             });
             if let Some(kind) = clicked {
                 run_drawer_action(kind);
@@ -699,7 +793,7 @@ unsafe extern "system" fn drawer_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             SetBkMode(hdc, TRANSPARENT);
 
             STATE.with(|cell| {
-                let guard = cell.borrow();
+                let Ok(guard) = cell.try_borrow() else { return };
                 let Some(st) = guard.as_ref() else { return };
 
                 // Header title
@@ -774,15 +868,7 @@ unsafe extern "system" fn unlock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 return LRESULT(0);
             }
             if id == ID_PIN_CLOSE {
-                STATE.with(|cell| {
-                    if let Some(st) = cell.borrow_mut().as_mut() {
-                        st.unlock_dismissed_for_cycle = true;
-                        st.unlock_forced = false;
-                        st.unlock_shown = false;
-                        let _ = SetWindowTextW(st.pin_edit, w!(""));
-                        let _ = ShowWindow(st.unlock, SW_HIDE);
-                    }
-                });
+                dismiss_unlock_overlay();
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, w, l)
@@ -797,20 +883,22 @@ unsafe extern "system" fn unlock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let _ = DeleteObject(bg_b.into());
             SetBkMode(hdc, TRANSPARENT);
             STATE.with(|cell| {
-                if let Some(st) = cell.borrow().as_ref() {
-                    let old_f = SelectObject(hdc, st.font_bold.into());
-                    SetTextColor(hdc, text);
-                    let mut r1 = RECT { left: 16, top: 10, right: UNLOCK_W - 38, bottom: 30 };
-                    draw_str(hdc, "Phone locked", &mut r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(st) = guard.as_ref() {
+                        let old_f = SelectObject(hdc, st.font_bold.into());
+                        SetTextColor(hdc, text);
+                        let mut r1 = RECT { left: 16, top: 10, right: UNLOCK_W - 38, bottom: 30 };
+                        draw_str(hdc, "Phone locked", &mut r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                    SelectObject(hdc, st.font_small.into());
-                    SetTextColor(hdc, dim);
-                    let mut r2 = RECT { left: 16, top: 30, right: UNLOCK_W - 16, bottom: 48 };
-                    draw_str(hdc, "Enter PIN once — unlocks phone directly", &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(hdc, st.font_small.into());
+                        SetTextColor(hdc, dim);
+                        let mut r2 = RECT { left: 16, top: 30, right: UNLOCK_W - 16, bottom: 48 };
+                        draw_str(hdc, "Enter PIN once — unlocks phone directly", &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                    let mut r3 = RECT { left: 16, top: 90, right: UNLOCK_W - 16, bottom: 112 };
-                    draw_str(hdc, "Press Enter to unlock (PIN is never saved)", &mut r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                    SelectObject(hdc, old_f);
+                        let mut r3 = RECT { left: 16, top: 90, right: UNLOCK_W - 16, bottom: 112 };
+                        draw_str(hdc, "Press Enter to unlock (PIN is never saved)", &mut r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(hdc, old_f);
+                    }
                 }
             });
             let _ = EndPaint(hwnd, &ps);
@@ -828,19 +916,11 @@ unsafe extern "system" fn pin_edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             return LRESULT(0);
         }
         if vk == VK_ESCAPE.0 {
-            STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    st.unlock_dismissed_for_cycle = true;
-                    st.unlock_forced = false;
-                    st.unlock_shown = false;
-                    let _ = SetWindowTextW(st.pin_edit, w!(""));
-                    let _ = ShowWindow(st.unlock, SW_HIDE);
-                }
-            });
+            dismiss_unlock_overlay();
             return LRESULT(0);
         }
     }
-    let orig = STATE.with(|c| c.borrow().as_ref().map_or(0, |s| s.orig_edit_proc));
+    let orig = ORIG_EDIT_PROC.load(Ordering::Acquire);
     if orig != 0 {
         let proc: WNDPROC = Some(std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig));
         CallWindowProcW(proc, hwnd, msg, w, l)

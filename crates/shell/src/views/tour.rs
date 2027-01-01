@@ -239,7 +239,8 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
 
     // Title + keycap shortcut badge when present.
     let mut title_row = a.cut_top(30.0);
-    if let Some(first_key) = f.keys.first() {
+    if let Some(first_key) = f.keys.first().map(|k| ui.st.keyed(k)) {
+        let first_key = &first_key;
         let kw = ui.p.measure(first_key, 11.5, 600) + 18.0;
         let kr = title_row.cut_right(kw).center(kw, 24.0);
         ui.p.fill(kr, 7.0, c.card);
@@ -247,7 +248,7 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
         ui.center(first_key, kr, 11.5, 600, c.text);
         title_row.cut_right(8.0);
     }
-    ui.text(f.title, title_row, 20.5, 600, c.text);
+    ui.text(&f.title, title_row, 20.5, 600, c.text);
     if !f.whom.is_empty() {
         ui.text(f.whom, a.cut_top(20.0), 12.5, 600, c.accent);
     }
@@ -355,7 +356,8 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
         }
         Pick::StageFlow => {
             let on = cfg.bar.stage.enabled;
-            let label = tr("Turn on StageFlow (Ctrl + Alt + S)");
+            let st = ui.st;
+            let label = &*st.keyed(tr("Turn on StageFlow (Ctrl + Alt + S)"));
             ui.p.fill(r, 12.0, ui.c.card);
             ui.text(label, rect(r.x + 14.0, r.y, r.w - 80.0, r.h), 13.0, 600, ui.c.text);
             ui.toggle(r, 12.0, 12.0, on, label, Act::StageToggle);
@@ -574,6 +576,9 @@ fn scene(ui: &mut Ui, r: Rect, s: Scene, glyph: char) {
             t.hand([up(at, 50.0), mid(at), mid(at), line], [false, false, true, false]);
         }
         Scene::Keys(keys) => {
+            let keys = keys.join(" + ");
+            let keys = t.ui.st.keyed(&keys);
+            let keys: Vec<&str> = keys.split(" + ").collect();
             let down = beat == 1 || beat == 2 || still;
             let widths: Vec<f32> = keys.iter().map(|k| (t.ui.p.measure(k, 16.0, 600) + 34.0).max(56.0)).collect();
             let all = widths.iter().sum::<f32>() + 12.0 * (keys.len() - 1) as f32;

@@ -114,7 +114,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 Hide::Floating => tr("It lies on top of your apps. Ctrl + Alt + B hides it and brings it back."),
                 _ => tr("Touch the edge of the screen to bring it back"),
             };
-            ui.text(hint, a.cut_top(24.0), 12.0, 400, c.dim);
+            ui.text(&ui.st.keyed(hint), a.cut_top(24.0), 12.0, 400, c.dim);
             ui.button(foot.cut_right(100.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }

@@ -1060,10 +1060,13 @@ impl App {
             }
             Act::VoiceStop => self.voice_stop_and_transcribe(),
             Act::VoiceCancel => self.voice_cancel(),
-            Act::StartKeyCapture => {
-                self.st.capturing_start_key ^= true;
-                self.sync_keys();
-                self.dirty |= topic::VIEW;
+            Act::KeysRecord(a) => {
+                let same = self.st.recording.is_some_and(|r| r.action == a);
+                self.record_keys((!same).then_some(Recording { action: a, about: None }));
+            }
+            Act::KeysTry(a, k) => {
+                self.record_keys(Some(Recording { action: a, about: None }));
+                self.recorded(k);
             }
             Act::ExportLayout => {
                 let bundle = smooth_core::config::LayoutBundle::from_app(&self.st.cfg, &self.st.folders, &self.st.spaces);

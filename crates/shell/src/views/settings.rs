@@ -4,11 +4,13 @@ use super::start::how;
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::config::MOD_WIN;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::search::settings_score;
+use smooth_core::shortcuts::{self, Action, No};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -490,7 +492,7 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
-    ("reset default defaults", g::RESTART),
+    ("reset default", g::RESTART),
     ("voice microphone", g::MIC),
     ("voice speaker", g::SPEAKER),
     ("voice refresh", g::REFRESH),
@@ -731,6 +733,8 @@ pub struct List<'u, 'a, 'p, 'q> {
     glyph: Option<char>,
 }
 
+/// Is it on, and what turns it over.
+type Switch = (bool, fn(&mut Config));
 type Pick<'x> = (&'x str, bool, Change);
 
 impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
@@ -856,6 +860,79 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
         if let Some(r) = self.card(title, sub, 44.0) {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
+        }
+    }
+    /// What a shortcut does, its keys to change them, and a switch where it has one.
+    fn keys(&mut self, a: Action, sub: &str, switch: Option<Switch>) {
+        let st = self.ui.st;
+        let waiting = st.recording.filter(|r| r.action == a);
+        let about = waiting.and_then(|r| r.about);
+        let label = match (waiting, about) {
+            (_, Some((k, _))) => k.label(),
+            (Some(_), _) => tr("Press keys…").into(),
+            _ => shortcuts::label(&st.cfg, a),
+        };
+        let label = if label.is_empty() { tr("None").to_string() } else { label };
+        let g = &st.cfg.general;
+        let asleep = !g.win_key && !matches!(a, Action::Start) && switch.is_none() && shortcuts::of(&st.cfg, a).mods & MOD_WIN != 0;
+        let sub: std::borrow::Cow<str> = match about {
+            Some((k, Trouble::Taken(b))) => tr("{} belongs to “{}”").replacen("{}", &k.label(), 1).replacen("{}", keys_name(b), 1).into(),
+            Some((_, Trouble::Refused(No::Alone))) => tr("Hold Ctrl, Alt or the Windows key with it").into(),
+            Some((k, Trouble::Refused(No::Windows))) => tr("Windows keeps {} for itself").replace("{}", &k.label()).into(),
+            Some((k, Trouble::Refused(No::Programs))) => tr("Your programs need {}").replace("{}", &k.label()).into(),
+            Some((_, Trouble::Refused(No::Number))) => tr("Press it with a number from 1 to 9").into(),
+            None if waiting.is_some() && a == Action::Start => tr("Press the new keys, or Esc to cancel").into(),
+            None if waiting.is_some() => tr("Press the new keys. Esc cancels, and Delete leaves it without any").into(),
+            None if asleep => tr("Off together with “Windows key” at the top of this page").into(),
+            None => sub.into(),
+        };
+        let force = match about {
+            Some((k, Trouble::Taken(_))) => Some(k),
+            _ => None,
+        };
+        let changed = waiting.is_none() && shortcuts::is_changed(&st.cfg, a);
+        let dry = matches!(self.mode, Mode::Collect { .. });
+        let take = tr("Use it here");
+        let widths = if dry { [0.0; 2] } else { [(self.ui.p.measure(&label, 13.0, 600) + 28.0).max(64.0), force.map_or(0.0, |_| self.ui.button_width(false, take) + 8.0)] };
+        let side = if changed { 36.0 } else { 0.0 };
+        let knob = if switch.is_some() { 56.0 } else { 0.0 };
+        self.glyph = Some(match a {
+            Action::Start => g::HOME,
+            Action::Search => g::SEARCH,
+            Action::Quick => g::SETTINGS,
+            Action::Tray => g::UP,
+            Action::Tasks => g::RIGHT,
+            Action::App => g::APPS,
+            Action::AppNew => g::ADD,
+            Action::AppLast => g::HISTORY,
+            Action::AppMenu => g::MORE,
+            Action::AppAdmin => g::SHIELD,
+            Action::Clips => g::STASH,
+            Action::Emoji => g::EMOJI,
+            Action::Run => g::TERMINAL,
+            Action::WinX => g::WRENCH,
+            Action::SwitchStay => g::SPACES,
+            Action::Fold => g::HIDE,
+            Action::Stage => g::PANEL,
+            Action::Voice => g::MIC,
+        });
+        let Some(r) = self.card(keys_name(a), &sub, widths[0] + widths[1] + side + knob) else { return };
+        if let Some((on, f)) = switch {
+            self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, keys_name(a), Act::Set(Rc::new(f)));
+        }
+        let mut q = r.inset(ROW_PAD, 0.0);
+        q.cut_right(knob);
+        let kind = if waiting.is_some() && force.is_none() { Kind::Primary } else { Kind::Normal };
+        let s = self.ui.button(q.cut_right(widths[0]).center(widths[0], 32.0), None, &label, kind, Act::KeysRecord(a));
+        (s.detail, s.tip) = (keys_name(a).into(), Some(if waiting.is_some() { tr("Cancel") } else { tr("Change the keys") }.into()));
+        if let Some(k) = force {
+            q.cut_right(8.0);
+            let w = widths[1] - 8.0;
+            self.ui.button(q.cut_right(w).center(w, 32.0), None, take, Kind::Primary, Act::Set(Rc::new(move |c| shortcuts::give(c, a, k)))).detail = keys_name(a).into();
+        }
+        if changed {
+            let usual = tr("Back to {}").replace("{}", &if a.numbered() { format!("{}…9", a.usual().label()) } else { a.usual().label() });
+            self.ui.icon_button(q.cut_right(36.0).center(32.0, 32.0), g::RESTART, &usual, Act::KeysTry(a, a.usual())).tip = Some(usual.clone());
         }
     }
     /// One of several, each with a row of its own.
@@ -1359,7 +1436,7 @@ fn voice_settings(l: &mut List) {
                 tr("Hands-free") => VoiceTrigger::WinLatch
             ),
         );
-        l.tags(VTAGS).toggle(tr("Also allow Alt + Space"), tr("Optional extra shortcut to toggle listening"), v.alt_space, |c| c.voice.alt_space ^= true);
+        l.tags(VTAGS).keys(Action::Voice, tr("Optional extra shortcut to toggle listening"), Some((v.alt_space, |c| c.voice.alt_space ^= true)));
         l.tags(VTAGS).toggle(tr("Wake word (Hey Smoove)"), tr("Listen offline for a trigger phrase. Pauses automatically when another app uses your mic."), v.wake_word, |c| c.voice.wake_word ^= true);
         l.tags(VTAGS).pick(
             tr("Wake phrase"),
@@ -1409,27 +1486,39 @@ fn voice_settings(l: &mut List) {
 }
 
 /// All of them, as they are written on the page.
-pub fn shortcuts(st: &State) -> Vec<(&'static str, &'static str)> {
+/// The ones that stay as they are.
+pub fn fixed_shortcuts(st: &State) -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Win", tr("Start and search")),
-        ("Win + 1…9", tr("Open or switch to an app on the bar")),
-        ("Win + Shift + 1…9", tr("New window of that app")),
-        ("Win + Ctrl + 1…9", tr("The window of that app you used last")),
-        ("Win + Alt + 1…9", tr("Menu of that app")),
-        ("Win + Ctrl + Shift + 1…9", tr("That app as administrator")),
-        ("Win + T", tr("Through the apps on the bar, with Shift backwards")),
-        ("Win + A", tr("Quick settings")),
-        ("Win + B", tr("Apps in the background")),
-        ("Win + V", tr("What you copied")),
         ("Ctrl + Alt + Win", tr("Lock or unlock the Windows key")),
         ("Alt + Tab", tr("Switch windows")),
-        ("Ctrl + Alt + Tab", tr("The same, and it stays open after letting go")),
-        ("Ctrl + Alt + B", tr("Hide or show a floating bar")),
         ("Shift + ↵", if st.enter_asks() { tr("Search the web for what you typed") } else { tr("Ask an AI what you typed in the search") }),
         ("Ctrl + ↵", tr("Open a result as administrator")),
         ("Ctrl + 1…4", tr("Only apps, files or media in the search")),
         ("Esc", tr("Close")),
     ]
+}
+/// What a shortcut does, in the list of them and in a warning.
+fn keys_name(a: Action) -> &'static str {
+    match a {
+        Action::Start => tr("Open Smoove Start"),
+        Action::Search => tr("Search"),
+        Action::Quick => tr("Quick settings"),
+        Action::Tray => tr("Apps in the background"),
+        Action::Tasks => tr("Through the apps on the bar"),
+        Action::App => tr("Open or switch to an app on the bar"),
+        Action::AppNew => tr("New window of that app"),
+        Action::AppLast => tr("The window of that app you used last"),
+        Action::AppMenu => tr("Menu of that app"),
+        Action::AppAdmin => tr("That app as administrator"),
+        Action::Clips => tr("What you copied"),
+        Action::Emoji => tr("Emoji and symbols"),
+        Action::Run => tr("Run a command or app"),
+        Action::WinX => tr("Menu with Windows tools"),
+        Action::SwitchStay => tr("Switcher that stays open"),
+        Action::Fold => tr("Hide or show a floating bar"),
+        Action::Stage => tr("Turn StageFlow on or off"),
+        Action::Voice => tr("Talk to Smoove"),
+    }
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -1841,11 +1930,11 @@ fn rows(l: &mut List, p: Page) {
                         .tags("workarea reserve space maximized windows overlap")
                         .toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                     Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
-                    Hide::Floating => l.note(if cfg.general.fold_key {
+                    Hide::Floating => l.note(&st.keyed(if cfg.general.fold_key {
                         tr("Stays on top of your apps without taking room from them. The house button or Ctrl + Alt + B hides it and brings it back.")
                     } else {
                         tr("Stays on top of your apps without taking room from them. The arrow on the pill hides it, and the house button brings it back.")
-                    }),
+                    })),
                     Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
                 }
             });
@@ -2203,11 +2292,10 @@ fn rows(l: &mut List, p: Page) {
                     tr("Open tutorial"),
                     Act::TourGo(Round::StageFlow),
                 );
-                l.tags("stageflow stage manager shortcut ctrl+alt+s hotkey").toggle(
-                    tr("Toggle with Ctrl + Alt + S"),
+                l.tags("stageflow stage manager shortcut ctrl+alt+s hotkey").keys(
+                    Action::Stage,
                     tr("Turns StageFlow on or off without touching Win + Tab"),
-                    cfg.bar.stage.shortcut,
-                    |c| c.bar.stage.shortcut ^= true,
+                    Some((cfg.bar.stage.shortcut, |c| c.bar.stage.shortcut ^= true)),
                 );
                 if cfg.bar.stage.enabled {
                     l.tags("stageflow stage manager strip auto hide edge always").pick(
@@ -2571,73 +2659,74 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Keys => {
-            l.group(tr("Taken over from Windows"), |l| {
-                use smooth_core::config::StartKey;
-                let sk = cfg.general.start_key;
-                let is_custom_chip = matches!(sk, StartKey::WinSpace | StartKey::Custom { .. });
-                let rec_chip: String = if st.capturing_start_key {
-                    tr("Press keys…").into()
-                } else if is_custom_chip {
-                    sk.label()
-                } else {
-                    tr("Record").into()
-                };
-                let start_sub = if st.capturing_start_key {
-                    tr("Press a modifier + key to bind, or Esc to cancel")
-                } else if sk.is_plain_win() {
-                    tr("Pick a shortcut or click Record to keep the Windows key native")
-                } else {
-                    tr("Windows key stays native Windows Start")
-                };
-                l.tags("start shortcut custom hotkey rebind record keybind powertoys command palette alt space ctrl space win").pick_acts(
-                    tr("Open Smoove Start"),
-                    start_sub,
-                    &[
-                        ("Win", sk == StartKey::Win && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::Win))),
-                        ("Alt + Space", sk == StartKey::AltSpace && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::AltSpace))),
-                        ("Ctrl + Space", sk == StartKey::CtrlSpace && !st.capturing_start_key, Act::Set(Rc::new(|c: &mut Config| c.general.start_key = StartKey::CtrlSpace))),
-                        (&rec_chip, st.capturing_start_key || is_custom_chip, Act::StartKeyCapture),
-                    ],
-                );
-                let win_sub = if sk.is_plain_win() { tr("Start, Win+1–9, Win+A, Win+B, Win+S") } else { tr("Win+1–9, Win+A, Win+B, Win+S (plain Win opens native Windows Start)") };
-                l.tags("win key start menu shortcut hotkey").toggle(tr("Windows key"), win_sub, cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.group(tr("Keys of Windows"), |l| {
+                l.tags("win key start menu shortcut hotkey")
+                    .toggle(tr("Windows key"), tr("Smoove answers it, and the shortcuts below that need it"), cfg.general.win_key, |c| c.general.win_key ^= true);
                 l.tags("volume media keys audio osd bubble pill")
                     .toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
-                l.tags("win+v clipboard history paste stash shortcut").toggle(
-                    "Win+V",
-                    if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
-                    cfg.general.clips_key,
-                    |c| c.general.clips_key ^= true,
+                l.tags("caps lock num lock indicator pill keyboard key")
+                    .toggle(tr("Caps Lock and Num Lock"), tr("Shows a brief word in the pill when pressed"), cfg.general.lock_keys, |c| c.general.lock_keys ^= true);
+            });
+            const KEYS: &str = "shortcut hotkey rebind record keybind keyboard change keys powertoys win+";
+            l.group(tr("Start and panels"), |l| {
+                let start = if cfg.general.start_key.is_plain_win() { tr("Click the keys to choose others") } else { tr("Windows key stays native Windows Start") };
+                l.tags("start shortcut custom hotkey rebind record keybind powertoys command palette alt space ctrl space win").keys(Action::Start, start, None);
+                l.tags(KEYS).keys(Action::Search, "", None);
+                l.tags(KEYS).keys(Action::Quick, "", None);
+                l.tags(KEYS).keys(Action::Tray, "", None);
+                l.tags("win+v clipboard history paste stash shortcut").keys(
+                    Action::Clips,
+                    if cfg.feeds.clipboard { tr("With pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
+                    Some((cfg.general.clips_key, |c| c.general.clips_key ^= true)),
                 );
                 l.tags("clipboard emoji kaomoji ascii art symbols tabs win+v win+.").toggle(
                     tr("Emoji, Kaomoji & Symbols in Clipboard"),
-                    tr("Adds Emoji, ASCII art / Kaomoji, and Symbols tabs inside Win + V just like Windows"),
+                    &st.keyed(tr("Adds Emoji, ASCII art / Kaomoji, and Symbols tabs inside Win + V just like Windows")),
                     cfg.general.clips_extras,
                     |c| c.general.clips_extras ^= true,
                 );
-                l.tags("win+x power user menu system tools shortcut hotkey")
-                    .toggle("Win+X", tr("Power-user menu with Windows tools and shutdown options"), cfg.general.win_x_key, |c| c.general.win_x_key ^= true);
-                l.tags("win+r run command dialog admin shortcut hotkey").toggle(
-                    "Win+R",
-                    tr("Run dialog with suggestions, history, and Ctrl + Shift + Enter as administrator"),
-                    cfg.general.run_key,
-                    |c| c.general.run_key ^= true,
-                );
-                l.tags("caps lock num lock indicator pill keyboard key")
-                    .toggle(tr("Caps Lock and Num Lock"), tr("Shows a brief word in the pill when pressed"), cfg.general.lock_keys, |c| c.general.lock_keys ^= true);
-                l.tags("win+. emoji picker symbols arrows skin tone shortcut hotkey").toggle(
-                    "Win+.",
+                l.tags("win+. emoji picker symbols arrows skin tone shortcut hotkey").keys(
+                    Action::Emoji,
                     tr("Emoji and symbol picker in English and French, inserts without using the clipboard"),
-                    cfg.general.emoji_key,
-                    |c| c.general.emoji_key ^= true,
+                    Some((cfg.general.emoji_key, |c| c.general.emoji_key ^= true)),
                 );
-                l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").toggle(
-                    "Ctrl + Alt + B",
-                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
-                    cfg.general.fold_key,
-                    |c| c.general.fold_key ^= true,
+                l.tags("win+r run command dialog admin shortcut hotkey").keys(
+                    Action::Run,
+                    tr("Run dialog with suggestions, history, and Ctrl + Shift + Enter as administrator"),
+                    Some((cfg.general.run_key, |c| c.general.run_key ^= true)),
+                );
+                l.tags("win+x power user menu system tools shortcut hotkey").keys(
+                    Action::WinX,
+                    tr("Power-user menu with Windows tools and shutdown options"),
+                    Some((cfg.general.win_x_key, |c| c.general.win_x_key ^= true)),
                 );
             });
+            l.group(tr("Apps on the bar"), |l| {
+                l.tags(KEYS).keys(Action::App, tr("With the number of its place on the bar"), None);
+                l.tags(KEYS).keys(Action::AppNew, "", None);
+                l.tags(KEYS).keys(Action::AppLast, "", None);
+                l.tags(KEYS).keys(Action::AppMenu, "", None);
+                l.tags(KEYS).keys(Action::AppAdmin, "", None);
+                l.tags(KEYS).keys(Action::Tasks, tr("With Shift backwards"), None);
+            });
+            l.group(tr("Windows and bar"), |l| {
+                l.tags(KEYS).keys(Action::SwitchStay, tr("Like Alt + Tab, without holding the keys"), None);
+                l.tags("stageflow stage manager shortcut ctrl+alt+s hotkey").keys(
+                    Action::Stage,
+                    tr("Turns StageFlow on or off without touching Win + Tab"),
+                    Some((cfg.bar.stage.shortcut, |c| c.bar.stage.shortcut ^= true)),
+                );
+                l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").keys(
+                    Action::Fold,
+                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
+                    Some((cfg.general.fold_key, |c| c.general.fold_key ^= true)),
+                );
+            });
+            if Action::ALL.iter().any(|a| shortcuts::is_changed(cfg, *a)) {
+                l.group("", |l| {
+                    l.tags("reset default shortcuts hotkey keys").button(tr("Usual keys for all shortcuts"), tr("The switches stay as they are"), tr("Reset"), Act::Set(Rc::new(shortcuts::reset)));
+                });
+            }
             l.group(tr("Files and desktop"), |l| {
                 l.tags("smoove preview space spacebar quicklook file viewer image pdf markdown zip").toggle(
                     tr("Smoove Preview (Space)"),
@@ -2666,8 +2755,8 @@ fn rows(l: &mut List, p: Page) {
                     |c| c.general.file_menu ^= true,
                 );
             });
-            l.group(tr("All shortcuts"), |l| {
-                for (k, t) in shortcuts(st) {
+            l.group(tr("Always the same"), |l| {
+                for (k, t) in fixed_shortcuts(st) {
                     l.tags("shortcut hotkey keybind keyboard").shortcut_row(k, t);
                 }
                 l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
@@ -2897,7 +2986,7 @@ fn rows(l: &mut List, p: Page) {
             for (n, (_, name, _)) in super::features::chapters().into_iter().enumerate() {
                 l.group(name, |l| {
                     for f in super::features::all(st).into_iter().filter(|f| f.chapter as usize == n) {
-                        l.hint(f.glyph, f.title, &f.text, Act::TourShow(f.id));
+                        l.hint(f.glyph, &f.title, &f.text, Act::TourShow(f.id));
                     }
                 });
             }

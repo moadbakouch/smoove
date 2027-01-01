@@ -10,9 +10,11 @@ use crate::uia::Ask;
 use crate::views::{home::PILL_APP, start::START_APP, topic};
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Island, MAX_GAP};
+use smooth_core::config::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{pin, pull};
+use smooth_core::shortcuts::{self, Action, Combo};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -155,6 +157,33 @@ fn slide_value(s: &Slide, r: Rect, thick: bool, x: f32, y: f32) -> f32 {
 }
 
 impl App {
+    /// Wait for new keys, or stop that.
+    pub fn record_keys(&mut self, r: Option<Recording>) {
+        let was = std::mem::replace(&mut self.st.recording, r);
+        if was.is_some() != r.is_some() {
+            self.sync_keys();
+        }
+        if was != r {
+            self.dirty |= topic::VIEW;
+        }
+    }
+    /// Pressed while the settings wait for new keys.
+    pub(crate) fn recorded(&mut self, k: Combo) {
+        let Some(Recording { action, .. }) = self.st.recording else { return };
+        let k = match (k.mods, VIRTUAL_KEY(k.vk)) {
+            (0, VK_ESCAPE) => return self.record_keys(None),
+            // Start is always there, at least with the Windows key.
+            (0, VK_BACK | VK_DELETE) if action == Action::Start => action.usual(),
+            (0, VK_BACK | VK_DELETE) => Combo::NONE,
+            _ => k,
+        };
+        let trouble = k.refused(action).map(Trouble::Refused).or_else(|| shortcuts::taken(&self.st.cfg, action, k).map(Trouble::Taken));
+        if let Some(t) = trouble {
+            return self.record_keys(Some(Recording { action, about: Some((k, t)) }));
+        }
+        self.record_keys(None);
+        self.act(Act::Set(std::rc::Rc::new(move |c| shortcuts::give(c, action, k))), self.keyboard());
+    }
     pub fn index(&self, win: isize) -> Option<usize> {
         self.screens.number(win)
     }
@@ -2055,37 +2084,11 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        if self.st.capturing_start_key && desk {
-            if k == VK_ESCAPE {
-                self.st.capturing_start_key = false;
-                self.sync_keys();
-                self.dirty |= topic::VIEW;
-                return;
-            }
-            // Ignore bare modifier presses until a real key is pressed with at least one modifier.
-            if !matches!(k, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN) {
-                let mut mods = 0u8;
-                if ctrl {
-                    mods |= smooth_core::config::MOD_CTRL;
-                }
-                if alt {
-                    mods |= smooth_core::config::MOD_ALT;
-                }
-                if shift {
-                    mods |= smooth_core::config::MOD_SHIFT;
-                }
-                if win::held(VK_LWIN) || win::held(VK_RWIN) {
-                    mods |= smooth_core::config::MOD_WIN;
-                }
-                if mods != 0 {
-                    let vk = k.0;
-                    let sk = smooth_core::config::StartKey::Custom { mods, vk };
-                    let normalized = smooth_core::config::StartKey::parse(&sk.serialize_str());
-                    self.st.capturing_start_key = false;
-                    self.act(Act::Set(std::rc::Rc::new(move |c| c.general.start_key = normalized)), self.keyboard());
-                    self.dirty |= topic::VIEW;
-                    return;
-                }
+        if self.st.recording.is_some() && desk {
+            // The hook is faster; this is for when Windows gave it no chance.
+            if !shortcuts::is_modifier(k.0) {
+                let held = [(ctrl, MOD_CTRL), (alt, MOD_ALT), (shift, MOD_SHIFT), (win::held(VK_LWIN) || win::held(VK_RWIN), MOD_WIN)];
+                self.recorded(Combo::new(held.iter().filter(|h| h.0).map(|h| h.1).sum(), k.0));
             }
             return;
         }
@@ -2592,6 +2595,7 @@ impl App {
                 }
             }
             Key::StageToggle => self.stage_toggle(),
+            Key::Recorded(k) => self.recorded(k),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => {
                 self.st.clips_tab = ClipsTab::Clipboard;

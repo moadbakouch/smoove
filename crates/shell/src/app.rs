@@ -15,6 +15,7 @@ use smooth_core::config::{AlertPlace, Config, Edge, Glass, Hide, Island, Lang, M
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::shortcuts;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -2738,7 +2739,6 @@ impl App {
         let g = &self.st.cfg.general;
         let games = &self.st.cfg.games;
         let on = !self.run.trial;
-        let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         if !games.win_lock_key {
             self.manual_win_locked = false;
             self.game_win_override = None;
@@ -2760,87 +2760,38 @@ impl App {
         self.st.win_locked = locked;
         keys::WIN_LOCKED.store(locked, Relaxed);
         keys::WIN_LOCK_KEY.store(on && games.win_lock_key, Relaxed);
-        if self.st.capturing_start_key {
-            // Release all hotkey interception while Settings is actively recording a custom Start shortcut.
+        keys::RECORD.store(self.st.recording.is_some(), Relaxed);
+        if self.st.recording.is_some() {
+            // The hook hands over what is pressed in the settings, and does nothing else meanwhile.
             winkey::want(false, self.link.post(Msg::Key));
-            keys::START.store(false, Relaxed);
-            keys::START_HOTKEY.store(0, Relaxed);
-            keys::WIN.store(false, Relaxed);
-            keys::stop();
+            keys::VOICE_WIN.store(false, Relaxed);
+            keys::start(self.link.post(Msg::Key));
             return;
         }
         // The key on its own is asked for at Windows as well, for when the hook does not get to see it.
         let plain_win_start = g.start_key.is_plain_win();
-        let custom_start_pack = g.start_key.pack();
-        winkey::want(on && (locked || g.win_key && plain_win_start && (!self.game || games.start_key)), self.link.post(Msg::Key));
-        if self.game {
-            // While a game is focused, keep desktop hotkeys off except for the Start key and Alt+Tab if enabled.
-            let start = on && g.win_key && plain_win_start && games.start_key && !locked;
-            let custom_game_start = if on && !plain_win_start && games.start_key && !locked { custom_start_pack } else { 0 };
-            let alt_tab = on && g.alt_tab && games.alt_tab;
-            keys::START.store(start, Relaxed);
-            keys::START_HOTKEY.store(custom_game_start, Relaxed);
-            keys::WIN.store(false, Relaxed);
-            keys::ALT_TAB.store(alt_tab, Relaxed);
-            keys::VOLUME.store(false, Relaxed);
-            keys::CLIPS.store(false, Relaxed);
-            keys::FOLD.store(false, Relaxed);
-            keys::WIN_X.store(false, Relaxed);
-            keys::RUN.store(false, Relaxed);
-            keys::LOCK_KEYS.store(false, Relaxed);
-            keys::EMOJI.store(false, Relaxed);
-            keys::PREVIEW.store(false, Relaxed);
-            keys::STAGE_KEY.store(false, Relaxed);
-            keys::VOICE_WIN.store(false, Relaxed);
-            keys::VOICE_ALT_SPACE.store(false, Relaxed);
-            if start || custom_game_start != 0 || alt_tab || on && (games.win_lock_key || games.auto_win_lock || locked) {
-                keys::start(self.link.post(Msg::Key));
-            } else {
-                keys::stop();
-            }
+        let game = self.game;
+        let start = on && g.win_key && plain_win_start && (!game || games.start_key);
+        winkey::want(on && locked || start, self.link.post(Msg::Key));
+        let voice_on = crate::voice_ctrl::voice_unlocked(&self.st) && self.st.cfg.voice.enabled;
+        let now = shortcuts::Now { game, floating: self.st.floating(), voice: voice_on };
+        let list = if on && !(game && locked) { shortcuts::table(&self.st.cfg, now) } else { vec![] };
+        // While a game is focused, all of these stay off except for the Start key and Alt+Tab if enabled.
+        let desk = on && !game;
+        let alt_tab = on && g.alt_tab && (!game || games.alt_tab);
+        let (volume, lock_keys, preview, voice) = (desk && g.media_keys, desk && g.lock_keys, desk && g.preview_key, desk && voice_on);
+        let lock = on && (games.win_lock_key || locked || game && games.auto_win_lock);
+        keys::set_table(&list);
+        keys::START.store(start && !(game && locked), Relaxed);
+        keys::ALT_TAB.store(alt_tab, Relaxed);
+        keys::VOLUME.store(volume, Relaxed);
+        keys::LOCK_KEYS.store(lock_keys, Relaxed);
+        keys::PREVIEW.store(preview, Relaxed);
+        keys::VOICE_WIN.store(voice, Relaxed);
+        if start || !list.is_empty() || alt_tab || volume || lock_keys || preview || voice || lock {
+            keys::start(self.link.post(Msg::Key));
         } else {
-            keys::START.store(false, Relaxed);
-            keys::START_HOTKEY.store(if on { custom_start_pack } else { 0 }, Relaxed);
-            keys::WIN.store(on && g.win_key, Relaxed);
-            keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
-            keys::VOLUME.store(on && g.media_keys, Relaxed);
-            keys::CLIPS.store(on && clips, Relaxed);
-            let fold = g.fold_key && self.st.floating();
-            keys::FOLD.store(on && fold, Relaxed);
-            keys::WIN_X.store(on && g.win_x_key, Relaxed);
-            keys::RUN.store(on && g.run_key, Relaxed);
-            keys::LOCK_KEYS.store(on && g.lock_keys, Relaxed);
-            keys::EMOJI.store(on && g.emoji_key, Relaxed);
-            keys::PREVIEW.store(on && g.preview_key, Relaxed);
-            let stage_key = self.st.cfg.bar.stage.shortcut;
-            keys::STAGE_KEY.store(on && stage_key, Relaxed);
-            let voice_on = crate::voice_ctrl::voice_unlocked(&self.st) && self.st.cfg.voice.enabled;
-            let voice_win = voice_on;
-            let voice_alt = voice_on && self.st.cfg.voice.alt_space && g.start_key != smooth_core::config::StartKey::AltSpace;
-            keys::VOICE_WIN.store(on && voice_win, Relaxed);
-            keys::VOICE_ALT_SPACE.store(on && voice_alt, Relaxed);
-            if on
-                && (fold
-                    || g.win_key
-                    || custom_start_pack != 0
-                    || g.alt_tab
-                    || g.media_keys
-                    || clips
-                    || g.win_x_key
-                    || g.run_key
-                    || g.lock_keys
-                    || g.emoji_key
-                    || g.preview_key
-                    || stage_key
-                    || voice_win
-                    || voice_alt
-                    || games.win_lock_key
-                    || locked)
-            {
-                keys::start(self.link.post(Msg::Key));
-            } else {
-                keys::stop();
-            }
+            keys::stop();
         }
         let zones_on = !self.run.trial && !self.game && !self.run.hands_off && (self.st.cfg.bar.zones || self.st.cfg.bar.stage.enabled);
         wins::ZONES.store(zones_on, Relaxed);
@@ -3606,9 +3557,7 @@ impl App {
         self.close_menu();
         self.set_field(None);
         self.show_focus(None);
-        if std::mem::take(&mut self.st.capturing_start_key) {
-            self.sync_keys();
-        }
+        self.record_keys(None);
         self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
@@ -3694,9 +3643,7 @@ impl App {
         self.launch = None;
         self.set_field(None);
         self.show_focus(None);
-        if std::mem::take(&mut self.st.capturing_start_key) {
-            self.sync_keys();
-        }
+        self.record_keys(None);
         let win = std::mem::take(&mut self.st.desk);
         self.desk_at = win::bounds(win).map(|b| (b.0, b.1)).or(self.desk_at);
         self.shown.desk = None;
@@ -5871,10 +5818,11 @@ impl App {
         if was.home.media_disabled != now.home.media_disabled {
             let _ = self.to.media.send(media::Cmd::Ignore(now.home.media_disabled.clone()));
         }
-        if was.general.start_key != now.general.start_key {
-            self.st.capturing_start_key = false;
+        let other_keys = was.general.start_key != now.general.start_key || was.shortcuts != now.shortcuts;
+        if other_keys {
+            self.record_keys(None);
         }
-        if was.games != now.games || was.general.start_key != now.general.start_key || keys_sync_signature(&was) != keys_sync_signature(&now) {
+        if was.games != now.games || other_keys || keys_sync_signature(&was) != keys_sync_signature(&now) {
             self.sync_keys();
             self.look_around();
         }

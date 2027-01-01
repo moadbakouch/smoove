@@ -3,6 +3,7 @@ use crate::state::*;
 use crate::ui::g;
 use smooth_core::config::Island;
 use smooth_core::i18n::tr;
+use std::borrow::Cow;
 
 /// What moves in the picture of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +74,7 @@ pub struct Feature {
     pub chapter: u8,
     pub glyph: char,
     /// What to do.
-    pub title: &'static str,
+    pub title: Cow<'static, str>,
     /// What happens then.
     pub text: String,
     /// Who needs it, where not everybody does.
@@ -127,7 +128,21 @@ impl Feature {
     }
 }
 fn f(id: &'static str, chapter: u8, glyph: char, title: &'static str, text: &str, scene: Scene) -> Feature {
-    Feature { id, chapter, glyph, title, text: text.into(), whom: "", scene, short: false, since: smooth_core::release::Version(0, 1, 0), real: None, pick: Pick::No, page: None, keys: &[] }
+    Feature {
+        id,
+        chapter,
+        glyph,
+        title: title.into(),
+        text: text.into(),
+        whom: "",
+        scene,
+        short: false,
+        since: smooth_core::release::Version(0, 1, 0),
+        real: None,
+        pick: Pick::No,
+        page: None,
+        keys: &[],
+    }
 }
 
 pub fn chapters() -> [(char, &'static str, &'static str); 6] {
@@ -144,7 +159,7 @@ pub fn chapters() -> [(char, &'static str, &'static str); 6] {
 pub fn all(st: &State) -> Vec<Feature> {
     use Island::*;
     let ask = tr("Type a question and press {}. You can go on asking, and it goes on answering while you do something else.").replace("{}", st.search_keys().0);
-    vec![
+    let list = vec![
         f("pill", 0, g::HOME, tr("Click the pill in the middle"), tr("It opens with your music, timer, clipboard, lists and calendar. At rest it shows what matters right now."), Scene::Open(true))
             .short()
             .real(Pill)
@@ -371,7 +386,21 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("widgets", 5, g::CLOCK, tr("Place widgets on the desktop"), tr("Clock, weather and music stay quietly below all windows and hide during games. Drag to move or resize them."), Scene::Clocks)
             .since(smooth_core::release::Version(1, 0, 0))
             .page(Page::Look),
-    ]
+    ];
+    with_keys(st, list)
+}
+/// The shortcuts can have other keys by now, or none at all, and then there is nothing to show.
+fn with_keys(st: &State, mut list: Vec<Feature>) -> Vec<Feature> {
+    if st.cfg.shortcuts.is_usual() {
+        return list;
+    }
+    let none = tr("(no keys)");
+    list.retain(|f| !st.keyed(&f.title).contains(none));
+    for f in &mut list {
+        f.title = Cow::Owned(st.keyed(&f.title).into_owned());
+        f.text = st.keyed(&f.text).into_owned();
+    }
+    list
 }
 
 /// Complete, foolproof 8-step illustrated StageFlow guide ("Explain Like I'm 5").
@@ -507,10 +536,15 @@ mod tests {
     }
     #[test]
     fn every_shortcut_has_a_page() {
+        use smooth_core::shortcuts::{self, Action};
         let st = state();
         let known: Vec<&str> = all(&st).iter().flat_map(|f| f.keys.iter().copied()).collect();
-        for (k, what) in crate::views::settings::shortcuts(&st) {
-            assert!(known.contains(&k), "{k} ({what}) is on no page");
+        let given = Action::ALL
+            .iter()
+            .filter(|a| !matches!(a, Action::Search | Action::Voice | Action::Stage | Action::Emoji | Action::Run | Action::WinX))
+            .map(|a| (shortcuts::label(&st.cfg, *a), "one of ours"));
+        for (k, what) in crate::views::settings::fixed_shortcuts(&st).into_iter().map(|(k, w)| (k.to_string(), w)).chain(given) {
+            assert!(known.contains(&k.as_str()), "{k} ({what}) is on no page");
         }
     }
 }

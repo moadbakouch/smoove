@@ -134,7 +134,7 @@ impl App {
         self.coach.habits.told(h, today);
         self.unsaved.habits = true;
         self.after(Tick::Save, 500);
-        self.say_update(tr("A quicker way"), features::quicker(h), To::Hint(h), 8);
+        self.say_update(tr("A quicker way"), &self.st.keyed(features::quicker(h)), To::Hint(h), 8);
     }
     /// It was answered: this one never comes again.
     pub fn hint_never(&mut self, h: Habit) {
@@ -208,7 +208,7 @@ impl App {
         if self.st.floating() && self.st.cfg.bar.folded {
             self.fold();
         }
-        self.say_update(f.title, &f.text, To::Try, 0);
+        self.say_update(&f.title, &f.text, To::Try, 0);
         let Some(t) = self.st.toasts.first_mut() else { return };
         t.until = Instant::now() + PATIENCE;
         self.st.trying = Some(Trying { id: f.id, page: n, real: f.real, seq: t.seq, done: false, was, volume: None });

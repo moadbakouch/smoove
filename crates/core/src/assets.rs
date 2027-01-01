@@ -417,103 +417,6 @@ fn encode_ani(frames: &[Vec<u8>], jif_rate: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// A6: Original Smoove system sounds (pure 44.1 kHz 16-bit mono PCM WAV)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoundEvent {
-    Notification,
-    Asterisk,
-    Exclamation,
-    Hand,
-    Question,
-    DeviceConnect,
-    DeviceDisconnect,
-}
-
-impl SoundEvent {
-    pub const ALL: [SoundEvent; 7] = [Self::Notification, Self::Asterisk, Self::Exclamation, Self::Hand, Self::Question, Self::DeviceConnect, Self::DeviceDisconnect];
-
-    pub const fn reg_subkey(self) -> &'static str {
-        match self {
-            Self::Notification => r"AppEvents\Schemes\Apps\.Default\Notification.Default\.Current",
-            Self::Asterisk => r"AppEvents\Schemes\Apps\.Default\SystemAsterisk\.Current",
-            Self::Exclamation => r"AppEvents\Schemes\Apps\.Default\SystemExclamation\.Current",
-            Self::Hand => r"AppEvents\Schemes\Apps\.Default\SystemHand\.Current",
-            Self::Question => r"AppEvents\Schemes\Apps\.Default\SystemQuestion\.Current",
-            Self::DeviceConnect => r"AppEvents\Schemes\Apps\.Default\DeviceConnect\.Current",
-            Self::DeviceDisconnect => r"AppEvents\Schemes\Apps\.Default\DeviceDisconnect\.Current",
-        }
-    }
-
-    pub const fn file_name(self) -> &'static str {
-        match self {
-            Self::Notification => "notification.wav",
-            Self::Asterisk => "asterisk.wav",
-            Self::Exclamation => "exclamation.wav",
-            Self::Hand => "hand.wav",
-            Self::Question => "question.wav",
-            Self::DeviceConnect => "connect.wav",
-            Self::DeviceDisconnect => "disconnect.wav",
-        }
-    }
-}
-
-/// Synthesize a gentle, modern glass chime WAV for `event`.
-pub fn sound_wav(event: SoundEvent) -> Vec<u8> {
-    let notes: &[(f32, f32, f32)] = match event {
-        // (start_sec, freq_hz, dur_sec)
-        SoundEvent::Notification => &[(0.0, 587.33, 0.14), (0.09, 880.0, 0.24)],
-        SoundEvent::Asterisk => &[(0.0, 659.25, 0.18)],
-        SoundEvent::Exclamation => &[(0.0, 523.25, 0.12), (0.11, 523.25, 0.18)],
-        SoundEvent::Hand => &[(0.0, 220.0, 0.18), (0.04, 196.0, 0.20)],
-        SoundEvent::Question => &[(0.0, 440.0, 0.12), (0.09, 659.25, 0.18)],
-        SoundEvent::DeviceConnect => &[(0.0, 523.25, 0.10), (0.08, 783.99, 0.16)],
-        SoundEvent::DeviceDisconnect => &[(0.0, 659.25, 0.10), (0.08, 392.0, 0.18)],
-    };
-    let sr = 44_100u32;
-    let total_sec = notes.iter().map(|(s, _, d)| s + d).fold(0.25f32, f32::max);
-    let len = (total_sec * sr as f32) as usize;
-    let mut pcm = vec![0i16; len];
-    for (i, sample) in pcm.iter_mut().enumerate() {
-        let t = i as f32 / sr as f32;
-        let mut acc = 0.0f32;
-        for &(start, freq, dur) in notes {
-            if t >= start && t < start + dur {
-                let lt = t - start;
-                let env = (lt / 0.012).min(1.0) * (-lt * 6.0 / dur).exp();
-                let w = std::f32::consts::TAU * freq * lt;
-                acc += env * (w.sin() * 0.72 + (w * 2.0).sin() * 0.18 + (w * 3.0).sin() * 0.06);
-            }
-        }
-        *sample = (acc.clamp(-1.0, 1.0) * 14_000.0) as i16;
-    }
-    encode_wav_pcm16(&pcm, sr)
-}
-
-fn encode_wav_pcm16(samples: &[i16], sr: u32) -> Vec<u8> {
-    let data_bytes = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // mono
-    out.extend_from_slice(&sr.to_le_bytes());
-    out.extend_from_slice(&(sr * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
 // A7: Lock screen gradient BMP (1920x1080 24-bit BMP, fast & dependency-free)
 // ---------------------------------------------------------------------------
 
@@ -694,13 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn generates_valid_wav_sounds_and_bmp_and_folder_ico() {
-        for ev in SoundEvent::ALL {
-            let wav = sound_wav(ev);
-            assert_eq!(&wav[0..4], b"RIFF");
-            assert_eq!(&wav[8..12], b"WAVE");
-            assert!(wav.len() > 10_000);
-        }
+    fn generates_valid_bmp_and_folder_ico() {
         let bmp = lock_screen_bmp(0x7AA2F7, true, 64, 36);
         assert_eq!(&bmp[0..2], b"BM");
         let ico = folder_ico(0x7AA2F7, true);

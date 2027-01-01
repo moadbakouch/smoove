@@ -31,6 +31,10 @@ pub fn file() -> Option<String> {
     open_file(tr("Picture"), w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp"))
 }
 /// Blocks, so call it on its own thread.
+pub fn sound() -> Option<String> {
+    open_file(tr("Sound"), w!("*.mp3;*.wav;*.m4a;*.aac;*.flac;*.wma;*.ogg;*.opus"))
+}
+/// Blocks, so call it on its own thread.
 pub fn exe() -> Option<String> {
     open_file(tr("Application"), w!("*.exe"))
 }

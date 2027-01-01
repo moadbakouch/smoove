@@ -612,7 +612,6 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("window border", g::BORDER),
     ("title bar", g::TITLE_BAR),
     ("mouse cursor", g::CURSOR),
-    ("system sound", g::SPEAKER),
     ("lock screen", g::LOCK),
     ("folder icon", g::FOLDER),
     ("choose folder", g::PAINTING),
@@ -706,7 +705,11 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("notification centre", g::BELL),
     ("notification sort", g::SORT),
     ("duration", g::TIMER),
-    ("notification sound", g::MUSIC),
+    ("sound set", g::MUSIC),
+    ("sound single", g::LIST),
+    ("sound event", g::MUSIC),
+    ("sound quiet", g::QUIET),
+    ("sound back", g::RESTART),
     ("otp", g::KEY),
     ("screenshot", g::SCREENSHOT),
     ("game bar", g::CLIP),
@@ -760,6 +763,37 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("rows", g::LIST),
     ("hint", g::LAMP),
 ];
+fn sound_set_name(s: smooth_core::sounds::SoundSet) -> &'static str {
+    use smooth_core::sounds::SoundSet::*;
+    match s {
+        Windows => "Windows",
+        Smoove => smooth_core::APP,
+        Calm => tr("Calm"),
+        Crystal => tr("Crystal"),
+        Minimal => tr("Minimal"),
+    }
+}
+fn sound_name(e: smooth_core::sounds::SoundEvent) -> (&'static str, char) {
+    use smooth_core::sounds::SoundEvent::*;
+    match e {
+        Notification => (tr("Any notification"), g::BELL),
+        Message => (tr("Message"), g::CHAT),
+        Mail => (tr("E-mail"), g::SEND),
+        Reminder => (tr("Reminder"), g::CALENDAR),
+        Alarm => (tr("Alarm"), g::TIMER),
+        Call => (tr("Incoming call"), g::PHONE),
+        Info => (tr("Information"), g::INFO),
+        Warning => (tr("Warning"), g::INFO_FULL),
+        Error => (tr("Error"), g::CLOSE),
+        Question => (tr("Question"), g::QUESTION),
+        DeviceIn => (tr("Device plugged in"), g::PLUG[1]),
+        DeviceOut => (tr("Device unplugged"), g::PLUG[0]),
+        DeviceFailed => (tr("Device does not work"), g::WRENCH),
+        BatteryLow => (tr("Battery low"), g::BATTERY[2]),
+        BatteryEmpty => (tr("Battery almost empty"), g::BATTERY[0]),
+        Admin => (tr("Asks for administrator rights"), g::SHIELD),
+    }
+}
 fn row_icon(words: &str) -> Option<char> {
     ROW_ICONS.iter().find(|r| words.starts_with(r.0)).map(|r| r.1)
 }
@@ -1061,7 +1095,10 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             _ => tr("Record keys…").to_string(),
         };
         list.push((keys, waits || matches!(now, Deed::Keys(_)), Act::GestureRecord(x), 4));
-        // Side by side for as long as there is room; each kind begins a new line.
+        self.chips(name, list);
+    }
+    /// What can be chosen, side by side for as long as there is room. Each kind, the last number, begins a new line.
+    fn chips(&mut self, name: &str, list: Vec<(String, bool, Act, u8)>) {
         let all = self.a.w - 2.0 * ROW_PAD;
         let (mut left, mut top, mut group) = (0.0, 0.0, 0);
         let mut places = vec![];
@@ -1082,6 +1119,62 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
             self.ui.center(&label, b, 12.5, 600, if on { c.on_accent } else { c.text });
             self.ui.spot(b, &label, 10.0, act).detail = name.into();
         }
+    }
+    /// What belongs to this row is to be seen below it, on its page and among what was searched for.
+    fn shows(&self, row: usize) -> bool {
+        self.is_normal() || matches!(self.mode, Mode::Single { target, .. } if target == row)
+    }
+    /// One of several that need more room than `pick` has: they are on a line of their own.
+    fn several(&mut self, title: &str, sub: &str, items: Vec<(String, bool, Act)>) {
+        let first = self.seq;
+        _ = self.card(title, sub, 0.0);
+        if self.shows(first) {
+            self.chips(title, items.into_iter().map(|(l, on, act)| (l, on, act, 0)).collect());
+        }
+    }
+    /// A row that shows more rows below it.
+    fn unfold(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 20.0) {
+            self.ui.p.icon(if open { g::UP } else { g::DOWN }, rect(r.right() - ROW_PAD - 14.0, r.y, 14.0, r.h), 11.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act).detail = sub.into();
+        }
+    }
+    /// What is heard for this. A click opens everything it could be.
+    fn sound(&mut self, e: smooth_core::sounds::SoundEvent) {
+        use smooth_core::sounds::{own_name, Choice, SoundSet};
+        let st = self.ui.st;
+        let first = self.seq;
+        let (name, glyph) = sound_name(e);
+        let (open, now) = (st.sound_open == Some(e), st.cfg.sounds.own.get(&e));
+        let heard = match st.cfg.sounds.of(e) {
+            Choice::Silent => tr("Silent").to_string(),
+            Choice::Own(f) => own_name(&f).unwrap_or(tr("My own")).to_string(),
+            Choice::Set(s) => sound_set_name(s).to_string(),
+        };
+        self.glyph = Some(glyph);
+        self.tags("sound event audio chime tone ringtone own file silent mute");
+        let wide = (self.a.w - 2.0 * ROW_PAD) * 0.4;
+        let w = if matches!(self.mode, Mode::Collect { .. }) { 0.0 } else { (self.ui.p.measure(&heard, 13.0, 600) + 2.0).min(wide) };
+        if let Some(r) = self.card(name, "", w + 66.0) {
+            let mut q = r.inset(ROW_PAD, 0.0);
+            self.ui.p.icon(if open { g::UP } else { g::DOWN }, q.cut_right(14.0), 11.0, self.ui.c.dim);
+            q.cut_right(10.0);
+            self.ui.text(&heard, q.cut_right(w), 13.0, 600, self.ui.c.dim);
+            self.ui.spot(r, name, ROW_RADIUS, Act::SoundOpen(e)).detail = heard;
+            q.cut_right(6.0);
+            let s = self.ui.icon_button(q.cut_right(32.0).center(32.0, 32.0), g::PLAY, tr("Play"), Act::SoundPlay(e));
+            (s.detail, s.tip) = (name.into(), Some(tr("Play").into()));
+        }
+        if !open || !self.shows(first) {
+            return;
+        }
+        let set = |c: Option<Choice>| Act::SoundFor(e, c);
+        let mut list = vec![(tr("As in the set").to_string(), now.is_none(), set(None), 0)];
+        list.extend(SoundSet::ALL.iter().map(|&s| (sound_set_name(s).to_string(), now == Some(&Choice::Set(s)), set(Some(Choice::Set(s))), 0)));
+        list.push((tr("Silent").into(), now == Some(&Choice::Silent), set(Some(Choice::Silent)), 0));
+        let own = matches!(now, Some(Choice::Own(_)));
+        list.push((tr("My own file…").into(), own, Act::SoundPick(e), 0));
+        self.chips(name, list);
     }
     /// One of several, each with a row of its own.
     fn choice(&mut self, title: &str, sub: &str, on: bool, act: Act) {
@@ -1994,7 +2087,6 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("window border corners rounded sharp dwm").toggle(tr("Window corners"), "", cfg.look.match_win.corners, |c| c.look.match_win.corners ^= true);
                     l.tags("window border glass backdrop mica acrylic solid dwm").toggle(tr("Window glass backdrop"), "", cfg.look.match_win.backdrop, |c| c.look.match_win.backdrop ^= true);
                     l.tags("mouse cursor pointer accent arrow volantes").toggle(tr("Mouse pointer"), "", cfg.look.match_win.pointers, |c| c.look.match_win.pointers ^= true);
-                    l.tags("system sound audio chime notification tone").toggle(tr("System sounds"), "", cfg.look.match_win.sounds, |c| c.look.match_win.sounds ^= true);
                     l.tags("lock screen wallpaper picture background").toggle(tr("Lock screen picture"), "", cfg.look.match_win.lock_screen, |c| c.look.match_win.lock_screen ^= true);
                     l.tags("folder icon desktop.ini explorer accent").toggle(tr("Folder icons"), "", cfg.look.match_win.folders, |c| c.look.match_win.folders ^= true);
                     if cfg.look.match_win.folders {
@@ -2747,12 +2839,32 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("duration timeout seconds stay banner length").pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             });
-            l.group(tr("Custom sound"), |l| {
-                l.tags("notification sound custom audio chime tone ringtone alert coming soon").badge_row(
-                    tr("Notification sound"),
-                    tr("Choose your own sound for incoming notifications"),
-                    tr("Coming soon"),
+            l.group(tr("Sounds"), |l| {
+                use smooth_core::sounds::{SoundEvent, SoundSet};
+                let now = &cfg.sounds;
+                l.tags("sound set system notification custom audio chime tone ringtone alert windows").several(
+                    tr("Sound set"),
+                    tr("What Windows plays for notifications, calls, errors and devices. Click one to hear it"),
+                    SoundSet::ALL.iter().map(|&s| (sound_set_name(s).to_string(), now.set == s, Act::SoundSet(s))).collect(),
                 );
+                let own = now.own.len();
+                let sub = if own == 0 { tr("Another one, one of your files, or none at all").to_string() } else { tr("Changed: {}").replace("{}", &own.to_string()) };
+                l.tags("sound single each event own file mp3 wav silent mute").unfold(tr("Single sounds"), &sub, st.sound_rows, Act::SoundRows);
+                if st.sound_rows || !l.is_normal() {
+                    for e in SoundEvent::ALL {
+                        l.sound(e);
+                    }
+                    if own > 0 {
+                        l.tags("sound back reset set").button(tr("Back to the set"), tr("All of them as the set has them"), tr("Reset"), Act::Set(Rc::new(|c| c.sounds.own.clear())));
+                    }
+                }
+                l.tags("sound quiet dnd do not disturb meeting focus silence").toggle(
+                    tr("Quiet with Do not disturb"),
+                    tr("Meetings and focus time count too. Alarms and calls are still heard"),
+                    now.quiet,
+                    |c| c.sounds.quiet ^= true,
+                );
+                l.note(tr("Apps that bring their own sound keep it, as Discord and WhatsApp do."));
             });
             l.group(tr("Smart helpers"), |l| {
                 l.tags("otp 2fa verification login code sms copy clipboard")

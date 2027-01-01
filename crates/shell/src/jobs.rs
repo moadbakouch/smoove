@@ -147,6 +147,8 @@ pub enum Msg {
     WallFolder(Option<String>, Option<isize>),
     ChosenIcon(String, String),
     MatchFolder(Option<String>),
+    /// A file of the user as a sound for this, or `None` where it cannot be read.
+    OwnSound(smooth_core::sounds::SoundEvent, Option<String>),
     ChosenMediaBlock(Option<String>),
     /// Where a tool is that answers questions, shown by the user; `None`: that was none.
     AiShown(Option<(Tool, String)>),
@@ -2708,6 +2710,16 @@ pub fn choose_icon(link: &Link, id: String) {
         }
     });
 }
+/// Ask for a file, and make a sound of it.
+pub fn pick_sound(link: &Link, e: smooth_core::sounds::SoundEvent) {
+    let link = link.clone();
+    thread("sound file", move || {
+        let Some(from) = crate::pick::sound() else { return };
+        // The window that asked has made this thread one of a kind that must not wait for others.
+        let made = std::thread::spawn(move || os::sounds::take_in(std::path::Path::new(&from), e)).join().ok().flatten();
+        link.send(Msg::OwnSound(e, made));
+    });
+}
 pub fn pick_match_folder(link: &Link) {
     let link = link.clone();
     thread("pick match folder", move || {
@@ -2823,14 +2835,6 @@ pub fn send_match_job(link: &Link, job: MatchJob) {
                             }
                         } else if os::match_win::is_part_active(smooth_core::match_win::Part::Pointers) {
                             let _ = os::match_win::undo_pointers();
-                        }
-                        // A6 System sounds
-                        if mw.enabled && mw.sounds {
-                            if prev.is_none_or(|(pmw, _, _)| !(pmw.enabled && pmw.sounds)) {
-                                let _ = os::match_win::apply_sounds();
-                            }
-                        } else if os::match_win::is_part_active(smooth_core::match_win::Part::Sounds) {
-                            let _ = os::match_win::undo_sounds();
                         }
                         // A7 Lock screen
                         if mw.enabled && mw.lock_screen {

@@ -46,6 +46,7 @@ pub mod shell_verbs;
 pub mod shortcuts;
 pub mod shutdown;
 pub mod snap_zones;
+pub mod sounds;
 pub mod spaces;
 pub mod stage;
 pub mod stash;

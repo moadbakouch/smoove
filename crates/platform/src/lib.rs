@@ -39,6 +39,7 @@ pub mod secret;
 pub mod shell_menu;
 pub mod shell_verbs;
 pub mod snap_zones;
+pub mod sounds;
 pub mod sqlite;
 pub mod stats;
 pub mod system_tools;

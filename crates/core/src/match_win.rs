@@ -129,6 +129,14 @@ impl PartBackup {
         }
     }
 
+    /// Take out what is not wanted any more, so that it can go back to how it was.
+    pub fn let_go(&mut self, targets: &[RegTarget]) -> PartBackup {
+        let wanted = |e: &RegEntry| targets.iter().any(|t| t.key.eq_ignore_ascii_case(&e.key) && t.name.eq_ignore_ascii_case(&e.name));
+        let (stay, go) = std::mem::take(&mut self.reg).into_iter().partition(wanted);
+        self.reg = stay;
+        PartBackup { done: true, reg: go, ..Default::default() }
+    }
+
     /// Registry restorations to apply: returns `(key, name, restore_to)` ONLY for entries whose current
     /// Windows value still equals `now` (anything the user edited since stays untouched).
     pub fn undo_reg(&self, read_reg: impl Fn(&str, &str) -> Option<RegValue>) -> Vec<(String, String, Option<RegValue>)> {

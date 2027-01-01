@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-sounds settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -931,6 +931,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.settings_focus, st.settings_focus_pending) = (Some("Touchpad gestures"), true);
             st.pad_try = Some(crate::gestures::PadTry { fingers: 3, last: Some(Event::Did(Gesture::Swipe(3, Dir::Left))) });
             What::Settings(Page::Keys)
+        }
+        "settings-sounds" => {
+            use smooth_core::sounds::{Choice, SoundEvent, SoundSet};
+            st.cfg.sounds.set = SoundSet::Calm;
+            st.cfg.sounds.choose(SoundEvent::Message, Some(Choice::Own("own-00000001-My very own sound.wav".into())));
+            (st.sound_rows, st.sound_open) = (true, Some(SoundEvent::Message));
+            (st.settings_focus, st.settings_focus_pending) = (Some("Sounds"), true);
+            What::Settings(Page::Alerts)
         }
         "settings-record" | "settings-taken" => {
             use smooth_core::config::{MOD_CTRL, MOD_WIN};

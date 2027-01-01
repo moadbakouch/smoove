@@ -490,6 +490,7 @@ pub struct Config {
     pub gestures: crate::gestures::GestureConfig,
     pub vpn: crate::vpn::VpnCfg,
     pub fans: crate::fans::FanCfg,
+    pub sounds: crate::sounds::Sounds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,7 +607,8 @@ pub struct MatchWindows {
     pub backdrop: bool,
     /// A5: Smoove mouse pointers (off by default to preserve custom cursor packs).
     pub pointers: bool,
-    /// A6: Smoove system sounds.
+    /// Until 2.0 this was all there was to choose. Read once, see `Config::as_it_was`.
+    #[serde(skip_serializing)]
     pub sounds: bool,
     /// A7: Lock screen picture.
     pub lock_screen: bool,
@@ -616,7 +618,7 @@ pub struct MatchWindows {
 
 impl MatchWindows {
     pub fn any_active(&self) -> bool {
-        self.enabled && (self.accent || self.theme || self.borders || self.title_bars || self.corners || self.backdrop || self.pointers || self.sounds || self.lock_screen || self.folders)
+        self.enabled && (self.accent || self.theme || self.borders || self.title_bars || self.corners || self.backdrop || self.pointers || self.lock_screen || self.folders)
     }
 }
 
@@ -1370,6 +1372,7 @@ impl Config {
             gestures: section(&t, "gestures"),
             vpn: section(&t, "vpn"),
             fans: section(&t, "fans"),
+            sounds: section(&t, "sounds"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1393,6 +1396,11 @@ impl Config {
         if said("general", "quiet_windows").and_then(|v| v.as_bool()).is_none() {
             self.general.quiet_windows = false;
         }
+        // The sounds have got a place of their own.
+        if !t.contains_key("sounds") && self.look.match_win.enabled && self.look.match_win.sounds {
+            self.sounds.set = crate::sounds::SoundSet::Smoove;
+        }
+        self.look.match_win.sounds = false;
         // One-time v1.2 migration: enable Smoove shortcuts & menus for all upgrading users once,
         // while preserving any subsequent user opt-out forever.
         if said("general", "shortcuts_v12").and_then(|v| v.as_bool()) != Some(true) {

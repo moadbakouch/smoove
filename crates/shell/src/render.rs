@@ -50,6 +50,13 @@ pub fn run(args: &[String]) -> Result<()> {
         if name == "cuts" {
             return cuts(&gfx, &args[1..]);
         }
+        if name == "live" {
+            return live(&gfx, &st, val("at").unwrap_or("0,0"));
+        }
+        if name == "own" {
+            let (w, h, px) = own(&gfx, &st, scale)?;
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w, h, bgra: px });
+        }
         if name == "icon" {
             return icon(&gfx, args.get(1).map_or(".", |s| s.as_str()));
         }
@@ -94,6 +101,73 @@ pub fn run(args: &[String]) -> Result<()> {
 /// The screen is 1280×720 and not 1920×1080.
 static SMALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The same as real windows for some seconds, with what is really behind them: `live at=-1000,200`.
+fn live(gfx: &Rc<Gfx>, st: &State, at: &str) -> Result<()> {
+    use crate::desktop_widgets::{DesktopWidgetHost, WidgetKind, WidgetSpec};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let (x, y) = at.split_once(',').and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))).unwrap_or((0, 0));
+    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false };
+    unsafe {
+        let phone = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), windows::core::w!("stand-in"), WS_POPUP | WS_VISIBLE, x, y, 300, 560, None, None, None, None)?;
+        crate::mirror_overlay::open(gfx, skin, String::new(), phone.0 as isize);
+        if let Ok(b) = FindWindowW(windows::core::w!("SmooveMirrorBurger"), None) {
+            SendMessageW(b, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+        let mut host = DesktopWidgetHost::default();
+        let spec =
+            WidgetSpec { kind: WidgetKind::Music, x, y: y + 600, w: 300, h: 120, skin, title: "Northern Lights".into(), subtitle: "The Quiet Hours".into(), detail: String::new(), playing: true };
+        host.sync(gfx, std::slice::from_ref(&spec));
+        let end = Instant::now() + Duration::from_secs(5);
+        SetTimer(None, 0, 100, None);
+        let mut m = MSG::default();
+        while Instant::now() < end && GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        crate::mirror_overlay::stop();
+        host.hide_all();
+        DestroyWindow(phone)
+    }
+}
+
+/// What has windows of its own, all on one picture: the frame of a phone, widgets on the desktop, zones.
+fn own(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+    use crate::desktop_widgets::{self as desk, WidgetKind, WidgetSpec};
+    let skin = crate::skin::Skin { pal: st.pal, corners: st.cfg.look.corners, solid: false };
+    let (w, h) = (1240.0, 620.0);
+    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let widget =
+        |kind, w, h, title: &str, subtitle: &str, detail: &str| WidgetSpec { kind, x: 0, y: 0, w, h, skin, title: title.into(), subtitle: subtitle.into(), detail: detail.into(), playing: true };
+    let widgets = [
+        widget(WidgetKind::Clock, 250, 120, "16:29", &smooth_core::i18n::long_date(st.day), ""),
+        widget(WidgetKind::Weather, 250, 140, "17°", "Kraków", "15° · 62%"),
+        widget(WidgetKind::Music, 250, 120, "Northern Lights", "The Quiet Hours", ""),
+    ];
+    let px = gfx.offscreen(pw, ph, scale, |p| {
+        match &st.wallpaper {
+            Some(b) => p.image(b, p.area(), 0.0, 1.0),
+            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+        }
+        let mut y = 20.0;
+        for (x, name) in [(20.0, "mirror-panel"), (380.0, "mirror-lock"), (380.0, "mirror-typed"), (380.0, "mirror-button")] {
+            let (w, h) = crate::mirror_overlay::sample(Some(p), &skin, name, None);
+            let r = rect(x, if x < 100.0 { 20.0 } else { y }, w, h);
+            glass(p, st, r, if name == "mirror-button" { 11.0 } else { 20.0 });
+            crate::mirror_overlay::sample(Some(p), &skin, name, Some(r));
+            y += if x < 100.0 { 0.0 } else { h + 16.0 };
+        }
+        for s in &widgets {
+            let r = rect(740.0, 0.0, s.w as f32, s.h as f32).offset(0.0, 20.0 + widgets.iter().take_while(|o| *o != s).map(|o| o.h as f32 + 16.0).sum::<f32>());
+            glass(p, st, r, desk::RADIUS);
+            p.inner(r, |p| desk::draw(p, s));
+        }
+        let all = [rect(380.0, 330.0, 170.0, 270.0), rect(560.0, 330.0, 170.0, 270.0)];
+        crate::skin::zones(p, &st.pal, 1.0, (0.0, 0.0), &all, Some(1));
+    })?;
+    Ok((pw, ph, px))
+}
+
 /// Every view, to find what does not fit.
 const VIEWS: &str = "\
     bar bar-seconds bar-marks bar-floating home home-clocks home-own home-camera home-smoovedrop home-phone phone-on phone-set phone-keys phone-locked drop-busy menu-power settings-zones shelf shelf-drop shelf-empty \
@@ -116,6 +190,14 @@ fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
     names.extend(Page::ALL.iter().map(|p| format!("settings-{p:?}").to_lowercase()));
     names.extend(Island::ALL.iter().map(|i| format!("widget-{i:?}").to_lowercase()));
     names.extend(views::features::all(&demo(true, None, None)).iter().map(|f| format!("tour-{}", f.id)));
+    for fr in [false, true].into_iter().filter(|_| only.is_empty()) {
+        smooth_core::i18n::set_french(fr);
+        *gfx.shared.cuts.borrow_mut() = Some(vec![]);
+        own(gfx, &demo(true, None, None), 1.0)?;
+        for c in gfx.shared.cuts.take().unwrap_or_default() {
+            println!("own{} | {} | {:.0} of {:.0}", if fr { " fr" } else { "" }, c.text, c.has.0, c.needs.0);
+        }
+    }
     for name in names.iter().filter(|n| only.is_empty() || only.contains(n)) {
         for fr in [false, true] {
             smooth_core::i18n::set_french(fr);

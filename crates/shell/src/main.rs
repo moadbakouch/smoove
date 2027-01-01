@@ -5,6 +5,7 @@ mod ask;
 mod carry;
 mod clips;
 mod coach;
+mod desktop_widgets;
 mod drop;
 #[cfg(test)]
 mod every_folder;
@@ -24,6 +25,7 @@ mod peek;
 mod pick;
 mod render;
 mod search;
+mod skin;
 mod spaces;
 mod stage;
 mod state;

@@ -466,7 +466,7 @@ pub struct App {
     preview_seq: u64,
     preview_probe_seq: u64,
     /// D: Desktop-anchored glass widgets (Clock, Weather, Music).
-    desktop_widgets: os::desktop_widgets::DesktopWidgetHost,
+    desktop_widgets: crate::desktop_widgets::DesktopWidgetHost,
     /// StageFlow: per-monitor focus stages + floating 3D-tilted edge strip & sideways animator.
     pub stage_mgr: smooth_core::stage::StageManager,
     stage_host: crate::stage::StageStripHost,
@@ -787,7 +787,7 @@ impl App {
                 jobs::update_local_idle(&a.link, smooth_core::config::LocalIdle::Always, Some(model));
             }
         }
-        if !a.run.trial && !a.run.hands_off && !a.st.shelf.items.is_empty() {
+        if !a.run.trial && !a.run.hands_off && a.shelf_known() {
             let used: Vec<String> = a.st.shelf.items.iter().map(|i| i.path.clone()).collect();
             util::thread_sta("shelf-tidy", move || {
                 let left = crate::incoming::orphans(&used);
@@ -2526,6 +2526,7 @@ impl App {
                 }
             }
             Msg::Picked(p) => self.picked(p),
+            Msg::Mirror(serial, win) => crate::mirror_overlay::open(&self.gfx, self.skin(), serial, win),
         }
     }
 
@@ -2557,13 +2558,21 @@ impl App {
         };
         self.gfx.shared.corners.set(cfg.look.corners);
         self.st.pal = Palette::with_glass(dark, accent, glass, cfg.look.tint);
-        let acc = self.st.pal.accent;
-        crate::mirror_overlay::update_theme(dark, ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8));
+        crate::mirror_overlay::restyle(self.skin());
     }
-    /// Attach the floating burger-menu + single-entry Lockscreen Passcode overlay to `"Phone Mirroring"`.
+    /// Whether the shelf is really what was kept. An empty one may be a list that could not be read, and then the copies
+    /// that seem to belong to nobody are the only thing left of it.
+    fn shelf_known(&self) -> bool {
+        let list = smooth_platform::util::data_dir().join("shelf.json");
+        !self.st.shelf.items.is_empty() || !list.with_extension("bad").exists() && (!list.exists() || std::fs::read(&list).is_ok())
+    }
+    /// The look, for windows that are not one of the screens.
+    pub fn skin(&self) -> crate::skin::Skin {
+        crate::skin::Skin { pal: self.st.pal, corners: self.st.cfg.look.corners, solid: self.solid() || !util::win11() }
+    }
+    /// The button, the panel and the place for the PIN go along with the window of a mirrored phone.
     pub fn attach_mirror_overlay(&self, serial: String) {
-        let acc = self.st.pal.accent;
-        crate::mirror_overlay::ensure_attached(serial, self.st.pal.dark, ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8));
+        crate::mirror_overlay::wait(&self.link, serial);
     }
     /// Live backdrop blur requires Windows transparency; legacy Wallpaper mode migrates cleanly to live Glass on Win11.
     fn solid(&self) -> bool {
@@ -4243,7 +4252,7 @@ impl App {
             Step::Show(h) => {
                 self.cancel(Tick::Peek);
                 let below = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).map_or(0, |s| s.show);
-                if !self.peek.show(h, below) {
+                if !self.peek.show(h, below, &self.st.pal) {
                     smooth_core::peek::cancel(&mut self.peek_state);
                 }
             }
@@ -4422,11 +4431,8 @@ impl App {
                     let zones = smooth_core::snap_zones::zones_for(work, self.st.cfg.bar.zones_layout, gap);
                     let hovered = smooth_core::snap_zones::hit_test(&zones, cx as f32, cy as f32);
                     self.zone_target = hovered.and_then(|i| zones.get(i).copied());
-                    let acc = self.st.pal.accent;
-                    let rgb = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-                    let sol = self.st.pal.solid;
-                    let glass_rgb = ((sol.r * 255.0).round() as u8, (sol.g * 255.0).round() as u8, (sol.b * 255.0).round() as u8);
-                    self.zone_overlay.show(work, &zones, hovered, rgb, self.st.pal.dark, self.st.cfg.look.corners, glass_rgb, self.st.cfg.look.tint);
+                    let (gfx, pal, scale) = (&self.gfx, &self.st.pal, s.scale);
+                    self.zone_overlay.show(work, zones.len(), hovered, |w, h| gfx.offscreen(w, h, 1.0, |p| crate::skin::zones(p, pal, scale, (work.x, work.y), &zones, hovered)).ok());
                 }
             }
         } else {
@@ -4464,14 +4470,12 @@ impl App {
                     smooth_core::config::StageSide::Right => (m.w as f32) - sw - pad_x,
                 };
                 let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
-                let acc = self.st.pal.accent;
-                let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
                 let rad = (14.0 * self.st.cfg.look.corners * scale).clamp(10.0, 18.0);
                 if self.stage_reveal != Some(m.id) {
                     self.stage_reveal = Some(m.id);
                     self.stage_sync_strips();
                 }
-                self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
+                self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, &self.st.pal);
                 if let Some((_, _, ref mut hov_m)) = self.stage_win_drag {
                     *hov_m = Some(m.id);
                 }
@@ -4768,31 +4772,19 @@ impl App {
             self.desktop_widgets.hide_all();
             return;
         }
-        let acc = self.st.pal.accent;
-        let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-        let sol = self.st.pal.solid;
-        let glass_rgb = ((sol.r * 255.0).round() as u8, (sol.g * 255.0).round() as u8, (sol.b * 255.0).round() as u8);
-        let tint = self.st.cfg.look.tint;
-        let font = self.st.cfg.look.font.clone();
-        let dark = self.st.pal.dark;
-        let corners = self.st.cfg.look.corners;
+        let skin = self.skin();
         let mut specs = Vec::with_capacity(3);
         if cfg.clock.on {
             let day = smooth_core::date::Date::of(self.st.now);
             let time = self.st.clock(smooth_core::date::minutes(self.st.now));
             let date = smooth_core::i18n::long_date(day);
-            specs.push(os::desktop_widgets::WidgetSpec {
-                kind: os::desktop_widgets::WidgetKind::Clock,
+            specs.push(crate::desktop_widgets::WidgetSpec {
+                kind: crate::desktop_widgets::WidgetKind::Clock,
                 x: cfg.clock.x.round() as i32,
                 y: cfg.clock.y.round() as i32,
                 w: cfg.clock.w.round() as i32,
                 h: cfg.clock.h.round() as i32,
-                dark,
-                accent,
-                glass_rgb,
-                tint,
-                corners,
-                font: font.clone(),
+                skin,
                 title: time,
                 subtitle: date,
                 detail: String::new(),
@@ -4808,18 +4800,13 @@ impl App {
             } else {
                 ("--°".into(), tr("Weather").into(), String::new())
             };
-            specs.push(os::desktop_widgets::WidgetSpec {
-                kind: os::desktop_widgets::WidgetKind::Weather,
+            specs.push(crate::desktop_widgets::WidgetSpec {
+                kind: crate::desktop_widgets::WidgetKind::Weather,
                 x: cfg.weather.x.round() as i32,
                 y: cfg.weather.y.round() as i32,
                 w: cfg.weather.w.round() as i32,
                 h: cfg.weather.h.round() as i32,
-                dark,
-                accent,
-                glass_rgb,
-                tint,
-                corners,
-                font: font.clone(),
+                skin,
                 title,
                 subtitle,
                 detail,
@@ -4828,28 +4815,23 @@ impl App {
         }
         if cfg.music.on {
             let (title, subtitle, playing) = if let Some(t) = &self.st.track { (t.title.clone(), t.artist.clone(), t.playing) } else { (tr("Nothing playing").into(), String::new(), false) };
-            specs.push(os::desktop_widgets::WidgetSpec {
-                kind: os::desktop_widgets::WidgetKind::Music,
+            specs.push(crate::desktop_widgets::WidgetSpec {
+                kind: crate::desktop_widgets::WidgetKind::Music,
                 x: cfg.music.x.round() as i32,
                 y: cfg.music.y.round() as i32,
                 w: cfg.music.w.round() as i32,
                 h: cfg.music.h.round() as i32,
-                dark,
-                accent,
-                glass_rgb,
-                tint,
-                corners,
-                font,
+                skin,
                 title,
                 subtitle,
                 detail: String::new(),
                 playing,
             });
         }
-        self.desktop_widgets.sync(&specs);
+        self.desktop_widgets.sync(&self.gfx, &specs);
     }
-    fn handle_desktop_widget(&mut self, ev: os::desktop_widgets::WidgetEvent) {
-        use os::desktop_widgets::{WidgetEvent, WidgetKind};
+    fn handle_desktop_widget(&mut self, ev: crate::desktop_widgets::WidgetEvent) {
+        use crate::desktop_widgets::{WidgetEvent, WidgetKind};
         match ev {
             WidgetEvent::Moved(kind, x, y, w, h) => {
                 self.set(|c| {
@@ -6941,9 +6923,7 @@ impl App {
                     (sw - 28.0 * s.scale).max(160.0),
                     136.0 * s.scale,
                 );
-                let acc = self.st.pal.accent;
-                let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-                let dark = self.st.pal.dark;
+                let pal = self.st.pal;
                 let radius = (12.0 * self.st.cfg.look.corners * s.scale).clamp(8.0, 16.0);
                 let to_local = |r: Rect| rect(r.x - m.x as f32, r.y - m.y as f32, r.w, r.h);
 
@@ -7014,8 +6994,7 @@ impl App {
                         radius,
                         from_opacity: 1.0,
                         to_opacity: out_to_opacity,
-                        dark,
-                        accent,
+                        pal,
                         icons: self.stage_icon_for(h).into_iter().collect(),
                     });
                 }
@@ -7052,8 +7031,7 @@ impl App {
                         radius,
                         from_opacity: in_from_opacity,
                         to_opacity: 1.0,
-                        dark,
-                        accent,
+                        pal,
                         icons: self.stage_icon_for(h).into_iter().collect(),
                     });
                 }
@@ -7667,8 +7645,6 @@ impl App {
                     }
                 };
                 let tilt_y = if self.motion.panel().is_none() { 0.0 } else { base_tilt * (1.0 - inward) };
-                let acc = self.st.pal.accent;
-                let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
                 let spec = smooth_compose::DragPreviewSpec {
                     source_hwnd: src_h,
                     crop: self.stage_mgr.remembered_geometry(src_h).map(|g| g.insets),
@@ -7678,8 +7654,7 @@ impl App {
                     count: g.windows.len(),
                     radius: (12.0 * self.st.cfg.look.corners * s.scale).clamp(8.0, 16.0),
                     scale: s.scale,
-                    dark: self.st.pal.dark,
-                    accent,
+                    pal: self.st.pal,
                     icons: self.stage_icons_for_group(&g.windows),
                 };
                 self.stage_host.clear_drag_except(dest_mon);
@@ -7692,7 +7667,7 @@ impl App {
                     };
                     let zone = rect(zx, pad_y, sw, (m.h as f32 - pad_y * 2.0).max(160.0));
                     let rad = (14.0 * self.st.cfg.look.corners * s.scale).clamp(10.0, 18.0);
-                    self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, accent, self.st.pal.dark);
+                    self.stage_host.show_drop_zone(&self.gfx, &m, side, bar_hwnd, zone, rad, &self.st.pal);
                     // Reveal destination screen's auto-hidden strip while hovering over its drop zone so
                     // the user can see the cards already parked there!
                     if self.stage_reveal != Some(dest_mon) {
@@ -7946,9 +7921,7 @@ impl App {
             self.stage_host.hide_all();
             return;
         }
-        let acc = self.st.pal.accent;
-        let accent = ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8);
-        let dark = self.st.pal.dark;
+        let pal = self.st.pal;
         let radius = 12.0 * self.st.cfg.look.corners;
         let reduce_motion = self.motion.panel().is_none();
         let anim_dur = self.stage_hover_duration();
@@ -7994,8 +7967,7 @@ impl App {
                 side: cfg.side,
                 visible,
                 edge_peek,
-                dark,
-                accent,
+                pal,
                 radius,
                 reduce_motion,
                 keep_shown_if_empty,

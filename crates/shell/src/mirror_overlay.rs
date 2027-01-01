@@ -1,930 +1,681 @@
-//! Attached companion overlay for the live `"Phone Mirroring"` (`smoove-mirror.exe`) window:
-//! - Floating top-right burger button (`☰`) anchored to the mirror window
-//! - Slide-out companion sidebar with mouse-clickable remote controls, view toggles, resize snaps,
-//!   and all official `Genymobile/scrcpy` keyboard shortcuts (clickable too!)
-//! - Automatic single-entry Lockscreen Passcode overlay when Android locks / goes black
-//!   (type PIN/password once → press Enter → wakes, swipes, sends directly to Android, and swaps straight to the live unlocked screen).
+//! What goes along with the window of a mirrored phone, in the same glass as the rest:
+//! - a button at its top right, which opens a panel beside it
+//! - the panel: keys of the phone, sizes of the window, and shortcuts of `scrcpy` to click
+//! - a place for the PIN when the phone is locked: type it once, press Enter, and the phone is open
 //!
-//! Runs on a dedicated lightweight Win32 thread ONLY while `"Phone Mirroring"` is open — 0% CPU and 0 RAM at rest.
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+//! All of it exists only while a phone is mirrored.
+use crate::jobs::{Link, Msg};
+use crate::skin::{text, Pane, Skin};
+use crate::ui::g;
+use smooth_compose::{Align, Gfx, Painter};
+use smooth_core::i18n::tr;
+use smooth_core::{rect, Rect};
+use smooth_platform::clipboard;
+use smooth_platform::scrcpy::{self, MirrorSize};
+use smooth_platform::util::hwnd;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static STOP_REQ: AtomicBool = AtomicBool::new(false);
-static DARK_MODE: AtomicBool = AtomicBool::new(true);
-static ACCENT_BGR: AtomicU32 = AtomicU32::new(0x00FF_840A); // BGR
-static ORIG_EDIT_PROC: AtomicIsize = AtomicIsize::new(0);
-
-const CLASS_BURGER: PCWSTR = w!("SmooveMirrorBurger");
-const CLASS_DRAWER: PCWSTR = w!("SmooveMirrorDrawer");
-const CLASS_UNLOCK: PCWSTR = w!("SmooveMirrorUnlock");
 const TIMER_TRACK: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
-const ID_PIN_EDIT: usize = 101;
-const ID_PIN_BTN: usize = 102;
-const ID_PIN_CLOSE: usize = 103;
+/// What `WM_CHAR` says for Ctrl + V.
+const CTRL_V: u32 = 0x16;
+/// The longest PIN or password, in bytes: room for it is made once, so that no copy of it stays behind.
+const MOST: usize = 120;
 
-const BURGER_SZ: i32 = 30;
-const DRAWER_W: i32 = 276;
-const DRAWER_H: i32 = 556;
-const UNLOCK_W: i32 = 286;
-const UNLOCK_H: i32 = 122;
+const BURGER: f32 = 32.0;
+const PAD: f32 = 14.0;
+const ROW: f32 = 32.0;
+const GAP: f32 = 6.0;
+const DRAWER_W: f32 = 336.0;
+const UNLOCK: (f32, f32) = (384.0, 104.0);
+const RADIUS: f32 = 20.0;
 
-#[derive(Clone)]
-struct HitAction {
-    rect: RECT,
-    label: &'static str,
-    keys: &'static str,
-    kind: ActionKind,
-}
+/// Shortcuts that no button of the panel stands for: the keys, what they do, the key itself and whether Shift goes with it.
+const SHORTCUTS: [(&str, &str, u8, bool); 7] = [
+    ("Alt + F", "Toggle fullscreen", b'F', false),
+    ("Alt + O", "Turn phone screen off", b'O', false),
+    ("Alt + Shift + O", "Turn phone screen on", b'O', true),
+    ("Alt + R", "Rotate device screen", b'R', false),
+    ("Alt + G", "Resize window to 1:1", b'G', false),
+    ("Alt + W", "Remove black borders", b'W', false),
+    ("Alt + V", "Paste PC clipboard", b'V', false),
+];
 
-#[derive(Clone, Copy)]
-enum ActionKind {
-    CloseDrawer,
-    AdbKey(u32),
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Do {
+    Close,
+    Key(u32),
     Notifications,
     SendFiles,
-    Resize(smooth_platform::scrcpy::MirrorSize),
-    ToggleTopmost,
-    OpenUnlock,
+    Resize(MirrorSize),
+    Topmost,
+    Unlock,
     Shortcut(u16, bool),
 }
 
-struct OverlayState {
+#[derive(Clone)]
+struct Item {
+    r: Rect,
+    label: &'static str,
+    keys: &'static str,
+    act: Do,
+}
+
+/// What is on the panel, and how high that makes it.
+fn items() -> (Vec<Item>, f32) {
+    let mut out = vec![Item { r: rect(DRAWER_W - 8.0 - ROW, 8.0, ROW, ROW), label: "", keys: "", act: Do::Close }];
+    let mut a = rect(PAD, 48.0, DRAWER_W - PAD * 2.0, 2000.0);
+    let rows = [
+        [(tr("Back"), Do::Key(4)), (tr("Home"), Do::Key(3)), (tr("Apps"), Do::Key(187))],
+        [(tr("Power"), Do::Key(26)), (tr("Shade"), Do::Notifications), (tr("Send file"), Do::SendFiles)],
+        [("Vol -", Do::Key(25)), ("Vol +", Do::Key(24)), (tr("Unlock"), Do::Unlock)],
+    ];
+    for row in rows {
+        for (r, (label, act)) in a.cut_top(ROW).columns(3, GAP).into_iter().zip(row) {
+            out.push(Item { r, label, keys: "", act });
+        }
+        a.cut_top(GAP);
+    }
+    let mut row = a.cut_top(ROW);
+    for (label, size) in [("S", MirrorSize::Compact), ("M", MirrorSize::Medium), ("L", MirrorSize::Large)] {
+        out.push(Item { r: row.cut_left(46.0), label, keys: "", act: Do::Resize(size) });
+        row.cut_left(GAP);
+    }
+    out.push(Item { r: row, label: tr("On top"), keys: "", act: Do::Topmost });
+    a.cut_top(GAP * 2.0);
+    for (keys, label, vk, shift) in SHORTCUTS {
+        out.push(Item { r: a.cut_top(ROW), label: tr(label), keys, act: Do::Shortcut(vk as u16, shift) });
+    }
+    (out, a.y + PAD)
+}
+fn hit(items: &[Item], (x, y): (f32, f32)) -> Option<usize> {
+    items.iter().position(|i| i.r.contains(x, y))
+}
+
+fn draw_burger(p: &Painter, skin: &Skin, open: bool, hovered: bool) {
+    let c = &skin.pal;
+    let a = p.area();
+    if open || hovered {
+        p.fill(a, 11.0, if open { c.accent } else { c.glow });
+    }
+    p.icon(g::MENU, a, 15.0, if open { c.on_accent } else { c.text });
+}
+
+fn draw_drawer(p: &Painter, skin: &Skin, items: &[Item], hovered: Option<usize>, topmost: bool) {
+    let c = &skin.pal;
+    text(p, tr("Phone Mirroring"), rect(PAD + 2.0, 8.0, DRAWER_W - 80.0, ROW), 14.0, 600, Align::Left, c.text);
+    for (n, i) in items.iter().enumerate() {
+        let on = i.act == Do::Topmost && topmost;
+        if i.keys.is_empty() && i.act != Do::Close {
+            p.fill(i.r, 11.0, if on { c.accent } else { c.track });
+        }
+        if hovered == Some(n) {
+            p.fill(i.r, 11.0, c.glow);
+        }
+        if i.act == Do::Close {
+            p.icon(g::CLOSE, i.r, 12.0, c.dim);
+        } else if i.keys.is_empty() {
+            text(p, i.label, i.r.inset(4.0, 0.0), 12.0, 600, Align::Center, if on { c.on_accent } else { c.text });
+        } else {
+            let mut r = i.r.inset(6.0, 0.0);
+            let key = r.cut_left(104.0);
+            let w = p.measure(i.keys, 11.5, 600) + 14.0;
+            p.fill(rect(key.x, key.cy() - 11.0, w, 22.0), 7.0, c.well);
+            text(p, i.keys, rect(key.x, key.y, w, key.h), 11.5, 600, Align::Center, c.accent);
+            text(p, i.label, r, 12.5, 400, Align::Left, c.text);
+        }
+    }
+}
+
+/// The places of the cross, the field and the button.
+fn unlock_places(button: f32) -> [Rect; 3] {
+    let mut row = rect(PAD, 56.0, UNLOCK.0 - PAD * 2.0, 34.0);
+    let send = row.cut_right(button);
+    row.cut_right(GAP);
+    [rect(UNLOCK.0 - 8.0 - ROW, 8.0, ROW, ROW), row, send]
+}
+/// `typed`: how many signs; what they are is never shown.
+fn draw_unlock(p: &Painter, skin: &Skin, places: &[Rect; 3], typed: usize, hovered: Option<usize>) {
+    let c = &skin.pal;
+    let [cross, field, send] = *places;
+    p.icon(g::LOCK, rect(PAD, 14.0, 18.0, 20.0), 15.0, c.accent);
+    text(p, tr("Locked"), rect(PAD + 26.0, 8.0, UNLOCK.0 - 90.0, ROW), 14.0, 600, Align::Left, c.text);
+    p.fill(field, 11.0, c.well);
+    p.stroke(field, 11.0, 1.5, c.accent);
+    let inner = field.inset(12.0, 0.0);
+    if typed == 0 {
+        text(p, tr("PIN or password (never saved)"), rect(inner.x + 4.0, inner.y, inner.w, inner.h), 12.0, 400, Align::Left, c.faint);
+    }
+    let step = 11.0;
+    let fits = ((inner.w - 6.0) / step) as usize;
+    for n in 0..typed.min(fits) {
+        p.circle(inner.x + 4.0 + n as f32 * step, inner.cy(), 3.2, c.text);
+    }
+    let caret = if typed == 0 { inner.x - 2.0 } else { inner.x + 1.0 + typed.min(fits) as f32 * step };
+    p.fill(rect(caret, inner.cy() - 8.0, 1.5, 16.0), 0.7, c.accent);
+    p.fill(send, 11.0, c.accent);
+    text(p, tr("Unlock"), send.inset(6.0, 0.0), 12.5, 600, Align::Center, c.on_accent);
+    for (n, r) in [(0, cross), (2, send)] {
+        if hovered == Some(n) {
+            p.fill(r, 11.0, c.glow);
+        }
+    }
+    p.icon(g::CLOSE, cross, 12.0, c.dim);
+}
+
+/// For pictures of it: its size, and what is on it, drawn at `to`.
+pub fn sample(p: Option<&mut Painter>, skin: &Skin, name: &str, to: Option<Rect>) -> (f32, f32) {
+    let (list, h) = items();
+    let size = match name {
+        "mirror-button" => (BURGER, BURGER),
+        "mirror-panel" => (DRAWER_W, h),
+        _ => UNLOCK,
+    };
+    if let (Some(p), Some(r)) = (p, to) {
+        p.inner(r, |p| match name {
+            "mirror-button" => draw_burger(p, skin, false, false),
+            "mirror-panel" => draw_drawer(p, skin, &list, Some(3), true),
+            _ => draw_unlock(p, skin, &unlock_places(p.measure(tr("Unlock"), 12.5, 600) + 26.0), if name == "mirror-typed" { 6 } else { 0 }, None),
+        });
+    }
+    size
+}
+
+struct Frame {
+    gfx: Rc<Gfx>,
+    skin: Skin,
+    scale: f32,
     mirror: HWND,
     serial: String,
-    burger: HWND,
-    drawer: HWND,
-    unlock: HWND,
-    pin_edit: HWND,
+    burger: Pane,
+    drawer: Pane,
+    unlock: Pane,
+    items: Vec<Item>,
+    height: f32,
+    places: [Rect; 3],
+    /// What was typed. Wiped as soon as it is used.
+    pin: String,
     drawer_open: bool,
     topmost: bool,
-    locked_now: Arc<AtomicBool>,
-    unlock_dismissed_for_cycle: bool,
-    unlock_forced: bool,
+    locked: Arc<AtomicBool>,
+    /// The PIN is not wanted while the phone stays locked this time.
+    dismissed: bool,
+    forced: bool,
     unlock_shown: bool,
     hover_burger: bool,
-    hover_drawer_idx: Option<usize>,
-    drawer_items: Vec<HitAction>,
-    last_rect: RECT,
-    font_ui: HFONT,
-    font_bold: HFONT,
-    font_small: HFONT,
-    bg_brush: HBRUSH,
+    hover_drawer: Option<usize>,
+    hover_unlock: Option<usize>,
+    /// Ends the thread that asks whether the phone is locked.
+    ended: Arc<AtomicBool>,
+}
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.ended.store(true, Relaxed);
+        wipe(&mut self.pin);
+    }
 }
 
 thread_local! {
-    static STATE: RefCell<Option<OverlayState>> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<Frame>> = const { RefCell::new(None) };
+    static LINK: RefCell<Option<Link>> = const { RefCell::new(None) };
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-fn pack_bgr((r, g, b): (u8, u8, u8)) -> u32 {
-    (b as u32) << 16 | (g as u32) << 8 | (r as u32)
+fn with<R>(f: impl FnOnce(&mut Frame) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
+}
+fn wipe(s: &mut String) {
+    // Zeros are still text.
+    unsafe { s.as_bytes_mut() }.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
+    s.clear();
 }
 
-fn theme_colors() -> (COLORREF, COLORREF, COLORREF, COLORREF, COLORREF, COLORREF) {
-    let dark = DARK_MODE.load(Ordering::Relaxed);
-    let accent = COLORREF(ACCENT_BGR.load(Ordering::Relaxed));
-    if dark {
-        (
-            COLORREF(0x001E_1C1A), // bg
-            COLORREF(0x002B_2826), // card/well
-            COLORREF(0x003B_3734), // hover
-            COLORREF(0x00F6_F6F8), // text
-            COLORREF(0x00A8_A4A0), // dim
-            accent,
-        )
-    } else {
-        (
-            COLORREF(0x00F6_F6F8), // bg
-            COLORREF(0x00E8_E8EC), // card/well
-            COLORREF(0x00DC_DCE2), // hover
-            COLORREF(0x0018_181B), // text
-            COLORREF(0x0060_6068), // dim
-            accent,
-        )
+impl Frame {
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+    fn size(&self, (w, h): (f32, f32)) -> (i32, i32) {
+        (self.px(w), self.px(h))
+    }
+    fn paint_burger(&self) {
+        let _ = self.burger.paint(self.size((BURGER, BURGER)), 11.0 * self.skin.corners * self.scale, self.scale, |p| draw_burger(p, &self.skin, self.drawer_open, self.hover_burger));
+    }
+    fn paint_drawer(&self) {
+        let _ =
+            self.drawer.paint(self.size((DRAWER_W, self.height)), RADIUS * self.skin.corners * self.scale, self.scale, |p| draw_drawer(p, &self.skin, &self.items, self.hover_drawer, self.topmost));
+    }
+    fn paint_unlock(&self) {
+        let _ = self.unlock.paint(self.size(UNLOCK), RADIUS * self.skin.corners * self.scale, self.scale, |p| draw_unlock(p, &self.skin, &self.places, self.pin.chars().count(), self.hover_unlock));
+    }
+    /// The language, the colours or the size may have changed.
+    fn restyle(&mut self) {
+        (self.items, self.height) = items();
+        self.places = unlock_places(self.gfx.shared.measure(tr("Unlock"), 12.5, 600, None).0 + 26.0);
+        for w in [&self.burger, &self.drawer, &self.unlock] {
+            let _ = w.style(&self.skin);
+        }
+        self.paint_burger();
+        self.paint_drawer();
+        self.paint_unlock();
+    }
+    fn at(&self, l: LPARAM) -> (f32, f32) {
+        let (x, y) = ((l.0 & 0xffff) as i16 as f32, ((l.0 >> 16) & 0xffff) as i16 as f32);
+        (x / self.scale, y / self.scale)
     }
 }
 
-/// Update live theme & accent colors used by the companion overlay.
-pub fn update_theme(dark: bool, accent_rgb: (u8, u8, u8)) {
-    DARK_MODE.store(dark, Ordering::Relaxed);
-    ACCENT_BGR.store(pack_bgr(accent_rgb), Ordering::Relaxed);
+/// How large Smoove is on the screen with that window.
+fn scale_at(r: &RECT) -> f32 {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let all = smooth_platform::util::monitors();
+    all.iter().find(|m| x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h).or(all.first()).map_or(1.0, |m| m.scale)
 }
 
-/// Signal the companion overlay thread (if running) to shut down cleanly.
+/// Colours, glass or corners have changed.
+pub fn restyle(skin: Skin) {
+    with(|s| {
+        s.skin = skin;
+        s.restyle();
+    });
+}
 pub fn stop() {
-    STOP_REQ.store(true, Ordering::Relaxed);
+    ASKED.set(None);
+    let gone = STATE.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.take()));
+    // Its windows send messages while they go.
+    drop(gone);
 }
-
-/// Ensure the attached burger-menu + single-entry Lockscreen overlay is running for the live `"Phone Mirroring"` window.
-pub fn ensure_attached(serial: String, dark: bool, accent_rgb: (u8, u8, u8)) {
-    update_theme(dark, accent_rgb);
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    STOP_REQ.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("mirror-overlay".into()).spawn(move || {
-        run_overlay_thread(serial);
-        RUNNING.store(false, Ordering::SeqCst);
+/// The window of the phone is on its way; `Msg::Mirror` says when it is there.
+pub fn wait(link: &Link, serial: String) {
+    LINK.set(Some(link.clone()));
+    ASKED.set(Some(Instant::now()));
+    look_for_it(link.clone(), serial);
+}
+fn look_for_it(link: Link, serial: String) {
+    smooth_platform::util::thread("mirror-wait", move || {
+        for _ in 0..45 {
+            if let Some(h) = scrcpy::find_mirror_hwnd() {
+                return link.send(Msg::Mirror(serial, h));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
     });
 }
 
-fn run_overlay_thread(serial: String) {
-    // Wait briefly for scrcpy to create its `"Phone Mirroring"` window.
-    let mut mirror_raw = None;
-    for _ in 0..45 {
-        if STOP_REQ.load(Ordering::Relaxed) {
-            return;
+/// It is there.
+pub fn open(gfx: &Rc<Gfx>, skin: Skin, serial: String, mirror: isize) {
+    let same = with(|s| {
+        let same = s.mirror == hwnd(mirror) && s.serial == serial;
+        if same {
+            s.skin = skin;
+            s.restyle();
         }
-        if let Some(h) = smooth_platform::scrcpy::find_mirror_hwnd() {
-            mirror_raw = Some(h);
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        same
+    });
+    if same == Some(true) {
+        return;
     }
-    let Some(mirror_id) = mirror_raw else { return };
-    let mirror = HWND(mirror_id as _);
-
-    let locked_flag = Arc::new(AtomicBool::new(false));
-    let poller_stop = Arc::new(AtomicBool::new(false));
-    // Background lock-state monitor ONLY while Phone Mirroring window is alive!
-    {
-        let lf = locked_flag.clone();
-        let ps = poller_stop.clone();
-        let ser = serial.clone();
-        let _ = std::thread::Builder::new().name("mirror-lock-watch".into()).spawn(move || {
-            while !ps.load(Ordering::Relaxed) && !STOP_REQ.load(Ordering::Relaxed) {
-                if smooth_platform::scrcpy::find_mirror_hwnd().is_none() {
-                    break;
-                }
-                let locked = if ser.is_empty() { false } else { smooth_platform::scrcpy::is_device_locked(&ser) };
-                lf.store(locked, Ordering::Relaxed);
-                for _ in 0..12 {
-                    if ps.load(Ordering::Relaxed) || STOP_REQ.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-            }
-        });
-    }
-
+    let asked = ASKED.get();
+    stop();
+    ASKED.set(asked);
+    let made = (|| -> Result<Frame> {
+        let quiet = WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+        Ok(Frame {
+            gfx: gfx.clone(),
+            skin,
+            scale: 1.0,
+            mirror: hwnd(mirror),
+            burger: Pane::new(gfx, w!("SmooveMirrorBurger"), Some(burger_proc), quiet, (1, 1))?,
+            drawer: Pane::new(gfx, w!("SmooveMirrorDrawer"), Some(drawer_proc), quiet, (1, 1))?,
+            unlock: Pane::new(gfx, w!("SmooveMirrorUnlock"), Some(unlock_proc), WS_EX_TOPMOST, (1, 1))?,
+            items: vec![],
+            height: 0.0,
+            places: unlock_places(0.0),
+            pin: String::with_capacity(MOST * 4),
+            drawer_open: false,
+            topmost: false,
+            locked: Default::default(),
+            dismissed: false,
+            forced: false,
+            unlock_shown: false,
+            hover_burger: false,
+            hover_drawer: None,
+            hover_unlock: None,
+            ended: Default::default(),
+            serial: serial.clone(),
+        })
+    })();
+    let mut s = match made {
+        Ok(s) => s,
+        Err(e) => return eprintln!("no frame for the phone: {e}"),
+    };
+    let mut r = RECT::default();
     unsafe {
-        let hi = match GetModuleHandleW(None) {
-            Ok(h) => h,
-            Err(_) => {
-                poller_stop.store(true, Ordering::Relaxed);
-                return;
+        let _ = GetWindowRect(s.mirror, &mut r);
+    }
+    s.scale = scale_at(&r);
+    s.restyle();
+    if !serial.is_empty() {
+        let (locked, ended) = (s.locked.clone(), s.ended.clone());
+        smooth_platform::util::thread("mirror-lock-watch", move || {
+            while !ended.load(Relaxed) {
+                locked.store(scrcpy::is_device_locked(&serial), Relaxed);
+                for _ in 0..12 {
+                    if ended.load(Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
-        };
-
-        register_class(hi.into(), CLASS_BURGER, Some(burger_proc));
-        register_class(hi.into(), CLASS_DRAWER, Some(drawer_proc));
-        register_class(hi.into(), CLASS_UNLOCK, Some(unlock_proc));
-
-        let ex_noact = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-        let ex_act = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-        let Ok(burger) = CreateWindowExW(ex_noact, CLASS_BURGER, w!(""), WS_POPUP, 0, 0, BURGER_SZ, BURGER_SZ, None, None, Some(hi.into()), None) else {
-            poller_stop.store(true, Ordering::Relaxed);
-            return;
-        };
-        let Ok(drawer) = CreateWindowExW(ex_noact, CLASS_DRAWER, w!(""), WS_POPUP, 0, 0, DRAWER_W, DRAWER_H, None, None, Some(hi.into()), None) else {
-            let _ = DestroyWindow(burger);
-            poller_stop.store(true, Ordering::Relaxed);
-            return;
-        };
-        let Ok(unlock) = CreateWindowExW(ex_act, CLASS_UNLOCK, w!(""), WS_POPUP, 0, 0, UNLOCK_W, UNLOCK_H, None, None, Some(hi.into()), None) else {
-            let _ = DestroyWindow(burger);
-            let _ = DestroyWindow(drawer);
-            poller_stop.store(true, Ordering::Relaxed);
-            return;
-        };
-
-        for w in [burger, drawer, unlock] {
-            let round = DWMWCP_ROUND.0 as u32;
-            let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
-            let dark = DARK_MODE.load(Ordering::Relaxed) as u32;
-            let _ = DwmSetWindowAttribute(w, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-        }
-
-        let font_ui = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-        let font_bold = CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-        let font_small = CreateFontW(-11, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-
-        // Native masked password input + Unlock + Close controls inside the single-entry Unlock overlay.
-        let pin_edit = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            w!("EDIT"),
-            w!(""),
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | ES_PASSWORD as u32 | ES_AUTOHSCROLL as u32),
-            16,
-            52,
-            174,
-            28,
-            Some(unlock),
-            Some(HMENU(ID_PIN_EDIT as _)),
-            Some(hi.into()),
-            None,
-        )
-        .unwrap_or(HWND::default());
-        let _ = SendMessageW(pin_edit, WM_SETFONT, Some(WPARAM(font_ui.0 as usize)), Some(LPARAM(1)));
-        let orig = SetWindowLongPtrW(pin_edit, GWLP_WNDPROC, pin_edit_proc as *const () as usize as isize);
-        ORIG_EDIT_PROC.store(orig, Ordering::Release);
-
-        let unlock_btn = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("BUTTON"),
-            w!("Unlock"),
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
-            198,
-            51,
-            72,
-            30,
-            Some(unlock),
-            Some(HMENU(ID_PIN_BTN as _)),
-            Some(hi.into()),
-            None,
-        )
-        .unwrap_or(HWND::default());
-        let _ = SendMessageW(unlock_btn, WM_SETFONT, Some(WPARAM(font_bold.0 as usize)), Some(LPARAM(1)));
-
-        let close_btn = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("BUTTON"),
-            w!("×"),
-            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_PUSHBUTTON as u32),
-            UNLOCK_W - 32,
-            8,
-            22,
-            22,
-            Some(unlock),
-            Some(HMENU(ID_PIN_CLOSE as _)),
-            Some(hi.into()),
-            None,
-        )
-        .unwrap_or(HWND::default());
-        let _ = SendMessageW(close_btn, WM_SETFONT, Some(WPARAM(font_bold.0 as usize)), Some(LPARAM(1)));
-
-        let (bg, ..) = theme_colors();
-        let bg_brush = CreateSolidBrush(bg);
-
-        let items = build_drawer_layout();
-        STATE.with(|s| {
-            *s.borrow_mut() = Some(OverlayState {
-                mirror,
-                serial,
-                burger,
-                drawer,
-                unlock,
-                pin_edit,
-                drawer_open: false,
-                topmost: false,
-                locked_now: locked_flag,
-                unlock_dismissed_for_cycle: false,
-                unlock_forced: false,
-                unlock_shown: false,
-                hover_burger: false,
-                hover_drawer_idx: None,
-                drawer_items: items,
-                last_rect: RECT::default(),
-                font_ui,
-                font_bold,
-                font_small,
-                bg_brush,
-            });
         });
-
-        let _ = SetTimer(Some(burger), TIMER_TRACK, 60, None);
-        sync_positions();
-
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-
-        poller_stop.store(true, Ordering::Relaxed);
-        let st = STATE.with(|s| s.borrow_mut().take());
-        if let Some(st) = st {
-            let _ = KillTimer(Some(st.burger), TIMER_TRACK);
-            let _ = DestroyWindow(st.unlock);
-            let _ = DestroyWindow(st.drawer);
-            let _ = DestroyWindow(st.burger);
-            let _ = DeleteObject(st.font_ui.into());
-            let _ = DeleteObject(st.font_bold.into());
-            let _ = DeleteObject(st.font_small.into());
-            let _ = DeleteObject(st.bg_brush.into());
-        }
-        ORIG_EDIT_PROC.store(0, Ordering::Release);
     }
+    let burger = hwnd(s.burger.win);
+    STATE.set(Some(s));
+    unsafe {
+        SetTimer(Some(burger), TIMER_TRACK, 60, None);
+    }
+    sync_positions();
 }
 
-unsafe fn draw_str(hdc: HDC, s: &str, r: &mut RECT, flags: DRAW_TEXT_FORMAT) {
-    let mut wide: Vec<u16> = s.encode_utf16().collect();
-    DrawTextW(hdc, &mut wide, r, flags);
-}
-
-unsafe fn register_class(hi: windows::Win32::Foundation::HINSTANCE, name: PCWSTR, proc: WNDPROC) {
-    let wc = WNDCLASSW { hInstance: hi, lpszClassName: name, lpfnWndProc: proc, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
-    let _ = RegisterClassW(&wc);
-}
-
-fn build_drawer_layout() -> Vec<HitAction> {
-    let mut items = Vec::new();
-    // Close button in header
-    items.push(HitAction { rect: RECT { left: DRAWER_W - 36, top: 10, right: DRAWER_W - 10, bottom: 34 }, label: "×", keys: "", kind: ActionKind::CloseDrawer });
-
-    // Row 1: Android nav buttons
-    let row1: [(&str, ActionKind); 4] = [("Back", ActionKind::AdbKey(4)), ("Home", ActionKind::AdbKey(3)), ("Apps", ActionKind::AdbKey(187)), ("Power", ActionKind::AdbKey(26))];
-    let bw = (DRAWER_W - 24 - 18) / 4;
-    for (i, (lbl, kind)) in row1.into_iter().enumerate() {
-        let x = 12 + i as i32 * (bw + 6);
-        items.push(HitAction { rect: RECT { left: x, top: 44, right: x + bw, bottom: 72 }, label: lbl, keys: "", kind });
-    }
-
-    // Row 2: Media / Shade / Files
-    let row2: [(&str, ActionKind); 4] = [("Vol −", ActionKind::AdbKey(25)), ("Vol +", ActionKind::AdbKey(24)), ("Shade", ActionKind::Notifications), ("Send", ActionKind::SendFiles)];
-    for (i, (lbl, kind)) in row2.into_iter().enumerate() {
-        let x = 12 + i as i32 * (bw + 6);
-        items.push(HitAction { rect: RECT { left: x, top: 78, right: x + bw, bottom: 106 }, label: lbl, keys: "", kind });
-    }
-
-    // Row 3: Window size + On Top + Unlock
-    let row3: [(&str, ActionKind); 5] = [
-        ("S", ActionKind::Resize(smooth_platform::scrcpy::MirrorSize::Compact)),
-        ("M", ActionKind::Resize(smooth_platform::scrcpy::MirrorSize::Medium)),
-        ("L", ActionKind::Resize(smooth_platform::scrcpy::MirrorSize::Large)),
-        ("On Top", ActionKind::ToggleTopmost),
-        ("Unlock", ActionKind::OpenUnlock),
-    ];
-    let widths = [32, 32, 32, 72, 60];
-    let mut rx = 12;
-    for ((lbl, kind), w) in row3.into_iter().zip(widths) {
-        items.push(HitAction { rect: RECT { left: rx, top: 116, right: rx + w, bottom: 144 }, label: lbl, keys: "", kind });
-        rx += w + 6;
-    }
-
-    // Official Genymobile/scrcpy keyboard shortcuts (all clickable with mouse!)
-    let shortcuts: [(&str, &str, u16, bool); 14] = [
-        ("Alt+F", "Fullscreen", b'F' as u16, false),
-        ("Alt+H", "Home", b'H' as u16, false),
-        ("Alt+B", "Back", b'B' as u16, false),
-        ("Alt+S", "App switch", b'S' as u16, false),
-        ("Alt+O", "Turn screen off", b'O' as u16, false),
-        ("Alt+Shift+O", "Turn screen on", b'O' as u16, true),
-        ("Alt+P", "Power", b'P' as u16, false),
-        ("Alt+↑", "Volume up", VK_UP.0, false),
-        ("Alt+↓", "Volume down", VK_DOWN.0, false),
-        ("Alt+N", "Notifications", b'N' as u16, false),
-        ("Alt+R", "Rotate screen", b'R' as u16, false),
-        ("Alt+G", "Resize 1:1", b'G' as u16, false),
-        ("Alt+W", "Fit borders", b'W' as u16, false),
-        ("Alt+V", "Paste to phone", b'V' as u16, false),
-    ];
-    let mut y = 174;
-    for (keys, lbl, vk, shift) in shortcuts {
-        items.push(HitAction { rect: RECT { left: 12, top: y, right: DRAWER_W - 12, bottom: y + 25 }, label: lbl, keys, kind: ActionKind::Shortcut(vk, shift) });
-        y += 27;
-    }
-    items
-}
-
-enum SyncAction {
-    Quit,
-    Hide { burger: HWND, drawer: HWND, unlock: Option<HWND> },
-    Place { burger: HWND, drawer: HWND, unlock: HWND, pin_edit: HWND, bx: i32, by: i32, moved: bool, drawer_pos: Option<(i32, i32)>, unlock_op: UnlockOp },
-}
-
-enum UnlockOp {
-    Keep,
-    Show { x: i32, y: i32, just_opened: bool },
-    Hide,
+struct Plan {
+    wins: [HWND; 3],
+    burger: Option<(i32, i32)>,
+    drawer: Option<(i32, i32)>,
+    /// `None`: leave it as it is.
+    unlock: Option<Option<(i32, i32)>>,
+    opened: bool,
 }
 
 fn sync_positions() {
-    // Compute the entire layout & mutate `STATE` WITHOUT holding `RefCell` across ANY Win32 call
-    // that dispatches synchronous messages (`SetWindowPos`, `ShowWindow`, `SetForegroundWindow`, `SetFocus`, etc.).
-    let plan: Option<SyncAction> = STATE.with(|cell| {
-        let mut guard = cell.try_borrow_mut().ok()?;
-        let st = guard.as_mut()?;
-        unsafe {
-            if STOP_REQ.load(Ordering::Relaxed) || !IsWindow(Some(st.mirror)).as_bool() {
-                return Some(SyncAction::Quit);
-            }
-            let minimized = IsIconic(st.mirror).as_bool() || !IsWindowVisible(st.mirror).as_bool();
-            let fg = GetForegroundWindow();
-            let mirror_related = fg == st.mirror || fg == st.burger || fg == st.drawer || fg == st.unlock || GetParent(fg).ok() == Some(st.unlock);
-            if minimized || (!mirror_related && !st.topmost && !st.drawer_open && !st.unlock_shown) {
-                let hide_unlock = if minimized {
-                    st.unlock_shown = false;
-                    Some(st.unlock)
-                } else {
-                    None
-                };
-                return Some(SyncAction::Hide { burger: st.burger, drawer: st.drawer, unlock: hide_unlock });
-            }
-
-            let mut rc = RECT::default();
-            if GetWindowRect(st.mirror, &mut rc).is_err() {
-                return None;
-            }
-            let moved = rc != st.last_rect;
-            st.last_rect = rc;
-
-            let bx = (rc.right - BURGER_SZ - 14).max(rc.left + 8);
-            let by = rc.top + 38;
-
-            let drawer_pos = if st.drawer_open {
-                let mon_w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1920);
-                let mon_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                let dx = if rc.right + 8 + DRAWER_W <= mon_x + mon_w { rc.right + 8 } else { (rc.left - DRAWER_W - 8).max(mon_x + 8) };
-                let dy = rc.top.max(8);
-                Some((dx, dy))
-            } else {
-                None
+    // Nothing is borrowed while windows are moved: that sends messages back here.
+    let plan = with(|s| unsafe {
+        if !IsWindow(Some(s.mirror)).as_bool() {
+            return Err(s.serial.clone());
+        }
+        let wins = [hwnd(s.burger.win), hwnd(s.drawer.win), hwnd(s.unlock.win)];
+        let minimized = IsIconic(s.mirror).as_bool() || !IsWindowVisible(s.mirror).as_bool();
+        let front = GetForegroundWindow();
+        let ours = front == s.mirror || wins.contains(&front);
+        let mut r = RECT::default();
+        if minimized || (!ours && !s.topmost && !s.drawer_open && !s.unlock_shown) || GetWindowRect(s.mirror, &mut r).is_err() {
+            s.unlock_shown &= !minimized;
+            return Ok(Plan { wins, burger: None, drawer: None, unlock: minimized.then_some(None), opened: false });
+        }
+        let scale = scale_at(&r);
+        if scale != s.scale || s.burger.stale() {
+            s.scale = scale;
+            s.restyle();
+        }
+        let (size, gap) = (s.px(BURGER), s.px(8.0));
+        let burger = ((r.right - size - s.px(14.0)).max(r.left + gap), r.top + s.px(38.0));
+        let drawer = s.drawer_open.then(|| {
+            let (w, h) = s.size((DRAWER_W, s.height));
+            let (mid, all) = ((r.left + r.right) / 2, smooth_platform::util::monitors());
+            let m = all.iter().find(|m| mid >= m.x && mid < m.x + m.w && r.top < m.y + m.h && r.bottom > m.y);
+            let (left, right, top, bottom) = m.map_or((i32::MIN / 2, i32::MAX / 2, 0, i32::MAX / 2), |m| (m.x, m.x + m.w, m.y, m.y + m.h));
+            // Beside the phone, or on it when there is no room.
+            let x = match r.right + gap + w <= right {
+                true => r.right + gap,
+                false if r.left - gap - w >= left => r.left - gap - w,
+                false => right - gap - w,
             };
-
-            let locked = st.locked_now.load(Ordering::Relaxed);
-            if !locked {
-                st.unlock_dismissed_for_cycle = false;
+            (x, r.top.min(bottom - gap - h).max(top + gap))
+        });
+        let locked = s.locked.load(Relaxed);
+        s.dismissed &= locked;
+        let want = (locked && !s.dismissed) || s.forced;
+        let was = std::mem::replace(&mut s.unlock_shown, want);
+        let unlock = match want {
+            true => {
+                let (w, h) = s.size(UNLOCK);
+                Some(Some((r.left + (r.right - r.left - w) / 2, r.top + (r.bottom - r.top - h) / 2)))
             }
-            let want_unlock = (locked && !st.unlock_dismissed_for_cycle) || st.unlock_forced;
-            let unlock_op = if want_unlock {
-                let ux = rc.left + ((rc.right - rc.left) - UNLOCK_W) / 2;
-                let uy = rc.top + ((rc.bottom - rc.top) - UNLOCK_H) / 2;
-                let just_opened = !st.unlock_shown;
-                st.unlock_shown = true;
-                UnlockOp::Show { x: ux, y: uy, just_opened }
-            } else if st.unlock_shown {
-                st.unlock_shown = false;
-                UnlockOp::Hide
-            } else {
-                UnlockOp::Keep
-            };
-
-            Some(SyncAction::Place { burger: st.burger, drawer: st.drawer, unlock: st.unlock, pin_edit: st.pin_edit, bx, by, moved, drawer_pos, unlock_op })
+            false => was.then_some(None),
+        };
+        if was && !want {
+            wipe(&mut s.pin);
+            s.paint_unlock();
         }
+        Ok(Plan { wins, burger: Some(burger), drawer, unlock, opened: want && !was })
     });
-
-    // All `STATE` borrows are now dropped — safe to invoke Win32 windowing calls freely!
-    let Some(plan) = plan else { return };
-    unsafe {
-        match plan {
-            SyncAction::Quit => PostQuitMessage(0),
-            SyncAction::Hide { burger, drawer, unlock } => {
-                let _ = ShowWindow(burger, SW_HIDE);
-                let _ = ShowWindow(drawer, SW_HIDE);
-                if let Some(u) = unlock {
-                    let _ = ShowWindow(u, SW_HIDE);
-                }
+    let plan = match plan {
+        Some(Ok(p)) => p,
+        Some(Err(serial)) => {
+            let asked = ASKED.get();
+            stop();
+            // A new one may be on its way: the old one goes first when the phone is mirrored again.
+            if let Some(link) = LINK.with_borrow(|l| l.clone()).filter(|_| asked.is_some_and(|t| t.elapsed() < Duration::from_secs(8))) {
+                look_for_it(link, serial);
             }
-            SyncAction::Place { burger, drawer, unlock, pin_edit, bx, by, moved, drawer_pos, unlock_op } => {
-                let _ = SetWindowPos(burger, Some(HWND_TOPMOST), bx, by, BURGER_SZ, BURGER_SZ, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                if moved {
-                    let _ = InvalidateRect(Some(burger), None, false);
-                }
-                if let Some((dx, dy)) = drawer_pos {
-                    let _ = SetWindowPos(drawer, Some(HWND_TOPMOST), dx, dy, DRAWER_W, DRAWER_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                } else {
-                    let _ = ShowWindow(drawer, SW_HIDE);
-                }
-                match unlock_op {
-                    UnlockOp::Keep => {}
-                    UnlockOp::Show { x, y, just_opened } => {
-                        let flags = if just_opened { SWP_SHOWWINDOW } else { SWP_NOACTIVATE | SWP_SHOWWINDOW };
-                        let _ = SetWindowPos(unlock, Some(HWND_TOPMOST), x, y, UNLOCK_W, UNLOCK_H, flags);
-                        if just_opened {
-                            let _ = SetForegroundWindow(unlock);
-                            let _ = SetFocus(Some(pin_edit));
-                        }
-                    }
-                    UnlockOp::Hide => {
-                        let _ = SetWindowTextW(pin_edit, w!(""));
-                        let _ = ShowWindow(unlock, SW_HIDE);
-                    }
-                }
-            }
+            return;
         }
-    }
-}
-
-fn dismiss_unlock_overlay() {
-    let handles = STATE.with(|cell| {
-        let mut guard = cell.try_borrow_mut().ok()?;
-        let st = guard.as_mut()?;
-        st.unlock_dismissed_for_cycle = true;
-        st.unlock_forced = false;
-        st.unlock_shown = false;
-        Some((st.pin_edit, st.unlock))
-    });
-    if let Some((pin_edit, unlock)) = handles {
-        unsafe {
-            let _ = SetWindowTextW(pin_edit, w!(""));
-            let _ = ShowWindow(unlock, SW_HIDE);
-        }
-    }
-}
-
-fn submit_unlock_pin() {
-    // Grab handles without holding `STATE` across `GetWindowTextW` / `SetWindowTextW` / `ShowWindow`.
-    let handles = STATE.with(|cell| {
-        let guard = cell.try_borrow().ok()?;
-        let st = guard.as_ref()?;
-        Some((st.pin_edit, st.unlock, st.mirror, st.serial.clone()))
-    });
-    let Some((pin_edit, unlock, mirror, serial)) = handles else { return };
-    let mut pin = unsafe {
-        let mut buf = [0u16; 128];
-        let len = GetWindowTextW(pin_edit, &mut buf) as usize;
-        let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
-        let _ = SetWindowTextW(pin_edit, w!(""));
-        buf.fill(0);
-        s
+        None => return,
     };
-    if pin.is_empty() {
-        return;
-    }
-    STATE.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(st) = guard.as_mut() {
-                st.unlock_dismissed_for_cycle = true;
-                st.unlock_forced = false;
-                st.unlock_shown = false;
+    let [burger, drawer, unlock] = plan.wins;
+    let put = |h: HWND, at: Option<(i32, i32)>, flags: SET_WINDOW_POS_FLAGS| unsafe {
+        match at {
+            Some((x, y)) => {
+                let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW | flags);
             }
+            None if IsWindowVisible(h).as_bool() => {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            None => {}
         }
-    });
-    unsafe {
-        let _ = ShowWindow(unlock, SW_HIDE);
-        let _ = SetForegroundWindow(mirror);
+    };
+    put(burger, plan.burger, SWP_NOACTIVATE);
+    put(drawer, plan.drawer, SWP_NOACTIVATE);
+    if let Some(at) = plan.unlock {
+        put(unlock, at, if plan.opened { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOACTIVATE });
     }
-    let mirror_raw = mirror.0 as isize;
-    let _ = std::thread::Builder::new().name("mirror-unlock-send".into()).spawn(move || {
-        let _ = smooth_platform::scrcpy::unlock_with_pin(&serial, &pin);
-        // Zero sensitive bytes out of RAM.
+    if plan.opened {
         unsafe {
-            for b in pin.as_bytes_mut() {
-                std::ptr::write_volatile(b, 0);
-            }
-            let _ = SetForegroundWindow(HWND(mirror_raw as _));
+            let _ = SetForegroundWindow(unlock);
+        }
+    }
+}
+
+/// The PIN is not wanted now.
+fn dismiss() {
+    with(|s| {
+        (s.dismissed, s.forced) = (true, false);
+    });
+    sync_positions();
+}
+
+/// Send it to the phone, and forget it.
+fn submit() {
+    let Some(Some((mut pin, serial, mirror))) = with(|s| {
+        if s.pin.trim().is_empty() {
+            return None;
+        }
+        let pin = std::mem::replace(&mut s.pin, String::with_capacity(MOST * 4));
+        (s.dismissed, s.forced) = (true, false);
+        Some((pin, s.serial.clone(), s.mirror.0 as isize))
+    }) else {
+        return;
+    };
+    sync_positions();
+    unsafe {
+        let _ = SetForegroundWindow(hwnd(mirror));
+    }
+    smooth_platform::util::thread("mirror-unlock-send", move || {
+        let _ = scrcpy::unlock_with_pin(&serial, pin.trim());
+        wipe(&mut pin);
+        unsafe {
+            let _ = SetForegroundWindow(hwnd(mirror));
         }
     });
 }
 
-fn run_drawer_action(kind: ActionKind) {
-    let info = STATE.with(|cell| {
-        let mut guard = cell.try_borrow_mut().ok()?;
-        let st = guard.as_mut()?;
-        let mut toggled_topmost = None;
-        match kind {
-            ActionKind::CloseDrawer => {
-                st.drawer_open = false;
-            }
-            ActionKind::ToggleTopmost => {
-                st.topmost ^= true;
-                toggled_topmost = Some(st.topmost);
-            }
-            ActionKind::OpenUnlock => {
-                st.unlock_forced = true;
-                st.unlock_dismissed_for_cycle = false;
-            }
+fn run(act: Do) {
+    let Some((serial, mirror, topmost)) = with(|s| {
+        match act {
+            Do::Close => s.drawer_open = false,
+            Do::Topmost => s.topmost ^= true,
+            Do::Unlock => (s.forced, s.dismissed) = (true, false),
             _ => {}
         }
-        Some((st.serial.clone(), st.mirror, st.burger, st.drawer, toggled_topmost))
-    });
-    let Some((serial, mirror, burger, drawer, toggled_topmost)) = info else { return };
-
-    match kind {
-        ActionKind::CloseDrawer => unsafe {
-            let _ = ShowWindow(drawer, SW_HIDE);
-            let _ = InvalidateRect(Some(burger), None, false);
-        },
-        ActionKind::ToggleTopmost => {
-            if let Some(on) = toggled_topmost {
-                smooth_platform::scrcpy::set_mirror_topmost(on);
+        if act == Do::Close {
+            s.paint_burger();
+        }
+        s.paint_drawer();
+        (s.serial.clone(), s.mirror.0 as isize, s.topmost)
+    }) else {
+        return;
+    };
+    let phone = |f: fn(&str, u32), code: u32| {
+        if !serial.is_empty() {
+            let serial = serial.clone();
+            smooth_platform::util::thread("mirror-key", move || f(&serial, code));
+        }
+    };
+    match act {
+        Do::Close | Do::Unlock => {}
+        Do::Topmost => {
+            scrcpy::set_mirror_topmost(topmost);
+        }
+        Do::Key(code) => phone(|s, code| drop(scrcpy::send_keyevent(s, code)), code),
+        Do::Notifications => phone(|s, _| drop(scrcpy::expand_notifications(s)), 0),
+        Do::SendFiles if serial.is_empty() => {}
+        Do::SendFiles => smooth_platform::util::thread_sta("mirror-files", move || {
+            let paths = smooth_platform::files::pick_any_files();
+            if !paths.is_empty() {
+                let _ = scrcpy::push_files(&serial, &paths);
             }
+        }),
+        Do::Resize(size) => {
+            let _ = scrcpy::resize_mirror_window(size);
+        }
+        Do::Shortcut(vk, shift) => smooth_platform::util::thread("mirror-key", move || {
+            scrcpy::send_scrcpy_shortcut(vk, shift);
             unsafe {
-                let _ = InvalidateRect(Some(drawer), None, false);
+                let _ = SetForegroundWindow(hwnd(mirror));
             }
-        }
-        ActionKind::OpenUnlock => sync_positions(),
-        ActionKind::AdbKey(code) => {
-            if !serial.is_empty() {
-                let _ = std::thread::spawn(move || {
-                    let _ = smooth_platform::scrcpy::send_keyevent(&serial, code);
-                });
-            }
-        }
-        ActionKind::Notifications => {
-            if !serial.is_empty() {
-                let _ = std::thread::spawn(move || {
-                    let _ = smooth_platform::scrcpy::expand_notifications(&serial);
-                });
-            }
-        }
-        ActionKind::SendFiles => {
-            if !serial.is_empty() {
-                let _ = std::thread::spawn(move || {
-                    let paths = smooth_platform::files::pick_any_files();
-                    if !paths.is_empty() {
-                        let _ = smooth_platform::scrcpy::push_files(&serial, &paths);
-                    }
-                });
-            }
-        }
-        ActionKind::Resize(sz) => {
-            let _ = smooth_platform::scrcpy::resize_mirror_window(sz);
-            sync_positions();
-        }
-        ActionKind::Shortcut(vk, shift) => {
-            let mirror_raw = mirror.0 as isize;
-            let _ = std::thread::spawn(move || {
-                let _ = smooth_platform::scrcpy::send_scrcpy_shortcut(vk, shift);
-                unsafe {
-                    let _ = SetForegroundWindow(HWND(mirror_raw as _));
-                }
-            });
-        }
+        }),
+    }
+    sync_positions();
+}
+
+/// Say when the pointer leaves.
+fn follow(h: HWND) {
+    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+    unsafe {
+        let _ = TrackMouseEvent(&mut t);
     }
 }
 
-unsafe extern "system" fn burger_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+unsafe extern "system" fn burger_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_TIMER if w.0 == TIMER_TRACK => {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_TIMER if w.0 == TIMER_TRACK => sync_positions(),
+        WM_LBUTTONUP => {
+            with(|s| {
+                s.drawer_open ^= true;
+                s.paint_burger();
+            });
             sync_positions();
-            LRESULT(0)
+        }
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            let on = msg == WM_MOUSEMOVE;
+            let new = with(|s| {
+                let new = std::mem::replace(&mut s.hover_burger, on) != on;
+                if new {
+                    s.paint_burger();
+                }
+                new
+            });
+            if on && new == Some(true) {
+                follow(h);
+            }
+        }
+        _ => return unsafe { DefWindowProcW(h, msg, w, l) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn drawer_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            let new = with(|s| {
+                let on = if msg == WM_MOUSEMOVE { hit(&s.items, s.at(l)) } else { None };
+                let new = std::mem::replace(&mut s.hover_drawer, on) != on;
+                if new {
+                    s.paint_drawer();
+                }
+                new && on.is_some()
+            });
+            if new == Some(true) {
+                follow(h);
+            }
         }
         WM_LBUTTONUP => {
-            let burger = STATE.with(|cell| {
-                let mut guard = cell.try_borrow_mut().ok()?;
-                let st = guard.as_mut()?;
-                st.drawer_open ^= true;
-                Some(st.burger)
-            });
-            if let Some(b) = burger {
-                let _ = InvalidateRect(Some(b), None, false);
+            if let Some(Some(act)) = with(|s| hit(&s.items, s.at(l)).map(|n| s.items[n].act)) {
+                run(act);
             }
-            sync_positions();
-            LRESULT(0)
         }
-        WM_MOUSEMOVE => {
-            let changed = STATE.with(|cell| {
-                let Ok(mut guard) = cell.try_borrow_mut() else { return false };
-                let Some(st) = guard.as_mut() else { return false };
-                if !st.hover_burger {
-                    st.hover_burger = true;
-                    true
-                } else {
-                    false
+        _ => return unsafe { DefWindowProcW(h, msg, w, l) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn unlock_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let at = |s: &Frame| {
+        s.places.iter().position(|r| {
+            let (x, y) = s.at(l);
+            r.contains(x, y)
+        })
+    };
+    match msg {
+        WM_MOUSEMOVE | WM_MOUSELEAVE => {
+            let new = with(|s| {
+                let on = if msg == WM_MOUSEMOVE { at(s) } else { None };
+                let new = std::mem::replace(&mut s.hover_unlock, on) != on;
+                if new {
+                    s.paint_unlock();
                 }
+                new && on.is_some()
             });
-            if changed {
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                let _ = TrackMouseEvent(&mut tme);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+            if new == Some(true) {
+                follow(h);
             }
-            LRESULT(0)
         }
-        WM_MOUSELEAVE => {
-            STATE.with(|cell| {
-                if let Ok(mut guard) = cell.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        st.hover_burger = false;
-                    }
-                }
-            });
-            let _ = InvalidateRect(Some(hwnd), None, false);
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let (bg, _card, hover, text, _dim, accent) = theme_colors();
-            let (open, hovered) = STATE.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| (s.drawer_open, s.hover_burger))).unwrap_or((false, false)));
-            let fill_col = if open {
-                accent
-            } else if hovered {
-                hover
-            } else {
-                bg
+        WM_LBUTTONUP => match with(|s| at(s)).flatten() {
+            Some(0) => dismiss(),
+            Some(2) => submit(),
+            _ => {}
+        },
+        WM_KEYDOWN if w.0 as u16 == VK_RETURN.0 => submit(),
+        WM_KEYDOWN if w.0 as u16 == VK_ESCAPE.0 => dismiss(),
+        WM_CHAR => {
+            let c = w.0 as u32;
+            let pasted = match c {
+                // From a password manager, for example.
+                CTRL_V => match clipboard::read(h.0 as isize) {
+                    Some(clipboard::Clip::Text(s)) => s,
+                    _ => return LRESULT(0),
+                },
+                _ => char::from_u32(c).filter(|c| !c.is_control()).map_or(String::new(), |c| c.to_string()),
             };
-            let fill = CreateSolidBrush(fill_col);
-            let rc = RECT { left: 0, top: 0, right: BURGER_SZ, bottom: BURGER_SZ };
-            FillRect(hdc, &rc, fill);
-            let _ = DeleteObject(fill.into());
-
-            // Draw crisp 3-line burger icon (`☰`).
-            let line_col = if open { COLORREF(0x00FF_FFFF) } else { text };
-            let pen = CreatePen(PS_SOLID, 2, line_col);
-            let old = SelectObject(hdc, pen.into());
-            for y in [10, 15, 20] {
-                let _ = MoveToEx(hdc, 8, y, None);
-                let _ = LineTo(hdc, BURGER_SZ - 8, y);
-            }
-            SelectObject(hdc, old);
-            let _ = DeleteObject(pen.into());
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, w, l),
-    }
-}
-
-unsafe extern "system" fn drawer_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEMOVE => {
-            let pt = POINT { x: (l.0 & 0xffff) as i16 as i32, y: ((l.0 >> 16) & 0xffff) as i16 as i32 };
-            let changed = STATE.with(|cell| {
-                let Ok(mut guard) = cell.try_borrow_mut() else { return false };
-                let Some(st) = guard.as_mut() else { return false };
-                let hit = st.drawer_items.iter().position(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom);
-                if hit != st.hover_drawer_idx {
-                    st.hover_drawer_idx = hit;
-                    true
-                } else {
-                    false
+            with(|s| {
+                if c == VK_BACK.0 as u32 {
+                    s.pin.pop();
                 }
+                let room = MOST.saturating_sub(s.pin.len());
+                s.pin.extend(pasted.trim_end_matches(['\r', '\n']).chars().filter(|c| !c.is_control()).take(room));
+                s.paint_unlock();
             });
-            if changed {
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                let _ = TrackMouseEvent(&mut tme);
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            }
-            LRESULT(0)
         }
-        WM_MOUSELEAVE => {
-            STATE.with(|cell| {
-                if let Ok(mut guard) = cell.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        st.hover_drawer_idx = None;
-                    }
-                }
-            });
-            let _ = InvalidateRect(Some(hwnd), None, false);
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let pt = POINT { x: (l.0 & 0xffff) as i16 as i32, y: ((l.0 >> 16) & 0xffff) as i16 as i32 };
-            let clicked = STATE.with(|cell| {
-                cell.try_borrow().ok().and_then(|g| {
-                    g.as_ref().and_then(|st| st.drawer_items.iter().find(|it| pt.x >= it.rect.left && pt.x <= it.rect.right && pt.y >= it.rect.top && pt.y <= it.rect.bottom).map(|it| it.kind))
-                })
-            });
-            if let Some(kind) = clicked {
-                run_drawer_action(kind);
-            }
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let (bg, card, hover, text, dim, accent) = theme_colors();
-            let full = RECT { left: 0, top: 0, right: DRAWER_W, bottom: DRAWER_H };
-            let bg_b = CreateSolidBrush(bg);
-            FillRect(hdc, &full, bg_b);
-            let _ = DeleteObject(bg_b.into());
-            SetBkMode(hdc, TRANSPARENT);
-
-            STATE.with(|cell| {
-                let Ok(guard) = cell.try_borrow() else { return };
-                let Some(st) = guard.as_ref() else { return };
-
-                // Header title
-                let old_f = SelectObject(hdc, st.font_bold.into());
-                SetTextColor(hdc, text);
-                let mut hdr = RECT { left: 14, top: 12, right: DRAWER_W - 44, bottom: 34 };
-                draw_str(hdc, "Controls & Shortcuts", &mut hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                // Section label for shortcuts
-                SelectObject(hdc, st.font_small.into());
-                SetTextColor(hdc, dim);
-                let mut shdr = RECT { left: 14, top: 152, right: DRAWER_W - 14, bottom: 170 };
-                draw_str(hdc, "KEYBOARD SHORTCUTS (CLICK TO RUN)", &mut shdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                let card_b = CreateSolidBrush(card);
-                let hov_b = CreateSolidBrush(hover);
-                let acc_b = CreateSolidBrush(accent);
-                let null_pen = GetStockObject(NULL_PEN);
-                let old_p = SelectObject(hdc, null_pen);
-
-                for (idx, it) in st.drawer_items.iter().enumerate() {
-                    let is_hov = st.hover_drawer_idx == Some(idx);
-                    let is_active = matches!(it.kind, ActionKind::ToggleTopmost) && st.topmost;
-                    let brush = if is_active {
-                        acc_b
-                    } else if is_hov {
-                        hov_b
-                    } else {
-                        card_b
-                    };
-                    let old_b = SelectObject(hdc, brush.into());
-                    let _ = RoundRect(hdc, it.rect.left, it.rect.top, it.rect.right, it.rect.bottom, 8, 8);
-                    SelectObject(hdc, old_b);
-
-                    if it.keys.is_empty() {
-                        SelectObject(hdc, st.font_small.into());
-                        SetTextColor(hdc, if is_active { COLORREF(0x00FF_FFFF) } else { text });
-                        let mut r = it.rect;
-                        draw_str(hdc, it.label, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    } else {
-                        SelectObject(hdc, st.font_small.into());
-                        SetTextColor(hdc, accent);
-                        let mut kr = RECT { left: it.rect.left + 8, top: it.rect.top, right: it.rect.left + 94, bottom: it.rect.bottom };
-                        draw_str(hdc, it.keys, &mut kr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                        SelectObject(hdc, st.font_ui.into());
-                        SetTextColor(hdc, text);
-                        let mut lr = RECT { left: it.rect.left + 96, top: it.rect.top, right: it.rect.right - 8, bottom: it.rect.bottom };
-                        draw_str(hdc, it.label, &mut lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                    }
-                }
-
-                SelectObject(hdc, old_p);
-                SelectObject(hdc, old_f);
-                let _ = DeleteObject(card_b.into());
-                let _ = DeleteObject(hov_b.into());
-                let _ = DeleteObject(acc_b.into());
-            });
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, w, l),
+        WM_CLOSE => dismiss(),
+        _ => return unsafe { DefWindowProcW(h, msg, w, l) },
     }
-}
-
-unsafe extern "system" fn unlock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_COMMAND => {
-            let id = w.0 & 0xffff;
-            if id == ID_PIN_BTN {
-                submit_unlock_pin();
-                return LRESULT(0);
-            }
-            if id == ID_PIN_CLOSE {
-                dismiss_unlock_overlay();
-                return LRESULT(0);
-            }
-            DefWindowProcW(hwnd, msg, w, l)
-        }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let (bg, _card, _hover, text, dim, _accent) = theme_colors();
-            let full = RECT { left: 0, top: 0, right: UNLOCK_W, bottom: UNLOCK_H };
-            let bg_b = CreateSolidBrush(bg);
-            FillRect(hdc, &full, bg_b);
-            let _ = DeleteObject(bg_b.into());
-            SetBkMode(hdc, TRANSPARENT);
-            STATE.with(|cell| {
-                if let Ok(guard) = cell.try_borrow() {
-                    if let Some(st) = guard.as_ref() {
-                        let old_f = SelectObject(hdc, st.font_bold.into());
-                        SetTextColor(hdc, text);
-                        let mut r1 = RECT { left: 16, top: 10, right: UNLOCK_W - 38, bottom: 30 };
-                        draw_str(hdc, "Phone locked", &mut r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                        SelectObject(hdc, st.font_small.into());
-                        SetTextColor(hdc, dim);
-                        let mut r2 = RECT { left: 16, top: 30, right: UNLOCK_W - 16, bottom: 48 };
-                        draw_str(hdc, "Enter PIN once to unlock the phone", &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                        let mut r3 = RECT { left: 16, top: 90, right: UNLOCK_W - 16, bottom: 112 };
-                        draw_str(hdc, "Press Enter to unlock (PIN is never saved)", &mut r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                        SelectObject(hdc, old_f);
-                    }
-                }
-            });
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, w, l),
-    }
-}
-
-unsafe extern "system" fn pin_edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if msg == WM_KEYDOWN {
-        let vk = w.0 as u16;
-        if vk == VK_RETURN.0 {
-            submit_unlock_pin();
-            return LRESULT(0);
-        }
-        if vk == VK_ESCAPE.0 {
-            dismiss_unlock_overlay();
-            return LRESULT(0);
-        }
-    }
-    let orig = ORIG_EDIT_PROC.load(Ordering::Acquire);
-    if orig != 0 {
-        let proc: WNDPROC = Some(std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig));
-        CallWindowProcW(proc, hwnd, msg, w, l)
-    } else {
-        DefWindowProcW(hwnd, msg, w, l)
-    }
+    LRESULT(0)
 }

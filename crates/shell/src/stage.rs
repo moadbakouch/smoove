@@ -11,6 +11,7 @@
 //!   for 60–240Hz GPU 3D sideways fly-in/fly-out transitions & live 3D drag previews.
 //!   **Explicitly `SW_HIDE`-d whenever idle** so Windows DirectFlip / MPO / VRR are 100% untouched at rest!
 use smooth_compose::{Bitmap, DragPreviewSpec, Gfx, StageCardSpec, StageStripScene, StageTransitionScene, TransitionFlight};
+use smooth_core::color::Palette;
 use smooth_core::config::StageSide;
 use smooth_core::stage::StripCardLayout;
 use smooth_core::Rect;
@@ -64,8 +65,7 @@ pub struct MonitorStripSpec {
     pub visible: bool,
     /// When desktop is revealed, slide cards almost off the outer bezel leaving a subtle click-through edge sliver.
     pub edge_peek: bool,
-    pub dark: bool,
-    pub accent: (u8, u8, u8),
+    pub pal: Palette,
     pub radius: f32,
     pub reduce_motion: bool,
     pub keep_shown_if_empty: bool,
@@ -359,8 +359,7 @@ impl StageStripHost {
                     count: c.count,
                     radius: (spec.radius * scale).clamp(8.0, 16.0),
                     scale,
-                    dark: spec.dark,
-                    accent: spec.accent,
+                    pal: spec.pal,
                     icons: c.icons.clone(),
                 });
             }
@@ -504,10 +503,10 @@ impl StageStripHost {
 
     /// Show live glowing drop zone along the Stage Strip while dragging any active window toward the edge.
     #[allow(clippy::too_many_arguments)]
-    pub fn show_drop_zone(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, zone: Rect, radius: f32, accent: (u8, u8, u8), dark: bool) {
+    pub fn show_drop_zone(&mut self, gfx: &Gfx, m: &Monitor, side: StageSide, bar_hwnd: isize, zone: Rect, radius: f32, pal: &Palette) {
         let host = self.ensure_monitor(m, side, bar_hwnd);
         let was_visible = host.fx_visible;
-        host.fx_scene.show_drop_zone(gfx, zone, radius, m.scale.max(1.0), accent, dark);
+        host.fx_scene.show_drop_zone(gfx, zone, radius, m.scale.max(1.0), pal);
         host.fx_visible = true;
         if !was_visible {
             place_fx_above_strip(host, m, bar_hwnd);

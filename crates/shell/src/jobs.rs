@@ -52,7 +52,9 @@ pub enum Msg {
     /// C4: Live inline video frame & audio playback progress update.
     PreviewMedia(os::preview_media::MediaUpdate),
     /// D: Desktop widget moved/resized or playback button clicked.
-    DesktopWidget(os::desktop_widgets::WidgetEvent),
+    DesktopWidget(crate::desktop_widgets::WidgetEvent),
+    /// The window of the mirrored phone is there: which phone, and the window.
+    Mirror(String, isize),
     /// Stage Manager edge-strip interaction.
     Stage(crate::stage::StageUiEvent),
     /// These files are opened by these programs.

@@ -2,20 +2,16 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Painter;
-use smooth_core::color::{rgb, Color};
+use smooth_core::color::Color;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
 pub const SIZE: (f32, f32) = (440.0, 118.0);
 
-/// Compute a vibrant, theme-aware glow accent (auto-boosts near-white accents on Light theme).
+/// The accent, bright enough to glow on dark glass.
 pub fn glow_accent(accent: Color, dark: bool) -> Color {
-    let luma = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b;
-    if !dark && luma > 0.78 {
-        // Near-white `#f0f0f0` on Light theme -> cool luminous slate-indigo so the border stays crisp.
-        rgb(0x4f6bed)
-    } else if dark && luma < 0.18 {
-        rgb(0x7aa2f7)
+    if dark && accent.luminance() < 0.12 {
+        accent.mix(Color::WHITE, 0.4)
     } else {
         accent
     }
@@ -86,7 +82,7 @@ pub fn draw(ui: &mut Ui) {
     let pill_h = 54.0;
     let pill = rect(a.x + (a.w - pill_w) * 0.5, a.bottom() - pill_h - 10.0, pill_w, pill_h);
     let r = (pill_h * 0.5 * st.cfg.look.corners).max(4.0);
-    ui.p.fill(pill, r, c.solid.alpha(0.94));
+    ui.p.fill(pill, r, c.well);
 
     let glow_col = match st.voice_phase {
         VoicePhase::Error(_) => c.bad,

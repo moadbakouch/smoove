@@ -47,6 +47,11 @@ pub fn leaving() {
     }
 }
 
+/// "Do not disturb" ends with Smoove.
+fn sounds_back() {
+    smooth_platform::sounds::leave(&smooth_core::config::Config::load(&crate::app::file("config.toml")).sounds);
+}
+
 /// The guard itself.
 pub fn watch(pid: u32) {
     let mut place = None;
@@ -60,6 +65,7 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             smooth_platform::match_win::reset_all_dwm();
             smooth_platform::trackpad::quiet_windows(false);
+            sounds_back();
             notify::restore_banners();
             return taskbar::restore();
         };
@@ -102,6 +108,7 @@ fn look_after(pid: u32, place: &mut Option<std::thread::JoinHandle<()>>) {
     if !running() {
         smooth_platform::match_win::reset_all_dwm();
         smooth_platform::trackpad::quiet_windows(false);
+        sounds_back();
         notify::restore_banners();
         taskbar::restore();
     }

@@ -33,7 +33,8 @@ Needs Windows 11 on x64.
 
 - **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more. Place each pill wherever you like along the edge.
 - **StageFlow.** A macOS-style focus workspace (`Ctrl + Alt + S`) with 3D-tilted side cards, stacked multi-app groups, cross-monitor dragging, per-Virtual-Desktop memory, and automatic fullscreen game respect. (`Win + Tab` stays native Windows.)
-- **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, sounds, lock screen and folder icons to Windows, with a 15-second preview and full undo.
+- **Sounds.** Three free sound sets and Smoove's own chimes can replace what Windows plays, each sound on its own if you like, with full undo.
+- **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, lock screen and folder icons to Windows, with a 15-second preview and full undo.
 - **Smoove Preview.** Hold or tap Space on any file in Explorer, the desktop, or supported file managers to preview images, code, Markdown, PDFs, video, audio, archives and fonts in an isolated process.
 - **Menus, pop-ups & snap zones.** Smoove-styled `Win + X`, empty desktop menu, `Ctrl + right-click` file menu, `Win + R` Run, `Win + .` Emoji picker, Caps/Num Lock pill, and `Shift`-drag glass Snap Zones.
 - **Temperatures and fans.** See how hot the processor and the graphics card are, with the fan speeds right below. NVIDIA fans follow a preset, a speed or a curve of yours, with an emergency limit that cannot be switched off. They go back to automatic when Smoove closes, and a helper does it when Smoove crashes. No driver is installed.

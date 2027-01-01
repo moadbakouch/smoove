@@ -289,7 +289,7 @@ impl Page {
                 (to.search.ai, to.search.talks, to.search.models, to.search.fast, to.search.local_idle, to.search.warm, to.search.places) =
                     (own.ai, own.talks, own.models, own.fast, own.local_idle, own.warm, own.places);
             }
-            Page::Alerts => to.alerts = c.alerts,
+            Page::Alerts => (to.alerts, to.sounds) = (c.alerts, c.sounds),
             Page::Keys => {
                 (to.general.win_key, to.general.start_key, to.shortcuts) = (c.general.win_key, c.general.start_key, c.shortcuts);
                 (to.general.media_keys, to.general.clips_key, to.general.clips_extras, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.clips_extras, c.general.fold_key);
@@ -738,6 +738,13 @@ pub enum Act {
     /// Show what a gesture can do, or hide that.
     GestureOpen(smooth_core::gestures::Gesture),
     GestureRecord(smooth_core::gestures::Gesture),
+    /// Show every single sound, or only the set.
+    SoundRows,
+    /// Show what can be heard for this, or hide that.
+    SoundOpen(smooth_core::sounds::SoundEvent),
+    SoundPlay(smooth_core::sounds::SoundEvent),
+    /// Ask for a file to hear instead.
+    SoundPick(smooth_core::sounds::SoundEvent),
     /// Only show what the fingers do, without doing it.
     GestureTry,
     Vpn(crate::vpn::VpnAct),
@@ -1735,6 +1742,9 @@ pub struct State {
     /// The gesture whose list is open in the settings, and the one that waits for keys.
     pub gesture_open: Option<smooth_core::gestures::Gesture>,
     pub gesture_keys: Option<smooth_core::gestures::Gesture>,
+    /// Every sound has its row in the settings, and this one shows what it could be.
+    pub sound_rows: bool,
+    pub sound_open: Option<smooth_core::sounds::SoundEvent>,
     pub pad_try: Option<crate::gestures::PadTry>,
     /// Real-time per-app Focus Time tracking (`focus_time.json`).
     pub focus_time: smooth_core::productivity::FocusTime,
@@ -2041,6 +2051,8 @@ impl State {
             touchpad: false,
             gesture_open: None,
             gesture_keys: None,
+            sound_rows: false,
+            sound_open: None,
             pad_try: None,
             focus_time: smooth_core::productivity::FocusTime::default(),
             goals: smooth_core::productivity::GoalsStore::default(),
@@ -2890,6 +2902,11 @@ seconds = 10
 shots = false
 clips = false
 muted = ["m"]
+[sounds]
+set = "calm"
+quiet = false
+[sounds.own]
+mail = "silent"
 [games]
 step_aside = false
 start_key = false

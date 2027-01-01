@@ -4,7 +4,7 @@
 //! and DWM border/caption attributes are tracked and reset to `DWMWA_COLOR_DEFAULT` on disable, game start,
 //! clean quit, `--restore`, `--uninstall`, and guard crash recovery.
 use crate::util::{self, data_dir};
-use smooth_core::assets::{self, CursorRole, SoundEvent};
+use smooth_core::assets::{self, CursorRole};
 use smooth_core::match_win::{abgr, accent_palette, dwm_argb, readable_accent, FileTarget, MatchBackup, Part, PartBackup, RegTarget, RegValue};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -218,6 +218,50 @@ pub fn undo_part(part: Part) -> bool {
     undo_part_in(&ledger_path(), HKEY_CURRENT_USER, part)
 }
 
+/// Like `apply_part`, but what was changed before and is not among `targets` any more goes back to how it was.
+pub fn keep_part(part: Part, targets: &[RegTarget]) -> bool {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    keep_part_in(&ledger_path(), HKEY_CURRENT_USER, part, targets)
+}
+fn keep_part_in(file: &Path, root: HKEY, part: Part, targets: &[RegTarget]) -> bool {
+    if targets.is_empty() {
+        return undo_part_in(file, root, part);
+    }
+    let mut changed = false;
+    if file.exists() {
+        let mut ledger = load_ledger(file);
+        let gone = ledger.get_mut(part).map(|b| b.let_go(targets)).filter(|b| !b.reg.is_empty());
+        if let Some(gone) = gone {
+            // Should this be cut off, then the record still has them, and putting them back twice does no harm.
+            for (k, n, v) in gone.undo_reg(|k, n| read_reg_value(root, k, n)) {
+                match v {
+                    Some(v) => changed |= write_reg_value(root, &k, &n, &v),
+                    None => {
+                        util::reg_delete(root, &k, &n);
+                        changed = true;
+                    }
+                }
+            }
+            if ledger.get(part).is_some_and(|b| b.reg.is_empty()) {
+                ledger.remove(part);
+            }
+            let _ = save_ledger(file, &ledger);
+        }
+    }
+    apply_reg_part_in(file, root, part, targets) | changed
+}
+/// What Windows had there before `part` was changed, or has now.
+pub fn before(part: Part, key: &str, name: &str) -> Option<RegValue> {
+    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = ledger_path();
+    let kept = path.exists().then(|| load_ledger(&path));
+    let entry = kept.as_ref().and_then(|l| l.get(part)?.reg.iter().find(|e| e.key.eq_ignore_ascii_case(key) && e.name.eq_ignore_ascii_case(name)));
+    match entry {
+        Some(e) => e.was.clone(),
+        None => read_reg_value(HKEY_CURRENT_USER, key, name),
+    }
+}
+
 /// Whether `part` currently has an active backup in `match_windows.json`.
 pub fn is_part_active(part: Part) -> bool {
     let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -260,7 +304,7 @@ pub fn undo_all() {
 }
 
 // ---------------------------------------------------------------------------
-// A5 (Mouse Pointers), A6 (Sounds), A7 (Lock Screen), A8 (Folder Icons)
+// A5 (Mouse Pointers), A7 (Lock Screen), A8 (Folder Icons)
 // ---------------------------------------------------------------------------
 
 fn reload_cursors() {
@@ -300,30 +344,6 @@ pub fn undo_pointers() -> bool {
         reload_cursors();
     }
     changed
-}
-
-/// A6: Generate Smoove's original system sound WAVs and apply them, backing up every previous sound first.
-pub fn apply_sounds() -> bool {
-    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let dir = data_dir().join("sounds");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
-    }
-    let mut targets = Vec::new();
-    for ev in SoundEvent::ALL {
-        let path = dir.join(ev.file_name());
-        if !path.is_file() && std::fs::write(&path, assets::sound_wav(ev)).is_err() {
-            return false;
-        }
-        targets.push(RegTarget { key: ev.reg_subkey().into(), name: String::new(), now: RegValue::String(path.to_string_lossy().into_owned()) });
-    }
-    apply_reg_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Sounds, &targets)
-}
-
-/// A6: Restore every system sound event back to its previous WAV.
-pub fn undo_sounds() -> bool {
-    let _g = ledger_lock().lock().unwrap_or_else(|e| e.into_inner());
-    undo_part_in(&ledger_path(), HKEY_CURRENT_USER, Part::Sounds)
 }
 
 fn current_lock_screen_path() -> Option<String> {
@@ -821,7 +841,34 @@ mod tests {
         util::reg_delete_tree(root, &key);
     }
 
-    /// Real Windows end-to-end trial of A1, A2, A5, A6, A7, A8: applies each, verifies the live Windows state changed,
+    #[test]
+    fn some_of_a_part_can_go_back_alone() {
+        let file = std::env::temp_dir().join(format!("smoove-match-some-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let (root, key) = (HKEY_CURRENT_USER, format!(r"Software\SmooveTest\some-{}", std::process::id()));
+        let text = |s: &str| RegValue::String(s.into());
+        let to = |n: &str, v: &str| RegTarget { key: key.clone(), name: n.into(), now: text(v) };
+        util::reg_set_expand_text(root, &key, "a", r"%SystemRoot%\a.wav").unwrap();
+        util::reg_set_text(root, &key, "b", "b.wav").unwrap();
+        let has = |n: &str| read_reg_value(root, &key, n);
+
+        assert!(!keep_part_in(&file, root, Part::Sounds, &[]) && !file.exists(), "nothing chosen leaves no trace");
+        assert!(keep_part_in(&file, root, Part::Sounds, &[to("a", "1"), to("b", "1"), to("c", "1")]));
+        assert_eq!((has("a"), has("b"), has("c")), (Some(text("1")), Some(text("1")), Some(text("1"))));
+        // Another set, and two of them go back.
+        assert!(keep_part_in(&file, root, Part::Sounds, &[to("b", "2")]));
+        assert_eq!((has("a"), has("b"), has("c")), (Some(RegValue::ExpandString(r"%SystemRoot%\a.wav".into())), Some(text("2")), None));
+        // Somebody has chosen another one in Windows. That one stays.
+        util::reg_set_text(root, &key, "b", "mine.wav").unwrap();
+        keep_part_in(&file, root, Part::Sounds, &[to("a", "3")]);
+        assert_eq!((has("a"), has("b")), (Some(text("3")), Some(text("mine.wav"))));
+        assert!(keep_part_in(&file, root, Part::Sounds, &[]));
+        assert_eq!(has("a"), Some(RegValue::ExpandString(r"%SystemRoot%\a.wav".into())));
+        assert!(!file.exists());
+        util::reg_delete_tree(root, &key);
+    }
+
+    /// Real Windows end-to-end trial of A1, A2, A5, A7, A8: applies each, verifies the live Windows state changed,
     /// then calls `undo_all()` and asserts EVERY single registry value, lock screen image, and folder is restored byte-for-byte.
     /// Run explicitly via `cargo test -p smooth-platform live_match_windows_a1_to_a8 -- --ignored --nocapture`.
     #[test]
@@ -840,18 +887,16 @@ mod tests {
         let before_theme = read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme");
         let before_cursor_scheme = read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "");
         let before_cursor_arrow = read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "Arrow");
-        let before_sound_notif = read_reg_value(HKEY_CURRENT_USER, SoundEvent::Notification.reg_subkey(), "");
         let before_lock = current_lock_screen_path();
 
-        // Apply A1, A2, A5, A6, A7, A8.
+        // Apply A1, A2, A5, A7, A8.
         let a1 = apply_accent(0x7AA2F7);
         let a2 = apply_theme(false); // flip to light momentarily so it genuinely changes from dark
         let a5 = apply_pointers(0x7AA2F7, true);
-        let a6 = apply_sounds();
         let a7 = apply_lock_screen(0x7AA2F7, true);
         let a8 = apply_folder_icon(&test_folder, 0x7AA2F7, true);
-        eprintln!("LIVE APPLY: A1={a1} A2={a2} A5={a5} A6={a6} A7={a7} A8={a8}");
-        assert!(a1 && a2 && a5 && a6 && a7 && a8, "all of A1,A2,A5,A6,A7,A8 should apply cleanly");
+        eprintln!("LIVE APPLY: A1={a1} A2={a2} A5={a5} A7={a7} A8={a8}");
+        assert!(a1 && a2 && a5 && a7 && a8, "all of A1,A2,A5,A7,A8 should apply cleanly");
         assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme"), Some(RegValue::Dword(1)));
         assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, ""), Some(RegValue::String("Smoove".into())));
         assert!(test_folder.join("desktop.ini").is_file());
@@ -863,7 +908,6 @@ mod tests {
         assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_PERSONALIZE, "AppsUseLightTheme"), before_theme, "A2 AppsUseLightTheme restored");
         assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, ""), before_cursor_scheme, "A5 cursor scheme restored");
         assert_eq!(read_reg_value(HKEY_CURRENT_USER, KEY_CURSORS, "Arrow"), before_cursor_arrow, "A5 Arrow cursor restored");
-        assert_eq!(read_reg_value(HKEY_CURRENT_USER, SoundEvent::Notification.reg_subkey(), ""), before_sound_notif, "A6 Notification sound restored");
         assert_eq!(current_lock_screen_path(), before_lock, "A7 lock screen restored");
         assert!(!test_folder.join("desktop.ini").exists(), "A8 desktop.ini removed");
         assert!(!ledger_path().exists(), "match_windows.json removed once empty");

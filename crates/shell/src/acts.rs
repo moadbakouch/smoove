@@ -1176,6 +1176,20 @@ impl App {
                 self.st.gesture_open = (self.st.gesture_open != Some(x)).then_some(x);
                 self.dirty |= topic::VIEW;
             }
+            Act::SoundRows => {
+                self.st.sound_rows ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::SoundOpen(e) => {
+                self.st.sound_open = (self.st.sound_open != Some(e)).then_some(e);
+                self.dirty |= topic::VIEW;
+            }
+            Act::SoundPlay(e) => {
+                if !self.run.hands_off {
+                    smooth_platform::sounds::play(self.st.cfg.sounds.clone(), e);
+                }
+            }
+            Act::SoundPick(e) => jobs::pick_sound(&self.link, e),
             Act::GestureRecord(x) => self.record_gesture((self.st.gesture_keys != Some(x)).then_some(x)),
             Act::Vpn(a) => self.vpn(a),
             Act::Fan(a) => self.fan(a),

@@ -7,6 +7,8 @@ those who use Smoove: what they will notice, in plain words.
 
 ### New
 
+- **New sounds for Windows**: three sets of free sounds and the one of Smoove take the place of what Windows plays for notifications, messages, calls, alarms, errors and devices. Hear them under *Settings → Notifications → Sounds*. Each single sound can be another one, a file of yours, or silent. Nothing changes until you choose, and your Windows sounds come back whenever you like.
+- **Do not disturb is quiet now**: notification sounds are silent too, not only the banners. Alarms and calls are still heard.
 - **Touchpad gestures**: swipe, tap and pinch with three or four fingers to switch desktops or stages, open panels, control music, or press keys of your own. Rest three fingers and slide for volume and brightness. Everything is under *Settings → Shortcuts*, with a place to try it first. Needs a precision touchpad.
 - **Temperatures and fans**: a new pill shows how hot the processor and the graphics card are, with the fan speeds right below. For NVIDIA cards you can pick a preset, a speed or a curve. Smoove warns you before anything risky, asks for full speed when it gets too hot, and gives the fans back when it closes. A small helper of its own does that even when Smoove crashes or is ended by force. It installs no driver, so the cores of the processor and the fans of the case need LibreHardwareMonitor to be running.
 - **A warning when it gets too hot**, at temperatures you choose.

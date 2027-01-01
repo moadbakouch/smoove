@@ -490,6 +490,8 @@ pub struct App {
     peek_state: smooth_core::peek::PeekState,
     /// Suppress WM_SETTINGCHANGE echo right after Smoove updates Windows' accent/theme (one-direction rule).
     match_win_echo: Option<Instant>,
+    /// What Windows was told to play, and whether that was the quiet kind.
+    sounds_done: Option<(smooth_core::sounds::Sounds, bool)>,
     /// Deferred Unicode text insertion (C3 Emoji) without touching the clipboard: `(text, target_hwnd, since, focused_at)`.
     unicode_paste: Option<(String, isize, Instant, Option<Instant>)>,
     /// C6: Active external window move/size drag state + translucent glass zone overlay.
@@ -741,6 +743,7 @@ impl App {
             peek: crate::peek::Peek::default(),
             peek_state: smooth_core::peek::PeekState::Idle,
             match_win_echo: None,
+            sounds_done: None,
             unicode_paste: None,
             zone_drag: None,
             zone_target: None,
@@ -971,6 +974,7 @@ impl App {
             }
             if self.dirty != topic::PLACE {
                 self.aside();
+                self.sync_sounds();
             }
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
@@ -2535,6 +2539,8 @@ impl App {
                 }
             }
             Msg::MatchFolder(None) => {}
+            Msg::OwnSound(e, Some(f)) => self.set(|c| c.sounds.choose(e, Some(smooth_core::sounds::Choice::Own(f)))),
+            Msg::OwnSound(_, None) => self.say(tr("This file cannot be used"), tr("Windows cannot read it as a sound. MP3, WAV, M4A and FLAC files usually work.")),
             Msg::Film(n) => self.film_news(n),
             Msg::FilmFollows(on, was, path) => self.film_follows(on, &was, path),
             Msg::NextWall(monitor, path, film) => self.wall_pick(monitor, path, film),
@@ -6025,6 +6031,14 @@ impl App {
         if was.gestures != now.gestures {
             self.sync_trackpad();
         }
+        // Whoever chooses one wants to hear it.
+        if was.sounds != now.sounds && matches!(self.panel(), Some(What::Settings(_))) && !self.run.hands_off {
+            use smooth_core::sounds::SoundEvent;
+            let one = SoundEvent::ALL.into_iter().find(|e| was.sounds.own.get(e) != now.sounds.own.get(e));
+            if let Some(e) = one.or((was.sounds.set != now.sounds.set).then_some(SoundEvent::Notification)) {
+                os::sounds::play(now.sounds.clone(), e);
+            }
+        }
         let other_keys = was.general.start_key != now.general.start_key || was.shortcuts != now.shortcuts;
         if other_keys {
             self.record_keys(None);
@@ -6480,6 +6494,20 @@ impl App {
         }
     }
 
+    /// Let Windows play what is chosen, and nothing of what apps tell while nobody wants to be disturbed.
+    fn sync_sounds(&mut self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let quiet = self.quiet();
+        if self.sounds_done.as_ref().is_some_and(|(s, q)| *q == quiet && *s == self.st.cfg.sounds) {
+            return;
+        }
+        let now = (self.st.cfg.sounds.clone(), quiet);
+        os::sounds::apply_soon(now.0.clone(), quiet);
+        self.sounds_done = Some(now);
+    }
+
     fn revert_match_try_on_exit(&mut self) {
         if let Some((prev, _)) = self.st.match_try.take() {
             self.st.cfg.look.match_win = prev;
@@ -6496,9 +6524,6 @@ impl App {
                 if !(mw.enabled && mw.pointers) {
                     let _ = os::match_win::undo_pointers();
                 }
-                if !(mw.enabled && mw.sounds) {
-                    let _ = os::match_win::undo_sounds();
-                }
                 if !(mw.enabled && mw.lock_screen) {
                     let _ = os::match_win::undo_lock_screen();
                 }
@@ -6512,6 +6537,9 @@ impl App {
     fn leave(&mut self) {
         self.revert_match_try_on_exit();
         os::match_win::reset_all_dwm();
+        if self.sounds_done.as_ref().is_some_and(|d| d.1) {
+            os::sounds::leave(&self.st.cfg.sounds);
+        }
         if let Some(d) = self.voice_duck.take() {
             d.restore_sync();
         }

@@ -103,10 +103,10 @@ pub enum Tick {
     Apps,
     Files,
     /// Debounced live folder smart search (Windows Search supplement / AllFiles fallback).
-    /// Debounced per-app QoS throttle apply (400 ms).
-    QosApply,
     /// Re-check Admin Helper availability shortly after launching one-time UAC prompt.
     AdminCheck,
+    /// Debounced ADB device refresh on USB plug/unplug (`WM_DEVICECHANGE`).
+    AdbRefresh,
     FolderSearch,
     Towns,
     Rescan,
@@ -422,8 +422,6 @@ pub struct App {
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
     stats_warming: bool,
-    /// Pending debounced `(exe_path, bps)` QoS throttle request.
-    pub qos_pending: Option<(String, u64)>,
     /// Live SmooveDrop (LocalSend v2) UDP multicast + HTTPS/HTTP engine (running only when enabled).
     pub smoovedrop: Option<os::lanshare::SmooveDropService>,
     /// Live Media Foundation webcam session (open ONLY while Camera Mirror UI is visible).
@@ -504,6 +502,8 @@ pub struct App {
     stage_focus_guard: Option<Instant>,
     /// Frozen BGRA screen snapshots captured right before tucking windows (max ~5 strip windows; freed on restore/disengage).
     stage_snapshots: HashMap<isize, Rc<Bitmap>>,
+    /// Windows parked off-screen when optional `stage.live_previews` is on: `hwnd -> (orig_monitor, orig_vis_rect, orig_maximized)`.
+    stage_offscreen: HashMap<isize, (isize, Rect, bool)>,
     /// Timestamp of each window's most recent `restore_silent` so rapid re-tucks don't BitBlt a half-painted frame.
     stage_last_restore: HashMap<isize, Instant>,
     /// Last StageFlow switch `(monitor, group_id, at)` to coalesce insane rapid duplicate clicks.
@@ -673,7 +673,6 @@ impl App {
             reopen_menu: None,
             last_text_click: None,
             stats_warming: false,
-            qos_pending: None,
             smoovedrop: None,
             camera: None,
             snoozed: vec![],
@@ -718,6 +717,7 @@ impl App {
             stage_pending_tuck: Vec::new(),
             stage_focus_guard: None,
             stage_snapshots: HashMap::new(),
+            stage_offscreen: HashMap::new(),
             stage_last_restore: HashMap::new(),
             stage_last_switch: None,
             switch_stages_all: Vec::new(),
@@ -1400,13 +1400,11 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
-            Tick::QosApply => {
-                if let Some((exe, bps)) = self.qos_pending.take() {
-                    jobs::apply_qos(&self.link, exe, bps);
-                }
-            }
             Tick::AdminCheck => {
                 jobs::check_admin_helper(&self.link);
+            }
+            Tick::AdbRefresh => {
+                jobs::adb_devices(&self.link);
             }
             Tick::Desk => self.show_desk(),
             Tick::DeskOpen => {
@@ -1562,6 +1560,10 @@ impl App {
                 }
             }
             Ev::Display => self.after(Tick::Display, 400),
+            Ev::DeviceChange => {
+                // Debounced USB plug/unplug auto-detection for Android Phone Mirroring (zero idle polling).
+                self.after(Tick::AdbRefresh, 650);
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -2140,26 +2142,6 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
-            Msg::QosApplied(exe, bps, res) => {
-                let key = exe.to_ascii_lowercase();
-                match res {
-                    Ok(_) => {
-                        if bps == 0 {
-                            self.st.qos_limits.remove(&key);
-                        } else {
-                            self.st.qos_limits.insert(key, bps);
-                        }
-                        self.st.admin_helper = true;
-                        let lbl = smooth_core::qos::format_limit(bps, self.st.cfg.qos.unit);
-                        self.say(&self.st.app_name(&exe), &lbl);
-                    }
-                    Err(e) => {
-                        self.st.qos_limits.remove(&key);
-                        self.say(tr("Network limit"), &e);
-                    }
-                }
-                self.dirty |= topic::VIEW | topic::STATS;
-            }
             Msg::Vpn(vpn) => {
                 if self.st.vpn != vpn {
                     self.st.vpn = vpn;
@@ -2532,13 +2514,20 @@ impl App {
         };
         self.gfx.shared.corners.set(cfg.look.corners);
         self.st.pal = Palette::with_glass(dark, accent, glass, cfg.look.tint);
+        let acc = self.st.pal.accent;
+        crate::mirror_overlay::update_theme(dark, ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8));
     }
-    /// Live backdrop blur requires Windows transparency; Wallpaper glass renders its own blur even when Windows transparency is off.
+    /// Attach the floating burger-menu + single-entry Lockscreen Passcode overlay to `"Phone Mirroring"`.
+    pub fn attach_mirror_overlay(&self, serial: String) {
+        let acc = self.st.pal.accent;
+        crate::mirror_overlay::ensure_attached(serial, self.st.pal.dark, ((acc.r * 255.0).round() as u8, (acc.g * 255.0).round() as u8, (acc.b * 255.0).round() as u8));
+    }
+    /// Live backdrop blur requires Windows transparency; legacy Wallpaper mode migrates cleanly to live Glass on Win11.
     fn solid(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Solid || (self.st.cfg.look.glass == Glass::Live && !self.st.look.transparency)
+        self.st.cfg.look.glass == Glass::Solid || (self.st.cfg.look.glass != Glass::Solid && !self.st.look.transparency && util::win11())
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
+        self.st.cfg.look.glass != Glass::Solid && !util::win11()
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();
@@ -4033,9 +4022,11 @@ impl App {
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
+                self.st.stats_pill_hovered = false;
+                self.st.frozen_proc_order.clear();
+                self.st.frozen_net_order.clear();
                 if matches!(w, What::Widget(Island::Network)) {
                     jobs::detect_vpn(&self.link);
-                    jobs::check_admin_helper(&self.link);
                 } else if matches!(w, What::Widget(Island::Cpu)) {
                     jobs::read_fans(&self.link);
                 }
@@ -5887,6 +5878,16 @@ impl App {
                         let _ = wins::place_visible_rect(h, pl.rect, pl.maximized);
                     }
                 }
+                if was.bar.stage.live_previews && !now.bar.stage.live_previews {
+                    // Convert any off-screen live-preview windows cleanly back to standard minimized parking.
+                    let parked: Vec<(isize, (isize, Rect, bool))> = self.stage_offscreen.drain().collect();
+                    for (h, (_, vis, max)) in parked {
+                        if wins::exists(h) {
+                            let _ = wins::place_visible_rect(h, vis, max);
+                            let _ = wins::tuck_silent(h);
+                        }
+                    }
+                }
                 if was.bar.stage.grouping != now.bar.stage.grouping || was.bar.stage.disabled_monitors != now.bar.stage.disabled_monitors {
                     // Release any tucked windows on newly disabled monitors cleanly before regrouping!
                     if was.bar.stage.disabled_monitors != now.bar.stage.disabled_monitors {
@@ -6325,13 +6326,11 @@ impl App {
         if let Some(svc) = self.smoovedrop.take() {
             svc.stop();
         }
-        if !self.st.qos_limits.is_empty() {
-            let _ = os::admin_helper::run_request(&os::admin_helper::AdminRequest::ClearAllSmooveQos);
-        }
         audio::stop_listening();
         winkey::want(false, self.link.post(Msg::Key));
         keys::stop();
         os::shell_menu::stop_hook();
+        crate::mirror_overlay::stop();
         self.preview_media_stop();
         self.desktop_widgets.hide_all();
         if self.st.cfg.bar.stage.enabled && !self.run.trial && !self.run.hands_off {
@@ -6414,6 +6413,20 @@ impl App {
             })
             .map(|w| {
                 let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_else(|| w.exe.clone());
+                if let Some(&(orig_mon, orig_rect, orig_max)) = self.stage_offscreen.get(&w.hwnd) {
+                    let resizable = wins::is_resizable(w.hwnd);
+                    return smooth_core::stage::StageWindow {
+                        hwnd: w.hwnd,
+                        app_id,
+                        monitor: orig_mon,
+                        minimized: true,
+                        maximized: orig_max,
+                        fullscreen: false,
+                        is_game: false,
+                        resizable,
+                        rect: orig_rect,
+                    };
+                }
                 let (rect, maximized) = if w.minimized {
                     let mon_work = work.get(&w.monitor).map(|(r, _)| *r).unwrap_or_default();
                     wins::target_restore_rect(w.hwnd, mon_work)
@@ -6599,6 +6612,8 @@ impl App {
         self.stage_last_restore.clear();
         self.stage_cleanup_fx();
         self.stage_host.hide_all();
+        // Restore any off-screen live-preview windows first so no window can ever remain off-screen.
+        let offscreen_saved = std::mem::take(&mut self.stage_offscreen);
         let (tucked, saved) = self.stage_mgr.disengage(remember_sizes);
         let mut saved_map: HashMap<isize, smooth_core::stage::SavedPlacement> = saved.into_iter().collect();
         for h in &tucked {
@@ -6606,12 +6621,20 @@ impl App {
                 let geom = self.stage_mgr.remembered_geometry(*h);
                 let target = (!pl.maximized).then_some(pl.rect);
                 let _ = wins::restore_silent(*h, false, target, geom.map(|g| g.insets), pl.maximized);
+            } else if let Some(&(_, vis, max)) = offscreen_saved.get(h) {
+                let geom = self.stage_mgr.remembered_geometry(*h);
+                let _ = wins::restore_silent(*h, false, (!max).then_some(vis), geom.map(|g| g.insets), max);
             } else {
                 let _ = wins::restore_silent(*h, false, None, None, false);
             }
         }
         for (h, pl) in saved_map {
             let _ = wins::place_visible_rect(h, pl.rect, pl.maximized);
+        }
+        for (h, (_, vis, max)) in offscreen_saved {
+            if !tucked.contains(&h) && wins::is_parked_offscreen(h) {
+                let _ = wins::place_visible_rect(h, vis, max);
+            }
         }
         if !tucked.is_empty() && self.st.active != 0 && wins::exists(self.st.active) {
             wins::activate(self.st.active);
@@ -6684,8 +6707,8 @@ impl App {
         let now = Instant::now();
         let anim_restore: Vec<isize> = self.stage_anim.as_ref().map(|p| p.restore.clone()).unwrap_or_default();
         let launch_tucks: Vec<isize> = self.stage_launch.as_ref().map(|l| l.tucks.clone()).unwrap_or_default();
-        self.stage_pending_restore.retain(|&(h, until)| anim_restore.contains(&h) || (now < until && wins::exists(h) && wins::is_iconic(h)));
-        self.stage_pending_tuck.retain(|&(h, until)| launch_tucks.contains(&h) || (now < until && wins::exists(h) && !wins::is_iconic(h)));
+        self.stage_pending_restore.retain(|&(h, until)| anim_restore.contains(&h) || (now < until && wins::exists(h) && wins::is_stage_tucked(h)));
+        self.stage_pending_tuck.retain(|&(h, until)| launch_tucks.contains(&h) || (now < until && wins::exists(h) && !wins::is_stage_tucked(h)));
         let mut r: Vec<isize> = self.stage_pending_restore.iter().map(|&(h, _)| h).collect();
         for h in anim_restore {
             if !r.contains(&h) {
@@ -6796,7 +6819,7 @@ impl App {
         for &h in &fx.tuck {
             // CRITICAL: On rapid back-and-forth clicks, a window whose previous restore was cancelled mid-flight
             // is STILL `IsIconic(h)` — NEVER overwrite its remembered geometry with `(-32000, -32000)` or BitBlt it!
-            if wins::is_iconic(h) {
+            if wins::is_stage_tucked(h) {
                 continue;
             }
             if let Some((vis_r, maximized)) = wins::frame_info(h) {
@@ -7033,13 +7056,29 @@ impl App {
         }
 
         // Tuck outgoing windows silently (`DWMWA_TRANSITIONS_FORCEDISABLED` already TRUE -> zero bottom zoom!).
+        // When optional `live_previews` is on, park un-minimized off-screen so DWM keeps animating thumbnails live.
+        let live_previews = self.st.cfg.bar.stage.live_previews;
         let mut waiting_tucks = Vec::new();
         for &h in &fx.tuck {
-            if !wins::tuck_silent(h) {
+            let ok = if live_previews {
+                if !self.stage_offscreen.contains_key(&h) {
+                    let mon = self.st.wins.iter().find(|w| w.hwnd == h).map_or(0, |w| w.monitor);
+                    if let Some((vis_r, max)) = wins::frame_info(h).filter(|(r, _)| r.x > -16000.0 && r.y > -16000.0 && r.w >= 40.0) {
+                        self.stage_offscreen.insert(h, (mon, vis_r, max));
+                    } else if let Some(g) = self.stage_mgr.remembered_geometry(h) {
+                        self.stage_offscreen.insert(h, (mon, g.rect, g.maximized));
+                    }
+                }
+                wins::park_offscreen_silent(h)
+            } else {
+                wins::tuck_silent(h)
+            };
+            if !ok {
                 // UIPI refused elevated window -> remove from Stage Manager so no phantom strip card appears.
+                self.stage_offscreen.remove(&h);
                 self.stage_mgr.mark_unmanaged(h);
                 self.stage_snapshots.remove(&h);
-            } else if wins::exists(h) && !wins::is_iconic(h) {
+            } else if wins::exists(h) && !wins::is_stage_tucked(h) {
                 waiting_tucks.push(h);
             }
         }
@@ -7076,11 +7115,12 @@ impl App {
             }
         }
         for h in ordered_restore {
+            let off_saved = self.stage_offscreen.remove(&h);
             let geom = self.stage_mgr.remembered_geometry(h);
             let explicit = fx_place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
-            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
+            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect)).or_else(|| off_saved.filter(|(_, _, m)| !m).map(|(_, r, _)| r));
             let insets = geom.map(|g| g.insets);
-            let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
+            let restore_max = explicit.is_none() && (geom.is_some_and(|g| g.maximized) || (geom.is_none() && off_saved.is_some_and(|(_, _, m)| m)));
             let _ = wins::restore_silent(h, Some(h) == fx.focus, target, insets, restore_max);
             self.stage_snapshots.remove(&h);
         }
@@ -7121,7 +7161,7 @@ impl App {
             self.after(Tick::Windows, 0);
             return;
         }
-        let all_tucked = l.tucks.iter().all(|&h| !wins::exists(h) || wins::is_iconic(h));
+        let all_tucked = l.tucks.iter().all(|&h| !wins::exists(h) || wins::is_stage_tucked(h));
         if !all_tucked && l.started.elapsed() < Duration::from_millis(64) {
             self.stage_launch = Some(l);
             self.later(Tick::StageLaunch, 8);
@@ -7197,11 +7237,12 @@ impl App {
         let now = Instant::now();
         let restore_until = now + Duration::from_millis(450);
         for h in ordered_restore {
+            let off_saved = self.stage_offscreen.remove(&h);
             let geom = self.stage_mgr.remembered_geometry(h);
             let explicit = p.place.iter().find(|(ph, _)| *ph == h).map(|(_, r)| *r);
-            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect));
+            let target = explicit.or_else(|| geom.filter(|g| !g.maximized).map(|g| g.rect)).or_else(|| off_saved.filter(|(_, _, m)| !m).map(|(_, r, _)| r));
             let insets = geom.map(|g| g.insets);
-            let restore_max = explicit.is_none() && geom.is_some_and(|g| g.maximized);
+            let restore_max = explicit.is_none() && (geom.is_some_and(|g| g.maximized) || (geom.is_none() && off_saved.is_some_and(|(_, _, m)| m)));
             let _ = wins::restore_silent(h, Some(h) == p.focus, target, insets, restore_max);
             self.stage_pending_tuck.retain(|&(x, _)| x != h);
             self.stage_pending_restore.retain(|&(x, _)| x != h);

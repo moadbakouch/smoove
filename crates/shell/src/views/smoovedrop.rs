@@ -89,7 +89,7 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
     draw_smoovedrop_icon(ui.p, ico, if st.cfg.lan_share.enabled { c.accent } else { c.dim }, st.lan_transfer.as_ref().filter(|t| t.status == TransferStatus::Active).map(|t| t.fraction()));
     head.cut_left(6.0);
 
-    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Tools)));
+    ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Devices)));
     head.cut_right(4.0);
     let qr_on = st.lan_qr.is_some();
     let qr_btn = head.cut_right(30.0).center(28.0, 28.0);

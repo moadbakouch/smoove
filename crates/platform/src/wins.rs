@@ -986,6 +986,39 @@ pub fn tuck_silent(h: isize) -> bool {
     }
 }
 
+/// Park an un-minimized window safely off-screen (`-32000, -32000`) so DWM continues painting live video/animations
+/// into StageFlow's 3D thumbnails (optional `live_previews` mode). Always paired with saved original bounds for restore.
+pub fn park_offscreen_silent(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let _ = set_transitions_disabled(h, true);
+        if IsZoomed(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
+        }
+        SetWindowPos(w, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok()
+    }
+}
+
+/// True when `h` is currently parked off-screen by StageFlow's optional `live_previews` mode.
+pub fn is_parked_offscreen(h: isize) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return false;
+        }
+        let mut rc = RECT::default();
+        GetWindowRect(w, &mut rc).is_ok() && (rc.left <= -20000 || rc.top <= -20000)
+    }
+}
+
+/// True when `h` is currently tucked away by StageFlow (either minimized or parked off-screen).
+pub fn is_stage_tucked(h: isize) -> bool {
+    is_iconic(h) || is_parked_offscreen(h)
+}
+
 /// True once `h` has finished un-minimizing and is visibly presented on screen with a valid frame
 /// (used by Stage Manager's zero-blink handover so `fx_hwnd` never fades before the real window appears).
 pub fn is_window_presented(h: isize) -> bool {

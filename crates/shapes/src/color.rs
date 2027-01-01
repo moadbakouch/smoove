@@ -151,7 +151,7 @@ impl Palette {
     }
     pub fn with_glass(dark: bool, accent: Color, glass: Option<Color>, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.05, 0.95);
+        let strength = strength.clamp(0.05, 1.0);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         // Dark text needs light glass: a colour picked for the dark theme does not carry over.
         let glass = glass.filter(|g| dark || g.contrast(LIGHT_TEXT) >= 3.0);
@@ -173,15 +173,15 @@ impl Palette {
                 line: Color::WHITE.alpha(0.09),
                 accent,
                 on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.06).min(0.97))),
+                tint: (base.alpha(strength), deep.alpha((strength + 0.06).min(1.0))),
                 solid,
-                rim: Color::WHITE.alpha(0.16),
+                rim: Color::WHITE.alpha(if strength < 0.85 { 0.24 } else { 0.16 }),
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
             }
         } else {
-            let alpha = strength.clamp(0.05, 0.95);
+            let alpha = strength.clamp(0.05, 1.0);
             let (base, bottom, solid) = match glass {
                 Some(g) => (g, g.mix(Color::BLACK, 0.06), g),
                 None => {
@@ -206,9 +206,9 @@ impl Palette {
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(alpha), bottom.alpha((alpha + 0.05).min(0.97))),
+                tint: (base.alpha(alpha), bottom.alpha((alpha + 0.05).min(1.0))),
                 solid,
-                rim: Color::WHITE.alpha(0.7),
+                rim: Color::WHITE.alpha(if alpha < 0.85 { 0.82 } else { 0.7 }),
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),

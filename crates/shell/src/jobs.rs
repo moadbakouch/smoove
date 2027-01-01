@@ -135,7 +135,6 @@ pub enum Msg {
     TtsDone,
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
     AdminHelperReady(bool),
-    QosApplied(String, u64, Result<String, String>),
     Vpn(Option<os::system_tools::VpnStatus>),
     Fans(Vec<os::system_tools::FanSensor>),
     SmooveDrop(os::lanshare::SmooveDropEvent),
@@ -334,16 +333,6 @@ pub fn check_admin_helper(link: &Link) {
     });
 }
 
-pub fn apply_qos(link: &Link, exe: String, bps: u64) {
-    let link = link.clone();
-    thread("qos-apply", move || {
-        let policy_name = smooth_core::qos::policy_name_for_exe(&exe);
-        let req = os::admin_helper::AdminRequest::UpsertQos { policy_name, app_path: exe.clone(), bps };
-        let res = os::admin_helper::run_request(&req);
-        link.send(Msg::QosApplied(exe, bps, res));
-    });
-}
-
 pub fn detect_vpn(link: &Link) {
     let link = link.clone();
     thread("vpn-detect", move || {
@@ -378,12 +367,16 @@ pub fn pick_shelf_files(link: &Link) {
     });
 }
 
+fn refresh_adb_and_mdns(link: &Link) {
+    let devs = os::scrcpy::list_adb_devices();
+    let mdns = os::scrcpy::filter_mdns_against_devices(os::scrcpy::discover_mdns_wireless(), &devs);
+    link.send(Msg::AdbDevices(devs));
+    link.send(Msg::AdbMdns(mdns));
+}
+
 pub fn adb_devices(link: &Link) {
     let link = link.clone();
-    thread("adb-list", move || {
-        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
-        link.send(Msg::AdbMdns(os::scrcpy::discover_mdns_wireless()));
-    });
+    thread("adb-list", move || refresh_adb_and_mdns(&link));
 }
 
 pub fn phone_usb_to_wifi(link: &Link, serial: String) {
@@ -391,8 +384,7 @@ pub fn phone_usb_to_wifi(link: &Link, serial: String) {
     thread("adb-usb-wifi", move || {
         let res = os::scrcpy::usb_to_wifi_handoff(&serial);
         link.send(Msg::PhoneResult(res));
-        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
-        link.send(Msg::AdbMdns(os::scrcpy::discover_mdns_wireless()));
+        refresh_adb_and_mdns(&link);
     });
 }
 
@@ -402,7 +394,7 @@ pub fn phone_unlock(link: &Link, serial: String, pin: String) {
         let res = os::scrcpy::unlock_with_pin(&serial, &pin);
         link.send(Msg::PhoneResult(res));
         std::thread::sleep(Duration::from_millis(450));
-        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+        refresh_adb_and_mdns(&link);
     });
 }
 
@@ -485,7 +477,7 @@ pub fn phone_pair(link: &Link, ip_port: String, code: String) {
     thread("adb-pair", move || {
         let res = os::scrcpy::pair_wireless_adb(&ip_port, &code);
         link.send(Msg::PhoneResult(res));
-        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+        refresh_adb_and_mdns(&link);
     });
 }
 
@@ -494,7 +486,7 @@ pub fn phone_connect(link: &Link, ip_port: String) {
     thread("adb-connect", move || {
         let res = os::scrcpy::connect_wireless_adb(&ip_port);
         link.send(Msg::PhoneResult(res));
-        link.send(Msg::AdbDevices(os::scrcpy::list_adb_devices()));
+        refresh_adb_and_mdns(&link);
     });
 }
 

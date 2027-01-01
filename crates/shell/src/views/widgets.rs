@@ -58,10 +58,9 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 (368.0, PAD * 2.0 + 30.0 + 92.0 + fan_h + 34.0 + TOP as f32 * 38.0)
             }
             Island::Network => {
-                let apps_count = network_apps_for_ui(st).len();
-                let admin_banner = if apps_count > 0 && !st.admin_helper { 42.0 } else { 0.0 };
-                let apps_h = if apps_count > 0 { 26.0 + apps_count as f32 * 64.0 + admin_banner } else { 0.0 };
-                (384.0, (PAD * 2.0 + 30.0 + 144.0 + 66.0 + apps_h).min(max).min(640.0))
+                let apps_count = ordered_network_apps(st).len();
+                let apps_h = if apps_count > 0 { 26.0 + apps_count as f32 * 44.0 } else { 0.0 };
+                (384.0, (PAD * 2.0 + 30.0 + 144.0 + 66.0 + apps_h).min(max).min(560.0))
             }
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -79,7 +78,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
             Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
             Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
-            Island::KeepAwake => (320.0, 212.0),
+            Island::KeepAwake => (372.0, 224.0 + if st.keep_awake { 68.0 } else { 0.0 }),
             Island::Shelf => (420.0, (PAD * 2.0 + super::shelf::panel_height(st)).min(max)),
             _ => (300.0, 200.0),
         },
@@ -91,15 +90,45 @@ pub fn windows<'s>(st: &'s State, monitor: isize, id: &str) -> Vec<&'s Win> {
     st.windows_on(id, monitor)
 }
 
-fn network_apps_for_ui(st: &State) -> Vec<smooth_platform::stats::NetApp> {
-    let mut out = st.net_apps.clone();
+/// Processes ordered strictly high-to-low by memory or CPU, or locked to the hovered snapshot order while hovered.
+pub fn ordered_top_processes(st: &State, memory: bool) -> Vec<smooth_platform::stats::Process> {
+    let mut live = st.top.clone();
+    live.sort_by(|a, b| if memory { b.memory.cmp(&a.memory).then_with(|| a.exe.cmp(&b.exe)) } else { b.cpu.total_cmp(&a.cpu).then_with(|| b.memory.cmp(&a.memory)).then_with(|| a.exe.cmp(&b.exe)) });
+    if st.stats_pill_hovered && !st.frozen_proc_order.is_empty() {
+        let mut out = Vec::with_capacity(TOP);
+        for key in &st.frozen_proc_order {
+            if let Some(p) = live.iter().find(|p| p.exe.eq_ignore_ascii_case(key)) {
+                out.push(p.clone());
+            }
+        }
+        out.truncate(TOP);
+        return out;
+    }
+    live.truncate(TOP);
+    live
+}
+
+/// Active network apps ordered strictly high-to-low by live bandwidth, or locked to the hovered snapshot order while hovered.
+pub fn ordered_network_apps(st: &State) -> Vec<smooth_platform::stats::NetApp> {
+    let mut live = st.net_apps.clone();
     if let Some(top) = &st.net_top {
-        if !out.iter().any(|a| a.exe.eq_ignore_ascii_case(&top.exe)) {
-            out.insert(0, top.clone());
+        if !live.iter().any(|a| a.exe.eq_ignore_ascii_case(&top.exe)) {
+            live.push(top.clone());
         }
     }
-    out.truncate(5);
-    out
+    live.sort_by(|a, b| b.rate_bps.total_cmp(&a.rate_bps).then_with(|| a.exe.cmp(&b.exe)));
+    if st.stats_pill_hovered && !st.frozen_net_order.is_empty() {
+        let mut out = Vec::with_capacity(5);
+        for key in &st.frozen_net_order {
+            if let Some(a) = live.iter().find(|a| a.exe.eq_ignore_ascii_case(key)) {
+                out.push(a.clone());
+            }
+        }
+        out.truncate(5);
+        return out;
+    }
+    live.truncate(5);
+    live
 }
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     title_settings(ui, a, s, right, None);
@@ -182,7 +211,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     }
                 }
             };
-            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some(Page::General));
+            title_settings(ui, &mut a, tr("Network"), &right_lbl, Some(Page::Tools));
             let r = a.cut_top(132.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -202,73 +231,33 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&smooth_core::qos::format_live_rate(v, unit), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
-            let apps = network_apps_for_ui(st);
+            let apps = ordered_network_apps(st);
             if !apps.is_empty() {
                 a.cut_top(10.0);
                 let mut hdr = a.cut_top(16.0);
-                ui.text(tr("Active network apps & speed limits"), hdr.cut_left(hdr.w), 11.0, 600, c.dim);
-                if !st.admin_helper {
-                    a.cut_top(6.0);
-                    let br = a.cut_top(34.0);
-                    ui.button(br, Some(g::SHIELD), tr("Enable Admin Helper (once) for throttling"), Kind::Primary, Act::AdminHelperInstall);
-                }
+                ui.text(tr("Active network apps"), hdr.cut_left(hdr.w), 11.5, 600, c.dim);
                 let own = std::process::id();
+                let kw = end_task_width(ui);
                 for app in apps {
                     a.cut_top(6.0);
-                    let row = a.cut_top(58.0);
+                    let row = a.cut_top(38.0);
                     ui.card(row);
-                    let mut inner = row.inset(10.0, 7.0);
-                    let mut top_line = inner.cut_top(22.0);
-                    ui.picture(&IconRef::App(app.exe.clone()), top_line.cut_left(20.0).center(18.0, 18.0));
-                    top_line.cut_left(6.0);
+                    let mut inner = row.inset(10.0, 0.0);
+                    ui.picture(&IconRef::App(app.exe.clone()), inner.cut_left(22.0).center(20.0, 20.0));
+                    inner.cut_left(8.0);
                     let killable = smooth_core::stats::can_end_process_exe(&app.exe) && app.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
                     if killable {
-                        let kw = end_task_width(ui);
-                        let kr = top_line.cut_right(kw).center(kw, 20.0);
+                        let kr = inner.cut_right(kw).center(kw, 24.0);
                         end_task_button(ui, kr, &st.app_name(&app.exe), app.exe.clone(), app.pids.clone());
-                        top_line.cut_right(6.0);
+                        inner.cut_right(6.0);
                     }
                     if app.rate_bps > 1024.0 {
                         let spd = smooth_core::qos::format_live_rate(app.rate_bps, unit);
                         let sw = ui.p.measure(&spd, 11.5, 600) + 6.0;
-                        ui.right(&spd, top_line.cut_right(sw), 11.5, 600, c.accent);
+                        ui.right(&spd, inner.cut_right(sw), 11.5, 600, c.accent);
+                        inner.cut_right(4.0);
                     }
-                    ui.text(&st.app_name(&app.exe), top_line, 12.5, 600, c.text);
-
-                    inner.cut_top(4.0);
-                    let mut bot = inner.cut_top(20.0);
-                    if let Some(reason) = smooth_core::qos::deny_reason(&app.exe) {
-                        let badge_lbl = tr("Protected");
-                        let bw = ui.p.measure(badge_lbl, 10.5, 600) + 26.0;
-                        let br = bot.cut_left(bw);
-                        ui.p.fill(br, 8.0, c.well);
-                        ui.p.icon(g::LOCK, rect(br.x + 6.0, br.y, 12.0, br.h), 10.0, c.dim);
-                        ui.text(badge_lbl, rect(br.x + 20.0, br.y, br.w - 22.0, br.h), 10.5, 600, c.dim);
-                        ui.spot(br, reason, 8.0, Act::None).tip = Some(reason.to_string());
-                    } else {
-                        let cur_bps = st.qos_limits.get(&app.exe.to_ascii_lowercase()).copied().unwrap_or(0);
-                        let choices = [
-                            (st.cfg.qos.presets_bps[0], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[0], unit)),
-                            (st.cfg.qos.presets_bps[1], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[1], unit)),
-                            (st.cfg.qos.presets_bps[2], smooth_core::qos::format_limit(st.cfg.qos.presets_bps[2], unit)),
-                            (0u64, tr("Unlimited").into()),
-                        ];
-                        for (bps, lbl) in choices {
-                            let active = cur_bps == bps;
-                            let cw = (ui.p.measure(&lbl, 10.5, 600) + 14.0).min(bot.w);
-                            if cw < 24.0 {
-                                break;
-                            }
-                            let cr = bot.cut_left(cw);
-                            ui.p.fill(cr, 8.0, if active { c.accent.alpha(0.22) } else { c.well });
-                            if active {
-                                ui.p.stroke(cr, 8.0, 1.0, c.accent.alpha(0.6));
-                            }
-                            ui.center(&lbl, cr, 10.5, if active { 600 } else { 400 }, if active { c.accent } else { c.dim });
-                            ui.spot(cr, &lbl, 8.0, Act::QosSet(app.exe.clone(), bps));
-                            bot.cut_left(4.0);
-                        }
-                    }
+                    ui.text(&st.app_name(&app.exe), inner, 12.5, 500, c.text);
                 }
             }
         }
@@ -307,21 +296,69 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
         Island::Shelf => super::shelf::draw_panel(ui, a),
         Island::KeepAwake => {
-            let right = super::bar::keep_awake_left_text(st).unwrap_or_else(|| if st.keep_awake { tr("On").into() } else { tr("Off").into() });
-            title_settings(ui, &mut a, tr("Keep awake"), &right, Some(Page::General));
+            use smooth_core::shutdown as sd;
+            title_settings(ui, &mut a, tr("Keep awake"), "", Some(Page::Tools));
             a.cut_top(4.0);
-            ui.text(tr("Prevents sleep and screen dimming. Auto-pauses below 15% laptop battery."), a.cut_top(30.0), 11.5, 400, c.dim);
-            a.cut_top(8.0);
-            let row1 = a.cut_top(32.0).columns(3, 6.0);
-            for ((lbl, secs), cell) in [(tr("15 min"), 900u64), (tr("30 min"), 1800), (tr("1 hour"), 3600)].into_iter().zip(row1) {
-                let on = st.keep_awake && st.keep_awake_total == secs;
-                ui.button(cell, None, lbl, if on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(secs));
+            if st.keep_awake {
+                let r = a.cut_top(54.0);
+                a.cut_top(14.0);
+                ui.card(r);
+                let mut q = r.inset(12.0, 0.0);
+                let ring = q.cut_left(30.0);
+                let frac = st.keep_awake_until.map_or(1.0, |u| {
+                    let left = u.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+                    (left / st.keep_awake_total.max(1) as f32).clamp(0.0, 1.0)
+                });
+                ui.p.ring(ring.cx(), ring.cy(), 12.0, 3.0, frac, c.accent, c.track);
+                super::bar::draw_plug_icon(ui.p, ring.center(13.0, 13.0), c.accent, true);
+                q.cut_left(10.0);
+                let sw = ui.p.measure(tr("Stop"), 13.0, 600) + 28.0;
+                ui.button(q.cut_right(sw).center(sw, 32.0), None, tr("Stop"), Kind::Normal, Act::KeepAwakeFor(0));
+                q.cut_right(8.0);
+                let mid = q.cy();
+                let status = super::bar::keep_awake_left_text(st).unwrap_or_else(|| tr("Indefinite").into());
+                ui.text(&status, rect(q.x, mid - 19.0, q.w, 20.0), 14.5, 600, c.text);
+                ui.text(tr("keeping your PC awake"), rect(q.x, mid + 1.0, q.w, 17.0), 12.0, 400, c.dim);
             }
-            a.cut_top(6.0);
-            let row2 = a.cut_top(32.0).columns(3, 6.0);
-            for ((lbl, secs), cell) in [(tr("2 hours"), 7200u64), (tr("Indefinite"), 0), (tr("Turn off"), u64::MAX)].into_iter().zip(row2) {
-                let on = (secs == 0 && st.keep_awake && st.keep_awake_until.is_none()) || (secs == 7200 && st.keep_awake && st.keep_awake_total == 7200);
-                ui.button(cell, None, lbl, if on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(secs));
+            // Type-in minutes box + live "until HH:MM" readout (matches Shut down in).
+            let mut row = a.cut_top(44.0);
+            let field = row.cut_left(96.0);
+            let on = st.field == Some(Field::KeepAwake);
+            ui.p.fill(field, 13.0, if on { c.raised } else { c.well });
+            let sp = ui.spot(field, tr("Minutes"), 13.0, Act::Field(Field::KeepAwake));
+            sp.role = Role::Field;
+            sp.glow = None;
+            ui.edit(field.inset(14.0, 0.0), Field::KeepAwake, "", 20.0);
+            if st.draft(Field::KeepAwake).is_empty() {
+                ui.text(&st.keep_awake_pick.to_string(), field.inset(14.0, 0.0), 20.0, 600, if on { c.faint } else { c.text });
+            }
+            row.cut_left(12.0);
+            let typed = st.draft(Field::KeepAwake).trim();
+            let wrong = !typed.is_empty() && sd::minutes(typed).is_none();
+            if wrong {
+                ui.para(tr("From 1 minute to 24 hours, like 45 or 1h30"), rect(row.x, row.cy() - 17.0, row.w, 34.0), 12.0, c.dim);
+            } else {
+                ui.text(tr("minutes"), rect(row.x, row.cy() - 19.0, row.w, 20.0), 13.5, 600, c.text);
+                let at = st.clock((st.now / 60 + st.keep_awake_pick).rem_euclid(1440));
+                ui.text(&tr("until {}").replace("{}", &at), rect(row.x, row.cy() + 1.0, row.w, 17.0), 12.0, 400, c.dim);
+            }
+            a.cut_top(12.0);
+            ui.slider(a.cut_top(32.0), sd::to_slider(st.keep_awake_pick), Some(g::TIMER), tr("Keep awake"), Slide::KeepAwake);
+            a.cut_top(14.0);
+            let mut btns = Rect { h: 38.0, ..a };
+            let indef_on = st.keep_awake && st.keep_awake_until.is_none();
+            let indef_lbl = if indef_on { tr("Indefinite (On)") } else { tr("Indefinite") };
+            let iw = (ui.p.measure(indef_lbl, 12.5, 600) + 26.0).min(btns.w * 0.44);
+            ui.button(btns.cut_right(iw), None, indef_lbl, if indef_on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(u64::MAX));
+            btns.cut_right(8.0);
+            if wrong {
+                ui.p.fill(btns, 14.0, c.well);
+                ui.center(tr("Keep awake for…"), btns, 13.0, 600, c.faint);
+            } else {
+                let secs = (st.keep_awake_pick.clamp(1, sd::MOST) * 60) as u64;
+                let time = span(secs as i64);
+                let label = if st.keep_awake && st.keep_awake_until.is_some() { tr("Change to {}") } else { tr("Keep awake for {}") }.replace("{}", &time);
+                ui.button(btns, None, &label, Kind::Primary, Act::KeepAwakeFor(secs));
             }
         }
         Island::Spaces => {
@@ -520,7 +557,7 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     a.cut_top(6.0);
     let own = std::process::id();
     let kw = end_task_width(ui);
-    for p in st.top.iter().take(TOP) {
+    for p in ordered_top_processes(st, memory) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
@@ -1197,7 +1234,14 @@ mod app_media_tests {
             saved_dir: "C:\\Downloads".into(),
         });
         st.camera_frame = Some(smooth_compose::painter::Bitmap::new(64, 36, vec![200u8; 64 * 36 * 4]));
-        st.adb_devices.push(smooth_platform::scrcpy::AdbDevice { serial: "R58M1234".into(), model: "Galaxy S24".into(), wireless: false, locked: false });
+        st.adb_devices.push(smooth_platform::scrcpy::AdbDevice {
+            serial: "R58M1234".into(),
+            hw_serial: "R58M1234".into(),
+            model: "Galaxy S24".into(),
+            wireless: false,
+            has_wifi: false,
+            locked: false,
+        });
         st.phone_wireless_open = true;
         st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
         st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
@@ -1264,5 +1308,45 @@ mod app_media_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn stats_pills_sort_high_to_low_and_freeze_order_while_hovered() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        st.top = vec![
+            smooth_platform::stats::Process { exe: "low.exe".into(), pids: vec![(10, 1)], cpu: 0.05, memory: 100 << 20 },
+            smooth_platform::stats::Process { exe: "high.exe".into(), pids: vec![(20, 2)], cpu: 0.50, memory: 900 << 20 },
+        ];
+        // Sorted strictly high-to-low when not hovered.
+        let unhovered = ordered_top_processes(&st, false);
+        assert_eq!(unhovered[0].exe, "high.exe");
+        assert_eq!(unhovered[1].exe, "low.exe");
+
+        // Snapshot frozen order on hover, then flip live CPU values: row order stays locked while numbers update!
+        st.stats_pill_hovered = true;
+        st.frozen_proc_order = unhovered.iter().map(|p| p.exe.to_ascii_lowercase()).collect();
+        st.top[0].cpu = 0.85;
+        st.top[1].cpu = 0.02;
+        let hovered = ordered_top_processes(&st, false);
+        assert_eq!(hovered[0].exe, "high.exe");
+        assert!((hovered[0].cpu - 0.02).abs() < 1e-6);
+        assert_eq!(hovered[1].exe, "low.exe");
+        assert!((hovered[1].cpu - 0.85).abs() < 1e-6);
+
+        // Same for Network apps (high-to-low + hover-frozen).
+        st.net_apps = vec![
+            smooth_platform::stats::NetApp { exe: "a.exe".into(), pids: vec![(1, 1)], rate_bps: 200_000.0 },
+            smooth_platform::stats::NetApp { exe: "b.exe".into(), pids: vec![(2, 2)], rate_bps: 9_000_000.0 },
+        ];
+        st.stats_pill_hovered = false;
+        let net_unhovered = ordered_network_apps(&st);
+        assert_eq!(net_unhovered[0].exe, "b.exe");
+        st.stats_pill_hovered = true;
+        st.frozen_net_order = net_unhovered.iter().map(|a| a.exe.to_ascii_lowercase()).collect();
+        st.net_apps[0].rate_bps = 50_000_000.0;
+        let net_hovered = ordered_network_apps(&st);
+        assert_eq!(net_hovered[0].exe, "b.exe");
+        assert_eq!(net_hovered[1].exe, "a.exe");
     }
 }

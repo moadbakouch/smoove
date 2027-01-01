@@ -422,6 +422,8 @@ pub struct StageConfig {
     pub excluded: Vec<String>,
     /// Monitor device names (e.g. `\\.\DISPLAY2`) where StageFlow is explicitly disabled.
     pub disabled_monitors: Vec<String>,
+    /// Keep parked StageFlow windows un-minimized off-screen so DWM thumbnails animate live (uses more GPU/CPU).
+    pub live_previews: bool,
 }
 impl Default for StageConfig {
     fn default() -> Self {
@@ -437,6 +439,7 @@ impl Default for StageConfig {
             desktop_click: true,
             excluded: Vec::new(),
             disabled_monitors: Vec::new(),
+            live_previews: false,
         }
     }
 }

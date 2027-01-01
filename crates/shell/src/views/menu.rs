@@ -318,15 +318,20 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     i(g::PLAY, tr("Mirror now"), Act::PhoneQuickLaunch),
                     i(g::REFRESH, tr("Refresh Android devices"), Act::PhoneRefresh),
                 ],
-                Island::KeepAwake => vec![
-                    i(g::TIMER, tr("15 min"), Act::KeepAwakeFor(900)),
-                    i(g::TIMER, tr("30 min"), Act::KeepAwakeFor(1800)),
-                    i(g::TIMER, tr("1 hour"), Act::KeepAwakeFor(3600)),
-                    i(g::TIMER, tr("2 hours"), Act::KeepAwakeFor(7200)),
-                    i(g::SUN, tr("Indefinite"), Act::KeepAwakeFor(0)),
-                    None,
-                    i(g::CLOSE, tr("Turn off Keep awake"), Act::KeepAwakeFor(u64::MAX)),
-                ],
+                Island::KeepAwake => {
+                    let mut m = vec![
+                        i(g::TIMER, tr("15 min"), Act::KeepAwakeFor(900)),
+                        i(g::TIMER, tr("30 min"), Act::KeepAwakeFor(1800)),
+                        i(g::TIMER, tr("1 hour"), Act::KeepAwakeFor(3600)),
+                        i(g::TIMER, tr("2 hours"), Act::KeepAwakeFor(7200)),
+                        i(g::SUN, if st.keep_awake && st.keep_awake_until.is_none() { tr("Indefinite (On)") } else { tr("Indefinite") }, Act::KeepAwakeFor(u64::MAX)),
+                    ];
+                    if st.keep_awake {
+                        m.push(None);
+                        m.push(i(g::CLOSE, tr("Turn off Keep awake"), Act::KeepAwakeFor(0)));
+                    }
+                    m
+                }
                 Island::Shelf => {
                     vec![i(g::HOME, tr("Open inside Main Pill"), Act::OpenInMainPill(HomeTab::Shelf)), i(g::ADD, tr("Add files…"), Act::ShelfAdd), bad(g::DELETE, tr("Clear shelf"), Act::ShelfClear)]
                 }

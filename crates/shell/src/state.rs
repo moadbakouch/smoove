@@ -186,7 +186,9 @@ pub enum Page {
     Games,
     /// Unified AI assistants, local models & usage limits.
     Ai,
-    /// Devices & Tools: Phone Mirroring, SmooveDrop, Camera, Keep Awake, Shelf, QoS & Admin Helper.
+    /// Phone & Devices: Phone Mirroring, SmooveDrop & Camera Mirror.
+    Devices,
+    /// Tools & Utilities: Admin Helper, Keep Awake, File Shelf, Network Display & BCU.
     Tools,
     Feeds,
     Privacy,
@@ -199,7 +201,7 @@ pub enum Page {
     Users,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::General,
         Page::Look,
         Page::Bar,
@@ -209,8 +211,9 @@ impl Page {
         Page::Alerts,
         Page::Keys,
         Page::Games,
-        Page::Tools,
         Page::Ai,
+        Page::Devices,
+        Page::Tools,
         Page::Feeds,
         Page::Privacy,
         Page::Hints,
@@ -227,10 +230,12 @@ impl Page {
                 (to.general.week_starts_monday, to.general.replace_taskbar) = (c.general.week_starts_monday, c.general.replace_taskbar);
                 to.general.quiet_windows = c.general.quiet_windows;
             }
-            Page::Tools => {
+            Page::Devices => {
                 to.lan_share = c.lan_share;
-                to.qos = c.qos;
                 to.camera = c.camera;
+            }
+            Page::Tools => {
+                to.qos = c.qos;
             }
             Page::Look => (to.look, to.general.size) = (c.look, c.general.size),
             Page::Bar => {
@@ -347,6 +352,8 @@ pub enum Field {
     Timer,
     /// In how many minutes the PC shuts down.
     Shutdown,
+    /// In how many minutes Keep Awake stops.
+    KeepAwake,
     WifiPassword,
     Town,
     /// A place for another clock, and what one of them is called.
@@ -437,6 +444,7 @@ pub enum Slide {
     Gap,
     EdgeGap,
     Shutdown,
+    KeepAwake,
     ColorHue(ColorKind),
     ColorSat(ColorKind),
     ColorLit(ColorKind),
@@ -657,7 +665,7 @@ pub enum Act {
     ConvertFile(String, smooth_core::convert::TargetFormat),
     /// Toggle Amphetamine-style Keep Awake (prevents sleep & display dim).
     KeepAwakeToggle,
-    /// Enable Keep Awake for `secs` (`0` = indefinite; `u64::MAX` = turn off).
+    /// Enable Keep Awake for `secs` (`0` = turn off; `u64::MAX` = smart Indefinite toggle).
     KeepAwakeFor(u64),
     /// BoringNotch File Shelf actions.
     ShelfAdd,
@@ -672,8 +680,6 @@ pub enum Act {
     LaunchScrcpy,
     /// Open Windows Camera preview on demand.
     OpenCameraPreview,
-    /// Apply a debounced per-app Windows QoS outbound throttle (`bps == 0` removes limit).
-    QosSet(String, u64),
     /// Install the one-time silent Admin Helper Scheduled Task (`SmooveAdminHelper`).
     AdminHelperInstall,
     /// Remove the `SmooveAdminHelper` Scheduled Task.
@@ -1328,8 +1334,12 @@ pub struct State {
     pub fans: Vec<os::system_tools::FanSensor>,
     /// True when the one-time `SmooveAdminHelper` scheduled task is ready (or running elevated).
     pub admin_helper: bool,
-    /// Active per-app QoS outbound throttle limits in bits/sec (keyed by lowercase exe path).
-    pub qos_limits: BTreeMap<String, u64>,
+    /// True while pointer hovers inside CPU/Memory/Network pill so row ordering freezes in place.
+    pub stats_pill_hovered: bool,
+    /// Snapshot of exe order (lowercase) frozen on hover in CPU/Memory pills.
+    pub frozen_proc_order: Vec<String>,
+    /// Snapshot of exe order (lowercase) frozen on hover in Network pill.
+    pub frozen_net_order: Vec<String>,
     /// Active BoringNotch tab inside the Main Pill (`Home | Camera | SmooveDrop | Phone`).
     pub home_tab: HomeTab,
     /// SmooveDrop (LocalSend v2) live peer list, incoming offer, active transfer, QR view, and error.
@@ -1609,10 +1619,11 @@ pub struct State {
     pub goals: smooth_core::productivity::GoalsStore,
     /// Current Pomodoro cycle phase (Focus / ShortBreak / LongBreak).
     pub pomodoro_phase: smooth_core::productivity::PomodoroPhase,
-    /// Amphetamine-style Keep Awake active flag + optional countdown timer.
+    /// Amphetamine-style Keep Awake active flag + optional countdown timer + slider pick (minutes).
     pub keep_awake: bool,
     pub keep_awake_until: Option<Instant>,
     pub keep_awake_total: u64,
+    pub keep_awake_pick: i64,
     /// BoringNotch-style persistent File Shelf (`shelf.json`).
     pub shelf: smooth_core::shelf::Shelf,
     /// Auto-discovered Android 11+ Wireless Debugging devices (mDNS) & Phone Mirror UI toggles.
@@ -1682,7 +1693,9 @@ impl State {
             vpn: None,
             fans: vec![],
             admin_helper: false,
-            qos_limits: Default::default(),
+            stats_pill_hovered: false,
+            frozen_proc_order: vec![],
+            frozen_net_order: vec![],
             home_tab: HomeTab::Home,
             lan_peers: vec![],
             lan_offer: None,
@@ -1888,6 +1901,7 @@ impl State {
             keep_awake: false,
             keep_awake_until: None,
             keep_awake_total: 0,
+            keep_awake_pick: 60,
             shelf: smooth_core::shelf::Shelf::default(),
             adb_mdns: vec![],
             phone_shortcuts_open: false,
@@ -2070,6 +2084,10 @@ impl State {
         id.to_string()
     }
     pub fn app_name(&self, id: &str) -> String {
+        let low = id.to_ascii_lowercase();
+        if low.ends_with("smoove-mirror.exe") || low == "smoove-mirror" {
+            return tr("Phone Mirroring").into();
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -2737,6 +2755,7 @@ warn = false
         c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;
         c.bar.stage.disabled_monitors = vec![r"\\.\DISPLAY2".into()];
+        c.bar.stage.live_previews = true;
         c.bar.edge_gap = 24.0;
         c.bar.apps_auto_fit = false;
         c.bar.locked = true;

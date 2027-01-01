@@ -121,6 +121,8 @@ pub enum Menu {
     RecentFile(String),
     /// A past AI conversation shown under Asked before.
     Talk(u64),
+    /// A text in the chat.
+    Said(Said),
     /// What fits this pill, and its own settings.
     Pill(Island),
     /// The button of a folded bar.
@@ -885,6 +887,12 @@ pub enum Act {
     AskAgain,
     AskStop,
     AskCopy,
+    /// Text that is there to be read, and can be marked.
+    AskText(Said),
+    /// Only what is marked, all of one text, and to mark all of it.
+    AskCopyMarked,
+    AskCopyText(Said),
+    AskMark(Said),
     /// Back to the search.
     AskLeave,
     AskLogin(smooth_core::ask::Tool),
@@ -1026,6 +1034,13 @@ impl Hit {
     }
 }
 
+/// One of the texts in a chat: the question of a turn, or what stands under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub chat: u64,
+    pub turn: usize,
+    pub question: bool,
+}
 /// What is being talked about with an AI in the search.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chat {
@@ -1653,6 +1668,8 @@ pub struct State {
     /// Live status of the optional persistent Warm AI session.
     pub warm_status: WarmStatus,
     pub chat: Option<Chat>,
+    /// What is marked in it: from which character to which one.
+    pub ask_mark: Option<(Said, usize, usize)>,
     /// The search shows the chat instead of results, or what belongs to it.
     pub chatting: bool,
     pub ask_view: AskView,
@@ -1992,6 +2009,7 @@ impl State {
             warm_status: WarmStatus::Off,
             last_answer: false,
             ask_view: AskView::Talk,
+            ask_mark: None,
             only: Only::All,
             finding: false,
             talks: Default::default(),

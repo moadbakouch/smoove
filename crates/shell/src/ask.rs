@@ -260,6 +260,7 @@ impl App {
         self.dirty |= topic::EDIT | topic::VIEW;
         let Some(c) = self.st.chat.as_mut().filter(|_| !question.is_empty()) else { return };
         let q = c.begin(question);
+        self.st.ask_mark = None;
         if let Some(clean) = self.voice_display_prompt.take() {
             if let Some(last) = c.turns.last_mut() {
                 last.question = clean;
@@ -389,6 +390,35 @@ impl App {
             self.ask(&q, true);
         }
     }
+    /// What is marked in the answer, if anything is.
+    pub fn ask_copy_marked(&mut self) {
+        if let Some(t) = crate::views::start::marked(&self.st) {
+            self.ask_copied(&t);
+        }
+    }
+    /// The chat stays open: there may be more to copy.
+    pub fn ask_copied(&mut self, t: &str) {
+        if self.copy(t) {
+            self.say(tr("Copied"), t);
+        }
+    }
+    pub fn ask_mark_all(&mut self, t: Said) {
+        if let Some(n) = crate::views::start::said(&self.st, t).map(|s| s.chars().count()) {
+            self.ask_mark(Some((t, 0, n)));
+        }
+    }
+    /// Only one thing is marked at a time, so that it is clear what Ctrl + C copies.
+    pub fn ask_mark(&mut self, m: Option<(Said, usize, usize)>) {
+        if m.is_some() {
+            if let Some(t) = self.st.drafts.get_mut(&Field::Search) {
+                t.place(t.caret, false);
+            }
+        }
+        if self.st.ask_mark != m {
+            self.st.ask_mark = m;
+            self.dirty |= topic::EDIT;
+        }
+    }
     pub fn ask_copy(&mut self) {
         let Some(a) = self.st.chat.as_ref().and_then(|c| c.turns.iter().rev().find(|t| !t.answer.is_empty())).map(|t| t.answer.clone()) else { return };
         if self.copy(&a) {
@@ -409,6 +439,31 @@ mod tests {
         let mut h = Heard::default();
         (h.text, h.end) = (text.into(), end);
         h
+    }
+    #[test]
+    fn only_what_is_marked_is_copied() {
+        use crate::views::start::{marked, said};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false };
+        let mut st = State::new(Default::default(), look);
+        let mut c = Chat::new(Tool::Codex.into());
+        c.begin("install npm");
+        c.hear(heard("Type 😀:\n\nnpm install -g npm\n\nDone.", Some(Ok(()))));
+        let t = Said { chat: c.session_id, turn: 0, question: false };
+        st.chat = Some(c);
+        assert_eq!(marked(&st), None);
+        for (a, b) in [(9, 27), (27, 9)] {
+            st.ask_mark = Some((t, a, b));
+            assert_eq!(marked(&st).as_deref(), Some("npm install -g npm"));
+        }
+        st.ask_mark = Some((t, 4, 4));
+        assert_eq!(marked(&st), None);
+        // The text got shorter, or belongs to another talk.
+        st.ask_mark = Some((t, 29, 900));
+        assert_eq!(marked(&st).as_deref(), Some("Done."));
+        st.ask_mark = Some((Said { chat: t.chat + 1, ..t }, 0, 5));
+        assert_eq!(marked(&st), None);
+        assert_eq!(said(&st, Said { turn: 1, ..t }), None);
+        assert_eq!(said(&st, Said { question: true, ..t }).as_deref(), Some("install npm"));
     }
     #[test]
     fn a_talk_goes_on_and_can_be_stopped() {

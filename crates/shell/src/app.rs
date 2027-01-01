@@ -456,6 +456,7 @@ pub struct App {
     pub reopen_menu: Option<(u64, Option<u64>)>,
     /// For double and triple clicks in text fields.
     pub last_text_click: Option<(Instant, Field, f32, u8)>,
+    pub last_said_click: Option<(Instant, Said, f32, f32, u8)>,
     /// True while system or per-process stats are seeding a fresh baseline.
     stats_warming: bool,
     /// Live SmooveDrop (LocalSend v2) UDP multicast + HTTPS/HTTP engine (running only when enabled).
@@ -726,6 +727,7 @@ impl App {
             reopen_folders: false,
             reopen_menu: None,
             last_text_click: None,
+            last_said_click: None,
             stats_warming: false,
             heat: None,
             fan_line: None,
@@ -3973,6 +3975,7 @@ impl App {
     /// The search closes or makes room, with everything that is in it. An AI goes on answering.
     fn search_leaves(&mut self) {
         let talk = std::mem::take(&mut self.st.chatting);
+        self.st.ask_mark = None;
         self.search_left = Some((Instant::now(), talk));
         if talk && self.st.ask_view == AskView::Talk {
             self.talk_left = Some(Instant::now());

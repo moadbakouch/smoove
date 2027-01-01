@@ -1,4 +1,5 @@
 Windows did not allow it = Windows ne l'a pas permis
+Select all = Tout sélectionner
 Copied = Copié
 That did not work = Cela n'a pas marché
 Connected. The limits appear after its next answer. = Connecté. Les limites apparaîtront après sa prochaine réponse.

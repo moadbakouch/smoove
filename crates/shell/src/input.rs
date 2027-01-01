@@ -39,6 +39,8 @@ pub enum Grab {
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
     Text(Field, Slot),
+    /// Marking in a text of the chat.
+    Said(Said, Slot, Place),
     /// An app being moved along the bar, or between it and the box with those that have no room there.
     App(Carried, isize),
     /// And how far from its middle it was taken.
@@ -471,6 +473,10 @@ impl App {
                 let (f, slot) = (*f, *slot);
                 self.place_caret(n, slot, f, (x, y), true);
             }
+            Grab::Said(t, slot, place) => {
+                let (t, slot, place) = (*t, *slot, *place);
+                self.mark_said(n, t, slot, place, (x, y));
+            }
             Grab::App(..) => self.drag_app(n, x, y),
             Grab::PillApp(..) => self.drag_pill_app(n, x),
             Grab::StartApp(..) => self.drag_start_app(n, x, y),
@@ -626,7 +632,7 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, r)| (s.clone(), r));
-        win::text_cursor(spot.as_ref().is_some_and(|(s, _)| s.role == Role::Field));
+        win::text_cursor(spot.as_ref().is_some_and(|(s, _)| matches!(s.role, Role::Field | Role::Text)));
         // Pointing chooses in the switcher only after the cursor has moved.
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
             self.select_switcher_act(spot.as_ref().map(|(s, _)| &s.act));
@@ -836,11 +842,15 @@ impl App {
             self.cancel_app_menu();
         }
         // Using a panel that opened by itself makes it stay, and gives it the keyboard.
-        if self.soft && (button == Button::Left && matches!(spot.act, Act::Field(_)) || button == Button::Right && slot == Slot::Pop) {
+        if self.soft && (button == Button::Left && matches!(spot.act, Act::Field(_) | Act::AskText(_)) || button == Button::Right && slot == Slot::Pop) {
             self.keep_open(h);
+        }
+        if button == Button::Left && slot != Slot::Menu && !matches!(spot.act, Act::AskText(_)) {
+            self.ask_mark(None);
         }
         win::capture(Some(h));
         self.grab = match (&spot.act, button) {
+            (Act::AskText(t), Button::Left) => self.take_said(n, *t, slot, place, (x, y)),
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
                 // Held from the start, so that it does not set out slowly for the pointer.
@@ -1079,7 +1089,7 @@ impl App {
                 }
                 self.dirty |= topic::SEARCH;
             }
-            Grab::Text(..) | Grab::Desktop(..) => {}
+            Grab::Text(..) | Grab::Said(..) | Grab::Desktop(..) => {}
         }
     }
 
@@ -1877,6 +1887,49 @@ impl App {
         }
         self.dirty |= topic::EDIT;
     }
+    /// Which character of a text in the chat is at that point.
+    fn said_at(&self, n: usize, t: Said, slot: Slot, place: Place, (x, y): (f32, f32)) -> Option<(usize, String)> {
+        let (spot, r) = self.screens[n].spot(slot, place)?;
+        if !matches!(spot.act, Act::AskText(s) if s == t) {
+            return None;
+        }
+        let text = crate::views::start::said(&self.st, t)?.into_owned();
+        let size = crate::views::start::size_of(t);
+        Some((self.gfx.shared.char_in(&text, size, 400, r.w, (x - r.x, y - r.y)), text))
+    }
+    /// Pressed on a text in the chat: once to begin marking, twice for a word, three times for all of it.
+    fn take_said(&mut self, n: usize, t: Said, slot: Slot, place: Place, (x, y): (f32, f32)) -> Grab {
+        let Some((at, text)) = self.said_at(n, t, slot, place, (x, y)) else { return Grab::None };
+        let clicks = match self.last_said_click {
+            Some((when, s, px, py, c)) if s == t && when.elapsed() < Duration::from_millis(450) && (x - px).abs() < 6.0 && (y - py).abs() < 6.0 => (c % 3) + 1,
+            _ => 1,
+        };
+        self.last_said_click = Some((Instant::now(), t, x, y, clicks));
+        let mut b = TextBox::new(&text);
+        b.place(at, false);
+        match clicks {
+            2 => b.select_word(),
+            3 => b.select_all(),
+            _ => {
+                let from = self.st.ask_mark.filter(|m| m.0 == t && win::held(VK_SHIFT)).map_or(at, |m| m.1);
+                self.ask_mark(Some((t, from, at)));
+                return Grab::Said(t, slot, place);
+            }
+        }
+        self.ask_mark(Some((t, b.anchor, b.caret)));
+        Grab::None
+    }
+    fn mark_said(&mut self, n: usize, t: Said, slot: Slot, place: Place, (x, y): (f32, f32)) {
+        // Past the edge the text comes along.
+        let past = self.screens[n].surface(slot).and_then(|s| s.page.view().map(|v| v.offset(s.rect.x, s.rect.y))).map_or(0.0, |v| (y - v.bottom()).max(0.0) + (y - v.y).min(0.0));
+        if past != 0.0 {
+            self.scroll_panel(past.clamp(-NOTCH, NOTCH) * 0.5);
+        }
+        let Some((at, _)) = self.said_at(n, t, slot, place, (x, y)) else { return };
+        if let Some((_, from, _)) = self.st.ask_mark.filter(|m| m.0 == t) {
+            self.ask_mark(Some((t, from, at)));
+        }
+    }
     fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
         let Some((r, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.offset(s.rect.x, s.rect.y), q))) else { return };
         let left = r.x;
@@ -2217,7 +2270,16 @@ impl App {
                 let by = if matches!(k, VK_UP | VK_DOWN) { NOTCH * 0.6 } else { NOTCH * 3.0 };
                 return self.scroll_panel(if matches!(k, VK_UP | VK_PRIOR) { -by } else { by });
             }
-            VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => return self.ask_copy(),
+            VK_C if chatting && self.st.ask_view == AskView::Talk && ctrl && self.st.drafts.get(&Field::Search).is_none_or(|t| t.selected().is_empty()) => {
+                return if crate::views::start::marked(&self.st).is_some() { self.ask_copy_marked() } else { self.ask_copy() };
+            }
+            // All of the text that was clicked last, as long as nothing is typed.
+            VK_A if chatting && self.st.ask_view == AskView::Talk && ctrl && !alt && self.st.ask_mark.is_some() && self.st.draft(Field::Search).is_empty() => {
+                if let Some((t, ..)) = self.st.ask_mark {
+                    self.ask_mark_all(t);
+                }
+                return;
+            }
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_LEFT | VK_RIGHT if self.focus.is_none() && !desk && self.panel() == Some(&What::Preview) && !menu => {
                 self.act(Act::PreviewStep(if k == VK_LEFT { -1 } else { 1 }), self.keyboard());
@@ -2443,7 +2505,8 @@ impl App {
     fn step(&mut self, by: isize) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let all = s.page.order();
+        // Text to read is nothing to go to.
+        let all: Vec<Place> = s.page.order().into_iter().filter(|p| s.page.spot(*p).is_some_and(|s| s.role != Role::Text)).collect();
         if all.is_empty() {
             return;
         }
@@ -2463,7 +2526,7 @@ impl App {
     fn go(&mut self, dx: f32, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let all: Vec<(Place, Rect)> = s.page.order().into_iter().filter_map(|p| Some((p, s.page.place(p)?))).collect();
+        let all: Vec<(Place, Rect)> = s.page.order().into_iter().filter(|p| s.page.spot(*p).is_some_and(|s| s.role != Role::Text)).filter_map(|p| Some((p, s.page.place(p)?))).collect();
         let here = match self.focus.filter(|f| f.1 == slot).and_then(|f| s.page.place(f.2)) {
             Some(r) => r,
             None => match self.st.field.and_then(|f| s.page.edit(f)) {

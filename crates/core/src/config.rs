@@ -391,6 +391,8 @@ pub enum Island {
     KeepAwake,
     Shelf,
     Vpn,
+    /// Temperatures, and the fans with them.
+    Fans,
 }
 
 impl Island {
@@ -414,10 +416,11 @@ impl Island {
         Island::KeepAwake,
         Island::Shelf,
         Island::Vpn,
+        Island::Fans,
     ];
     /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
     /// needs it.
-    pub const INFO: [Island; 14] = [
+    pub const INFO: [Island; 15] = [
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -432,6 +435,7 @@ impl Island {
         Island::KeepAwake,
         Island::Shelf,
         Island::Vpn,
+        Island::Fans,
     ];
     pub fn info(self) -> bool {
         Self::INFO.contains(&self)
@@ -484,6 +488,7 @@ pub struct Config {
     pub wallpaper: crate::live::WallCfg,
     pub gestures: crate::gestures::GestureConfig,
     pub vpn: crate::vpn::VpnCfg,
+    pub fans: crate::fans::FanCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1362,6 +1367,7 @@ impl Config {
             wallpaper: section(&t, "wallpaper"),
             gestures: section(&t, "gestures"),
             vpn: section(&t, "vpn"),
+            fans: section(&t, "fans"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);
@@ -1399,6 +1405,7 @@ impl Config {
         }
     }
     pub fn repair(&mut self) {
+        self.fans.repair();
         self.wallpaper.repair();
         self.gestures = std::mem::take(&mut self.gestures).sane();
         let mut seen = std::collections::HashSet::new();

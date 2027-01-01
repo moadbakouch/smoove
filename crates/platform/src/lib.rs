@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod controllers;
 pub mod convert;
 pub mod downloads;
+pub mod fans;
 pub mod files;
 pub mod icon;
 pub mod image;

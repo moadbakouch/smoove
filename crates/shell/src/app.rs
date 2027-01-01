@@ -37,6 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    /// Read the temperatures.
+    Heat,
     /// How fast the VPN is, while its panel is open.
     Vpn,
     VpnAddress,
@@ -451,6 +453,9 @@ pub struct App {
     /// True while system or per-process stats are seeding a fresh baseline.
     stats_warming: bool,
     /// Live SmooveDrop (LocalSend v2) UDP multicast + HTTPS/HTTP engine (running only when enabled).
+    /// Reads the temperatures while somebody wants them.
+    pub(crate) heat: Option<std::sync::mpsc::Sender<()>>,
+    pub(crate) fan_line: Option<os::fans::Line>,
     pub smoovedrop: Option<os::lanshare::SmooveDropService>,
     /// Live Media Foundation webcam session (open ONLY while Camera Mirror UI is visible).
     pub camera: Option<os::camera::CameraSession>,
@@ -714,6 +719,8 @@ impl App {
             reopen_menu: None,
             last_text_click: None,
             stats_warming: false,
+            heat: None,
+            fan_line: None,
             smoovedrop: None,
             camera: None,
             snoozed: vec![],
@@ -843,6 +850,7 @@ impl App {
         a.schedule_hidden_tip();
         a.sync_smoovedrop();
         crate::vpn::detect(&a.link);
+        a.sync_fans(false);
         jobs::check_admin_helper(&a.link);
         if a.st.cfg.general.welcomed && !a.memory.migrated_hide_covered {
             a.memory.migrated_hide_covered = true;
@@ -1038,6 +1046,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
+        self.heat_demand(widget, bar);
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let hovering_dl = matches!(self.panel(), Some(What::Windows(id)) if self.st.download_info(id).is_some());
         let any_marks = self.st.cfg.bar.marks && self.has_active_progress();
@@ -1533,6 +1542,7 @@ impl App {
                     self.later(Tick::StageStripHide, rem);
                 }
             }
+            Tick::Heat => self.heat_tick(),
             Tick::Vpn => self.vpn_tick(),
             Tick::VpnAddress => self.vpn_look_up_later(),
             Tick::VoiceFrame => self.voice_tick(),
@@ -2240,12 +2250,8 @@ impl App {
                 }
             }
             Msg::Vpn(n) => self.vpn_news(n),
-            Msg::Fans(fans) => {
-                if self.st.fans != fans {
-                    self.st.fans = fans;
-                    self.dirty |= topic::STATS | topic::VIEW;
-                }
-            }
+            Msg::Fans(r) => self.heat_news(r),
+            Msg::FanWork(w) => self.fan_work(w),
             Msg::SmooveDrop(ev) => self.handle_smoovedrop_event(ev),
             Msg::SmooveDropPicked(peer_fp, paths) => {
                 if let Some(peer) = self.st.lan_peers.iter().find(|p| p.fingerprint == peer_fp).cloned() {
@@ -4127,6 +4133,7 @@ impl App {
             }
             What::Widget(Island::Ai) => jobs::limits(&self.link, &self.st.cfg.ai, true),
             What::Widget(Island::Vpn) => self.vpn_opens(),
+            What::Widget(Island::Fans) => (self.st.fans.ask, self.st.fans.open) = (None, None),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -4138,8 +4145,6 @@ impl App {
                 self.st.frozen_net_order.clear();
                 if matches!(w, What::Widget(Island::Network)) {
                     crate::vpn::detect(&self.link);
-                } else if matches!(w, What::Widget(Island::Cpu)) {
-                    jobs::read_fans(&self.link);
                 }
                 self.later(Tick::Stats, 0);
             }
@@ -5835,6 +5840,9 @@ impl App {
         }
         self.keep_config();
         self.walls_changed(&was.wallpaper);
+        if was.fans != now.fans {
+            self.sync_fans(false);
+        }
         self.pills_changed(&was, &now);
         if was.lan_share != now.lan_share {
             self.sync_smoovedrop();

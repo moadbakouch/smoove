@@ -246,8 +246,9 @@ impl Page {
                 to.camera = c.camera;
             }
             Page::Tools => {
-                (to.qos, to.vpn) = (c.qos, c.vpn);
+                (to.qos, to.vpn, to.fans) = (c.qos, c.vpn, c.fans);
                 same_place(Island::Vpn, from, to);
+                same_place(Island::Fans, from, to);
             }
             // The film that plays has a button of its own.
             Page::Look => (to.look, to.general.size, to.wallpaper.folder) = (c.look, c.general.size, c.wallpaper.folder),
@@ -461,6 +462,13 @@ pub enum Slide {
     FilmX,
     FilmY,
     FilmVolume,
+    /// The speed of a fan, by its place in the list.
+    FanSpeed(u8),
+    CurveHeat(u8),
+    CurveSpeed(u8),
+    FanGuard,
+    WarnCpu,
+    WarnGpu,
     GestureDistance,
     GestureTap,
     PillSize,
@@ -733,6 +741,7 @@ pub enum Act {
     /// Only show what the fingers do, without doing it.
     GestureTry,
     Vpn(crate::vpn::VpnAct),
+    Fan(crate::fans::FanAct),
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
@@ -1428,8 +1437,7 @@ pub struct State {
     /// Up to 5 active network-using apps, populated while the Network flyout is open.
     pub net_apps: Vec<os::stats::NetApp>,
     pub vpn: crate::vpn::Vpn,
-    /// Safe local fan/thermal sensors (optional LibreHardwareMonitor/FanControl localhost bridge, zero WinRing0).
-    pub fans: Vec<os::system_tools::FanSensor>,
+    pub fans: crate::fans::Fans,
     /// True when the one-time `SmooveAdminHelper` scheduled task is ready (or running elevated).
     pub admin_helper: bool,
     /// True while pointer hovers inside CPU/Memory/Network pill so row ordering freezes in place.
@@ -1818,7 +1826,7 @@ impl State {
             net_top: None,
             net_apps: vec![],
             vpn: Default::default(),
-            fans: vec![],
+            fans: Default::default(),
             admin_helper: false,
             stats_pill_hovered: false,
             frozen_proc_order: vec![],
@@ -2717,6 +2725,13 @@ reversed = true
 slide = true
 [gestures.deeds]
 3-tap = "mute"
+[fans]
+accepted = true
+guard = 80
+warn = true
+warn_cpu = 80
+warn_gpu = 75
+rules = [{ id = "nv:0", preset = "manual", percent = 60 }]
 [vpn]
 kind = "mullvad"
 look_up = true

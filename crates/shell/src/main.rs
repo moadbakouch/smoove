@@ -11,6 +11,7 @@ mod drop;
 mod every_folder;
 #[cfg(test)]
 mod every_search;
+mod fans;
 mod gestures;
 mod guard;
 mod icons;
@@ -114,6 +115,8 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "--fans" => std::process::exit(smooth_platform::fans::run_worker(arg(1).parse().unwrap_or(0), arg(2)) as i32),
+        "--fans-guard" => smooth_platform::fans::run_guard(arg(1).parse().unwrap_or(0), arg(2)),
         "--tunnel" => {
             if !smooth_platform::vpn::run_tunnel(arg(1)) {
                 std::process::exit(1);

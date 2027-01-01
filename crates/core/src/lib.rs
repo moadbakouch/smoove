@@ -11,6 +11,7 @@ pub mod date;
 pub mod downloads;
 pub mod edit;
 pub mod emoji;
+pub mod fans;
 pub mod feeds;
 pub mod folder_search;
 pub mod folders;

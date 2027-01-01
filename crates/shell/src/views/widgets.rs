@@ -54,7 +54,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory => (368.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Cpu => {
-                let fan_h = if st.fans.is_empty() { 0.0 } else { 36.0 };
+                let fan_h = if st.fans.now.heats.is_empty() { 0.0 } else { 48.0 };
                 (368.0, PAD * 2.0 + 30.0 + 92.0 + fan_h + 34.0 + TOP as f32 * 38.0)
             }
             Island::Network => {
@@ -77,6 +77,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
             Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
             Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
+            Island::Fans => (400.0, (PAD * 2.0 + super::fans::height(st)).min(max).min(660.0)),
             Island::Vpn => (384.0, (PAD * 2.0 + super::vpn::height(st)).min(max).min(640.0)),
             Island::KeepAwake => (372.0, 224.0 + if st.keep_awake { 68.0 } else { 0.0 }),
             Island::Shelf => (420.0, (PAD * 2.0 + super::shelf::panel_height(st)).min(max)),
@@ -202,19 +203,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            if !st.fans.is_empty() {
-                let mut fr = a.cut_top(28.0);
-                a.cut_top(8.0);
-                for fan in st.fans.iter().take(3) {
-                    if let Some(rpm) = fan.rpm {
-                        let lbl = format!("{} {} RPM", fan.name, rpm);
-                        let w = (ui.p.measure(&lbl, 11.0, 500) + 16.0).min(fr.w);
-                        let pill = fr.cut_left(w);
-                        ui.p.fill(pill, 10.0, c.well);
-                        ui.center(&lbl, pill, 11.0, 500, c.dim);
-                        fr.cut_left(6.0);
-                    }
-                }
+            if !st.fans.now.heats.is_empty() {
+                super::fans::line(ui, a.cut_top(38.0));
+                a.cut_top(10.0);
             }
             top(ui, a, false);
         }
@@ -307,6 +298,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
         Island::Shelf => super::shelf::draw_panel(ui, a),
         Island::Vpn => super::vpn::draw_panel(ui, a),
+        Island::Fans => super::fans::draw_panel(ui, a),
         Island::KeepAwake => {
             use smooth_core::shutdown as sd;
             title_settings(ui, &mut a, tr("Keep awake"), "", Some((Page::Tools, "Keep awake and File Shelf")));
@@ -1022,6 +1014,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Fans) {
+        return super::fans::body(ui);
+    }
     if *w == What::Widget(Island::Vpn) {
         return super::vpn::body(ui);
     }
@@ -1247,7 +1242,7 @@ mod app_media_tests {
         });
         st.phone_wireless_open = true;
         st.vpn = crate::vpn::Vpn::sample();
-        st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
+        st.fans = crate::fans::Fans::example(true);
         st.net_apps = vec![
             smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0, down: 5_000_000.0, up: 0.0 },
             smooth_platform::stats::NetApp { exe: r"C:\Program Files\Riot Vanguard\vgc.exe".into(), pids: vec![(200, 2)], rate_bps: 100_000.0, down: 100_000.0, up: 0.0 },

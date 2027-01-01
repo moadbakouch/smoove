@@ -343,6 +343,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(windows(g::GLOBE, tr("Network and internet"), "network"));
                     v
                 }
+                Island::Fans => vec![tasks(), i(g::RESTART, tr("All fans back to automatic"), if crate::fans::changed(&st.cfg) > 0 { Act::Fan(crate::fans::FanAct::AllAuto) } else { Act::None })],
                 Island::Vpn => {
                     use crate::vpn::VpnAct;
                     let kind = st.vpn.kind(&st.cfg);
@@ -419,6 +420,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::KeepAwake => vec![setting(tr("Keep awake settings"), Page::Tools, "Keep awake and File Shelf")],
                 Island::Shelf => vec![setting(tr("File Shelf settings"), Page::Tools, "Keep awake and File Shelf")],
                 Island::Network => vec![setting(tr("Network settings"), Page::Tools, "Network display")],
+                Island::Fans => vec![setting(tr("Temperature settings"), Page::Tools, "Temperatures and fans")],
                 Island::Vpn => vec![setting(tr("VPN settings"), Page::Tools, "VPN")],
                 Island::Spaces => vec![setting(tr("Workspace settings"), Page::Windows, "Workspaces")],
                 Island::Memory | Island::Cpu | Island::Disk | Island::ScreenTime => vec![setting(tr("Bar settings"), Page::Bar, "What is on it")],

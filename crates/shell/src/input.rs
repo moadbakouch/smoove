@@ -1171,6 +1171,7 @@ impl App {
                 self.st.keep_awake_pick = smooth_core::shutdown::from_slider(v);
                 self.dirty |= topic::VIEW | topic::EDIT;
             }
+            Slide::FanSpeed(_) | Slide::CurveHeat(_) | Slide::CurveSpeed(_) | Slide::FanGuard | Slide::WarnCpu | Slide::WarnGpu => self.fan_slide(s.clone(), v),
             Slide::GestureDistance => {
                 let (a, b) = smooth_core::gestures::GestureConfig::DISTANCE;
                 self.set(|c| c.gestures.distance = (a + (b - a) * v).round());

@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -689,6 +689,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 smooth_core::folder_search::entry_from_path(r"C:\Users\Me\Documents\Workspace Setup.md", smooth_core::folder_search::EntryKind::File),
             ];
             What::Folders
+        }
+        "widget-fans-more" | "widget-fans-ask" | "widget-fans-wait" => {
+            use smooth_core::fans::{Preset, Rule};
+            st.fans = crate::fans::Fans::example(name == "widget-fans-more");
+            match name {
+                "widget-fans-ask" => st.fans.ask = Some(("nv:0".into(), Preset::Silent)),
+                _ => {
+                    let id = "nv:0".to_string();
+                    st.cfg.fans.accepted = true;
+                    st.cfg.fans.rules = vec![Rule { id: id.clone(), preset: Preset::Curve, ..Rule::default() }, Rule { id: "/c/0".into(), preset: Preset::Manual, percent: 35, ..Rule::default() }];
+                    st.fans.open = (name == "widget-fans-more").then_some(id);
+                    st.fans.work = if name == "widget-fans-more" { crate::fans::Work::On } else { crate::fans::Work::Waits };
+                }
+            }
+            What::Widget(Island::Fans)
         }
         "widget-vpn-off" | "widget-vpn-proton" => {
             let proton = name == "widget-vpn-proton";
@@ -1433,6 +1448,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.stats = os::stats::Stats { ready: true, cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.vpn = crate::vpn::Vpn::example();
+    st.fans = crate::fans::Fans::example(false);
     st.net_apps = [(r"C:\Program Files\BraveSoftware\brave.exe", 1.1e6, 6.4e4), (r"C:\Apps\Discord\Discord.exe", 2.1e5, 2.4e4), (r"C:\Apps\Spotify\Spotify.exe", 9e4, 4e3)]
         .map(|(exe, down, up)| os::stats::NetApp { exe: exe.into(), pids: vec![(4242, 1)], rate_bps: down + up, down, up })
         .into();

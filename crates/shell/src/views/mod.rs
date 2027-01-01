@@ -4,6 +4,7 @@ pub mod bar;
 pub mod camera;
 pub mod clips;
 pub mod emoji;
+pub mod fans;
 pub mod features;
 pub mod folders;
 pub mod home;
@@ -120,7 +121,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Apps) => APPS | ICONS | PILL | MEDIA | TIMER | NOTES | AGENDA | CLOCK | SOUND | LISTS,
         What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS | VIEW,
+        What::Island(I::Fans) | What::Widget(I::Fans) | What::Widget(I::Memory | I::Cpu | I::Disk) => STATS | ICONS | VIEW,
         What::Widget(I::Network) => STATS | NET | ICONS | VIEW,
         What::Island(I::Ai) => LIMITS | CLOCK,
         What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,

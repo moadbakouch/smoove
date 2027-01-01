@@ -110,6 +110,7 @@ pub fn island_icon(i: Island) -> char {
         Island::KeepAwake => g::PLUG[1],
         Island::Shelf => g::FOLDER,
         Island::Vpn => g::SHIELD,
+        Island::Fans => g::DEGREES,
     }
 }
 
@@ -134,6 +135,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::KeepAwake => tr("Keep awake"),
         Island::Shelf => tr("File Shelf"),
         Island::Vpn => "VPN",
+        Island::Fans => tr("Temperatures and fans"),
     }
 }
 
@@ -576,6 +578,11 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("keep awake", g::PLUG[1]),
     ("file shelf", g::FOLDER),
     ("network speed", g::NETWORK),
+    ("temperature warning", g::BELL),
+    ("temperature", g::DEGREES),
+    ("fan emergency", g::SHIELD),
+    ("fan automatic", g::RESTART),
+    ("fan", g::SPEED),
     ("vpn country", g::GLOBE),
     ("vpn address", g::SEARCH),
     ("vpn hide", g::HIDE),
@@ -1818,6 +1825,44 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("network speed app rows two lines compact download upload")
                     .toggle(tr("Download and upload below each other"), tr("For each app in the Network pill"), cfg.qos.two_lines, |c| c.qos.two_lines ^= true);
             });
+            l.group(tr("Temperatures and fans"), |l| {
+                use smooth_core::fans::{FanCfg, GUARD};
+                let on = cfg.bar.order.contains(&Island::Fans);
+                let part = |v: u8, (a, b): (u8, u8)| (v - a) as f32 / (b - a) as f32;
+                l.tags("temperature pill bar cpu gpu fan heat").switch(
+                    tr("Temperatures on the bar"),
+                    &crate::fans::told(st),
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Fans) } else { c.bar.order.push(Island::Fans) })),
+                );
+                l.tags("fan speed curve preset cooling rpm").button(tr("Fans"), tr("Speed, presets and curves, next to the temperatures"), tr("Open"), Act::Open(What::Widget(Island::Fans)));
+                l.tags("temperature warning alert notification too hot").toggle(
+                    tr("Tell me when it gets too hot"),
+                    tr("Smoove reads the temperatures every few seconds for it, also in games"),
+                    cfg.fans.warn,
+                    |c| c.fans.warn ^= true,
+                );
+                if cfg.fans.warn {
+                    l.tags("temperature limit cpu processor").slider(tr("Limit for the processor"), "", part(cfg.fans.warn_cpu, FanCfg::WARN), &format!("{} °C", cfg.fans.warn_cpu), Slide::WarnCpu);
+                    l.tags("temperature limit gpu graphics card").slider(
+                        tr("Limit for the graphics card"),
+                        "",
+                        part(cfg.fans.warn_gpu, FanCfg::WARN),
+                        &format!("{} °C", cfg.fans.warn_gpu),
+                        Slide::WarnGpu,
+                    );
+                }
+                l.tags("fan emergency limit full speed safety guard").slider(
+                    tr("Full fan speed from"),
+                    tr("For fans you set yourself. This cannot be switched off."),
+                    part(cfg.fans.guard, (GUARD.0, GUARD.1)),
+                    &format!("{} °C", cfg.fans.guard),
+                    Slide::FanGuard,
+                );
+                if crate::fans::changed(cfg) > 0 {
+                    l.tags("fan automatic reset default").button(tr("All fans back to automatic"), "", tr("Reset"), Act::Fan(crate::fans::FanAct::AllAuto));
+                }
+            });
             l.group("VPN", |l| {
                 let on = cfg.bar.order.contains(&Island::Vpn);
                 l.tags("vpn pill bar proton nord mullvad tailscale warp wireguard openvpn").switch(
@@ -2076,6 +2121,7 @@ fn rows(l: &mut List, p: Page) {
                         Island::PhoneMirror => "phone mirror scrcpy android screen",
                         Island::KeepAwake => "keep awake plug amphetamine sleep timer",
                         Island::Shelf => "file shelf boringnotch tray drag drop",
+                        Island::Fans => "temperature cpu gpu fan speed curve heat cooling rpm",
                         Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
                         _ => "island bar widget",
                     };
@@ -3478,6 +3524,7 @@ mod tests {
             (Page::Tools, "Keep awake and File Shelf"),
             (Page::Tools, "Network display"),
             (Page::Tools, "VPN"),
+            (Page::Tools, "Temperatures and fans"),
             (Page::Alerts, "Delivery and position"),
             (Page::Apps, "Place"),
             (Page::Apps, "Custom folders"),

@@ -170,7 +170,8 @@ pub enum Msg {
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
     AdminHelperReady(bool),
     Vpn(crate::vpn::VpnNews),
-    Fans(Vec<os::system_tools::FanSensor>),
+    Fans(smooth_core::fans::Reading),
+    FanWork(crate::fans::Work),
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
     ShelfPicked(Vec<std::path::PathBuf>),
@@ -369,13 +370,6 @@ pub fn check_admin_helper(link: &Link) {
     let link = link.clone();
     thread("admin-check", move || {
         link.send(Msg::AdminHelperReady(os::admin_helper::is_installed()));
-    });
-}
-
-pub fn read_fans(link: &Link) {
-    let link = link.clone();
-    thread("fan-read", move || {
-        link.send(Msg::Fans(os::system_tools::read_safe_fan_sensors()));
     });
 }
 

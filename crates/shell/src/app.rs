@@ -406,6 +406,9 @@ pub struct App {
     pub switch_all: Vec<isize>,
     /// True MRU window history (front = most recently focused) for deterministic fast Alt+Tab & Alt+Caps Lock.
     pub mru_wins: Vec<isize>,
+    /// Most recent Alt+Tab switch `(prev_fg, target, at)` so rapid back-to-back taps toggle cleanly
+    /// even before Win32 finishes updating `GetForegroundWindow()`.
+    pub last_switch: Option<(isize, isize, Instant)>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -698,6 +701,7 @@ impl App {
             ai_manually_unloaded: false,
             switch_all: vec![],
             mru_wins: vec![],
+            last_switch: None,
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -3990,9 +3994,12 @@ impl App {
         }
         self.dirty |= topic::VIEW;
         // Normally the switcher stays non-activating so the active app keeps focus while Alt is held;
-        // inside a fullscreen game, taking focus lets exclusive-fullscreen games yield their swapchain
-        // so Smoove's switcher is visible on top instead of hidden behind the game.
+        // inside a fullscreen game, unhide the overlay FIRST and then take focus so exclusive-fullscreen
+        // games yield their swapchain and Smoove holds foreground rights when releasing Alt.
         if (what != What::Switcher || self.game) && !self.run.hands_off {
+            if self.screen(monitor).is_some_and(|s| s.is_vanished()) {
+                self.aside();
+            }
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -7271,7 +7278,21 @@ impl App {
         }
         out
     }
+    /// If `h` was parked off-screen by StageFlow's `live_previews` mode, bring it back on-screen before activating.
+    pub fn restore_stage_offscreen(&mut self, h: isize) {
+        if let Some((_, rect, max)) = self.stage_offscreen.remove(&h) {
+            let geom = self.stage_mgr.remembered_geometry(h);
+            let target = geom.filter(|g| !g.maximized).map(|g| g.rect).or((!max).then_some(rect));
+            let insets = geom.map(|g| g.insets);
+            let restore_max = geom.is_some_and(|g| g.maximized) || max;
+            let _ = wins::restore_silent(h, true, target, insets, restore_max);
+            self.stage_snapshots.remove(&h);
+        }
+    }
+
     fn stage_behind_still(&mut self, mut fx: smooth_core::stage::StageActions) {
+        let behind = self.stage_games_open();
+        self.stage_behind = (!behind.is_empty()).then(|| (Instant::now() + Duration::from_millis(1800), behind));
         let sized: Vec<(isize, Rect)> = fx.ready.drain(..).chain(fx.place.drain(..)).collect();
         let front: Vec<isize> = sized.iter().map(|s| s.0).filter(|h| !fx.tuck.contains(h)).collect();
         let all: Vec<isize> = sized.iter().map(|s| s.0).chain(fx.tuck.iter().copied()).collect();
@@ -7740,7 +7761,7 @@ impl App {
         if wins::current_desktop_id() != self.stage_mgr.current_desktop() {
             return true;
         }
-        let fg = wins::foreground();
+        let fg = wins::root_owner(wins::foreground());
         if fg != 0 && !self.stage_passes_over(fg) && !self.stage_host.is_own_window(fg) && !self.screens.iter().any(|s| s.input == fg) {
             let fg_full = wins::fullscreen(fg);
             if fg_full == Some(mon) || (self.st.cfg.games.step_aside && self.plays(fg, fg_full.is_some()).2) {

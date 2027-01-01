@@ -2835,13 +2835,13 @@ impl App {
                         self.st.switch_stage_mode = false;
                         self.switch_stages_all.clear();
                         self.st.switch_stages.clear();
-                        self.switch_all = self.mru_switcher_windows();
+                        let fg = self.switcher_fg_hwnd();
+                        self.switch_all = self.mru_switcher_windows_for(fg);
                         self.st.switch = self.switch_all.clone();
                         self.st.selected = 0;
                         self.st.drafts.remove(&Field::Filter);
-                        // If the current foreground window isn't at index 0 (e.g. desktop focused), don't skip index 0.
-                        let fg = wins::root_owner(wins::foreground());
-                        if self.st.switch.first().copied() != Some(fg) && !back {
+                        // If the current foreground window isn't at index 0 (e.g. desktop or unlisted game focused), don't skip index 0.
+                        if self.st.switch.first().copied() != fg && !back {
                             first_stage_step = false;
                         }
                         // A quick press switches at once, without showing anything.
@@ -2861,10 +2861,11 @@ impl App {
                     self.st.switch_stage_mode = false;
                     self.switch_stages_all.clear();
                     self.st.switch_stages.clear();
-                    let all_mru = self.mru_switcher_windows();
-                    let fg = wins::root_owner(wins::foreground());
-                    let fg_owner = self.st.owner.get(&fg).cloned();
-                    let fg_exe = self.st.wins.iter().find(|w| w.hwnd == fg).map(|w| smooth_platform::util::file_stem(&w.exe).to_ascii_lowercase()).filter(|s| !s.is_empty());
+                    let fg = self.switcher_fg_hwnd();
+                    let all_mru = self.mru_switcher_windows_for(fg);
+                    let fg_h = fg.unwrap_or_else(|| wins::root_owner(wins::foreground()));
+                    let fg_owner = self.st.owner.get(&fg_h).cloned();
+                    let fg_exe = self.st.wins.iter().find(|w| w.hwnd == fg_h).map(|w| smooth_platform::util::file_stem(&w.exe).to_ascii_lowercase()).filter(|s| !s.is_empty());
                     let same: Vec<isize> = all_mru
                         .into_iter()
                         .filter(|&h| {
@@ -2882,7 +2883,7 @@ impl App {
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
-                    if self.st.switch.first().copied() != Some(fg) && !back {
+                    if self.st.switch.first().copied() != fg && !back {
                         step = false;
                     }
                     self.after(Tick::Switcher, 90);
@@ -2904,12 +2905,17 @@ impl App {
             }
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
+                let from_game = self.game;
+                let prev_fg = wins::root_owner(wins::foreground());
                 if self.st.stage_switcher_active() {
                     let picked = self.st.switch_stages.get(self.st.selected).cloned();
                     self.end_switch();
                     match picked {
                         Some(SwitchStage::Group { monitor, group_id, .. }) => self.stage_switch_group(monitor, group_id),
-                        Some(SwitchStage::Floating(h)) => wins::activate(h),
+                        Some(SwitchStage::Floating(h)) => {
+                            self.restore_stage_offscreen(h);
+                            wins::switch_to(h, from_game);
+                        }
                         None => {}
                     }
                     return;
@@ -2923,16 +2929,18 @@ impl App {
                 };
                 self.end_switch();
                 if let Some(h) = single {
+                    self.restore_stage_offscreen(h);
                     // Synchronously record the chosen window at the front of MRU so rapid back-to-back
                     // Alt+Tab taps toggle A <-> B deterministically before Win32 focus events arrive.
                     self.mru_wins.retain(|&x| x != h);
                     self.mru_wins.insert(0, h);
                     self.st.active = h;
-                    wins::activate(h);
+                    self.last_switch = Some((prev_fg, h, Instant::now()));
+                    wins::switch_to(h, from_game);
                 } else if let Some(p) = pair {
                     self.restore_pair_like_workspace(p);
                 }
-                if self.game {
+                if from_game {
                     self.after(Tick::Look, 40);
                 }
             }
@@ -3029,13 +3037,22 @@ impl App {
             self.dirty |= topic::VIEW;
         }
     }
+    /// Resolve the effective foreground taskbar window for Alt+Tab (handling games whose active
+    /// HWND is an auxiliary window of the same PID, and rapid back-to-back taps before Win32 updates focus).
+    fn switcher_fg_hwnd(&self) -> Option<isize> {
+        let fg = wins::root_owner(wins::foreground());
+        let fg_pid = if fg != 0 { wins::pid_of(fg) } else { 0 };
+        let own: Vec<isize> = self.screens.iter().map(|s| s.input).collect();
+        let recent = self.last_switch.filter(|(_, _, at)| at.elapsed() < Duration::from_millis(350)).map(|(from, to, _)| (from, to));
+        let wins: Vec<(isize, u32)> = self.st.wins.iter().map(|w| (w.hwnd, w.pid)).collect();
+        resolve_switcher_fg(fg, fg_pid, &own, recent, &wins)
+    }
     /// Build the non-StageFlow switcher list in true MRU order (with current foreground first if live,
     /// followed by MRU history, then any remaining live windows in Z-order). Prevents `WS_EX_TOPMOST`
     /// windows from sitting at index 0 and breaking fast Alt+Tab.
-    fn mru_switcher_windows(&self) -> Vec<isize> {
+    fn mru_switcher_windows_for(&self, fg: Option<isize>) -> Vec<isize> {
         let mut out = Vec::with_capacity(self.st.wins.len());
-        let fg = wins::root_owner(wins::foreground());
-        if fg != 0 && self.st.wins.iter().any(|w| w.hwnd == fg) {
+        if let Some(fg) = fg.filter(|&fg| fg != 0 && self.st.wins.iter().any(|w| w.hwnd == fg)) {
             out.push(fg);
         }
         for &h in &self.mru_wins {
@@ -3349,6 +3366,21 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
 fn after_closing(chosen: usize, gone: usize, left: usize) -> usize {
     (chosen - (gone < chosen) as usize).min(left.saturating_sub(1))
 }
+fn resolve_switcher_fg(fg: isize, fg_pid: u32, own_hwnds: &[isize], recent_switch: Option<(isize, isize)>, wins: &[(isize, u32)]) -> Option<isize> {
+    if let Some((from_fg, to_h)) = recent_switch {
+        if (fg == from_fg || fg == 0 || own_hwnds.contains(&fg)) && wins.iter().any(|w| w.0 == to_h) {
+            return Some(to_h);
+        }
+    }
+    if fg == 0 || own_hwnds.contains(&fg) {
+        return None;
+    }
+    if wins.iter().any(|w| w.0 == fg) {
+        return Some(fg);
+    }
+    (fg_pid != 0).then(|| wins.iter().find(|w| w.1 == fg_pid).map(|w| w.0)).flatten()
+}
+
 fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     match *origin {
         Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
@@ -3440,5 +3472,20 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+
+    #[test]
+    fn switcher_fg_matches_same_pid_game_window_and_recent_switch() {
+        let wins = [(100, 42), (200, 99), (300, 77)];
+        let own = [900];
+        // Auxiliary/child foreground HWND sharing a game's PID maps to the taskbar game window so index 0 is stepped past.
+        assert_eq!(resolve_switcher_fg(105, 42, &own, None, &wins), Some(100));
+        // Rapid second tap before Win32 updates foreground keeps the just-switched target as foreground so A <-> B toggles cleanly.
+        assert_eq!(resolve_switcher_fg(100, 42, &own, Some((100, 200)), &wins), Some(200));
+        // Once Windows focuses a genuinely different window, the recent switch hint no longer overrides it.
+        assert_eq!(resolve_switcher_fg(300, 77, &own, Some((100, 200)), &wins), Some(300));
+        // Unlisted desktop / Smoove overlay returns None so index 0 is not skipped.
+        assert_eq!(resolve_switcher_fg(900, 1, &own, None, &wins), None);
+        assert_eq!(resolve_switcher_fg(555, 555, &own, None, &wins), None);
     }
 }

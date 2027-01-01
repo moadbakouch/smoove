@@ -595,13 +595,15 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                let from_game = self.game;
                 if self.panel() == Some(&What::Switcher) {
                     self.end_switch();
                 } else {
                     self.close(false);
                 }
                 if !self.stage_activate_hwnd(h) {
-                    wins::activate(h);
+                    self.restore_stage_offscreen(h);
+                    wins::switch_to(h, from_game);
                 }
             }
             Act::Pair(a, b) => {

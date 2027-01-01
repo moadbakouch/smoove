@@ -522,9 +522,12 @@ pub fn capture(h: Option<isize>) {
 /// Take the keyboard.
 pub fn focus(h: isize) {
     unsafe {
+        let w = hwnd(h);
         smooth_platform::util::earn_foreground();
-        let _ = SetForegroundWindow(hwnd(h));
-        let _ = SetFocus(Some(hwnd(h)));
+        if !SetForegroundWindow(w).as_bool() || GetForegroundWindow() != w {
+            SwitchToThisWindow(w, true);
+        }
+        let _ = SetFocus(Some(w));
     }
 }
 pub fn held(k: VIRTUAL_KEY) -> bool {

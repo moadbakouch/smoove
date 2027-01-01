@@ -632,7 +632,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if is_win && down && adopted == 0 {
                     winkey::SEEN.store(k.time.max(1), Relaxed);
                 }
-                let on = On {
+                let mut on = On {
                     start: START.load(Relaxed),
                     table: std::array::from_fn(|i| TABLE[i].load(Relaxed)),
                     // Should it ever be forgotten, all other programs keep their keys.
@@ -688,6 +688,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     if on.switching && !on.staying && !is_alt_event && !m.alt && !held(VK_MENU) {
                         // Alt was released where we could not see it.
                         SWITCHING.store(false, Relaxed);
+                        on.switching = false;
                         if let Some(p) = post.as_ref() {
                             p(Key::SwitchDone);
                         }

@@ -3,25 +3,34 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
-## Next
+## 2.0.0
 
 ### New
 
 - **Live wallpapers**: choose a folder for your wallpapers, with pictures and videos in one place. A click on a video shows it the way it will look: fill, fit or stretch, zoom, position, one screen or all of them, speed, sound and repeat. Right-click the wallpaper pill to pause, skip or go to the next video. Videos rest during games, on battery saver, and when a window covers the desktop.
 - **Your own shortcuts**: every shortcut of Smoove can have other keys, under *Settings → Shortcuts*. Smoove tells you when a combination is taken.
 - **Drop files on the pill**: drag a file over the main pill and it opens into the shelf. The shelf takes everything Windows can drag, and shows all of it.
+- **Phone Mirroring, SmooveDrop & Camera Mirror**: mirror your Android phone over USB or Wi-Fi with an attached glass control drawer and single-entry lockscreen PIN unlock, exchange files across your local network with LocalSend-compatible SmooveDrop, and preview your webcam right from the bar.
+- **Focus & Productivity tools**: built-in Pomodoro timer (25/5/15), Focus Mode, real-time focus time per app, Goals & Deadlines, Work vs Personal modes, Keep Awake with a duration slider, context-aware clipboard with multi-select paste, emoji & symbol tabs, a local file converter, Bluetooth/USB controller battery status, and pinned system tray icons on the bar.
+- **Optional live moving previews in StageFlow**: enable live moving window miniatures in StageFlow settings (off by default to save resources).
 
 ### Better
 
-- **Settings look like those of Windows**, with real Fluent icons everywhere.
-- **Dragging pills is smooth**: the pill stays under your pointer and glides over the others.
-- **One look everywhere**: phone mirroring, desktop widgets, snap zones and StageFlow cards follow your colours, glass and corners.
-- **Tidier screens**: buttons fit their text, and what is still too long shows in full when you point at it.
+- **Settings look like those of Windows**, with real Fluent icons everywhere and clean grouped categories.
+- **True Glass & Solid appearance**: restored live frosted glass backdrop with opacity control (`15%–100%`) alongside crisp Solid mode, and removed unused middle styles.
+- **Dragging pills is smooth**: the pill stays under your pointer and glides over the others, plus an option to lock pills in place.
+- **One look everywhere**: phone mirroring, desktop widgets, snap zones, and StageFlow cards follow your colours, glass, and corners.
+- **Tidier screens**: buttons fit their text, and what is still too long shows in full when you point at it. CPU, Memory, and Network top apps now sort high-to-low and pause reordering while hovered.
 
 ### Fixed
 
 - **StageFlow with a game open**: you can switch to other windows again, and the game stays where it is.
-- **A bar on the left or right** shows codes, volume, notifications and the other messages of the pill.
+- **A bar on the left or right** shows codes, volume, notifications, and the other messages of the pill.
+- **Desktop, Explorer & Search**: fixed native Desktop *New folder* creation and inline rename, stale deleted shortcuts in Search, fast `Alt + Tab` when StageFlow is off, and notification multi-monitor placement.
+
+### Open-source components
+
+- Live wallpapers bundle **mpv / libmpv** (`https://github.com/mpv-player/mpv`, GPL-2.0+) and **FFmpeg** (`https://ffmpeg.org`, GPL-3.0 in this build), built with `https://github.com/shinchiro/mpv-winbuild-cmake`. Source code and build scripts are available at those addresses and listed in `THIRD_PARTY_LICENSES.md`.
 
 ## 1.4.0
 

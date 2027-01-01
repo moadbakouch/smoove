@@ -53,7 +53,7 @@ pub fn page(st: &State, n: u8) -> Option<Feature> {
 /// Why this cannot be tried right now, if it cannot.
 pub fn missing(st: &State, f: &Feature) -> Option<&'static str> {
     let bar = &st.cfg.bar;
-    let hidden = f.real.is_some_and(|i| !bar.order.contains(&i));
+    let hidden = f.real.is_some_and(|i| !st.on_a_bar(i));
     match f.id {
         "search" | "filters" | "keys" | "walk" | "clipboard" if !st.cfg.general.win_key => Some(tr("The Windows key belongs to Windows right now. The settings can change that.")),
         "volume" if !bar.app_scroll_volume => Some(tr("This is switched off in the settings.")),
@@ -61,8 +61,8 @@ pub fn missing(st: &State, f: &Feature) -> Option<&'static str> {
         "clipboard" if !st.cfg.feeds.clipboard => Some(tr("This is switched off in the settings.")),
         "volume" | "peek" if !st.dock().iter().any(|t| !t.windows.is_empty()) => Some(tr("No app is open right now. Open one to try it.")),
         "ask" | "commands" if st.ai.is_empty() => Some(tr("There is no AI program on this PC yet. The settings say which ones fit.")),
-        "floating" if !st.floating() => Some(tr("This is for a floating bar.")),
-        "corner" if st.floating() || !bar.show_desktop => Some(tr("A bar that floats has no corner, and it can be switched off.")),
+        "floating" if !st.any_floating() => Some(tr("This is for a floating bar.")),
+        "corner" if st.faces().all(|f| f.hide == Hide::Floating) || !bar.show_desktop => Some(tr("A bar that floats has no corner, and it can be switched off.")),
         _ if hidden => Some(tr("This pill is not on your bar right now.")),
         _ => None,
     }
@@ -267,7 +267,7 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
                     let bw = ui.button_width(false, lbl);
                     ui.button(row.cut_right(bw).center(bw, 30.0), None, lbl, Kind::Primary, Act::Open(What::Settings(Page::Ai)));
                     row.cut_right(8.0);
-                } else if let Some(isl) = f.real.filter(|i| !st.cfg.bar.order.contains(i)) {
+                } else if let Some(isl) = f.real.filter(|i| !st.on_a_bar(*i)) {
                     let lbl = tr("Add pill");
                     let bw = ui.button_width(false, lbl);
                     ui.button(
@@ -276,8 +276,8 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
                         lbl,
                         Kind::Primary,
                         set(move |c| {
-                            if !c.bar.order.contains(&isl) {
-                                c.bar.order.push(isl);
+                            if !c.bar.face.order.contains(&isl) {
+                                c.bar.face.order.push(isl);
                             }
                         }),
                     );
@@ -304,9 +304,9 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
     match p {
         Pick::No => {}
         Pick::Hide => {
-            let now = cfg.bar.hide;
+            let now = cfg.bar.face.hide;
             let v = [(tr("Never"), Hide::Never), (tr("Covered"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
-            ui.segments(r, &v.map(|(l, h)| (l.to_string(), now == h, set(move |c| c.bar.hide = h))));
+            ui.segments(r, &v.map(|(l, h)| (l.to_string(), now == h, set(move |c| c.bar.face.hide = h))));
         }
         Pick::Motion => {
             let (style, speed) = (cfg.look.style, cfg.look.speed);
@@ -329,7 +329,7 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
             ui.segments(r, &v.map(|(l, s)| (l.to_string(), size == s, set(move |c| c.general.size = s))));
         }
         Pick::Switch(i) => {
-            let on = cfg.bar.order.contains(&i);
+            let on = cfg.bar.face.order.contains(&i);
             let label = match i {
                 Island::Folders => tr("Show my folders on the bar"),
                 Island::Spaces => tr("Show workspaces on the bar"),
@@ -345,11 +345,11 @@ fn pick(ui: &mut Ui, r: Rect, p: Pick) {
                 label,
                 set(move |c| {
                     if on {
-                        c.bar.order.retain(|o| *o != i);
+                        c.bar.face.order.retain(|o| *o != i);
                     } else {
                         // Folders belong beside the apps.
-                        let at = c.bar.order.iter().position(|o| *o == Island::Apps).filter(|_| i == Island::Folders).map_or(c.bar.order.len(), |p| p + 1);
-                        c.bar.order.insert(at, i);
+                        let at = c.bar.face.order.iter().position(|o| *o == Island::Apps).filter(|_| i == Island::Folders).map_or(c.bar.face.order.len(), |p| p + 1);
+                        c.bar.face.order.insert(at, i);
                     }
                 }),
             );

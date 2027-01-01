@@ -819,9 +819,9 @@ impl StageManager {
     ///   for the rest of the session.
     fn plan_framing(&mut self, monitor: isize, wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
         let Some(active) = self.active_group(monitor).cloned() else { return };
-        self.frame(&active.windows, wins, mon_work, cfg, out_place);
+        self.frame(cfg.side_on(monitor), &active.windows, wins, mon_work, cfg, out_place);
     }
-    fn frame(&mut self, members: &[isize], wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
+    fn frame(&mut self, side: StageSide, members: &[isize], wins: &[StageWindow], mon_work: Option<(Rect, f32)>, cfg: &StageConfig, out_place: &mut Vec<(isize, Rect)>) {
         let Some((work, scale)) = mon_work else { return };
         let sw = strip_width(work.w, work.h, scale);
         for &h in members {
@@ -847,7 +847,7 @@ impl StageManager {
             // Non-resizable windows: NEVER resize! Only gently nudge clear of strip if overlapping and it fits.
             if !w.resizable {
                 if !cur_max && !self.user_positioned.contains(&h) {
-                    if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, false, false, false, cfg.nudge_clear) {
+                    if let Some(target) = compute_stage_rect(work, side, sw, scale, cur_rect, false, false, false, cfg.nudge_clear) {
                         if cur_rect.w > 40.0 && cur_rect.h > 40.0 {
                             self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: false });
                         }
@@ -859,7 +859,7 @@ impl StageManager {
 
             if !cfg.fit_maximized {
                 if !cur_max && !self.user_positioned.contains(&h) {
-                    if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, false, true, false, cfg.nudge_clear) {
+                    if let Some(target) = compute_stage_rect(work, side, sw, scale, cur_rect, false, true, false, cfg.nudge_clear) {
                         if cur_rect.w > 40.0 && cur_rect.h > 40.0 {
                             self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: false });
                         }
@@ -889,7 +889,7 @@ impl StageManager {
             }
 
             // First time in this StageFlow session (or reset-each-time mode): neat floating center-stage size!
-            if let Some(target) = compute_stage_rect(work, cfg.side, sw, scale, cur_rect, true, true, true, cfg.nudge_clear) {
+            if let Some(target) = compute_stage_rect(work, side, sw, scale, cur_rect, true, true, true, cfg.nudge_clear) {
                 if cur_max || (cur_rect.w > 40.0 && cur_rect.h > 40.0) {
                     self.saved_rects.entry(h).or_insert(SavedPlacement { rect: cur_rect, maximized: cur_max });
                 }
@@ -959,7 +959,7 @@ impl StageManager {
         // The others get their size now as well, while nobody is looking at them.
         for h in fx.tuck.clone() {
             let mon = live_map.get(&h).map_or(0, |w| w.monitor);
-            self.frame(&[h], wins, work_areas.get(&mon).copied(), cfg, &mut fx.ready);
+            self.frame(cfg.side_on(mon), &[h], wins, work_areas.get(&mon).copied(), cfg, &mut fx.ready);
         }
         fx
     }
@@ -1244,14 +1244,14 @@ impl StageManager {
                 let was_max = geom.is_some_and(|g| g.maximized) || w.is_some_and(|x| x.maximized);
                 let resizable = w.is_none_or(|x| x.resizable);
                 let sw = strip_width(work.w, work.h, scale);
-                let dst_r = if resizable { compute_stage_rect(work, cfg.side, sw, scale, cur_r, true, true, true, cfg.nudge_clear) } else { None }.unwrap_or_else(|| {
+                let dst_r = if resizable { compute_stage_rect(work, cfg.side_on(dest_monitor), sw, scale, cur_r, true, true, true, cfg.nudge_clear) } else { None }.unwrap_or_else(|| {
                     let pad = (18.0 * scale.max(1.0)).round();
                     let strip_band = sw + (20.0 * scale.max(1.0)).round();
                     let avail_w = (work.w - strip_band - pad).max(240.0);
                     let avail_h = (work.h - pad * 2.0).max(180.0);
                     let target_w = if cur_r.w > 80.0 { cur_r.w.min(avail_w) } else { (avail_w * 0.80).round() };
                     let target_h = if cur_r.h > 80.0 { cur_r.h.min(avail_h) } else { (avail_h * 0.80).round() };
-                    let stage_x = match cfg.side {
+                    let stage_x = match cfg.side_on(dest_monitor) {
                         StageSide::Left => work.x + strip_band,
                         StageSide::Right => work.x + pad,
                     };

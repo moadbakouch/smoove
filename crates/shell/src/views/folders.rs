@@ -326,7 +326,7 @@ pub fn manage_draw(ui: &mut Ui) {
     if st.desk != 0 {
         ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimise"), Act::Minimize);
     }
-    if !st.cfg.bar.order.contains(&Island::Folders) {
+    if !st.on_a_bar(Island::Folders) {
         head.cut_right(8.0);
         let label = tr("Show on bar");
         let w = ui.p.measure(label, 13.0, 600) + 28.0;
@@ -946,8 +946,8 @@ mod tests {
 
     fn make_state(total_items: usize, pill_size: f32, edge: Edge) -> (State, u64) {
         let mut cfg = Config::default();
-        cfg.bar.pill_size = pill_size;
-        cfg.bar.edge = edge;
+        cfg.bar.face.pill_size = pill_size;
+        cfg.bar.face.edge = edge;
         let mut st = State::new(cfg, SystemLook { dark: true, transparency: true, animations: true, h24: true, french: false });
         let fid = add_folder(&mut st.folders, "Apps");
         for i in 0..total_items {
@@ -1034,7 +1034,7 @@ mod tests {
                         let page = menu_page(&st, &ctx, fid).unwrap();
                         let h = page.height();
                         let w = 220.0;
-                        let bar_h = crate::views::bar::pill_h(&st).max(crate::views::bar::H);
+                        let bar_h = crate::views::bar::pill_h(&st, 0).max(crate::views::bar::H);
                         let anchor = rect(400.0, if edge == Edge::Bottom { ctx_h - 8.0 - bar_h } else { 8.0 }, 80.0, bar_h);
                         let placed = menu_rect(edge, ctx.w, ctx.h, 8.0, bar_h, anchor, (w, h), 4.0);
                         assert!(h <= placed.h + 0.01, "menu clipped: h={h} > placed.h={} for ctx_h={ctx_h}, pill_size={pill_size}, edge={edge:?}, total_items={total_items}", placed.h);

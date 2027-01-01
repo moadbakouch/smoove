@@ -368,7 +368,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Spaces => {
             let mut head = a.cut_top(28.0);
             a.cut_top(6.0);
-            if !st.cfg.bar.order.contains(&Island::Spaces) {
+            if !st.face(ui.ctx.monitor).order.contains(&Island::Spaces) {
                 let lbl = tr("Show on bar");
                 let w = ui.p.measure(lbl, 13.0, 600) + 30.0;
                 ui.button(head.cut_right(w).center(w, 26.0), None, lbl, Kind::Normal, Act::SpacesShowOnBar);
@@ -1291,7 +1291,7 @@ mod app_media_tests {
         // 2. Render all 4 new bar pills + Pill + Status across all 4 screen edges and Dark/Light + Reduce Motion.
         for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
             for theme in [Theme::Dark, Theme::Light] {
-                st.cfg.bar.edge = edge;
+                st.cfg.bar.face.edge = edge;
                 st.cfg.look.theme = theme;
                 st.cfg.look.reduce_motion = theme == Theme::Light;
                 for island in [Island::Pill, Island::Status, Island::SmooveDrop, Island::Camera, Island::PhoneMirror, Island::KeepAwake] {

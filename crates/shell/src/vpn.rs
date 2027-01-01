@@ -269,8 +269,8 @@ impl App {
                     // It was true of the other one.
                     self.st.vpn.said = None;
                 }
-                let seen = self.st.cfg.bar.order.contains(&Island::Vpn) || self.panel() == Some(&What::Widget(Island::Vpn));
-                if (seen || self.st.cfg.bar.order.contains(&Island::Network)) && (was != now || first) {
+                let seen = self.st.on_a_bar(Island::Vpn) || self.panel() == Some(&What::Widget(Island::Vpn));
+                if (seen || self.st.on_a_bar(Island::Network)) && (was != now || first) {
                     self.vpn_ask();
                 }
                 if same {

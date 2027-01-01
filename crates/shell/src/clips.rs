@@ -534,9 +534,9 @@ impl App {
         let Some(s) = self.st.shot.as_mut().filter(|s| s.away) else { return };
         s.away = false;
         self.dirty |= topic::PILL;
-        let home = crate::overlay::home_island(&self.st);
         for screen in &mut self.screens {
             if screen.end_flight() {
+                let home = crate::overlay::home_island(&self.st, screen.m.id);
                 screen.land(&self.st, home, self.motion);
             }
         }
@@ -554,8 +554,8 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let home = crate::overlay::home_island(&self.st);
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(i), _)) if i == home);
+        let home = self.hover.and_then(|h| self.index(h.0)).map(|n| crate::overlay::home_island(&self.st, self.screens[n].m.id));
+        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(i), _)) if Some(i) == home);
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {

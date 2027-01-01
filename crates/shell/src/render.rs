@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         if has("side") {
-            st.cfg.bar.edge = smooth_core::config::Edge::Left;
+            st.cfg.bar.face.edge = smooth_core::config::Edge::Left;
         }
         if let Some(k) = val("corners").and_then(|s| s.parse().ok()) {
             st.cfg.look.corners = k;
@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-sounds settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-sounds settings-screens settings-screens-none settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -203,7 +203,7 @@ fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
             smooth_core::i18n::set_french(fr);
             let mut st = demo(true, None, None);
             if side {
-                st.cfg.bar.edge = smooth_core::config::Edge::Left;
+                st.cfg.bar.face.edge = smooth_core::config::Edge::Left;
             }
             let Some(list) = pick(&mut st, name) else {
                 println!("? {name}");
@@ -269,12 +269,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-floating" => {
-            st.cfg.bar.hide = smooth_core::config::Hide::Floating;
+            st.cfg.bar.face.hide = smooth_core::config::Hide::Floating;
             st.code = None;
             return Some(vec![]);
         }
         "bar-floating-top" => {
-            (st.cfg.bar.hide, st.cfg.bar.edge) = (smooth_core::config::Hide::Floating, smooth_core::config::Edge::Top);
+            (st.cfg.bar.face.hide, st.cfg.bar.face.edge) = (smooth_core::config::Hide::Floating, smooth_core::config::Edge::Top);
             (st.code, st.track) = (None, None);
             return Some(vec![]);
         }
@@ -369,7 +369,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.cfg.home.apps, st.cfg.home.clips) = (true, true);
             st.cfg.home.app_pins = vec!["MSEdge".into(), "Microsoft.Windows.Explorer".into()];
             st.cfg.home.blocks = vec![Block::Music, Block::Timer, Block::Clipboard, Block::Apps, Block::Lists, Block::Calendar];
-            st.cfg.bar.order.retain(|i| *i != Island::Apps);
+            st.cfg.bar.face.order.retain(|i| *i != Island::Apps);
             What::Home
         }
         "pill-apps" => {
@@ -629,13 +629,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::FolderMenu(1)
         }
         "bar-folder-open" => {
-            st.cfg.bar.edge = smooth_core::config::Edge::Bottom;
+            st.cfg.bar.face.edge = smooth_core::config::Edge::Bottom;
             st.active_folder = Some(1);
             st.folder_selected = Some(1);
             return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
         }
         "bar-folder-open-top" => {
-            st.cfg.bar.edge = smooth_core::config::Edge::Top;
+            st.cfg.bar.face.edge = smooth_core::config::Edge::Top;
             st.active_folder = Some(1);
             st.folder_selected = Some(1);
             return Some(vec![What::Island(Island::Folders), What::FolderMenu(1)]);
@@ -847,7 +847,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let n = os::notify::Note { app: smooth_core::APP.into(), title: title.into(), body: body.into(), at: os::util::now(), ..Default::default() };
             let seq = st.push_toast(n, Instant::now() + Duration::from_secs(60), to).seq;
             let mut was = Box::new(st.cfg.bar.clone());
-            was.pill_width += 40.0;
+            was.face.pill_width += 40.0;
             st.trying = Some(Trying { id: f.id, page: 1, real: f.real, seq, done: name == "banner-tried", was, volume: None });
             What::Banner(seq)
         }
@@ -931,6 +931,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.settings_focus, st.settings_focus_pending) = (Some("Touchpad gestures"), true);
             st.pad_try = Some(crate::gestures::PadTry { fingers: 3, last: Some(Event::Did(Gesture::Swipe(3, Dir::Left))) });
             What::Settings(Page::Keys)
+        }
+        "settings-screens" | "settings-screens-none" => {
+            let m = |id, x, y, w, h| smooth_platform::util::Monitor { id, name: format!("DISPLAY{id}"), x, y, w, h, scale: 1.0, primary: id == 1 };
+            st.monitors = vec![m(1, 0, 0, 1920, 1080), m(2, -1080, -300, 1080, 1920), m(3, 1920, 0, 2560, 1440)];
+            st.named = vec![(1, "one".into()), (2, "two".into()), (3, "three".into())];
+            (st.primary_monitor, st.monitor_count) = (1, 3);
+            let mut own = smooth_core::config::Face { edge: smooth_core::config::Edge::Right, ..st.cfg.bar.face.clone() };
+            own.order = vec![Island::Status, Island::Pill, Island::Cpu];
+            st.cfg.bar.all_screens = false;
+            st.cfg.bar.screens.insert("two".into(), own);
+            st.bar_of = if name == "settings-screens" { "two" } else { "three" }.into();
+            What::Settings(Page::Bar)
         }
         "settings-sounds" => {
             use smooth_core::sounds::{Choice, SoundEvent, SoundSet};
@@ -1260,7 +1272,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
             }
             // A panel where it opens on the bar.
             [_, open] => {
-                let dy = if st.cfg.bar.edge == smooth_core::config::Edge::Bottom { h - ctx.h } else { 0.0 };
+                let dy = if st.cfg.bar.face.edge == smooth_core::config::Edge::Bottom { h - ctx.h } else { 0.0 };
                 let (all, grown) = layout::opened(st, sh, &mut ctx, Some((open, Rect::default())));
                 let float = grown.is_none().then(|| (open.clone(), layout::floating(st, sh, ctx, open, Rect::default(), false)));
                 for (what, r) in all.into_iter().map(|(i, r)| (if grown == Some(i) { open.clone() } else { What::Island(i) }, r)).chain(float) {
@@ -1283,7 +1295,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Ai, Island::Disk];
+    cfg.bar.face.order = vec![Island::Wallpaper, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Notifications, Island::Apps, Island::Folders, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.bar.hidden_apps = vec!["Hidden".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, french: false });
@@ -1297,13 +1309,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     };
     if picture.is_none() {
         st.accent = accent.unwrap_or(st.accent);
-        st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
+        st.cfg.bar.face.order.retain(|i| *i != Island::Wallpaper);
     }
     if let Some(mut p) = picture {
         match accent {
             Some(a) => {
                 st.accent = a;
-                st.cfg.bar.order.retain(|i| *i != Island::Wallpaper);
+                st.cfg.bar.face.order.retain(|i| *i != Island::Wallpaper);
             }
             None => {
                 st.accent = smooth_core::color::accent(&p.rgba()).unwrap_or(st.accent);

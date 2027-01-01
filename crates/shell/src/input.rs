@@ -116,7 +116,8 @@ const NOTCH: f32 = 92.0;
 /// The bar has the keyboard: what had it before, and whether the bar was folded.
 pub struct Walk {
     before: isize,
-    folded: bool,
+    /// The screen whose bar was folded before.
+    folded: Option<isize>,
 }
 /// The next one in a row that goes round. The first one if there was none.
 fn next_of(now: Option<usize>, len: usize, back: bool) -> usize {
@@ -236,7 +237,7 @@ impl App {
 
     /// The pointer moved on screen `n`; if the bar is away, see whether it is being called.
     pub fn at_the_edge(&mut self, n: usize, dragging_file: bool) {
-        if n == DESK || self.game || self.st.floating() || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
+        if n == DESK || self.game || self.st.floating(self.screens[n].m.id) || self.screens[n].side == Side::Here || self.played.contains(&self.screens[n].m.id) || self.waiting(Tick::Reveal) {
             return;
         }
         // Like Windows' native auto-hide, don't pop up while dragging a scrollbar/selection in another app.
@@ -250,7 +251,7 @@ impl App {
         if self.screens[n].desktop_rect(&self.st).is_some_and(|r| r.contains(ux, uy)) || matches!(self.screens[n].hit(&self.st, ux, uy), Some((Slot::Desktop | Slot::Banner(_), _))) {
             return;
         }
-        let touch = if self.st.cfg.bar.edge.vertical() { uy } else { ux };
+        let touch = if self.st.face(self.screens[n].m.id).edge.vertical() { uy } else { ux };
         self.screens[n].touched(&self.st, self.motion, touch);
         let delay = if self.covered.contains(&self.screens[n].m.id) { 60 } else { 15 };
         self.after(Tick::Reveal, delay);
@@ -281,7 +282,7 @@ impl App {
             }
             Grab::Press { slot, place, x: px, y: py, button: Button::Left, .. } if self.edge_at(n, *slot, *px, *py).is_some() => {
                 let (slot, place, px, py) = (*slot, *place, *px, *py);
-                let vertical = self.st.cfg.bar.edge.vertical();
+                let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
                 let (cur, start) = if vertical { (y, py) } else { (x, px) };
                 if (cur - start).abs() > EDGE_DRAG {
                     self.squeeze(n, slot, false);
@@ -403,7 +404,7 @@ impl App {
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && !self.st.cfg.bar.locked && self.screens[n].folded(&self.st) => {
                         let (i, place) = (*i, *place);
-                        let vertical = self.st.cfg.bar.edge.vertical();
+                        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
                         let cur = if vertical { y } else { x };
                         let off = cur - self.screens[n].island(i).map_or(cur, |r| if vertical { r.cy() } else { r.cx() });
                         self.hide_tip();
@@ -414,7 +415,7 @@ impl App {
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && !self.st.cfg.bar.locked && self.is_island(n, *slot) => {
                         let (i, place) = (*i, *place);
-                        let vertical = self.st.cfg.bar.edge.vertical();
+                        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
                         let cur = if vertical { y } else { x };
                         // From where it is, so it does not jump.
                         let off = cur - self.screens[n].island(i).map_or(cur, |r| if vertical { r.cy() } else { r.cx() });
@@ -483,12 +484,12 @@ impl App {
             Grab::FolderEntry(..) => self.drag_folder_entry(n, x, y),
             Grab::Island(i, off) => {
                 let (i, off) = (*i, *off);
-                let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                let cur = if self.st.face(self.screens[n].m.id).edge.vertical() { y } else { x };
                 self.drag_island(n, i, cur - off);
             }
             Grab::Folded(off) => {
                 let off = *off;
-                let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+                let cur = if self.st.face(self.screens[n].m.id).edge.vertical() { y } else { x };
                 self.drag_button(n, cur - off);
             }
             Grab::Edge(_) => self.drag_edge(n, x, y),
@@ -557,7 +558,7 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
-        let vertical = self.st.cfg.bar.edge.vertical();
+        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
         win::edge_cursor_axis(at.zip(hit).is_some_and(|((x, y), (_, slot, _))| self.edge_at(n, slot, x, y).is_some()), vertical);
         // While something is dragged the icons keep their size: a ring fills around the one it rests on.
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _))) && self.carry.is_none();
@@ -707,7 +708,7 @@ impl App {
             let over_it = matches!(
                 hit,
                 Some((_, s, _)) if s == Slot::Pop
-                    || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i)))
+                    || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what, p.monitor) == Some(i)))
             );
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
@@ -822,7 +823,7 @@ impl App {
             if let Some(id) = inside.filter(|_| button == Button::Right) {
                 self.open_menu(What::Menu(Menu::FolderInside(id)), self.screens[n].m.id, x, y);
             } else if self.is_island(n, slot) && button == Button::Right {
-                let menu = self.menu_of(slot);
+                let menu = self.menu_of(n, slot);
                 self.open_menu(What::Menu(menu), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
@@ -1014,7 +1015,7 @@ impl App {
                         v if v.is_empty() => spot.alt,
                         v => Act::Open(What::Menu(Menu::Windows(v))),
                     },
-                    (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(slot))),
+                    (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(self.menu_of(n, slot))),
                     (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => match self.st.tray.get(*i) {
                         Some(t) => Act::Open(What::Menu(Menu::Tray(smooth_platform::tray::owner_pid(t), t.pin_key()))),
                         None => spot.alt,
@@ -1165,7 +1166,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Slide::FilmSeek | Slide::FilmZoom | Slide::FilmX | Slide::FilmY | Slide::FilmVolume => self.film_slide(s, v),
-            Slide::PillSize => self.set(|c| c.bar.pill_size = 0.8 + 0.55 * v),
+            Slide::PillSize => self.set_bar(move |f| f.pill_size = 0.8 + 0.55 * v),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() / 20.0),
             Slide::Tint => self.set(|c| c.look.tint = (0.15 + 0.85 * v).clamp(0.15, 1.0)),
             Slide::Shutdown => {
@@ -1194,8 +1195,8 @@ impl App {
                 let (a, b) = smooth_core::gestures::GestureConfig::TAP;
                 self.set(|c| c.gestures.tap = a + ((b - a) as f32 * v / 10.0).round() as u32 * 10);
             }
-            Slide::Gap => self.set(|c| c.bar.gap = (MAX_GAP * v).round()),
-            Slide::EdgeGap => self.set(|c| c.bar.edge_gap = (smooth_core::config::MAX_EDGE_GAP * v).round()),
+            Slide::Gap => self.set_bar(move |f| f.gap = (MAX_GAP * v).round()),
+            Slide::EdgeGap => self.set_bar(move |f| f.edge_gap = (smooth_core::config::MAX_EDGE_GAP * v).round()),
             Slide::ColorHue(kind) | Slide::ColorSat(kind) | Slide::ColorLit(kind) => {
                 let base = match kind {
                     ColorKind::Accent => smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent),
@@ -1253,7 +1254,7 @@ impl App {
         if dots.is_some() && !self.box_open(n) {
             self.open(What::Widget(Island::Apps), Some(self.screens[n].m.id), dots);
         }
-        let (scale, both, vertical) = (self.screens[n].scale, self.box_open(n), self.st.cfg.bar.edge.vertical());
+        let (scale, both, vertical) = (self.screens[n].scale, self.box_open(n), self.st.face(self.screens[n].m.id).edge.vertical());
         for slot in [Slot::Bar(Island::Apps), Slot::Pop].into_iter().take(1 + both as usize) {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| {
                 s.page.held = Some(id.clone());
@@ -1470,10 +1471,10 @@ impl App {
     /// The button has a place of its own on every screen, and the pill keeps its own. `x`: where its middle would be.
     fn drag_button(&mut self, n: usize, x: f32) {
         let s = &self.screens[n];
-        let vertical = self.st.cfg.bar.edge.vertical();
-        let (name, span, d) = (s.m.name.clone(), if vertical { s.ctx.h } else { s.ctx.w }, crate::views::bar::pill_h(&self.st));
-        self.shown.held = Some((crate::overlay::home_island(&self.st), x));
-        self.st.cfg.bar.folds.insert(name, pin(x - d / 2.0, d, span, MARGIN));
+        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
+        let (name, span, d) = (s.m.name.clone(), if vertical { s.ctx.h } else { s.ctx.w }, crate::views::bar::pill_h(&self.st, self.screens[n].m.id));
+        self.shown.held = Some((crate::overlay::home_island(&self.st, self.screens[n].m.id), x));
+        self.st.face_mut(self.screens[n].m.id).folds.insert(name, pin(x - d / 2.0, d, span, MARGIN));
         self.dirty |= topic::PLACE;
     }
     fn drop_button(&mut self) {
@@ -1486,8 +1487,8 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::PLACE;
-        let vertical = self.st.cfg.bar.edge.vertical();
-        if self.st.cfg.bar.free {
+        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
+        if self.st.face(self.screens[n].m.id).free {
             let (id, mut ctx) = (self.screens[n].m.id, self.screens[n].ctx);
             let new = self.st.glide.as_ref().is_none_or(|g| g.0 != id || g.1.who != i);
             if new {
@@ -1499,7 +1500,7 @@ impl App {
             let (span, len) = if vertical { (ctx.h, r.h) } else { (ctx.w, r.w) };
             let left = x - len / 2.0;
             let to = pull(left, len, span, MARGIN);
-            let gap = self.st.cfg.bar.gap;
+            let gap = self.st.face(self.screens[n].m.id).gap;
             if let Some((_, g)) = &mut self.st.glide {
                 g.step(left, len, to.to, span, gap, MARGIN);
                 self.shown.centred = (to.middle && g.to.is_some()).then_some(id);
@@ -1507,7 +1508,7 @@ impl App {
             return;
         }
         // Anti-jump hysteresis for wide pills: require crossing neighbor midpoint by >= 18 px before swapping order.
-        let cur_idx = self.st.cfg.bar.order.iter().position(|o| *o == i).unwrap_or(0);
+        let cur_idx = self.st.face(self.screens[n].m.id).order.iter().position(|o| *o == i).unwrap_or(0);
         let hyst = 18.0f32;
         let next = self.screens[n]
             .bar
@@ -1517,7 +1518,7 @@ impl App {
                     return false;
                 }
                 let mid = if vertical { b.1.rect.cy() } else { b.1.rect.cx() };
-                let b_idx = self.st.cfg.bar.order.iter().position(|o| *o == b.0).unwrap_or(0);
+                let b_idx = self.st.face(self.screens[n].m.id).order.iter().position(|o| *o == b.0).unwrap_or(0);
                 if b_idx > cur_idx {
                     mid + hyst > x
                 } else {
@@ -1526,12 +1527,13 @@ impl App {
             })
             .min_by(|a, b| (if vertical { a.1.rect.y } else { a.1.rect.x }).total_cmp(&(if vertical { b.1.rect.y } else { b.1.rect.x })))
             .map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
+        let mut order = self.st.face(self.screens[n].m.id).order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set_dragged(topic::PLACE, |c| c.bar.order = order);
+        if order != self.st.face(self.screens[n].m.id).order {
+            let on = self.st.screen_name(self.screens[n].m.id).to_string();
+            self.set_dragged(topic::PLACE, |c| c.bar.on_mut(&on).order = order);
         }
     }
 
@@ -1558,10 +1560,10 @@ impl App {
 
     /// Whether `(x, y)` is on an edge by which this pill can be resized, and whether that is the far one (right or bottom).
     /// For a place on a pill that has no menu of its own.
-    fn menu_of(&self, slot: Slot) -> Menu {
+    fn menu_of(&self, n: usize, slot: Slot) -> Menu {
         match slot {
             Slot::Bar(Island::Folders) => Menu::FoldersBar,
-            Slot::Bar(i) => crate::views::menu::of(&self.st, i),
+            Slot::Bar(i) => crate::views::menu::of(&self.st, i, self.screens[n].m.id),
             _ => Menu::Home,
         }
     }
@@ -1597,7 +1599,7 @@ impl App {
             crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx).into_iter().find(|(i, _)| *i == Island::Status).map(|(_, r)| r)
         };
         let Some(r) = r else { return };
-        let vertical = self.st.cfg.bar.edge.vertical();
+        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
         // Narrow the pinned-tray drop region to the actual tray sub-zone of the Status pill so dragging
         // sideways onto the Quick Settings icons (Control Center) or outside the tray strip smoothly unpins it!
         let pinned_n = crate::views::bar::pinned_tray_indices(&self.st).len().max(1);
@@ -1650,7 +1652,7 @@ impl App {
         }
         let Slot::Bar(i @ (Island::Apps | Island::Pill)) = slot else { return None };
         let r = self.screens[n].island(i).filter(|_| self.is_island(n, slot) && !self.screens[n].folded(&self.st))?;
-        if self.st.cfg.bar.edge.vertical() {
+        if self.st.face(self.screens[n].m.id).edge.vertical() {
             if y < r.y + EDGE {
                 Some(false)
             } else {
@@ -1665,7 +1667,7 @@ impl App {
     fn take_edge(&mut self, n: usize, slot: Slot, x: f32, y: f32) {
         let (Slot::Bar(island), Some(right)) = (slot, self.edge_at(n, slot, x, y)) else { return };
         let Some(from) = self.screens[n].island(island) else { return };
-        let vertical = self.st.cfg.bar.edge.vertical();
+        let vertical = self.st.face(self.screens[n].m.id).edge.vertical();
         let pos = if vertical { y } else { x };
         self.hide_tip();
         if self.panel().is_some_and(|p| !crate::overlay::in_the_middle(&self.st, p)) {
@@ -1674,14 +1676,14 @@ impl App {
         // The icons rest while the glass around them moves.
         self.point(n, None);
         win::edge_cursor_axis(true, vertical);
-        if self.st.cfg.bar.free {
+        if self.st.face(self.screens[n].m.id).free {
             crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
         }
         self.grab = Grab::Edge(Edge { island, right, x: pos, from });
     }
     fn drag_edge(&mut self, n: usize, x: f32, y: f32) {
         let Grab::Edge(e) = self.grab else { return };
-        let cur = if self.st.cfg.bar.edge.vertical() { y } else { x };
+        let cur = if self.st.face(self.screens[n].m.id).edge.vertical() { y } else { x };
         let by = if e.right { cur - e.x } else { e.x - cur };
         crate::layout::resize(&mut self.st, &self.gfx.shared, self.screens[n].ctx, e.island, e.right, e.from, by);
         self.shown.sized = Some(e.island);
@@ -2487,7 +2489,7 @@ impl App {
     /// An action started from the keyboard happens on the open panel.
     pub fn keyboard(&self) -> At {
         let monitor = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
-        let home = crate::overlay::home_island(&self.st);
+        let home = crate::overlay::home_island(&self.st, monitor);
         let r = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.island(home)).unwrap_or_default();
         At { monitor, slot: Slot::Pop, from: r, x: r.cx(), y: r.y }
     }
@@ -2499,7 +2501,7 @@ impl App {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.number_of(p.monitor)?;
         let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
-        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
+        Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what, self.screens[n].m.id).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
     fn step(&mut self, by: isize) {
@@ -2673,7 +2675,11 @@ impl App {
             Key::Fold => {
                 if matches!(self.grab, Grab::None) && self.st.field.is_none() {
                     self.way("floating");
-                    self.fold();
+                    let here = self.here();
+                    let on = if self.st.floating(here) { Some(here) } else { self.screens.iter().map(|s| s.m.id).find(|m| self.st.floating(*m)) };
+                    if let Some(on) = on {
+                        self.fold(on);
+                    }
                 }
             }
             Key::StageToggle => self.stage_toggle(),
@@ -2955,14 +2961,14 @@ impl App {
             if self.shown.panel.is_some() || self.shown.menu.is_some() {
                 self.close(false);
             }
-            let folded = self.st.floating() && self.st.cfg.bar.folded;
+            let folded = self.st.floating(self.screens[n].m.id) && self.st.face(self.screens[n].m.id).folded;
             if folded {
-                self.st.cfg.bar.folded = false;
+                self.st.face_mut(id).folded = false;
                 self.dirty |= topic::VIEW;
             }
             let mine = wins::foreground();
-            self.walking = Some(Walk { before: if self.screens.iter().any(|s| s.input == mine) { 0 } else { mine }, folded });
-            if self.screens[n].side != Side::Here && !self.st.floating() {
+            self.walking = Some(Walk { before: if self.screens.iter().any(|s| s.input == mine) { 0 } else { mine }, folded: folded.then_some(id) });
+            if self.screens[n].side != Side::Here && !self.st.floating(self.screens[n].m.id) {
                 self.reveal_on(id);
             }
             self.aside();
@@ -2983,8 +2989,8 @@ impl App {
     pub fn stop_walking(&mut self, back: bool) {
         let Some(w) = self.walking.take() else { return };
         self.show_focus(None);
-        if w.folded && self.st.floating() {
-            self.st.cfg.bar.folded = true;
+        if let Some(on) = w.folded.filter(|on| self.st.floating(*on)) {
+            self.st.face_mut(on).folded = true;
             self.dirty |= topic::VIEW;
         }
         if self.revealed.is_some() {

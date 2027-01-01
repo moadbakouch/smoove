@@ -141,8 +141,8 @@ pub struct Carry {
     pub files: Option<Vec<String>>,
     /// Who opens all of them; `None` while Windows is still being asked.
     openers: Option<Vec<String>>,
-    /// The bar was folded, and folds again.
-    unfolded: bool,
+    /// The bar of this screen was folded, and folds again.
+    unfolded: Option<isize>,
     /// The app it is or starts, if that can be pinned.
     pin: Option<String>,
     /// It is between two icons, in a place of its own.
@@ -285,7 +285,7 @@ impl App {
         }
         let over_it = match self.hover {
             Some((_, Slot::Pop | Slot::Sheet, _)) => true,
-            Some((win, Slot::Bar(i), _)) => self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i) && self.is_on(win, p.monitor)),
+            Some((win, Slot::Bar(i), _)) => self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what, p.monitor) == Some(i) && self.is_on(win, p.monitor)),
             _ => false,
         };
         if !self.soft || over_it {
@@ -365,7 +365,8 @@ impl App {
     fn under(&self) -> Option<(Over, Aim, smooth_core::Rect)> {
         let (win, slot, place) = self.hover?;
         let n = self.index(win)?;
-        let home = crate::overlay::home_island(&self.st);
+        let on = self.screens[n].m.id;
+        let home = crate::overlay::home_island(&self.st, on);
         let spot = place.and_then(|p| self.screens[n].spot(slot, p));
         let r = spot.as_ref().map(|s| s.1).unwrap_or_default();
         let st = &self.st;
@@ -399,7 +400,7 @@ impl App {
             }
             Some(Act::Window(h)) => (Over::Window { admin: self.above_us(*h) }, Aim { windows: vec![*h], ..Default::default() }, r),
             Some(Act::Toggle(What::Widget(Island::Apps) | What::FolderMenu(_)) | Act::FolderEnter(_) | Act::FolderPage(_)) => (Over::Door, Aim::default(), r),
-            Some(Act::Fold) if st.cfg.bar.folded => (Over::House, Aim::default(), r),
+            Some(Act::Fold) if st.face(on).folded => (Over::House, Aim::default(), r),
             Some(Act::SmooveDropPeerSend(fp) | Act::SmooveDropSendPick(fp)) => {
                 let name = st.lan_peers.iter().find(|p| p.fingerprint == *fp).map(|p| p.alias.clone()).unwrap_or_default();
                 (Over::SmooveDrop, Aim { id: fp.clone(), name, ..Default::default() }, r)
@@ -495,9 +496,10 @@ impl App {
             }
             // Only for this drag, so it is not written down.
             Rest::Unfold => {
-                self.st.cfg.bar.folded = false;
+                let on = self.hover.and_then(|h| self.index(h.0)).map_or(self.st.monitor, |n| self.screens[n].m.id);
+                self.st.face_mut(on).folded = false;
                 if let Some(c) = &mut self.carry {
-                    c.unfolded = true;
+                    c.unfolded = Some(on);
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -566,7 +568,7 @@ impl App {
         }
         let (what, island) = match slot {
             Slot::Bar(Island::Shelf) => (What::Widget(Island::Shelf), Island::Shelf),
-            Slot::Bar(_) => (What::Home, crate::overlay::home_island(&self.st)),
+            Slot::Bar(_) => (What::Home, crate::overlay::home_island(&self.st, self.screens[n].m.id)),
             _ => return,
         };
         let m = self.screens[n].m.id;
@@ -608,7 +610,7 @@ impl App {
     pub fn panel_slot(&self) -> Option<Slot> {
         let p = self.shown.panel.as_ref()?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let grown = crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar).filter(|s| self.screens[n].surface(*s).is_some_and(|x| x.what == p.what));
+        let grown = crate::overlay::grows_from(&self.st, &p.what, p.monitor).map(Slot::Bar).filter(|s| self.screens[n].surface(*s).is_some_and(|x| x.what == p.what));
         Some(grown.unwrap_or(Slot::Pop))
     }
     fn on_shelf(&self) -> bool {
@@ -845,7 +847,7 @@ impl App {
             self.after(Tick::Unhover, 350);
         }
     }
-    fn carry_end(&mut self, unfolded: bool) {
+    fn carry_end(&mut self, unfolded: Option<isize>) {
         self.light(None);
         self.set_drop_target(None);
         self.cancel(Tick::Carry);
@@ -859,8 +861,8 @@ impl App {
                 self.point(n, None);
             }
         }
-        if unfolded && self.st.floating() {
-            self.st.cfg.bar.folded = true;
+        if let Some(on) = unfolded.filter(|on| self.st.floating(*on)) {
+            self.st.face_mut(on).folded = true;
             self.dirty |= topic::VIEW;
         }
     }

@@ -88,7 +88,7 @@ impl App {
         let list = &mut self.coach.started;
         list.retain(|(i, at)| i != id && at.elapsed() < TOGETHER);
         list.push((id.into(), Instant::now()));
-        if list.len() > 2 && self.st.spaces.is_empty() && !self.st.cfg.bar.order.contains(&Island::Spaces) {
+        if list.len() > 2 && self.st.spaces.is_empty() && !self.st.on_a_bar(Island::Spaces) {
             list.clear();
             self.long(Habit::Spaces);
         }
@@ -107,7 +107,7 @@ impl App {
             return;
         }
         let without = |a: &[Island], b: &[Island]| Island::INFO.into_iter().filter(|i| a.contains(i) && !b.contains(i)).count();
-        match (without(&was.bar.order, &now.bar.order), without(&now.bar.order, &was.bar.order)) {
+        match (without(&was.bar.face.order, &now.bar.face.order), without(&now.bar.face.order, &was.bar.face.order)) {
             (1, 0) => self.coach.gone = Some(Instant::now()),
             (0, 1) if self.coach.gone.take().is_some_and(|t| t.elapsed() < SWAP) => self.long(Habit::Turn),
             _ => {}
@@ -208,8 +208,9 @@ impl App {
         let Some(f) = tour::page(&self.st, n).filter(|f| f.real.is_some() && tour::missing(&self.st, f).is_none()) else { return };
         self.close(true);
         let was = Box::new(self.st.cfg.bar.clone());
-        if self.st.floating() && self.st.cfg.bar.folded {
-            self.fold();
+        let on = self.here();
+        if self.st.floating(on) && self.st.face(on).folded {
+            self.fold(on);
         }
         self.say_update(&f.title, &f.text, To::Try, 0);
         let Some(t) = self.st.toasts.first_mut() else { return };

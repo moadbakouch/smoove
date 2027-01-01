@@ -986,7 +986,8 @@ impl App {
                 self.set(move |c| c.look.theme = if dark { Theme::Dark } else { Theme::Light });
             }
             LocalIntent::SetBarEdge(edge) => {
-                self.set(move |c| c.bar.edge = edge);
+                let on = self.st.my_screen();
+                self.set(move |c| c.bar.on_mut(&on).edge = edge);
             }
         }
     }

@@ -514,6 +514,9 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
+    ("screens which", g::SCREEN),
+    ("own bar screen", g::COPY),
+    ("screen show bar", g::EYE),
     ("report done", g::CHECK),
     ("report number", g::COPY),
     ("report name", g::EDIT),
@@ -984,7 +987,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         }
         Some(r)
     }
-    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
+    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: impl Fn(&mut Config) + 'static) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
@@ -1413,6 +1416,18 @@ macro_rules! picks {
     ($cur:expr, $a:ident . $b:ident . $d:ident; $($label:expr => $val:expr),+ $(,)?) => {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b.$d = $val) as Change)),+]
     };
+}
+
+/// The same for the bar of the screen called `$at`.
+macro_rules! bar_picks {
+    ($at:expr, $cur:expr, $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
+        &[$(($label, $cur == $val, Rc::new(on_bar($at, |f| f.$b = $val)) as Change)),+]
+    };
+}
+/// A change to the bar of the screen `at`.
+fn on_bar(at: &str, f: impl Fn(&mut smooth_core::config::Face) + 'static) -> impl Fn(&mut Config) + 'static {
+    let at = at.to_string();
+    move |c| f(c.bar.on_mut(&at))
 }
 
 /// On two pages, because it belongs to both.
@@ -1928,13 +1943,13 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Temperatures and fans"), |l| {
                 use smooth_core::fans::{FanCfg, GUARD};
-                let on = cfg.bar.order.contains(&Island::Fans);
+                let on = cfg.bar.face.order.contains(&Island::Fans);
                 let part = |v: u8, (a, b): (u8, u8)| (v - a) as f32 / (b - a) as f32;
                 l.tags("temperature pill bar cpu gpu fan heat").switch(
                     tr("Temperatures on the bar"),
                     &crate::fans::told(st),
                     on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Fans) } else { c.bar.order.push(Island::Fans) })),
+                    Act::Set(Rc::new(move |c| if on { c.bar.face.order.retain(|x| *x != Island::Fans) } else { c.bar.face.order.push(Island::Fans) })),
                 );
                 l.tags("fan speed curve preset cooling rpm").button(tr("Fans"), tr("Speed, presets and curves, next to the temperatures"), tr("Open"), Act::Open(What::Widget(Island::Fans)));
                 l.tags("temperature warning alert notification too hot").toggle(
@@ -1965,12 +1980,12 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group("VPN", |l| {
-                let on = cfg.bar.order.contains(&Island::Vpn);
+                let on = cfg.bar.face.order.contains(&Island::Vpn);
                 l.tags("vpn pill bar proton nord mullvad tailscale warp wireguard openvpn").switch(
                     tr("VPN on the bar"),
                     &super::vpn::told(st),
                     on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Vpn) } else { c.bar.order.push(Island::Vpn) })),
+                    Act::Set(Rc::new(move |c| if on { c.bar.face.order.retain(|x| *x != Island::Vpn) } else { c.bar.face.order.push(Island::Vpn) })),
                 );
                 l.tags("vpn country flag code pill").toggle(tr("Show the country in the pill"), "", cfg.vpn.show_country, |c| c.vpn.show_country ^= true);
                 l.tags("vpn address ip country look up exit cloudflare privacy").toggle(
@@ -2130,23 +2145,24 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Bar => {
+            let at = &*st.bar_of;
+            let (face, own) = (cfg.bar.on(at), cfg.bar.screens.contains_key(at));
+            if st.monitors.len() > 1 {
+                l.group(tr("Screens"), bar_screens);
+            }
             l.group(tr("Position"), |l| {
                 l.tags("position edge bottom top left right vertical dock taskbar").pick(
                     tr("Place on the screen"),
                     "",
-                    picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
+                    bar_picks!(at, face.edge, edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
                 );
-                l.tags("distance margin offset height edge gap float taskbar").slider(
-                    tr("Distance from edge"),
-                    "",
-                    cfg.bar.edge_gap / MAX_EDGE_GAP,
-                    &format!("{:.0} px", cfg.bar.edge_gap),
-                    Slide::EdgeGap,
-                );
-                if cfg.bar.edge.vertical() && st.monitor_count > 1 {
+                l.tags("distance margin offset height edge gap float taskbar").slider(tr("Distance from edge"), "", face.edge_gap / MAX_EDGE_GAP, &format!("{:.0} px", face.edge_gap), Slide::EdgeGap);
+                if face.edge.vertical() && st.monitor_count > 1 {
                     l.note(tr("Tip: on multi-monitor setups, place the bar on an outer edge so it does not sit between screens."));
                 }
-                l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+                if !own {
+                    l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+                }
                 l.tags("show desktop corner minimize hide windows strip").toggle(
                     tr("Show desktop button"),
                     tr("Click the bottom-right corner to hide or bring back your windows"),
@@ -2157,13 +2173,16 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
                     tr("Hide by itself"),
-                    if matches!(cfg.bar.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
-                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("Covered") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
+                    if matches!(face.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
+                    bar_picks!(at, face.hide, hide; tr("Never") => Hide::Never, tr("Covered") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
                 );
-                match cfg.bar.hide {
-                    Hide::Never => l
-                        .tags("workarea reserve space maximized windows overlap")
-                        .toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                match face.hide {
+                    Hide::Never => l.tags("workarea reserve space maximized windows overlap").toggle(
+                        tr("Keep space for the bar"),
+                        tr("Maximised windows end above it"),
+                        face.reserve_space,
+                        on_bar(at, |f| f.reserve_space ^= true),
+                    ),
                     Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                     Hide::Floating => l.note(&st.keyed(if cfg.general.fold_key && !shortcuts::of(cfg, Action::Fold).is_none() {
                         tr("Stays on top of your apps without taking room from them. The house button or Ctrl + Alt + B hides it and brings it back.")
@@ -2174,24 +2193,24 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Arrangement"), |l| {
-                l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", cfg.bar.gap / MAX_GAP, &format!("{:.0} px", cfg.bar.gap), Slide::Gap);
+                l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", face.gap / MAX_GAP, &format!("{:.0} px", face.gap), Slide::Gap);
                 l.tags("lock pills freeze fixed stop moving dragging resize accidental").toggle(tr("Lock pills"), "", cfg.bar.locked, |c| c.bar.locked ^= true);
                 l.tags("free position drag move place left middle right anywhere split apart").toggle(
                     tr("Pills stay where you drop them"),
                     tr("Drag each one to its own place along the bar"),
-                    cfg.bar.free,
-                    |c| c.bar.free ^= true,
+                    face.free,
+                    on_bar(at, |f| f.free ^= true),
                 );
-                if cfg.bar.free {
-                    if !cfg.bar.spots.is_empty() {
+                if face.free {
+                    if !face.spots.is_empty() {
                         l.tags("reset position row middle").button(
                             tr("Back to one row"),
                             tr("Forgets where each pill was put"),
                             tr("Reset"),
-                            Act::Set(Rc::new(|c| {
-                                c.bar.spots.clear();
-                                c.bar.placed.clear()
-                            })),
+                            Act::Set(Rc::new(on_bar(at, |f| {
+                                f.spots.clear();
+                                f.placed.clear()
+                            }))),
                         );
                     }
                     l.note(tr("They stick to both ends and snap to the middle, where a line shows up. Take the apps by the house to move them."));
@@ -2201,12 +2220,15 @@ fn rows(l: &mut List, p: Page) {
             let island_items: Vec<_> = Island::ALL
                 .iter()
                 .copied()
-                .filter(|i| !i.fixed())
+                // Others have the clock, the apps and the bell. Messages and the volume come out of the pill.
+                .filter(|i| !i.fixed() || own && *i != Island::Pill)
                 .map(|i| {
-                    let on = cfg.bar.order.contains(&i);
+                    let on = face.order.contains(&i);
                     let kw = match i {
                         Island::Pill => "centre media pill remove dynamic island home",
                         Island::Notifications => "notifications bell alerts badge pill",
+                        Island::Status => "clock time status wifi volume quick settings",
+                        Island::Apps => "apps taskbar dock windows pinned",
                         Island::Memory => "ram memory usage widget monitor stats",
                         Island::Cpu => "cpu processor usage widget monitor stats",
                         Island::Disk => "disk storage drive ssd space widget",
@@ -2223,23 +2245,37 @@ fn rows(l: &mut List, p: Page) {
                         Island::Shelf => "file shelf boringnotch tray drag drop",
                         Island::Fans => "temperature cpu gpu fan speed curve heat cooling rpm",
                         Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
-                        _ => "island bar widget",
                     };
-                    (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
+                    (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(on_bar(at, move |f| if on { f.order.retain(|x| *x != i) } else { f.order.push(i) }))))
                 })
                 .collect();
             l.grid_toggles(island_items);
-            if !cfg.bar.free {
+            if !face.free {
                 l.note(tr("Drag islands along the bar to arrange them."));
             }
+            if own && face.order.contains(&Island::Apps) {
+                l.group(tr("Apps"), |l| {
+                    l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
+                        tr("Auto-fit apps pill"),
+                        tr("Expands with your open apps and stops cleanly at nearby pills"),
+                        face.apps_auto_fit,
+                        on_bar(at, |f| {
+                            f.apps_auto_fit ^= true;
+                            if f.apps_auto_fit {
+                                f.apps_width = 0.0;
+                            }
+                        }),
+                    );
+                });
+            }
             l.group(tr("Pill"), |l| {
-                l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (cfg.bar.pill_size - 0.8) / 0.55, (cfg.bar.pill_size * 100.0).round() as i32, Slide::PillSize);
-                if cfg.bar.pill_width > 0.0 {
+                l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (face.pill_size - 0.8) / 0.55, (face.pill_size * 100.0).round() as i32, Slide::PillSize);
+                if face.pill_width > 0.0 {
                     l.tags("pill width reset auto resize drag edge").button(
                         tr("Pill width"),
-                        &format!("{:.0} px", cfg.bar.pill_width),
+                        &format!("{:.0} px", face.pill_width),
                         tr("Reset width"),
-                        Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
+                        Act::Set(Rc::new(on_bar(at, |f| f.pill_width = 0.0))),
                     );
                 }
                 l.heading(tr("Main Pill tabs"));
@@ -2385,17 +2421,17 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Apps => {
             l.group(tr("Place"), |l| {
-                let (dock, inside) = (cfg.bar.order.contains(&Island::Apps), cfg.home.apps);
+                let (dock, inside) = (cfg.bar.face.order.contains(&Island::Apps), cfg.home.apps);
                 let to = |dock: bool, inside: bool| -> Change {
                     Rc::new(move |c: &mut Config| {
                         c.home.apps = inside;
-                        if inside && !c.bar.order.contains(&Island::Pill) {
-                            c.bar.order.push(Island::Pill);
+                        if inside && !c.bar.face.order.contains(&Island::Pill) {
+                            c.bar.face.order.push(Island::Pill);
                         }
                         if !dock {
-                            c.bar.order.retain(|i| *i != Island::Apps);
-                        } else if !c.bar.order.contains(&Island::Apps) {
-                            c.bar.order.push(Island::Apps);
+                            c.bar.face.order.retain(|i| *i != Island::Apps);
+                        } else if !c.bar.face.order.contains(&Island::Apps) {
+                            c.bar.face.order.push(Island::Apps);
                         }
                     })
                 };
@@ -2404,27 +2440,30 @@ fn rows(l: &mut List, p: Page) {
                     tr("Inside the pill they show when you open it"),
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
+                if !cfg.bar.screens.is_empty() {
+                    l.note(tr("A screen with its own bar has its own choice, under Bar and pill."));
+                }
                 if dock {
                     l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
                         tr("Auto-fit apps pill"),
                         tr("Expands with your open apps and stops cleanly at nearby pills"),
-                        cfg.bar.apps_auto_fit,
+                        cfg.bar.face.apps_auto_fit,
                         |c| {
-                            c.bar.apps_auto_fit ^= true;
-                            if c.bar.apps_auto_fit {
-                                c.bar.apps_width = 0.0;
+                            c.bar.face.apps_auto_fit ^= true;
+                            if c.bar.face.apps_auto_fit {
+                                c.bar.face.apps_width = 0.0;
                             }
                         },
                     );
                 }
-                if dock && cfg.bar.apps_width > 0.0 {
+                if dock && cfg.bar.face.apps_width > 0.0 {
                     l.tags("apps pill width reset resize edge").button(
                         tr("Width of the app pill"),
-                        &format!("{:.0} px", cfg.bar.apps_width),
+                        &format!("{:.0} px", cfg.bar.face.apps_width),
                         tr("Fit to the apps"),
                         Act::Set(Rc::new(|c| {
-                            c.bar.apps_width = 0.0;
-                            c.bar.apps_auto_fit = true;
+                            c.bar.face.apps_width = 0.0;
+                            c.bar.face.apps_auto_fit = true;
                         })),
                     );
                 }
@@ -2522,7 +2561,7 @@ fn rows(l: &mut List, p: Page) {
                             tr("Edge only") => StageHide::EdgeOnly
                         ),
                     );
-                    if cfg.bar.edge.vertical() {
+                    if cfg.bar.face.edge.vertical() {
                         l.note(tr("Strip side is placed automatically on the opposite side of your bar."));
                     } else {
                         l.tags("stageflow stage manager side left right").pick(
@@ -2698,7 +2737,7 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("recent files documents history start").toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
                 }
                 if cfg.search.style == StartStyle::Panel {
-                    if cfg.bar.order.contains(&Island::Pill) && cfg.bar.order.contains(&Island::Apps) {
+                    if cfg.bar.face.order.contains(&Island::Pill) && cfg.bar.face.order.contains(&Island::Apps) {
                         l.tags("start menu opens from apps pill where position windows").pick(
                             tr("Opens from"),
                             tr("Above your apps like in Windows, or out of the pill"),
@@ -2955,7 +2994,7 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").keys(
                     Action::Fold,
-                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
+                    if st.any_floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
                     Some((cfg.general.fold_key, |c| c.general.fold_key ^= true)),
                 );
             });
@@ -3052,7 +3091,7 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Limits on the bar"), |l| {
-                if !cfg.bar.order.contains(&Island::Ai) {
+                if !cfg.bar.face.order.contains(&Island::Ai) {
                     l.tags("ai island widget show bar").button(tr("AI limits pill is hidden"), tr("Enable it under Bar and pill"), tr("Open Bar settings"), Act::Open(What::Settings(Page::Bar)));
                 }
                 l.tags("ai detail rings numbers names bar").pick(
@@ -3537,15 +3576,12 @@ fn gradient_slider(ui: &mut Ui, mut row: Rect, label: &str, value: f32, stops: &
     s.value = v;
 }
 
-/// Windows-Settings-style interactive monitor layout diagram for toggling StageFlow per screen.
-fn draw_stageflow_monitor_map(l: &mut List) {
-    let title = tr("Screens using StageFlow");
-    let sub = tr("Click a screen to turn StageFlow on or off on that monitor");
-    l.tags("stageflow monitor display multi screen layout enable disable");
+/// The screens as they stand on the desk, each with what `draw` puts into it.
+fn screen_map(l: &mut List, h: f32, title: &str, sub: &str, draw: impl Fn(&mut List, &smooth_platform::util::Monitor, Rect, bool) -> (bool, String, String, Act, Option<Edge>)) {
     if !l.begin_item(title, sub) {
         return;
     }
-    let Some(r) = l.slot(172.0) else { return };
+    let Some(r) = l.slot(h) else { return };
     let c = l.ui.c;
     let mut inner = r.inset(ROW_PAD, 10.0);
     l.ui.text(title, inner.cut_top(20.0), 13.5, 500, c.text);
@@ -3556,59 +3592,104 @@ fn draw_stageflow_monitor_map(l: &mut List) {
     l.ui.p.stroke(canvas, 12.0, 1.0, c.line);
 
     let mons = &l.ui.st.monitors;
-    if mons.is_empty() {
-        return;
-    }
-    let min_x = mons.iter().map(|m| m.x).min().unwrap_or(0) as f32;
-    let min_y = mons.iter().map(|m| m.y).min().unwrap_or(0) as f32;
-    let max_x = mons.iter().map(|m| m.x + m.w).max().unwrap_or(1920) as f32;
-    let max_y = mons.iter().map(|m| m.y + m.h).max().unwrap_or(1080) as f32;
-    let span_w = (max_x - min_x).max(1.0);
-    let span_h = (max_y - min_y).max(1.0);
+    let (Some(min_x), Some(min_y)) = (mons.iter().map(|m| m.x).min(), mons.iter().map(|m| m.y).min()) else { return };
+    let span_w = (mons.iter().map(|m| m.x + m.w).max().unwrap_or(0) - min_x).max(1) as f32;
+    let span_h = (mons.iter().map(|m| m.y + m.h).max().unwrap_or(0) - min_y).max(1) as f32;
     let pad = 12.0;
     let avail_w = (canvas.w - pad * 2.0).max(40.0);
     let avail_h = (canvas.h - pad * 2.0).max(40.0);
     let k = (avail_w / span_w).min(avail_h / span_h);
     let ox = canvas.x + pad + (avail_w - span_w * k) * 0.5;
     let oy = canvas.y + pad + (avail_h - span_h * k) * 0.5;
-    let side = l.ui.st.cfg.bar.effective_stage_side();
-
     for (idx, m) in mons.iter().enumerate() {
-        let bx = ox + (m.x as f32 - min_x) * k;
-        let by = oy + (m.y as f32 - min_y) * k;
-        let bw = (m.w as f32 * k).max(42.0);
-        let bh = (m.h as f32 * k).max(32.0);
-        let box_r = rect(bx, by, bw, bh).inset(2.0, 2.0);
-        let disabled = l.ui.st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name));
-        let on = !disabled;
+        let (bx, by) = (ox + (m.x - min_x) as f32 * k, oy + (m.y - min_y) as f32 * k);
+        let box_r = rect(bx, by, (m.w as f32 * k).max(42.0), (m.h as f32 * k).max(32.0)).inset(2.0, 2.0);
+        let (on, line, label, act, beside) = draw(l, m, box_r, false);
         l.ui.p.fill(box_r, 9.0, if on { c.accent.alpha(0.18) } else { c.card });
         l.ui.p.stroke(box_r, 9.0, if on { 1.6 } else { 1.0 }, if on { c.accent } else { c.line });
-        if on {
-            let sx = match side {
-                StageSide::Left => box_r.x + 5.0,
-                StageSide::Right => box_r.right() - 9.0,
-            };
-            l.ui.p.fill(rect(sx, box_r.y + box_r.h * 0.2, 4.0, box_r.h * 0.6), 2.0, c.accent);
-        }
+        draw(l, m, box_r, true);
         let num = if m.primary { format!("{} ★", idx + 1) } else { format!("{}", idx + 1) };
-        l.ui.center(&num, rect(box_r.x, box_r.cy() - 15.0, box_r.w, 18.0), 14.0, 700, if on { c.text } else { c.dim });
-        let res = format!("{}×{}", m.w, m.h);
-        l.ui.center(&res, rect(box_r.x, box_r.cy() + 2.0, box_r.w, 14.0), 10.0, 400, c.faint);
-        let mon_name = m.name.clone();
-        let lbl = format!("{} {} ({})", tr("Screen"), idx + 1, if on { tr("On") } else { tr("Off") });
-        let s = l.ui.spot(
-            box_r,
-            &lbl,
-            9.0,
-            Act::Set(Rc::new(move |c| {
-                if c.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&mon_name)) {
-                    c.bar.stage.disabled_monitors.retain(|d| !d.eq_ignore_ascii_case(&mon_name));
-                } else {
-                    c.bar.stage.disabled_monitors.push(mon_name.clone());
-                }
-            })),
-        );
+        // The words keep clear of the line on that edge.
+        let words = match beside {
+            Some(Edge::Left) => rect(box_r.x + 8.0, box_r.y, box_r.w - 9.0, box_r.h),
+            Some(Edge::Right) => rect(box_r.x + 1.0, box_r.y, box_r.w - 9.0, box_r.h),
+            Some(Edge::Top) => rect(box_r.x, box_r.y + 5.0, box_r.w, box_r.h),
+            Some(Edge::Bottom) => rect(box_r.x, box_r.y - 5.0, box_r.w, box_r.h),
+            None => box_r,
+        };
+        l.ui.center(&num, rect(words.x, words.cy() - 15.0, words.w, 18.0), 14.0, 700, if on { c.text } else { c.dim });
+        l.ui.center(&line, rect(words.x, words.cy() + 2.0, words.w, 14.0), 10.0, 400, c.faint);
+        let s = l.ui.spot(box_r, &format!("{} {} ({label})", tr("Screen"), idx + 1), 9.0, act);
         s.role = Role::Toggle(on);
+    }
+}
+/// Turns StageFlow on or off for each screen.
+fn draw_stageflow_monitor_map(l: &mut List) {
+    l.tags("stageflow monitor display multi screen layout enable disable");
+    screen_map(l, 172.0, tr("Screens using StageFlow"), tr("Click a screen to turn StageFlow on or off on that monitor"), |l, m, r, over| {
+        let st = l.ui.st;
+        let on = !st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name));
+        if over && on {
+            let x = match st.stage_side(m.id) {
+                StageSide::Left => r.x + 5.0,
+                StageSide::Right => r.right() - 9.0,
+            };
+            l.ui.p.fill(rect(x, r.y + r.h * 0.2, 4.0, r.h * 0.6), 2.0, l.ui.c.accent);
+        }
+        let name = m.name.clone();
+        let act = Act::Set(Rc::new(move |c| {
+            if c.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
+                c.bar.stage.disabled_monitors.retain(|d| !d.eq_ignore_ascii_case(&name));
+            } else {
+                c.bar.stage.disabled_monitors.push(name.clone());
+            }
+        }));
+        (on, format!("{}×{}", m.w, m.h), (if on { tr("On") } else { tr("Off") }).to_string(), act, None)
+    });
+}
+/// Which screen the page below is about, and whether that has a bar of its own.
+fn bar_screens(l: &mut List) {
+    let st = l.ui.st;
+    let (cfg, at) = (&st.cfg, st.bar_of.clone());
+    l.tags("screens which monitor dual multi own different bar map");
+    screen_map(l, 204.0, tr("Your screens"), tr("Click a screen to change its bar"), |l, m, r, over| {
+        let st = l.ui.st;
+        let (name, has) = (st.screen_name(m.id), st.has_bar(m.id));
+        if over && has {
+            let long = |w: f32| (w * 0.62).max(16.0);
+            let bar = match st.face(m.id).edge {
+                Edge::Bottom => rect(r.cx() - long(r.w) / 2.0, r.bottom() - 7.0, long(r.w), 3.5),
+                Edge::Top => rect(r.cx() - long(r.w) / 2.0, r.y + 3.5, long(r.w), 3.5),
+                Edge::Left => rect(r.x + 3.5, r.cy() - long(r.h) / 2.0, 3.5, long(r.h)),
+                Edge::Right => rect(r.right() - 7.0, r.cy() - long(r.h) / 2.0, 3.5, long(r.h)),
+            };
+            l.ui.p.fill(bar, 1.75, l.ui.c.accent);
+        }
+        let what = match (has, st.cfg.bar.screens.contains_key(name)) {
+            (false, _) => (tr("No bar"), tr("No bar")),
+            (_, true) => (tr("Own"), tr("Own bar")),
+            _ => (tr("Shared"), tr("Shared bar")),
+        };
+        (name == st.bar_of, what.0.into(), what.1.into(), Act::BarOf(name.into()), has.then(|| st.face(m.id).edge))
+    });
+    let Some(m) = st.monitors.iter().find(|m| !at.is_empty() && st.screen_name(m.id) == at) else { return };
+    let own = cfg.bar.screens.get(&at);
+    let key = at.clone();
+    l.tags("own bar screen different separate monitor second same others").toggle(
+        tr("This screen has its own bar"),
+        if own.is_some() { tr("Everything below is for this screen only. Switched off, it looks like the others again") } else { tr("Its own edge, pills and sizes. It starts as a copy") },
+        own.is_some(),
+        move |c| {
+            if c.bar.screens.remove(&key).is_none() {
+                c.bar.screens.insert(key.clone(), smooth_core::config::Face { shown: true, ..c.bar.face.clone() });
+            }
+        },
+    );
+    if let Some(f) = own {
+        l.tags("screen show bar hide none remove monitor").toggle(tr("Show a bar on this screen"), "", f.shown, on_bar(&at, |f| f.shown ^= true));
+        if !f.shown && st.has_bar(m.id) {
+            l.note(tr("One screen needs a bar, so this one keeps it."));
+        }
     }
 }
 

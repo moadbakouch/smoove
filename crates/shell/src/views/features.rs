@@ -381,6 +381,10 @@ pub fn all(st: &State) -> Vec<Feature> {
             .whom(tr("If somebody you know lives far away:"))
             .fresh()
             .page(Page::General),
+        f("bars", 4, g::SCREEN, tr("Give each screen its own bar"), tr("Another edge, other pills, other sizes. Click a screen on the map in the settings to begin."), Scene::Edge)
+            .whom(tr("If you have more than one screen:"))
+            .since(smooth_core::release::Version(2, 1, 0))
+            .page(Page::Bar),
         f("motion", 5, g::SPEED, tr("Choose how it moves"), tr("Calm or springy, and how fast. You see it right here."), Scene::Move).pick(Pick::Motion).page(Page::Look),
         f("colours", 5, g::BRUSH, tr("Choose colours and size"), tr("More of it is in the settings: glass, corners, fonts and your own colour."), Scene::Look).pick(Pick::Colours).page(Page::Look),
         f(
@@ -393,6 +397,9 @@ pub fn all(st: &State) -> Vec<Feature> {
         )
         .since(smooth_core::release::Version(2, 0, 0))
         .page(Page::Look),
+        f("sounds", 5, g::SPEAKER, tr("Choose other sounds"), tr("Three free sets can replace what Windows plays. Each sound can be changed or silent, and yours come back any time."), Scene::Look)
+            .since(smooth_core::release::Version(2, 1, 0))
+            .page(Page::Alerts),
         f(
             "match-windows",
             5,

@@ -302,6 +302,9 @@ pub struct StageConfig {
     pub shortcut: bool,
     pub hide: StageHide,
     pub side: StageSide,
+    /// Where it really is, by screen: an upright bar sends it to the other side. Only known while it runs.
+    #[serde(skip)]
+    pub sides: Vec<(isize, StageSide)>,
     /// Whether windows of the same app group together or open one at a time.
     pub grouping: StageGrouping,
     /// Frame resizable windows neatly beside the 3D strip on first use (restored when turned off).
@@ -319,6 +322,11 @@ pub struct StageConfig {
     /// Keep parked StageFlow windows un-minimized off-screen so DWM thumbnails animate live (uses more GPU/CPU).
     pub live_previews: bool,
 }
+impl StageConfig {
+    pub fn side_on(&self, monitor: isize) -> StageSide {
+        self.sides.iter().find(|s| s.0 == monitor).map_or(self.side, |s| s.1)
+    }
+}
 impl Default for StageConfig {
     fn default() -> Self {
         Self {
@@ -326,6 +334,7 @@ impl Default for StageConfig {
             shortcut: true,
             hide: StageHide::Auto,
             side: StageSide::Left,
+            sides: vec![],
             grouping: StageGrouping::ByApp,
             fit_maximized: true,
             remember_sizes: false,
@@ -683,13 +692,15 @@ pub struct Look {
     pub widgets: DesktopWidgets,
 }
 
+/// What the bar of one screen looks like: where it is, what is on it and how large that is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Bar {
+pub struct Face {
+    /// Is there a bar at all? The shared one is asked through `all_screens`.
+    pub shown: bool,
     pub edge: Edge,
     #[serde(deserialize_with = "deserialize_islands")]
     pub order: Vec<Island>,
-    pub all_screens: bool,
     pub hide: Hide,
     /// Floating, and only the button is there.
     pub folded: bool,
@@ -697,6 +708,37 @@ pub struct Bar {
     pub folds: BTreeMap<String, f32>,
     /// Only while the bar never hides.
     pub reserve_space: bool,
+    /// 0.8 – 1.35.
+    pub pill_size: f32,
+    /// In units; 0 makes it as wide as what it shows.
+    pub pill_width: f32,
+    /// The same for the apps: narrower leaves some to the button for more, wider puts them further apart.
+    pub apps_width: f32,
+    /// Dynamically fit the Apps pill tightly to its open apps (expanding up to neighboring pills without empty gaps).
+    pub apps_auto_fit: bool,
+    /// Between the islands, in units.
+    pub gap: f32,
+    /// Distance between the bar and its anchored screen edge (0–48 px, default 8 px).
+    pub edge_gap: f32,
+    /// Every island stays where it is dropped, in place of one row in the middle.
+    /// Until 0.8 it was called `free` and defaulted to `false`: under `free_pills` it defaults to `true`
+    /// once for all upgrading users (while preserving existing `spots`/`placed`), and respects explicit toggles after.
+    #[serde(rename = "free_pills")]
+    pub free: bool,
+    /// Where that is, from 0 at the left end to 1 at the right one.
+    pub spots: BTreeMap<Island, f32>,
+    /// In which order they were put there. When there is not enough room, the last one stays and the others step aside.
+    pub placed: Vec<Island>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bar {
+    /// On every screen that has none of its own.
+    #[serde(flatten)]
+    pub face: Face,
+    /// By the name of the monitor that stays the same when it is plugged in again.
+    pub screens: BTreeMap<String, Face>,
+    pub all_screens: bool,
     pub magnify: bool,
     pub magnify_style: MagnifyStyle,
     /// The grey behind what the pointer is on. Until 0.4.0 it was called `icon_hover` and was on: under a new
@@ -731,33 +773,12 @@ pub struct Bar {
     pub zones_layout: ZoneLayout,
     /// Stage Manager focus stages and edge strip settings.
     pub stage: StageConfig,
-    /// 0.8 – 1.35.
-    pub pill_size: f32,
-    /// In units; 0 makes it as wide as what it shows.
-    pub pill_width: f32,
-    /// The same for the apps: narrower leaves some to the button for more, wider puts them further apart.
-    pub apps_width: f32,
-    /// Dynamically fit the Apps pill tightly to its open apps (expanding up to neighboring pills without empty gaps).
-    pub apps_auto_fit: bool,
-    /// Between the islands, in units.
-    pub gap: f32,
-    /// Distance between the bar and its anchored screen edge (0–48 px, default 8 px).
-    pub edge_gap: f32,
-    /// Every island stays where it is dropped, in place of one row in the middle.
-    /// Until 0.8 it was called `free` and defaulted to `false`: under `free_pills` it defaults to `true`
-    /// once for all upgrading users (while preserving existing `spots`/`placed`), and respects explicit toggles after.
-    #[serde(rename = "free_pills")]
-    pub free: bool,
     /// Lock pill positions and widths so dragging/rearranging/resizing cannot move them accidentally.
     pub locked: bool,
     /// System tray / background app keys pinned directly beside Wi-Fi & Volume on the bar.
     pub pinned_tray: Vec<String>,
     /// Show a compact chevron beside Wi-Fi & Volume when unpinned background tray apps are running.
     pub show_tray_chevron: bool,
-    /// Where that is, from 0 at the left end to 1 at the right one.
-    pub spots: BTreeMap<Island, f32>,
-    /// In which order they were put there. When there is not enough room, the last one stays and the others step aside.
-    pub placed: Vec<Island>,
     /// Only what is pinned, and nothing about what is open.
     pub launcher: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -1101,14 +1122,76 @@ impl Default for Look {
     }
 }
 impl Bar {
-    /// Effective StageFlow side strip edge: automatically placed on the opposite side of a vertical bar
-    /// (`Left` bar → `Right` strip; `Right` bar → `Left` strip), respecting user choice on `Bottom`/`Top`.
-    pub fn effective_stage_side(&self) -> StageSide {
+    /// The bar of the screen with this name.
+    pub fn on(&self, screen: &str) -> &Face {
+        self.screens.get(screen).unwrap_or(&self.face)
+    }
+    /// The same to change it. Without one of its own it is the one of all such screens.
+    pub fn on_mut(&mut self, screen: &str) -> &mut Face {
+        self.screens.get_mut(screen).unwrap_or(&mut self.face)
+    }
+    pub fn faces(&self) -> impl Iterator<Item = &Face> {
+        std::iter::once(&self.face).chain(self.screens.values())
+    }
+    pub fn faces_mut(&mut self) -> impl Iterator<Item = &mut Face> {
+        std::iter::once(&mut self.face).chain(self.screens.values_mut())
+    }
+}
+impl Face {
+    /// Where the strip of StageFlow goes: on the other side of an upright bar, otherwise where it was `chosen` to be.
+    pub fn stage_side(&self, chosen: StageSide) -> StageSide {
         match self.edge {
             Edge::Left => StageSide::Right,
             Edge::Right => StageSide::Left,
-            Edge::Bottom | Edge::Top => self.stage.side,
+            Edge::Bottom | Edge::Top => chosen,
         }
+    }
+    /// On the bar with it, unless it is there. Folders belong beside the apps.
+    pub fn put(&mut self, i: Island) {
+        if !self.order.contains(&i) {
+            let at = self.order.iter().position(|o| *o == Island::Apps).filter(|_| i == Island::Folders).map_or(self.order.len(), |p| p + 1);
+            self.order.insert(at, i);
+        }
+    }
+    /// `own`: of one screen, which may do without the clock, the apps and the bell, since others have them.
+    fn repair(&mut self, own: bool, apps_inside: bool) {
+        let mut seen = std::collections::HashSet::new();
+        self.order.retain(|i| seen.insert(*i));
+        self.folds.retain(|_, v| v.is_finite());
+        for v in self.folds.values_mut() {
+            *v = v.clamp(0.0, 1.0);
+        }
+        // Main Pill is always kept on the bar because it holds Home, Shelf, Camera, SmooveDrop, Phone & media.
+        if !self.order.contains(&Island::Pill) {
+            let at = self.order.iter().position(|i| *i == Island::Status).map_or(0, |p| p + 1);
+            self.order.insert(at.min(self.order.len()), Island::Pill);
+        }
+        if !own {
+            // The apps can move into the pill, but not disappear altogether.
+            for (must, at) in [(Island::Status, 0), (Island::Apps, usize::MAX)] {
+                if !self.order.contains(&must) && !(must == Island::Apps && apps_inside) {
+                    self.order.insert(at.min(self.order.len()), must);
+                }
+            }
+            if !self.order.contains(&Island::Notifications) {
+                let after = self.order.iter().position(|i| *i == Island::Pill).map_or(self.order.len(), |p| p + 1);
+                self.order.insert(after, Island::Notifications);
+            }
+        }
+        self.pill_size = if self.pill_size.is_finite() { self.pill_size.clamp(0.8, 1.35) } else { 1.0 };
+        // Version 0.1.0 kept a factor here.
+        self.pill_width = if self.pill_width.is_finite() && self.pill_width >= 10.0 { self.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
+        self.apps_width = if self.apps_width.is_finite() && self.apps_width >= 10.0 { self.apps_width.clamp(APPS_WIDTH.0, APPS_WIDTH.1) } else { 0.0 };
+        self.gap = if self.gap.is_finite() { self.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
+        self.edge_gap = if self.edge_gap.is_finite() { self.edge_gap.clamp(0.0, MAX_EDGE_GAP) } else { DEFAULT_EDGE_GAP };
+        self.spots.retain(|_, at| at.is_finite());
+        let mut seen_placed = std::collections::HashSet::new();
+        self.placed.retain(|i| seen_placed.insert(*i));
+        // Places from before this was known: the pill is what the others were put around.
+        if self.placed.is_empty() && self.spots.contains_key(&Island::Pill) {
+            self.placed.push(Island::Pill);
+        }
+        self.spots.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
     }
     /// Turn the pill `a` into `b`, right where it is. If `b` is on the bar already, they change places, so there are never two of
     /// one kind and none gets lost. Returns whether anything changed.
@@ -1137,17 +1220,35 @@ impl Bar {
         true
     }
 }
-impl Default for Bar {
+impl Default for Face {
     fn default() -> Self {
         use Island::*;
         Self {
+            shown: true,
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Notifications, Apps, Folders, Ai],
-            all_screens: true,
             hide: Hide::Covered,
             folded: false,
             folds: BTreeMap::new(),
             reserve_space: true,
+            pill_size: 1.0,
+            pill_width: 0.0,
+            apps_width: 0.0,
+            apps_auto_fit: true,
+            gap: 8.0,
+            edge_gap: DEFAULT_EDGE_GAP,
+            free: true,
+            spots: BTreeMap::new(),
+            placed: vec![],
+        }
+    }
+}
+impl Default for Bar {
+    fn default() -> Self {
+        Self {
+            face: Face::default(),
+            screens: BTreeMap::new(),
+            all_screens: true,
             magnify: true,
             magnify_style: MagnifyStyle::Wide,
             icon_hover: false,
@@ -1166,18 +1267,9 @@ impl Default for Bar {
             zones: false,
             zones_layout: ZoneLayout::Halves,
             stage: StageConfig::default(),
-            pill_size: 1.0,
-            pill_width: 0.0,
-            apps_width: 0.0,
-            apps_auto_fit: true,
-            gap: 8.0,
-            edge_gap: DEFAULT_EDGE_GAP,
-            free: true,
             locked: false,
             pinned_tray: vec![],
             show_tray_chevron: true,
-            spots: BTreeMap::new(),
-            placed: vec![],
             launcher: false,
             pins: None,
             hidden_apps: vec![],
@@ -1390,7 +1482,7 @@ impl Config {
             self.search.big = false;
         }
         if said("bar", "hide").and_then(|v| v.clone().try_into::<Hide>().ok()).is_none() {
-            self.bar.hide = Hide::Never;
+            self.bar.face.hide = Hide::Never;
         }
         // Nobody's Windows changes over night because of an update.
         if said("general", "quiet_windows").and_then(|v| v.as_bool()).is_none() {
@@ -1418,45 +1510,12 @@ impl Config {
         self.fans.repair();
         self.wallpaper.repair();
         self.gestures = std::mem::take(&mut self.gestures).sane();
-        let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
-        self.bar.folds.retain(|_, v| v.is_finite());
-        for v in self.bar.folds.values_mut() {
-            *v = v.clamp(0.0, 1.0);
-        }
+        self.bar.face.repair(false, self.home.apps);
+        self.bar.screens.retain(|name, _| !name.trim().is_empty());
+        self.bar.screens.values_mut().for_each(|f| f.repair(true, self.home.apps));
         let mut seen_ctrl = std::collections::HashSet::new();
         self.quick.controls.retain(|c| seen_ctrl.insert(*c));
-        // Main Pill is always kept on the bar because it holds Home, Shelf, Camera, SmooveDrop, Phone & media.
-        if !self.bar.order.contains(&Island::Pill) {
-            let at = self.bar.order.iter().position(|i| *i == Island::Status).map_or(0, |p| p + 1);
-            self.bar.order.insert(at.min(self.bar.order.len()), Island::Pill);
-        }
-        // The apps can move into the pill, but not disappear altogether.
-        let inside = self.home.apps && self.bar.order.contains(&Island::Pill);
-        for (must, at) in [(Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) && !(must == Island::Apps && inside) {
-                self.bar.order.insert(at.min(self.bar.order.len()), must);
-            }
-        }
-        if !self.bar.order.contains(&Island::Notifications) {
-            let after = self.bar.order.iter().position(|i| *i == Island::Pill).or_else(|| self.bar.order.iter().position(|i| *i == Island::Status)).map_or(self.bar.order.len(), |p| p + 1);
-            self.bar.order.insert(after.min(self.bar.order.len()), Island::Notifications);
-        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.05, 0.95) } else { 0.95 };
-        self.bar.pill_size = if self.bar.pill_size.is_finite() { self.bar.pill_size.clamp(0.8, 1.35) } else { 1.0 };
-        // Version 0.1.0 kept a factor here.
-        self.bar.pill_width = if self.bar.pill_width.is_finite() && self.bar.pill_width >= 10.0 { self.bar.pill_width.clamp(PILL_WIDTH.0, PILL_WIDTH.1) } else { 0.0 };
-        self.bar.apps_width = if self.bar.apps_width.is_finite() && self.bar.apps_width >= 10.0 { self.bar.apps_width.clamp(APPS_WIDTH.0, APPS_WIDTH.1) } else { 0.0 };
-        self.bar.gap = if self.bar.gap.is_finite() { self.bar.gap.clamp(0.0, MAX_GAP) } else { 8.0 };
-        self.bar.edge_gap = if self.bar.edge_gap.is_finite() { self.bar.edge_gap.clamp(0.0, MAX_EDGE_GAP) } else { DEFAULT_EDGE_GAP };
-        self.bar.spots.retain(|_, at| at.is_finite());
-        let mut seen_placed = std::collections::HashSet::new();
-        self.bar.placed.retain(|i| seen_placed.insert(*i));
-        // Places from before this was known: the pill is what the others were put around.
-        if self.bar.placed.is_empty() && self.bar.spots.contains_key(&Island::Pill) {
-            self.bar.placed.push(Island::Pill);
-        }
-        self.bar.spots.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
         self.look.corners = if self.look.corners.is_finite() { self.look.corners.clamp(0.0, 1.0) } else { 1.0 };
         let def_w = DesktopWidgets::default();
         for (w, d) in [(&mut self.look.widgets.clock, &def_w.clock), (&mut self.look.widgets.weather, &def_w.weather), (&mut self.look.widgets.music, &def_w.music)] {
@@ -1563,19 +1622,44 @@ impl LayoutBundle {
 mod tests {
     use super::*;
     #[test]
+    fn a_screen_can_have_a_bar_of_its_own() {
+        let mut c = Config::default();
+        c.bar.face.gap = 12.0;
+        // Like the others until it has one.
+        c.bar.on_mut("B").gap = 14.0;
+        assert_eq!((c.bar.on("A").gap, c.bar.on("B").gap), (14.0, 14.0));
+        let own = Face { edge: Edge::Right, order: vec![Island::Network, Island::Pill], ..c.bar.face.clone() };
+        c.bar.screens.insert("B".into(), own);
+        c.bar.on_mut("B").spots.insert(Island::Pill, 0.5);
+        c.repair();
+        assert_eq!((c.bar.on("A").edge, c.bar.on("B").edge), (Edge::Bottom, Edge::Right));
+        assert_eq!(c.bar.on("B").order, [Island::Network, Island::Pill], "others have the clock and the apps");
+        assert!(c.bar.on("A").spots.is_empty());
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Config::parse(&text), c);
+        // What nobody can read does not take the rest along, and the pill is always there.
+        let odd = Config::parse("[bar]\ngap = 3.0\n[bar.screens.B]\nedge = \"left\"\norder = [\"network\"]\ngap = nan\n[bar.screens.C]\nedge = \"upwards\"\ngap = 5.0\n");
+        assert_eq!((odd.bar.on("A").gap, odd.bar.on("B").edge, odd.bar.on("B").gap), (3.0, Edge::Left, 8.0));
+        assert!(odd.bar.on("B").order.contains(&Island::Pill) && odd.bar.on("B").order.len() == 2);
+        // A file from before, and one for a version from before: the same names in the same place.
+        assert_eq!(Config::parse("[bar]\nedge = \"top\"\n").bar.on("B").edge, Edge::Top);
+        assert!(text.contains("free_pills") && !text.contains("face"));
+    }
+
+    #[test]
     fn free_pills_defaults_on_for_new_and_upgrading_users_but_respects_explicit_off() {
-        assert!(Config::default().bar.free);
-        assert!(Config::parse("").bar.free);
+        assert!(Config::default().bar.face.free);
+        assert!(Config::parse("").bar.face.free);
         // Existing user upgrading from older config with `free = false` gets `free_pills = true` once.
         let upgraded = Config::parse("[bar]\nfree = false\n[bar.spots]\npill = 0.5\n");
-        assert!(upgraded.bar.free);
-        assert_eq!(upgraded.bar.spots.get(&Island::Pill), Some(&0.5));
+        assert!(upgraded.bar.face.free);
+        assert_eq!(upgraded.bar.face.spots.get(&Island::Pill), Some(&0.5));
         // Once explicitly toggled off, `free_pills = false` persists across restarts.
         let mut off = upgraded;
-        off.bar.free = false;
+        off.bar.face.free = false;
         let saved = toml::to_string_pretty(&off).unwrap();
         assert!(saved.contains("free_pills = false"));
-        assert!(!Config::parse(&saved).bar.free);
+        assert!(!Config::parse(&saved).bar.face.free);
     }
 
     #[test]
@@ -1591,14 +1675,14 @@ mod tests {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"live\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
         assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Live, 0.95, "Ola", Size::Normal));
         for must in [Island::Notifications, Island::Apps, Island::Status, Island::Pill] {
-            assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
+            assert_eq!(c.bar.face.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml [").look, Config::default().look);
         // Legacy configs with removed T3/GitHub fields still parse cleanly and keep the rest of bar.order.
         let legacy = Config::parse("[bar]\norder = [\"apps\", \"github\", \"network\", \"status\"]\n[alerts]\nagents = \"all\"\n[feeds]\ngithub = \"octocat\"\n[ai]\nt3 = true\n");
-        assert!(legacy.bar.order.contains(&Island::Network));
-        assert!(legacy.bar.order.contains(&Island::Apps));
-        assert!(legacy.bar.order.contains(&Island::Status));
+        assert!(legacy.bar.face.order.contains(&Island::Network));
+        assert!(legacy.bar.face.order.contains(&Island::Apps));
+        assert!(legacy.bar.face.order.contains(&Island::Status));
     }
     #[test]
     fn only_new_users_begin_with_the_big_search() {
@@ -1628,16 +1712,16 @@ mod tests {
     }
     #[test]
     fn only_for_new_users_the_bar_hides() {
-        let hide = |t: &str| Config::parse(t).bar.hide;
-        assert_eq!((Config::default().bar.hide, hide("")), (Hide::Covered, Hide::Covered));
-        assert_eq!(Config::load(Path::new("no such file.toml")).bar.hide, Hide::Covered);
+        let hide = |t: &str| Config::parse(t).bar.face.hide;
+        assert_eq!((Config::default().bar.face.hide, hide("")), (Hide::Covered, Hide::Covered));
+        assert_eq!(Config::load(Path::new("no such file.toml")).bar.face.hide, Hide::Covered);
         for old in ["[look]\ntint = 0.5\n", "[bar]\nedge = \"top\"\n", "[bar]\nhide = \"sideways\"\n", "not toml ["] {
             assert_eq!(hide(old), Hide::Never, "{old}");
             assert!(!Config::parse(old).general.quiet_windows, "{old}");
         }
         for h in Hide::ALL {
             let mut c = Config::parse("[look]\ntint = 0.5\n");
-            c.bar.hide = *h;
+            c.bar.face.hide = *h;
             assert_eq!(hide(&toml::to_string_pretty(&c).unwrap()), *h);
         }
     }
@@ -1662,7 +1746,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
         let c = Config::load(&p);
-        assert_eq!((&c.look, c.bar.hide), (&Config::default().look, Hide::Never), "a slip in the file does not make anybody new");
+        assert_eq!((&c.look, c.bar.face.hide), (&Config::default().look, Hide::Never), "a slip in the file does not make anybody new");
         let copy = p.with_extension("broken.toml");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
@@ -1686,10 +1770,10 @@ mod tests {
     }
     #[test]
     fn the_apps_are_always_somewhere() {
-        let apps = |t: &str| Config::parse(t).bar.order.contains(&Island::Apps);
+        let apps = |t: &str| Config::parse(t).bar.face.order.contains(&Island::Apps);
         assert!(apps("[bar]\norder = [\"pill\", \"status\"]\n"));
         assert!(!apps("[bar]\norder = [\"pill\", \"status\"]\n[home]\napps = true\n"));
-        assert!(Config::parse("[bar]\norder = [\"status\"]\n").bar.order.contains(&Island::Pill), "main pill stays on the bar");
+        assert!(Config::parse("[bar]\norder = [\"status\"]\n").bar.face.order.contains(&Island::Pill), "main pill stays on the bar");
         let c = Config::parse("[home]\nblocks = [\"calendar\", \"clipboard\", \"clipboard\"]\nclips_rows = 99\n");
         assert_eq!((c.home.blocks.len(), c.home.clips_rows), (6, 6));
         assert_eq!(Config::default().home.blocks, Block::ALL);
@@ -1697,13 +1781,13 @@ mod tests {
     #[test]
     fn shape_and_places_of_the_bar() {
         let d = Config::default();
-        assert_eq!((d.look.corners, d.bar.gap, d.bar.free, d.bar.pill_width), (1.0, 8.0, true, 0.0));
+        assert_eq!((d.look.corners, d.bar.face.gap, d.bar.face.free, d.bar.face.pill_width), (1.0, 8.0, true, 0.0));
         let c = Config::parse("[look]\ncorners = -3.0\n[bar]\ngap = 900.0\nfree_pills = false\npill_width = 0.98\n[bar.spots]\npill = 0.5\napps = 7.0\n");
-        assert_eq!((c.look.corners, c.bar.gap, c.bar.free, c.bar.pill_width), (0.0, MAX_GAP, false, 0.0));
-        assert_eq!(c.bar.spots, BTreeMap::from([(Island::Pill, 0.5), (Island::Apps, 1.0)]));
+        assert_eq!((c.look.corners, c.bar.face.gap, c.bar.face.free, c.bar.face.pill_width), (0.0, MAX_GAP, false, 0.0));
+        assert_eq!(c.bar.face.spots, BTreeMap::from([(Island::Pill, 0.5), (Island::Apps, 1.0)]));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
-        assert_eq!(Config::parse("[bar]\npill_width = 300.0\n").bar.pill_width, 300.0);
-        assert_eq!((c.bar.placed, d.bar.placed), (vec![Island::Pill], vec![]));
+        assert_eq!(Config::parse("[bar]\npill_width = 300.0\n").bar.face.pill_width, 300.0);
+        assert_eq!((c.bar.face.placed, d.bar.face.placed), (vec![Island::Pill], vec![]));
     }
     #[test]
     fn custom_shell_options_default_and_round_trip() {
@@ -1719,7 +1803,7 @@ mod tests {
 
     /// What has to be true after every switch.
     fn whole(before: &Bar, after: &Bar, a: Island, b: Island) {
-        let both = before.order.contains(&b);
+        let both = before.face.order.contains(&b);
         let name = |i: Island| {
             if i == a {
                 b
@@ -1729,14 +1813,14 @@ mod tests {
                 i
             }
         };
-        assert_eq!(after.order, before.order.iter().map(|i| name(*i)).collect::<Vec<_>>(), "everybody else stays where they are");
-        assert!(after.order.contains(&b) && after.order.contains(&a) == both, "{a:?} -> {b:?}");
+        assert_eq!(after.face.order, before.face.order.iter().map(|i| name(*i)).collect::<Vec<_>>(), "everybody else stays where they are");
+        assert!(after.face.order.contains(&b) && after.face.order.contains(&a) == both, "{a:?} -> {b:?}");
         let mut seen = std::collections::HashSet::new();
-        assert!(after.order.iter().all(|i| seen.insert(*i)), "no two of one kind");
-        assert_eq!((after.spots.get(&b), after.spots.get(&a)), (before.spots.get(&a), before.spots.get(&b).filter(|_| both)), "the place goes along");
-        assert!(before.spots.iter().filter(|x| *x.0 != a && *x.0 != b).all(|(i, x)| after.spots.get(i) == Some(x)));
-        let rank = |v: &Bar, i: Island| v.placed.iter().filter(|p| both || **p != b || i == b).position(|p| *p == i);
-        assert_eq!(after.placed.iter().position(|p| *p == b), rank(before, a).filter(|_| before.placed.contains(&a)), "and who gives way to whom");
+        assert!(after.face.order.iter().all(|i| seen.insert(*i)), "no two of one kind");
+        assert_eq!((after.face.spots.get(&b), after.face.spots.get(&a)), (before.face.spots.get(&a), before.face.spots.get(&b).filter(|_| both)), "the place goes along");
+        assert!(before.face.spots.iter().filter(|x| *x.0 != a && *x.0 != b).all(|(i, x)| after.face.spots.get(i) == Some(x)));
+        let rank = |v: &Bar, i: Island| v.face.placed.iter().filter(|p| both || **p != b || i == b).position(|p| *p == i);
+        assert_eq!(after.face.placed.iter().position(|p| *p == b), rank(before, a).filter(|_| before.face.placed.contains(&a)), "and who gives way to whom");
     }
     #[test]
     fn every_pill_can_turn_into_every_other() {
@@ -1744,31 +1828,31 @@ mod tests {
             for b in Island::INFO {
                 for both in [false, true] {
                     for old in [false, true] {
-                        let mut c = Bar { order: vec![Island::Status, a, Island::Pill, Island::Notifications, Island::Apps], free: old, ..Default::default() };
+                        let mut c = Bar { face: Face { order: vec![Island::Status, a, Island::Pill, Island::Notifications, Island::Apps], free: old, ..Default::default() }, ..Default::default() };
                         if both && a != b {
-                            c.order.insert(3, b);
+                            c.face.order.insert(3, b);
                         }
-                        c.spots = [(a, 0.2), (Island::Pill, 0.5)].into();
-                        c.placed = vec![Island::Pill, a];
+                        c.face.spots = [(a, 0.2), (Island::Pill, 0.5)].into();
+                        c.face.placed = vec![Island::Pill, a];
                         if both || old {
                             // From now, or from long ago.
-                            c.spots.insert(b, 0.9);
-                            c.placed.insert(0, b);
+                            c.face.spots.insert(b, 0.9);
+                            c.face.placed.insert(0, b);
                         }
-                        c.placed.dedup();
+                        c.face.placed.dedup();
                         let before = c.clone();
-                        assert_eq!(c.switch(a, b), a != b);
+                        assert_eq!(c.face.switch(a, b), a != b);
                         if a == b {
                             assert_eq!(c, before);
                             continue;
                         }
                         whole(&before, &c, a, b);
                         // Back again, and nothing is left of it, except for a place that meant nothing.
-                        assert!(c.switch(b, a));
+                        assert!(c.face.switch(b, a));
                         let mut was = before.clone();
                         if !both {
-                            was.spots.remove(&b);
-                            was.placed.retain(|i| *i != b);
+                            was.face.spots.remove(&b);
+                            was.face.placed.retain(|i| *i != b);
                         }
                         assert_eq!(c, was);
                     }
@@ -1778,19 +1862,19 @@ mod tests {
     }
     #[test]
     fn what_is_no_info_pill_stays() {
-        let mut c = Bar { order: Island::ALL.to_vec(), ..Default::default() };
+        let mut c = Bar { face: Face { order: Island::ALL.to_vec(), ..Default::default() }, ..Default::default() };
         let before = c.clone();
         for a in Island::ALL {
             for b in Island::ALL {
                 if !(a.info() && b.info()) {
-                    assert!(!c.switch(*a, *b), "{a:?} {b:?}");
+                    assert!(!c.face.switch(*a, *b), "{a:?} {b:?}");
                 }
             }
         }
         // One that somebody has switched off meanwhile.
-        c.order.retain(|i| *i != Island::Cpu);
-        assert!(!c.switch(Island::Cpu, Island::Disk));
-        c.order.clone_from(&before.order);
+        c.face.order.retain(|i| *i != Island::Cpu);
+        assert!(!c.face.switch(Island::Cpu, Island::Disk));
+        c.face.order.clone_from(&before.face.order);
         assert_eq!(c, before);
         assert!(Island::INFO.iter().all(|i| !i.fixed()) && Island::ALL.iter().filter(|i| i.info()).count() == Island::INFO.len());
     }
@@ -1804,15 +1888,15 @@ mod tests {
             (n >> 16) as usize % k
         };
         let mut c = Config::default();
-        c.bar.order = vec![Island::Network, Island::Status, Island::Pill, Island::Memory, Island::Notifications, Island::Apps, Island::Ai];
-        (c.bar.free, c.bar.spots) = (true, [(Island::Network, 0.1), (Island::Pill, 0.5), (Island::Memory, 0.7), (Island::Ai, 1.0)].into());
-        c.bar.placed = vec![Island::Pill, Island::Memory, Island::Network, Island::Ai];
+        c.bar.face.order = vec![Island::Network, Island::Status, Island::Pill, Island::Memory, Island::Notifications, Island::Apps, Island::Ai];
+        (c.bar.face.free, c.bar.face.spots) = (true, [(Island::Network, 0.1), (Island::Pill, 0.5), (Island::Memory, 0.7), (Island::Ai, 1.0)].into());
+        c.bar.face.placed = vec![Island::Pill, Island::Memory, Island::Network, Island::Ai];
         c.repair();
-        let kept = c.bar.order.clone();
+        let kept = c.bar.face.order.clone();
         for _ in 0..5000 {
             let (a, b) = (Island::INFO[roll(8)], Island::INFO[roll(8)]);
             let before = c.bar.clone();
-            if c.bar.switch(a, b) {
+            if c.bar.face.switch(a, b) {
                 whole(&before, &c.bar, a, b);
             } else {
                 assert_eq!(c.bar, before);
@@ -1822,9 +1906,9 @@ mod tests {
             again.repair();
             assert_eq!(again.bar, c.bar);
             for (at, i) in kept.iter().enumerate().filter(|x| !x.1.info()) {
-                assert_eq!(c.bar.order[at], *i);
+                assert_eq!(c.bar.face.order[at], *i);
             }
-            assert_eq!((c.bar.order.len(), c.bar.spots.len(), c.bar.placed.len()), (kept.len(), 4, 4));
+            assert_eq!((c.bar.face.order.len(), c.bar.face.spots.len(), c.bar.face.placed.len()), (kept.len(), 4, 4));
         }
     }
 
@@ -1851,18 +1935,18 @@ claude = "C:\\tools\\claude.exe"
     #[test]
     fn edge_gap_clamps_and_stage_side_flips_for_vertical_bar() {
         let mut c = Config::parse("[bar]\nedge = \"left\"\nedge_gap = 120.0\n");
-        assert_eq!(c.bar.edge, Edge::Left);
-        assert!(c.bar.edge.vertical());
-        assert_eq!(c.bar.edge_gap, MAX_EDGE_GAP);
+        assert_eq!(c.bar.face.edge, Edge::Left);
+        assert!(c.bar.face.edge.vertical());
+        assert_eq!(c.bar.face.edge_gap, MAX_EDGE_GAP);
         c.bar.stage.side = StageSide::Left;
-        assert_eq!(c.bar.effective_stage_side(), StageSide::Right);
-        c.bar.edge = Edge::Right;
+        assert_eq!(c.bar.face.stage_side(c.bar.stage.side), StageSide::Right);
+        c.bar.face.edge = Edge::Right;
         c.bar.stage.side = StageSide::Right;
-        assert_eq!(c.bar.effective_stage_side(), StageSide::Left);
-        c.bar.edge = Edge::Bottom;
-        assert_eq!(c.bar.effective_stage_side(), StageSide::Right);
+        assert_eq!(c.bar.face.stage_side(c.bar.stage.side), StageSide::Left);
+        c.bar.face.edge = Edge::Bottom;
+        assert_eq!(c.bar.face.stage_side(c.bar.stage.side), StageSide::Right);
         let neg = Config::parse("[bar]\nedge_gap = -10.0\n");
-        assert_eq!(neg.bar.edge_gap, 0.0);
+        assert_eq!(neg.bar.face.edge_gap, 0.0);
     }
 
     #[test]
@@ -1910,14 +1994,14 @@ claude = "C:\\tools\\claude.exe"
     #[test]
     fn layout_bundle_roundtrips_cleanly() {
         let mut c = Config::default();
-        c.bar.edge = Edge::Left;
-        c.bar.edge_gap = 18.0;
+        c.bar.face.edge = Edge::Left;
+        c.bar.face.edge_gap = 18.0;
         c.look.corners = 0.75;
         let bundle = LayoutBundle::from_app(&c, &[], &[]);
         let json = bundle.export_json().unwrap();
         let restored = LayoutBundle::import_json(&json).unwrap();
-        assert_eq!(restored.bar.edge, Edge::Left);
-        assert_eq!(restored.bar.edge_gap, 18.0);
+        assert_eq!(restored.bar.face.edge, Edge::Left);
+        assert_eq!(restored.bar.face.edge_gap, 18.0);
         assert_eq!(restored.look.corners, 0.75);
     }
 }

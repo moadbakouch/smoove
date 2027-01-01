@@ -24,6 +24,8 @@ those who use Smoove: what they will notice, in plain words.
 
 - **Windows come ready with StageFlow**: when you turn it on or off, windows get their new size behind a still picture and appear once they have drawn themselves. Nothing looks stretched any more.
 - **Steadier StageFlow switches** when a stage holds several windows side by side.
+- **Copy just a part of an answer**: mark text in what an AI answered with the mouse, then right-click or press Ctrl + C. A double click takes a word, a triple click all of it. *Copy* still copies the whole answer.
+- **Menus that open from another menu** show what is in them again, such as *Switch pill…*. They were empty boxes.
 
 ## 2.0.0
 

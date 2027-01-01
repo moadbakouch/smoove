@@ -319,6 +319,14 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 bad(g::DELETE, tr("Delete"), Act::AskForget(*id)),
             ]
         }
+        Menu::Said(t) => {
+            let mut v = vec![];
+            if super::start::marked(st).is_some() {
+                v.push(i(g::COPY, tr("Copy"), Act::AskCopyMarked));
+            }
+            v.extend([i(g::COPY, tr("Copy all"), Act::AskCopyText(*t)), i(g::CHECK, tr("Select all"), Act::AskMark(*t))]);
+            v
+        }
         Menu::Pill(id) => {
             let tasks = || i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into()));
             let windows = |glyph, label: &str, page: &str| i(glyph, label, Act::Url(format!("ms-settings:{page}")));
@@ -1245,6 +1253,8 @@ mod tests {
         assert!(rf.iter().any(|x| x == "Remove from recent"));
 
         // Talk menu exposes open, pin, and delete.
+        let t = Said { chat: 1, turn: 0, question: false };
+        assert_eq!(words(&st, &Menu::Said(t)), ["Copy all", "Select all"], "nothing is marked");
         let tk = words(&st, &Menu::Talk(1));
         assert!(tk.iter().any(|x| x == "Open"));
         assert!(tk.iter().any(|x| x == "Pin"));

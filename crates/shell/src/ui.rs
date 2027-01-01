@@ -157,6 +157,8 @@ pub enum Role {
     Radio(bool),
     Slider,
     Field,
+    /// Only there to be read, and to be marked.
+    Text,
 }
 
 #[derive(Clone)]

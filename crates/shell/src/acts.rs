@@ -1628,6 +1628,14 @@ impl App {
             Act::AskAgain => self.ask_again(),
             Act::AskStop => self.ask_stop(),
             Act::AskCopy => self.ask_copy(),
+            Act::AskText(_) => {}
+            Act::AskCopyMarked => self.ask_copy_marked(),
+            Act::AskCopyText(t) => {
+                if let Some(t) = crate::views::start::said(&self.st, t).map(|t| t.into_owned()) {
+                    self.ask_copied(&t);
+                }
+            }
+            Act::AskMark(t) => self.ask_mark_all(t),
             Act::AskLeave => self.ask_leave(),
             Act::AskLogin(tool) => {
                 if self.panel() != Some(&What::Settings(Page::Ai)) {

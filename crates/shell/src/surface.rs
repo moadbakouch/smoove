@@ -1010,6 +1010,10 @@ impl Page {
         let (top, bottom): (Vec<_>, Vec<_>) = chrome.partition(|p| matches!(p, Place::Chrome(i) if self.out.spots[*i].r.y < b.area.y));
         top.into_iter().chain((0..b.out.spots.len()).map(Place::Body)).chain(bottom).collect()
     }
+    /// The window onto the scrolled part.
+    pub fn view(&self) -> Option<Rect> {
+        self.body.as_ref().map(|b| b.area)
+    }
     /// The place of a field's text on the page and the size of its letters.
     pub fn edit(&self, f: Field) -> Option<(Rect, f32)> {
         let find = |o: &Out| o.edits.iter().find(|e| e.0 == f).map(|e| (e.1, e.2));
@@ -1267,7 +1271,8 @@ impl Surface {
                 for v in [&next.root, &next.above] {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
                     if let Some(dx) = slide_x {
-                        go(v, h!("Offset.X"), Some(dx), 0.0, cx.motion.panel(), Duration::ZERO)?;
+                        // Its offset ties it to the glass. A number of its own there would send it to the edge of the screen.
+                        go(v, h!("AnchorPoint.X"), Some(-dx / next.size.w.max(1.0)), 0.0, cx.motion.panel(), Duration::ZERO)?;
                     } else {
                         // It opens up together with the glass.
                         v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;

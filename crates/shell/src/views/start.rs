@@ -655,17 +655,58 @@ fn past_body(ui: &mut Ui) {
         ui.text(&format!("{} · {n} · {}", t.who().name(), when(st, t.at)), rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
     }
 }
+/// One of the texts of the chat, as it is shown.
+pub fn said(st: &State, t: Said) -> Option<std::borrow::Cow<'_, str>> {
+    let chat = st.chat.as_ref().filter(|c| c.session_id == t.chat && t.turn < c.turns.len())?;
+    Some(if t.question { (&chat.turns[t.turn].question).into() } else { under(chat, t.turn).1 })
+}
+/// How large its letters are.
+pub fn size_of(t: Said) -> f32 {
+    if t.question {
+        ASKED
+    } else {
+        SAID
+    }
+}
+/// What is marked in the chat; `None` when nothing is.
+pub fn marked(st: &State) -> Option<String> {
+    let (t, a, b) = st.ask_mark?;
+    let s: String = said(st, t)?.chars().skip(a.min(b)).take(a.abs_diff(b)).collect();
+    (!s.is_empty()).then_some(s)
+}
+/// A text that can be marked. Returns how high it is.
+fn readable(ui: &mut Ui, a: Rect, t: Said, text: &str, size: f32, color: smooth_core::color::Color) -> f32 {
+    if let Some((_, from, to)) = ui.st.ask_mark.filter(|m| m.0 == t) {
+        let n = text.chars().count();
+        let (from, to) = (from.min(to).min(n), from.max(to).min(n));
+        if from != to {
+            for m in ui.p.shared().marks_in(text, size, 400, a.w, (from, to)) {
+                ui.p.fill(m.offset(a.x, a.y), 3.0, ui.c.accent.alpha(0.35));
+            }
+        }
+    }
+    let h = ui.para(text, a, size, color);
+    if text.trim().is_empty() {
+        return h;
+    }
+    let s = ui.spot(rect(a.x, a.y, a.w, h), text, 0.0, Act::AskText(t));
+    (s.role, s.glow, s.alt) = (Role::Text, None, Act::Open(What::Menu(Menu::Said(t))));
+    h
+}
 fn chat_body(ui: &mut Ui, chat: &Chat) {
     let c = ui.c;
     let mut a = ui.p.area().inset(SIDE, 0.0);
     for i in (0..chat.turns.len()).rev() {
-        a.cut_top(ui.para(&chat.turns[i].question, a, ASKED, c.dim) + NEAR);
+        let id = |question| Said { chat: chat.session_id, turn: i, question };
+        a.cut_top(readable(ui, a, id(true), &chat.turns[i].question, ASKED, c.dim) + NEAR);
         let (title, text) = under(chat, i);
         if let Some(t) = title {
             ui.text(&t, a.cut_top(24.0), SAID, 600, c.text);
         }
         let soft = chat.stage != Asked::Ready && i + 1 == chat.turns.len() && chat.turns[i].answer.is_empty();
-        a.cut_top(ui.para(&text, a, SAID, if soft { c.dim } else { c.text }));
+        // That it is still thinking is nothing to copy.
+        let h = if soft { ui.para(&text, a, SAID, c.dim) } else { readable(ui, a, id(false), &text, SAID, c.text) };
+        a.cut_top(h);
         if i > 0 {
             let gap = a.cut_top(FAR);
             ui.p.fill(rect(gap.x, gap.cy().round(), gap.w, 1.0), 0.0, c.line);

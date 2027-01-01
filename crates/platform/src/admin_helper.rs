@@ -36,6 +36,10 @@ pub enum AdminRequest {
     InstallUsbDriver { inf_path: String },
     /// Run privately downloaded Bulk Crap Uninstaller (`BCU-console.exe`) for clean leftover removal.
     RunBcuUninstall { bcu_console: String, target: String },
+    /// Install or remove a validated WireGuard VPN tunnel service (`file == ""` disconnects Smoove tunnels).
+    RunTunnel { file: String },
+    /// Start the elevated NVIDIA/system fan control worker for `parent` PID.
+    StartFans { parent: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,13 +62,43 @@ fn hidden_cmd(program: &str) -> Command {
     c
 }
 
-/// True if the `SmooveAdminHelper` Scheduled Task is registered on this PC.
+fn norm_exe(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\");
+    s.strip_prefix(r"\\?\").unwrap_or(&s).trim().trim_matches('"').to_ascii_lowercase()
+}
+
+/// True when the Task Scheduler XML's `<Command>` points to `exe`.
+pub fn xml_matches_exe(xml: &str, exe: &Path) -> bool {
+    let Some(start) = xml.find("<Command>") else { return false };
+    let rest = &xml[start + "<Command>".len()..];
+    let Some(end) = rest.find("</Command>") else { return false };
+    let cmd = rest[..end].trim().replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"");
+    norm_exe(Path::new(&cmd)) == norm_exe(exe)
+}
+
+/// True if `SmooveAdminHelper` is registered and points to `expected_exe` (or we are already elevated).
+pub fn is_installed_for(expected_exe: &Path) -> bool {
+    if system_tools::is_elevated() {
+        return true;
+    }
+    let Ok(out) = hidden_cmd("schtasks.exe").args(["/Query", "/TN", TASK_NAME, "/XML"]).output() else { return false };
+    if !out.status.success() {
+        return false;
+    }
+    let xml = String::from_utf8_lossy(&out.stdout);
+    xml_matches_exe(&xml, expected_exe)
+}
+
+/// True if the `SmooveAdminHelper` Scheduled Task is registered on this PC (and matches current exe when known).
 /// Call once on startup / after install and cache the result — never poll in a timer.
 pub fn is_installed() -> bool {
     if system_tools::is_elevated() {
         return true;
     }
-    hidden_cmd("schtasks.exe").args(["/Query", "/TN", TASK_NAME]).output().is_ok_and(|o| o.status.success())
+    match std::env::current_exe() {
+        Ok(me) => is_installed_for(&me),
+        Err(_) => hidden_cmd("schtasks.exe").args(["/Query", "/TN", TASK_NAME]).output().is_ok_and(|o| o.status.success()),
+    }
 }
 
 /// Launch the single one-time UAC prompt (`ShellExecuteW("runas")`) to register `SmooveAdminHelper`.
@@ -252,6 +286,20 @@ pub fn execute_elevated(req: &AdminRequest) -> Result<String, String> {
                 })
             }
         }
+        AdminRequest::RunTunnel { file } => {
+            if crate::vpn::run_tunnel(file) {
+                Ok(if file.is_empty() { "VPN tunnel disconnected".into() } else { "VPN tunnel connected".into() })
+            } else {
+                Err("WireGuard tunnel operation failed".into())
+            }
+        }
+        AdminRequest::StartFans { parent } => {
+            if *parent == 0 {
+                return Err("Invalid parent process ID".into());
+            }
+            crate::fans::spawn_elevated_worker(*parent, &data_dir())?;
+            Ok("Fan worker started".into())
+        }
     }
 }
 
@@ -295,7 +343,11 @@ pub fn run_request(req: &AdminRequest) -> Result<String, String> {
         return Err("Admin Helper is not enabled yet. Click Enable Admin Helper once.".into());
     }
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let wait = match req {
+        AdminRequest::RunTunnel { .. } | AdminRequest::RunBcuUninstall { .. } | AdminRequest::InstallUsbDriver { .. } => Duration::from_secs(40),
+        _ => Duration::from_secs(6),
+    };
+    let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         if let Ok(raw) = std::fs::read_to_string(res_path()) {
             let _ = std::fs::remove_file(res_path());
@@ -315,11 +367,14 @@ mod tests {
 
     #[test]
     fn task_xml_is_battery_friendly_and_highest_privilege() {
-        let xml = task_xml(Path::new(r"C:\Users\demo\AppData\Local\Programs\Smoove\smoove.exe"));
+        let exe = Path::new(r"C:\Users\demo\AppData\Local\Programs\Smoove\smoove.exe");
+        let xml = task_xml(exe);
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
         assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(xml.contains("<Arguments>--elevated-task</Arguments>"));
         assert!(xml.contains("smoove.exe"));
+        assert!(xml_matches_exe(&xml, exe));
+        assert!(!xml_matches_exe(&xml, Path::new(r"C:\Users\demo\Downloads\smoove.exe")));
     }
 
     #[test]

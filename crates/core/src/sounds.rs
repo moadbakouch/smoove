@@ -66,9 +66,9 @@ impl SoundEvent {
     /// How Windows calls it.
     pub const fn windows(self) -> &'static [&'static str] {
         match self {
-            Self::Notification => &["Notification.Default"],
+            Self::Notification => &["Notification.Default", "Notification.Proximity"],
             Self::Message => &["Notification.IM", "Notification.SMS", "MessageNudge"],
-            Self::Mail => &["Notification.Mail", "MailBeep"],
+            Self::Mail => &["Notification.Mail", "MailBeep", "FaxBeep"],
             Self::Reminder => &["Notification.Reminder"],
             Self::Alarm => &[
                 "Notification.Looping.Alarm",

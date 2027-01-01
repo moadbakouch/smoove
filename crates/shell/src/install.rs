@@ -88,6 +88,10 @@ fn is_dev_build(path: &Path) -> bool {
     let parts: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
     parts.windows(2).any(|w| (w[0] == "target" || w[0].starts_with("target-")) && matches!(w[1].as_str(), "debug" | "release" | "fast" | "deps"))
 }
+/// True when this process is running directly from a local Cargo build directory.
+pub fn is_dev_build_current() -> bool {
+    is_dev_build(&exe())
+}
 /// Whether the current binary is already running from `%LOCALAPPDATA%\Programs\Smoove\smoove.exe`.
 pub fn is_installed() -> bool {
     same_path(&exe(), &target_exe())

@@ -294,10 +294,14 @@ pub fn order(app: &App, what: &Order, now: &[Tunnel], dir: &Path) -> std::result
     }
 }
 
-/// Setting up a tunnel takes an administrator, so Windows asks. Smoove does it in a copy of itself that does nothing else.
+/// Setting up a tunnel takes an administrator. Uses the one-time `SmooveAdminHelper` silently when available,
+/// falling back to a UAC prompt only if the helper has not been enabled.
 fn elevated(dir: &Path, to: &str) -> std::result::Result<(), String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let file = if to.is_empty() { String::new() } else { dir.join(format!("{to}.conf")).to_string_lossy().into_owned() };
+    if crate::admin_helper::is_installed() {
+        return crate::admin_helper::run_request(&crate::admin_helper::AdminRequest::RunTunnel { file }).map(|_| ());
+    }
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let args = HSTRING::from(format!("--tunnel \"{file}\""));
     let me = HSTRING::from(me.as_os_str());
     unsafe {

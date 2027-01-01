@@ -372,7 +372,8 @@ pub fn stats(link: &Link) -> Sender<StatsReq> {
 pub fn check_admin_helper(link: &Link) {
     let link = link.clone();
     thread("admin-check", move || {
-        link.send(Msg::AdminHelperReady(os::admin_helper::is_installed()));
+        let exe = if crate::install::target_exe().is_file() { crate::install::target_exe() } else { std::env::current_exe().unwrap_or_default() };
+        link.send(Msg::AdminHelperReady(os::admin_helper::is_installed_for(&exe)));
     });
 }
 

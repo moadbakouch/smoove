@@ -233,6 +233,8 @@ pub struct Memory {
     pub seen_guides: Vec<String>,
     /// True once the v1.6.1 default `Hide::Covered` migration has run for existing users.
     pub migrated_hide_covered: bool,
+    /// The version for which Smoove already offered the one-time startup Admin Helper prompt.
+    pub admin_prompted: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -265,6 +267,10 @@ impl Memory {
     /// Whether what is new in this big version was not shown yet.
     pub fn has_notes(&self, own: Version) -> bool {
         self.notes == own.to_string()
+    }
+    /// True if Smoove has not yet offered the one-time Admin Helper prompt on this version.
+    pub fn needs_admin_prompt(&self, own: Version) -> bool {
+        self.admin_prompted != own.to_string()
     }
     /// Whether this version is still news. It is only once, and 0.4.1 is none after 0.4.0.
     pub fn tell(&mut self, v: Version) -> bool {

@@ -175,8 +175,8 @@ pub struct Shown {
     pub held: Option<(Island, f32)>,
     /// The pill that is being resized: it keeps up with the pointer.
     pub sized: Option<Island>,
-    /// The screen where it is held by the middle, and a hair to the side it came from.
-    pub centred: Option<(isize, f32)>,
+    /// The screen where it goes to the middle if it is let go now.
+    pub centred: Option<isize>,
     /// The panel was here before, scrolled that far: it does not come in again.
     pub still: Option<f32>,
     pub cargo: Option<Cargo>,
@@ -306,6 +306,8 @@ pub struct Overlay {
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
+    /// The pill in the hand, which has been put above the others.
+    raised: Option<Island>,
     pub banners: Vec<Banner>,
     leaving_banners: Vec<(Banner, Instant)>,
     pop: Option<Surface>,
@@ -404,6 +406,7 @@ impl Overlay {
             strip_tries: 0,
             bar: vec![],
             carriers: vec![],
+            raised: None,
             banners: vec![],
             leaving_banners: vec![],
             pop: None,
@@ -591,12 +594,14 @@ impl Overlay {
                 }
             }
         }
-        if let Some((i, pos)) = shown.held.filter(|_| !st.cfg.bar.free && !button) {
+        // In the hand it is where the pointer is, and its place among the others is only kept for it.
+        let glides = st.glide.as_ref().is_some_and(|g| g.0 == self.m.id);
+        if let Some((i, pos)) = shown.held.filter(|_| (!st.cfg.bar.free || glides) && !button) {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 if st.cfg.bar.edge.vertical() {
-                    p.1.y = pos - p.1.h / 2.0;
+                    p.1.y = (pos - p.1.h / 2.0).clamp(layout::MARGIN, (self.ctx.h - layout::MARGIN - p.1.h).max(layout::MARGIN));
                 } else {
-                    p.1.x = pos - p.1.w / 2.0;
+                    p.1.x = (pos - p.1.w / 2.0).clamp(layout::MARGIN, (self.ctx.w - layout::MARGIN - p.1.w).max(layout::MARGIN));
                 }
             }
         }
@@ -606,6 +611,9 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        if shown.held.is_none() && shown.sized.is_none() {
+            self.raised = None;
+        }
         let mut turned = None;
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
@@ -631,7 +639,11 @@ impl Overlay {
                     }
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
-                        // Panels lie above the other islands.
+                    }
+                    // Panels lie above the other islands, and so does the pill in the hand. Once is enough: taking it out of
+                    // the picture and putting it back with every step of the mouse costs a frame now and then.
+                    if opens || held && self.raised != Some(*i) {
+                        self.raised = held.then_some(*i);
                         if let Some((_, c)) = self.carriers.iter().find(|c| c.0 == *i) {
                             self.bars.Children()?.Remove(&c.visual)?;
                             self.bars.Children()?.InsertAtTop(&c.visual)?;
@@ -670,9 +682,7 @@ impl Overlay {
             self.dim(i, clear, motion);
         }
 
-        // Not when the others leave no room for it there.
-        let arrived = |i: Island| places.iter().any(|p| p.0 == i && if st.cfg.bar.edge.vertical() { (p.1.cy() - self.ctx.h / 2.0).abs() <= 1.0 } else { (p.1.cx() - self.ctx.w / 2.0).abs() <= 1.0 });
-        if shown.centred.is_some_and(|c| c.0 == self.m.id) && shown.held.is_some_and(|h| arrived(h.0)) {
+        if shown.centred == Some(self.m.id) {
             if self.guide.is_none() {
                 let g = Frame::new(&self.gfx, size, 0.0, st.pal.accent)?;
                 self.bars.Children()?.InsertAtBottom(&g.visual)?;
@@ -832,7 +842,10 @@ impl Overlay {
         if self.cargo.is_none() {
             self.pictures(came, went);
         }
-        self.mask(st);
+        // During a drag the mouse belongs to us wherever it is.
+        if dirty != views::topic::PLACE {
+            self.mask(st);
+        }
         Ok(())
     }
 

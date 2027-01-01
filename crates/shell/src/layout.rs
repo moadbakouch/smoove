@@ -4,7 +4,7 @@ use crate::ui::Ctx;
 use crate::views::{self, banner, bar};
 use smooth_compose::painter::Shared;
 use smooth_core::config::{AlertPlace, Edge, Island, NotesPlace, StartStyle};
-use smooth_core::layout::{fit_apps, free, grow, pin, row, Item, Pinned, Placed};
+use smooth_core::layout::{fit_apps, free, grow, in_order, pin, rewritten, row, Glide, Item, Pinned, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
 
@@ -45,6 +45,55 @@ pub fn settle(st: &mut State, sh: &Shared, mut ctx: Ctx) {
         let (pos, len, span) = if vertical { (r.y, r.h, ctx.h) } else { (r.x, r.w, ctx.w) };
         st.cfg.bar.spots.entry(i).or_insert_with(|| pin(pos, len, span, MARGIN));
     }
+}
+/// `who` has been taken into the hand.
+pub fn take(st: &mut State, sh: &Shared, mut ctx: Ctx, who: Island) {
+    st.glide = None;
+    // Those without a place of their own would move with the row when this one is taken out of it.
+    settle(st, sh, ctx);
+    let vertical = st.cfg.bar.edge.vertical();
+    let span = if vertical { ctx.h } else { ctx.w };
+    // Not what is on the screen: a panel that has just been closed is still there.
+    let seen: Vec<_> = islands(st, sh, &mut ctx).iter().map(|(i, r)| along(vertical, *i, r)).collect();
+    let others: Vec<_> = seen
+        .iter()
+        .filter(|p| p.kind != who)
+        .map(|p| Pinned { kind: p.kind, at: st.cfg.bar.spots.get(&p.kind).copied().unwrap_or_else(|| pin(p.x, p.w, span, MARGIN)), w: p.w, rest: p.w, firm: firm(st, p.kind) })
+        .collect();
+    st.glide = Some((ctx.monitor, Glide::new(who, &seen, free(&others, None, span, st.cfg.bar.gap, MARGIN))));
+}
+/// It was let go in the place kept for it, and everybody stays where they are seen now.
+pub fn put_down(st: &mut State, sh: &Shared, mut ctx: Ctx) {
+    let Some((_, g)) = &mut st.glide else { return };
+    g.land();
+    let seen = islands(st, sh, &mut ctx);
+    let Some((_, g)) = st.glide.take() else { return };
+    settle(st, sh, ctx);
+    let vertical = st.cfg.bar.edge.vertical();
+    let span = if vertical { ctx.h } else { ctx.w };
+    let row: Vec<_> = seen.iter().map(|(i, r)| (along(vertical, *i, r), st.cfg.bar.spots.get(i).copied().unwrap_or(0.5))).collect();
+    let Some(k) = row.iter().position(|p| p.0.kind == g.who) else { return };
+    // A hair beside the middle, so that whoever has that as well stays on the side it went to.
+    let hair = [0.0, 0.01, -0.01].map(|by| {
+        let at = pin(g.x + by, row[k].0.w, span, MARGIN);
+        (at, rewritten(&row, k, at, span, MARGIN))
+    });
+    let Some((at, others)) = hair.into_iter().min_by_key(|h| h.1.len()) else { return };
+    st.cfg.bar.spots.extend(others);
+    st.cfg.bar.spots.insert(g.who, at);
+    st.cfg.bar.placed.retain(|p| *p != g.who);
+    st.cfg.bar.placed.push(g.who);
+}
+fn along(vertical: bool, kind: Island, r: &Rect) -> Placed<Island> {
+    if vertical {
+        Placed { kind, x: r.y, w: r.h }
+    } else {
+        Placed { kind, x: r.x, w: r.w }
+    }
+}
+/// Who was put in place later gives way to nobody who was there before.
+fn firm(st: &State, i: Island) -> u8 {
+    st.cfg.bar.placed.iter().position(|p| *p == i).map_or(0, |n| n as u8 + 1)
 }
 /// This close to the width it takes by itself, a pill goes back to that.
 const EDGE_PULL: f32 = 8.0;
@@ -245,15 +294,29 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
     let grown_main = |g: Grown| if vertical { g.size.1 } else { g.size.0 };
     if st.cfg.bar.free {
         // Who has not been moved yet stands where it would in the row.
-        let firm = |k: Island| st.cfg.bar.placed.iter().position(|i| *i == k).map_or(0, |n| n as u8 + 1);
         let own: Vec<_> = placed
             .iter()
             .map(|p| {
                 let at = st.cfg.bar.spots.get(&p.kind).copied().unwrap_or_else(|| pin(p.x, p.w, span, MARGIN));
-                Pinned { kind: p.kind, at, w: p.w, rest: p.w, firm: firm(p.kind) }
+                Pinned { kind: p.kind, at, w: p.w, rest: p.w, firm: firm(st, p.kind) }
             })
             .collect();
-        placed = free(&own, st.lead, span, gap, MARGIN);
+        placed = match st.glide.as_ref().filter(|g| g.0 == ctx.monitor && own.iter().any(|i| i.kind == g.1.who)) {
+            Some((_, g)) => {
+                let mut own = own;
+                for i in own.iter_mut().filter(|i| i.kind == g.who) {
+                    i.at = pin(g.x, i.w, span, MARGIN);
+                }
+                own.sort_by(|a, b| a.at.total_cmp(&b.at));
+                own.sort_by_key(|i| match i.kind {
+                    k if g.before.contains(&k) => 0,
+                    k if k == g.who => 1,
+                    _ => 2,
+                });
+                in_order(own, Some(g.who), span, gap, MARGIN)
+            }
+            None => free(&own, st.lead, span, gap, MARGIN),
+        };
         if let Some(g) = grown {
             let own: Vec<_> = placed
                 .iter()
@@ -266,7 +329,7 @@ fn with_panel(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<Grown>) -> V
                     } else {
                         g.width(p)
                     };
-                    Pinned { kind: p.kind, at: pin(x, rest, span, MARGIN), w, rest, firm: firm(p.kind) }
+                    Pinned { kind: p.kind, at: pin(x, rest, span, MARGIN), w, rest, firm: firm(st, p.kind) }
                 })
                 .collect();
             placed = free(&own, Some(g.who), span, gap, MARGIN);

@@ -454,6 +454,8 @@ pub struct Page {
     pub held: Option<String>,
     /// Where its middle is, on this page.
     pub held_at: Cell<Option<(f32, f32)>>,
+    /// The picture that was last put above the others.
+    raised: std::cell::RefCell<String>,
     pub out: Out,
 }
 
@@ -493,6 +495,7 @@ impl Page {
             visit: Visit::default(),
             held: None,
             held_at: Cell::new(None),
+            raised: Default::default(),
             out: Out::default(),
         })
     }
@@ -748,6 +751,8 @@ impl Page {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
                         kids.InsertAtTop(&holder)?;
+                        // It lies above what was carried before, so that has to be raised again.
+                        self.raised.borrow_mut().clear();
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
@@ -826,17 +831,26 @@ impl Page {
     pub fn carry_to(&self, key: &str, (x, y): (f32, f32), k: f32) -> Result<()> {
         self.held_at.set(Some((x, y)));
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
-            if let Ok(p) = l.0.Parent() {
-                p.Children()?.Remove(&l.0)?;
-                p.Children()?.InsertAtTop(&l.0)?;
-            }
+            self.raise(key, &l.0)?;
             glide(&l.0, ((x - s.r.w / 2.0) * k).round(), ((y - s.r.h / 2.0) * k).round(), None)?;
+        }
+        Ok(())
+    }
+    /// What is carried glides above the others. Once for each, not with every step of the mouse.
+    fn raise(&self, key: &str, l: &ContainerVisual) -> Result<()> {
+        if *self.raised.borrow() != key {
+            if let Ok(p) = l.Parent() {
+                p.Children()?.Remove(l)?;
+                p.Children()?.InsertAtTop(l)?;
+            }
+            *self.raised.borrow_mut() = key.to_string();
         }
         Ok(())
     }
     /// Put a held sprite under the pointer (horizontal bar).
     pub fn carry(&self, key: &str, x: f32, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
+            self.raise(key, &l.0)?;
             glide(&l.0, ((x - s.r.w / 2.0) * k).round(), (s.r.y * k).round(), None)?;
         }
         Ok(())
@@ -844,6 +858,7 @@ impl Page {
     /// Put a held sprite under the pointer along Y (vertical bar).
     pub fn carry_y(&self, key: &str, y: f32, k: f32) -> Result<()> {
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
+            self.raise(key, &l.0)?;
             glide(&l.0, (s.r.x * k).round(), ((y - s.r.h / 2.0) * k).round(), None)?;
         }
         Ok(())

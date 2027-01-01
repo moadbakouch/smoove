@@ -1436,6 +1436,8 @@ pub struct State {
     pub sliding: Option<(Slide, f32)>,
     /// The island on the pointer, for which the others make room.
     pub lead: Option<Island>,
+    /// The same one while it is carried over the others, and the screen where that happens.
+    pub glide: Option<(isize, smooth_core::layout::Glide<Island>)>,
     /// The apps used the most, and how far the line of apps in the pill has been scrolled.
     pub often: Vec<String>,
     pub strip_at: usize,
@@ -1767,6 +1769,7 @@ impl State {
             flat: false,
             sliding: None,
             lead: None,
+            glide: None,
             often: vec![],
             strip_at: 0,
             report: Default::default(),

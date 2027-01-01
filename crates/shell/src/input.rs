@@ -741,7 +741,7 @@ impl App {
             }
             self.desk_active = true;
         }
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Island(..) | Grab::Folded(..) | Grab::Edge(..)) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -1238,7 +1238,10 @@ impl App {
         smooth_core::tasks::trade(&mut row, seen, from, to);
         if row != now {
             smooth_core::tasks::rearrange(&mut self.st.order, &row);
-            self.windows();
+            // No window came or went, so there is no need to ask Windows for all of them.
+            let order = &self.st.order;
+            self.st.tasks.sort_by_key(|t| order.iter().position(|o| *o == t.id).unwrap_or(order.len()));
+            self.dirty |= topic::APPS;
         }
     }
     /// Among the pinned ones it takes its place, and an app that was not pinned is from then on.
@@ -1261,7 +1264,7 @@ impl App {
         pins.retain(|p| p != id);
         pins.insert(to.min(pins.len()), id.to_string());
         if pins != self.st.cfg.home.app_pins {
-            self.set(|c| c.home.app_pins = pins);
+            self.set_dragged(topic::VIEW | topic::APPS, |c| c.home.app_pins = pins);
         }
     }
     /// Rearrange a pinned app in Start by dragging it over another pinned tile.
@@ -1292,7 +1295,8 @@ impl App {
         };
         if from != to {
             smooth_core::layout::move_item(&mut pins, from, to);
-            self.set(|c| c.bar.start_pins = Some(pins));
+            self.set_dragged(topic::SEARCH | topic::APPS, |c| c.bar.start_pins = Some(pins));
+            crate::search::pins_changed(&mut self.st);
         }
     }
     /// The pointer has rested on a folder in the menu.
@@ -1412,7 +1416,7 @@ impl App {
         let (name, span, d) = (s.m.name.clone(), if vertical { s.ctx.h } else { s.ctx.w }, crate::views::bar::pill_h(&self.st));
         self.shown.held = Some((crate::overlay::home_island(&self.st), x));
         self.st.cfg.bar.folds.insert(name, pin(x - d / 2.0, d, span, MARGIN));
-        self.dirty |= topic::VIEW;
+        self.dirty |= topic::PLACE;
     }
     fn drop_button(&mut self) {
         self.shown.held = None;
@@ -1423,24 +1427,25 @@ impl App {
     /// `x`: where the middle of the island would be along the bar's main axis (horizontal X or vertical Y).
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
-        self.dirty |= topic::VIEW;
+        self.dirty |= topic::PLACE;
         let vertical = self.st.cfg.bar.edge.vertical();
         if self.st.cfg.bar.free {
-            let Some(r) = self.screens[n].island(i) else { return };
-            let (span, len) = if vertical { (self.screens[n].ctx.h, r.h) } else { (self.screens[n].ctx.w, r.w) };
+            let (id, mut ctx) = (self.screens[n].m.id, self.screens[n].ctx);
+            let new = self.st.glide.as_ref().is_none_or(|g| g.0 != id || g.1.who != i);
+            if new {
+                crate::layout::take(&mut self.st, &self.gfx.shared, ctx, i);
+            }
+            // It may have been a panel until now.
+            let r = if new { crate::layout::islands(&self.st, &self.gfx.shared, &mut ctx).into_iter().find(|p| p.0 == i).map(|p| p.1) } else { self.screens[n].island(i) };
+            let Some(r) = r else { return };
+            let (span, len) = if vertical { (ctx.h, r.h) } else { (ctx.w, r.w) };
             let left = x - len / 2.0;
             let to = pull(left, len, span, MARGIN);
-            // Lock the center snap side with a 24 px deadzone so wide pills never ping-pong between sides.
-            let dx_mid = x - span / 2.0;
-            let side = match self.shown.centred {
-                Some((_, s)) if dx_mid.abs() < 24.0 => s,
-                _ => 0.01f32.copysign(dx_mid),
-            };
-            self.shown.centred = to.middle.then_some((self.screens[n].m.id, side));
-            let at = if to.middle { to.x + side } else { to.x };
-            self.st.lead = Some(i);
-            // Not through `set`: that looks at every setting and paints everything, for each step of the mouse.
-            self.st.cfg.bar.spots.insert(i, pin(at, len, span, MARGIN));
+            let gap = self.st.cfg.bar.gap;
+            if let Some((_, g)) = &mut self.st.glide {
+                g.step(left, len, to.to, span, gap, MARGIN);
+                self.shown.centred = (to.middle && g.to.is_some()).then_some(id);
+            }
             return;
         }
         // Anti-jump hysteresis for wide pills: require crossing neighbor midpoint by >= 18 px before swapping order.
@@ -1468,7 +1473,7 @@ impl App {
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
         if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+            self.set_dragged(topic::PLACE, |c| c.bar.order = order);
         }
     }
 
@@ -1479,25 +1484,18 @@ impl App {
         if held.is_some() && n.is_some() {
             self.way("move");
         }
-        let centred = self.shown.centred.take();
+        self.shown.centred = None;
         self.dirty |= topic::VIEW;
-        if self.st.lead.take().is_none() {
+        if self.st.glide.is_none() {
             return;
         }
-        self.keep_config();
-        let Some(((i, x), n)) = held.zip(n) else { return };
-        let vertical = self.st.cfg.bar.edge.vertical();
-        let span = if vertical { self.screens[n].ctx.h } else { self.screens[n].ctx.w };
-        if let Some(r) = self.screens[n].island(i) {
-            let len = if vertical { r.h } else { r.w };
-            let to = pull(x - len / 2.0, len, span, MARGIN);
-            // A hair beside the middle, so that whoever was there stays on the side it went to.
-            let at = to.to.unwrap_or(to.x) + centred.filter(|_| to.middle).map_or(0.0, |c| c.1);
-            self.st.cfg.bar.spots.insert(i, pin(at, len, span, MARGIN));
+        match n {
+            Some(n) => {
+                crate::layout::put_down(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
+                self.keep_config();
+            }
+            None => self.st.glide = None,
         }
-        self.st.cfg.bar.placed.retain(|p| *p != i);
-        self.st.cfg.bar.placed.push(i);
-        crate::layout::settle(&mut self.st, &self.gfx.shared, self.screens[n].ctx);
     }
 
     /// Whether `(x, y)` is on an edge by which this pill can be resized, and whether that is the far one (right or bottom).

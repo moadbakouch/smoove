@@ -77,7 +77,7 @@ fn windows_start() -> bool {
 
 fn pressed(h: HWND, vk: u16, at: u32) {
     let by_hook = seen(at, SEEN.load(Relaxed));
-    let in_game = keys::START.load(Relaxed);
+    let in_game = keys::IN_GAME.load(Relaxed);
     let mut took = false;
     let mut hook = true;
     let front = unsafe { GetForegroundWindow() };

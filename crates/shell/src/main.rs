@@ -76,6 +76,7 @@ fn main() {
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_french(util::system_look().french);
+    let _ = smooth_core::shortcuts::NAME.set(smooth_platform::keys::name);
     match first {
         "" | "--try" | "--tour" | "--phone-mirror" => {
             let trial = first == "--try";

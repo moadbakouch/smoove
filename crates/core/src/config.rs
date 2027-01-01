@@ -1,6 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::shortcuts::{Action, Combo, No};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -119,143 +120,36 @@ impl StartKey {
         matches!(self, Self::Win)
     }
 
-    /// Pack into a lock-free `u32` for the keyboard hook:
-    /// `0` means plain `Win` (handled by `WIN_ALONE`), otherwise `(1 << 24) | (mods << 16) | vk`.
-    pub fn pack(self) -> u32 {
+    /// Its keys. The Windows key on its own is a key like any other here.
+    pub fn combo(self) -> Combo {
         match self {
-            Self::Win => 0,
-            Self::AltSpace => (1u32 << 24) | ((MOD_ALT as u32) << 16) | 0x20,
-            Self::CtrlSpace => (1u32 << 24) | ((MOD_CTRL as u32) << 16) | 0x20,
-            Self::WinSpace => (1u32 << 24) | ((MOD_WIN as u32) << 16) | 0x20,
-            Self::Custom { mods, vk } if mods != 0 && vk != 0 => (1u32 << 24) | ((mods as u32) << 16) | (vk as u32),
-            Self::Custom { .. } => 0,
+            Self::Win => Action::Start.usual(),
+            Self::AltSpace => Combo::new(MOD_ALT, 0x20),
+            Self::CtrlSpace => Combo::new(MOD_CTRL, 0x20),
+            Self::WinSpace => Combo::new(MOD_WIN, 0x20),
+            Self::Custom { mods, vk } => Combo { mods, vk },
         }
     }
-
+    /// Start always has a key: instead of none it is the Windows key.
+    pub fn of(k: Combo) -> Self {
+        let all = [Self::Win, Self::AltSpace, Self::CtrlSpace, Self::WinSpace];
+        all.into_iter().find(|s| s.combo() == k).unwrap_or(if k.is_none() || k.refused(Action::Start).is_some() { Self::Win } else { Self::Custom { mods: k.mods, vk: k.vk } })
+    }
     pub fn label(self) -> String {
-        match self {
-            Self::Win => "Win".into(),
-            Self::AltSpace => "Alt + Space".into(),
-            Self::CtrlSpace => "Ctrl + Space".into(),
-            Self::WinSpace => "Win + Space".into(),
-            Self::Custom { mods, vk } => {
-                let mut parts = Vec::new();
-                if mods & MOD_CTRL != 0 {
-                    parts.push("Ctrl".to_string());
-                }
-                if mods & MOD_ALT != 0 {
-                    parts.push("Alt".to_string());
-                }
-                if mods & MOD_SHIFT != 0 {
-                    parts.push("Shift".to_string());
-                }
-                if mods & MOD_WIN != 0 {
-                    parts.push("Win".to_string());
-                }
-                parts.push(vk_label(vk));
-                parts.join(" + ")
-            }
-        }
+        self.combo().label()
     }
-
     pub fn parse(s: &str) -> Self {
-        let low = s.trim().to_ascii_lowercase();
-        match low.as_str() {
-            "" | "win" => Self::Win,
-            "alt+space" | "alt + space" => Self::AltSpace,
-            "ctrl+space" | "ctrl + space" => Self::CtrlSpace,
-            "win+space" | "win + space" => Self::WinSpace,
-            _ => {
-                let mut mods = 0u8;
-                let mut vk = 0u16;
-                for part in low.split('+').map(str::trim).filter(|p| !p.is_empty()) {
-                    match part {
-                        "ctrl" | "control" => mods |= MOD_CTRL,
-                        "alt" => mods |= MOD_ALT,
-                        "shift" => mods |= MOD_SHIFT,
-                        "win" | "super" | "meta" => mods |= MOD_WIN,
-                        other => {
-                            if let Some(code) = vk_from_str(other) {
-                                vk = code;
-                            }
-                        }
-                    }
-                }
-                if mods == MOD_ALT && vk == 0x20 {
-                    Self::AltSpace
-                } else if mods == MOD_CTRL && vk == 0x20 {
-                    Self::CtrlSpace
-                } else if mods == MOD_WIN && vk == 0x20 {
-                    Self::WinSpace
-                } else if mods != 0 && vk != 0 {
-                    Self::Custom { mods, vk }
-                } else {
-                    Self::Win
-                }
-            }
+        // Chosen long ago, when programs were not asked whether they need it: it stays.
+        match Combo::parse(s) {
+            Some(k) if k.mods != 0 && k.refused(Action::Start).is_some_and(|n| n != No::Windows) && !crate::shortcuts::is_modifier(k.vk) => Self::Custom { mods: k.mods, vk: k.vk },
+            k => k.map_or(Self::Win, Self::of),
         }
     }
-
     pub fn serialize_str(self) -> String {
         match self {
             Self::Win => "win".into(),
-            Self::AltSpace => "alt+space".into(),
-            Self::CtrlSpace => "ctrl+space".into(),
-            Self::WinSpace => "win+space".into(),
-            Self::Custom { mods, vk } => {
-                let mut parts = Vec::new();
-                if mods & MOD_CTRL != 0 {
-                    parts.push("ctrl".to_string());
-                }
-                if mods & MOD_ALT != 0 {
-                    parts.push("alt".to_string());
-                }
-                if mods & MOD_SHIFT != 0 {
-                    parts.push("shift".to_string());
-                }
-                if mods & MOD_WIN != 0 {
-                    parts.push("win".to_string());
-                }
-                parts.push(vk_label(vk).to_ascii_lowercase());
-                parts.join("+")
-            }
+            _ => self.combo().id(),
         }
-    }
-}
-
-pub fn vk_label(vk: u16) -> String {
-    match vk {
-        0x20 => "Space".into(),
-        0x09 => "Tab".into(),
-        0x0D => "Enter".into(),
-        0xC0 => "`".into(),
-        0x30..=0x39 => ((vk as u8) as char).to_string(),
-        0x41..=0x5A => ((vk as u8) as char).to_string(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
-        other => format!("VK{other:02X}"),
-    }
-}
-
-fn vk_from_str(s: &str) -> Option<u16> {
-    match s {
-        "space" => Some(0x20),
-        "tab" => Some(0x09),
-        "enter" | "return" => Some(0x0D),
-        "`" | "backquote" | "grave" => Some(0xC0),
-        _ if s.len() == 1 => {
-            let b = s.as_bytes()[0].to_ascii_uppercase();
-            if b.is_ascii_alphanumeric() {
-                Some(b as u16)
-            } else {
-                None
-            }
-        }
-        _ if s.starts_with('f') => {
-            let n: u16 = s[1..].parse().ok()?;
-            (1..=12).contains(&n).then_some(0x6F + n)
-        }
-        _ if s.starts_with("vk") => u16::from_str_radix(&s[2..], 16).ok(),
-        _ => None,
     }
 }
 
@@ -583,6 +477,7 @@ pub struct Config {
     pub lan_share: crate::lanshare::LanShareCfg,
     pub qos: crate::qos::QosCfg,
     pub camera: CameraCfg,
+    pub shortcuts: crate::shortcuts::Shortcuts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1441,6 +1336,7 @@ impl Config {
             lan_share: section(&t, "lan_share"),
             qos: section(&t, "qos"),
             camera: section(&t, "camera"),
+            shortcuts: section(&t, "shortcuts"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);

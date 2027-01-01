@@ -91,7 +91,11 @@ impl App {
         let idx = self.st.tip_idx % HIDDEN_TIPS.len();
         self.st.tip_idx = (idx + 1) % HIDDEN_TIPS.len();
         let tip = &HIDDEN_TIPS[idx];
-        self.notify_self("smoove-tip", tr(tip.title), tr(tip.body), 12, To::Tip(idx), None);
+        let body = self.st.keyed(tr(tip.body));
+        if body.is_empty() {
+            return;
+        }
+        self.notify_self("smoove-tip", tr(tip.title), body, 12, To::Tip(idx), None);
     }
 
     pub fn open_hidden_tip(&mut self, idx: usize) {
@@ -160,14 +164,11 @@ impl App {
     pub fn sync_voice_keys(&self) {
         if !voice_unlocked(&self.st) {
             keys::VOICE_WIN.store(false, Relaxed);
-            keys::VOICE_ALT_SPACE.store(false, Relaxed);
             return;
         }
         let active = self.st.cfg.voice.enabled && !self.st.playing && !self.run.trial;
         let win_on = active && matches!(self.st.cfg.voice.trigger, VoiceTrigger::WinHold | VoiceTrigger::WinLatch | VoiceTrigger::Both);
-        let alt_on = active && self.st.cfg.voice.alt_space;
         keys::VOICE_WIN.store(win_on, Relaxed);
-        keys::VOICE_ALT_SPACE.store(alt_on, Relaxed);
     }
 
     /// Refresh cached audio input/output devices and local Whisper disk status on a background thread.

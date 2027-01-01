@@ -179,7 +179,7 @@ const VIEWS: &str = "\
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty settings-record settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -777,7 +777,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "banner-try" | "banner-tried" | "banner-hint" => {
             let f = crate::views::features::all(st).into_iter().find(|f| f.id == "resize")?;
             let (to, title, body) = match name {
-                "banner-try" => (To::Try, f.title, f.text.as_str()),
+                "banner-try" => (To::Try, &*f.title, f.text.as_str()),
                 "banner-tried" => (To::Try, tr("That is it!"), tr("This is how it works from now on.")),
                 _ => (To::Hint(smooth_core::habits::Habit::Volume), tr("A quicker way"), crate::views::features::quicker(smooth_core::habits::Habit::Volume)),
             };
@@ -856,6 +856,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);
             What::Settings(Page::General)
+        }
+        "settings-record" | "settings-taken" => {
+            use smooth_core::config::{MOD_CTRL, MOD_WIN};
+            use smooth_core::shortcuts::{give, Action, Combo};
+            give(&mut st.cfg, Action::Search, Combo::new(MOD_WIN | MOD_CTRL, 0x46));
+            give(&mut st.cfg, Action::Clips, Combo::NONE);
+            let about = (name == "settings-taken").then_some((Combo::new(MOD_WIN, 0x42), Trouble::Taken(Action::Tray)));
+            st.recording = Some(Recording { action: Action::Quick, about });
+            What::Settings(Page::Keys)
         }
         "settings-reset-ask" => {
             st.reset_ask = Some(Instant::now());

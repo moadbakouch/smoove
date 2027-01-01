@@ -9,6 +9,7 @@ use smooth_core::feeds::{Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
+use smooth_core::shortcuts::{self, Action, Combo};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
@@ -278,7 +279,7 @@ impl Page {
             }
             Page::Alerts => to.alerts = c.alerts,
             Page::Keys => {
-                (to.general.win_key, to.general.start_key) = (c.general.win_key, c.general.start_key);
+                (to.general.win_key, to.general.start_key, to.shortcuts) = (c.general.win_key, c.general.start_key, c.shortcuts);
                 (to.general.media_keys, to.general.clips_key, to.general.clips_extras, to.general.fold_key) = (c.general.media_keys, c.general.clips_key, c.general.clips_extras, c.general.fold_key);
                 (to.general.win_x_key, to.general.run_key, to.general.lock_keys) = (c.general.win_x_key, c.general.run_key, c.general.lock_keys);
                 to.general.emoji_key = c.general.emoji_key;
@@ -671,7 +672,10 @@ pub enum Act {
     KaomojiCat(smooth_core::emoji::KaomojiCat),
     SymbolCat(smooth_core::emoji::SymbolCat),
     /// Start/cancel live shortcut capture for Smoove Start hotkey in Settings -> Keys.
-    StartKeyCapture,
+    /// Wait for other keys for this one, or stop waiting.
+    KeysRecord(Action),
+    /// Take these, if nothing speaks against it.
+    KeysTry(Action, Combo),
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
@@ -1020,6 +1024,10 @@ impl Wipe {
     pub const EACH: [Wipe; 9] = [Wipe::Lists, Wipe::Clipboard, Wipe::Notes, Wipe::Screen, Wipe::Talks, Wipe::Groups, Wipe::Faults, Wipe::Habits, Wipe::Voice];
 }
 impl State {
+    /// A text that names shortcuts, with the keys they have now. Empty if it was only about keys that are gone.
+    pub fn keyed<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        shortcuts::reworded(&self.cfg, text)
+    }
     /// Whether the text that is in this version was accepted.
     pub fn privacy_known(&self) -> bool {
         self.privacy.0 >= smooth_core::privacy::VERSION
@@ -1291,6 +1299,19 @@ pub enum VoiceUndo {
     ToggleStage,
     StopTimer,
     RestoreVolume(f32),
+}
+
+/// Waiting for new keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recording {
+    pub action: Action,
+    /// Pressed, but there is something to say first.
+    pub about: Option<(Combo, Trouble)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    Taken(Action),
+    Refused(shortcuts::No),
 }
 
 pub struct State {
@@ -1629,8 +1650,8 @@ pub struct State {
     pub kaomoji_cat: smooth_core::emoji::KaomojiCat,
     pub symbol_cat: smooth_core::emoji::SymbolCat,
     pub clips_extra_sel: usize,
-    /// Live hotkey capture mode for `general.start_key` in Settings -> Keys.
-    pub capturing_start_key: bool,
+    /// The settings wait for new keys.
+    pub recording: Option<Recording>,
     /// Real-time per-app Focus Time tracking (`focus_time.json`).
     pub focus_time: smooth_core::productivity::FocusTime,
     /// Goal tracking & deadline countdowns (`goals.json`).
@@ -1919,7 +1940,7 @@ impl State {
             kaomoji_cat: smooth_core::emoji::KaomojiCat::Recent,
             symbol_cat: smooth_core::emoji::SymbolCat::Recent,
             clips_extra_sel: 0,
-            capturing_start_key: false,
+            recording: None,
             focus_time: smooth_core::productivity::FocusTime::default(),
             goals: smooth_core::productivity::GoalsStore::default(),
             pomodoro_phase: smooth_core::productivity::PomodoroPhase::Focus,
@@ -2785,6 +2806,7 @@ warn = false
         c.alerts.silent_rules = vec![smooth_core::notes::AppSilenceRule { app: "slack".into(), start_min: 18 * 60, end_min: 9 * 60, during_focus: true }];
         c.alerts.meeting_auto_dnd = false;
         c.general.start_key = StartKey::AltSpace;
+        shortcuts::give(&mut c, Action::Quick, Combo::new(MOD_CTRL | MOD_ALT, 0x51));
         c.general.clips_extras = false;
         c.bar.stage.remember_sizes = true;
         c.bar.stage.disabled_monitors = vec![r"\\.\DISPLAY2".into()];

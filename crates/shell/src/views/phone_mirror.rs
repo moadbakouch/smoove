@@ -98,7 +98,14 @@ pub fn draw_panel(ui: &mut Ui, mut a: Rect) {
         ui.out.body = Some((a, SCRCPY_SHORTCUTS.len() as f32 * SHORTCUT));
         return;
     }
-    for p in parts(st) {
+    let mut all = parts(st);
+    // On a small screen not everything fits: what explains goes first, and the buttons stay.
+    for extra in [Part::Guide, Part::Status, Part::Nobody, Part::Size] {
+        if all.iter().map(|p| GAP + p.height(st)).sum::<f32>() > a.h + 1.0 {
+            all.retain(|p| *p != extra);
+        }
+    }
+    for p in all {
         a.cut_top(GAP);
         let r = a.cut_top(p.height(st));
         match p {

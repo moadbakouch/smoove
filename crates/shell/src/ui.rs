@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
+    pub const MENU: char = '\u{E700}';
     pub const SEARCH: char = '\u{E721}';
     pub const WIFI: [char; 5] = ['\u{EB5E}', '\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
     pub const ETHERNET: char = '\u{E839}';
@@ -313,26 +314,26 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// A name in the middle, on a second line if it needs one. File names have no spaces to break at, so it breaks where it must.
     pub fn two_lines(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
-        if !self.p.sees(r) {
-            return;
-        }
-        let (h, wide) = (r.h / 2.0, |t: &str| self.p.measure(t, size, weight) <= r.w);
-        let (one, two) = break_at(s, wide);
-        self.center(one, rect(r.x, r.y, r.w, h), size, weight, color);
-        self.center(two, rect(r.x, r.y + h, r.w, h), size, weight, color);
+        self.broken(s, [rect(r.x, r.y, r.w, r.h / 2.0), rect(r.x, r.cy(), r.w, r.h / 2.0)], None, Self::style(size, weight, color, Align::Center));
     }
     /// On the left, in the middle of `r`, and on a second line if it needs one.
     pub fn lines(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
-        if !self.p.sees(r) {
+        let h = (size * 1.35).ceil();
+        self.broken(s, [rect(r.x, r.cy() - h, r.w, h), rect(r.x, r.cy(), r.w, h)], Some(r), Self::style(size, weight, color, Align::Left));
+    }
+    /// `alone`: where it goes when one line is enough.
+    fn broken(&self, s: &str, [a, b]: [Rect; 2], alone: Option<Rect>, t: TextStyle) {
+        if !self.p.sees(rect(a.x, a.y, a.w, b.bottom() - a.y)) {
             return;
         }
-        let (one, two) = break_at(s, |t| self.p.measure(t, size, weight) <= r.w);
-        if two.is_empty() {
-            return self.text(one, r, size, weight, color);
+        let fits = |s: &str| self.p.measure(s, t.size, t.weight) <= a.w;
+        let (one, two) = break_at(s, fits);
+        self.p.text(one, alone.filter(|_| two.is_empty()).unwrap_or(a), t);
+        self.p.text(two, b, t);
+        if !fits(two) {
+            // All of it, and not only what was left for the second line.
+            self.short.borrow_mut().push((a, s.chars().take(400).collect()));
         }
-        let h = (size * 1.35).ceil();
-        self.text(one, rect(r.x, r.cy() - h, r.w, h), size, weight, color);
-        self.text(two, rect(r.x, r.cy(), r.w, h), size, weight, color);
     }
     /// Wrapped text, each line in the middle.
     pub fn middle(&self, s: &str, r: Rect, size: f32, color: Color) {
@@ -623,7 +624,7 @@ pub fn pick(spots: &[Spot], x: f32, y: f32) -> Option<usize> {
         (w > s.r.w || h > s.r.h) && !matches!(s.act, Act::None) && s.r.center(w, h).contains(x, y)
     };
     let far = |s: &Spot| (s.r.cx() - x).powi(2) + (s.r.cy() - y).powi(2);
-    let small = spots.iter().enumerate().filter(|(i, s)| near(s) && on.is_none_or(|o| o != *i && holds(spots[o].r, s.r)));
+    let small = spots.iter().enumerate().filter(|(i, s)| near(s) && on.is_none_or(|o| o < *i && holds(spots[o].r, s.r)));
     small.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|s| s.0).or(on)
 }
 

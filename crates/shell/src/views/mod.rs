@@ -364,7 +364,10 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Tour(n) => tour::draw(ui, *n),
         What::Voice => voice::draw(ui),
     }
-    ui.settle();
+    // The pill changes by itself: a tip about what it said would outlive it.
+    if !matches!(w, What::Island(smooth_core::config::Island::Pill)) {
+        ui.settle();
+    }
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.

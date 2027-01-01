@@ -534,7 +534,11 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
 
     // 1. Folder settings card
     let has_custom_icon = folder.icon.contains(":\\") || folder.icon.starts_with("\\\\");
-    let settings_h = if has_custom_icon { 272.0 } else { 244.0 };
+    let browse_w = ui.p.measure(tr("Custom…"), 13.0, 600) + 38.0;
+    let fit = |w: f32| ((w - 28.0) / 31.0).floor().max(0.0) as usize + 1;
+    let (first, full) = (fit(a.w - 28.0 - browse_w - 6.0), fit(a.w - 28.0));
+    let more = FOLDER_GLYPHS.len().saturating_sub(first).div_ceil(full);
+    let settings_h = if has_custom_icon { 272.0 } else { 244.0 } + more as f32 * 34.0;
     let card_r = a.cut_top(settings_h);
     if !dry {
         ui.card(card_r);
@@ -607,7 +611,6 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
         inner.cut_top(4.0);
         let mut icon_row = inner.cut_top(30.0);
         let browse_lbl = tr("Custom…");
-        let browse_w = ui.p.measure(browse_lbl, 13.0, 600) + 38.0;
         ui.button(icon_row.cut_right(browse_w), Some(g::PICTURE), browse_lbl, Kind::Normal, Act::FolderChooseIcon(fid));
         icon_row.cut_right(6.0);
         for (key, glyph) in FOLDER_GLYPHS {

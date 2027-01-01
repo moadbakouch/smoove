@@ -499,7 +499,7 @@ impl App {
         Some(h.1) == self.panel_slot() && self.is_on(h.0, p.monitor)
     }
     /// A panel grows out of its pill and then is that pill; one without a pill floats.
-    fn panel_slot(&self) -> Option<Slot> {
+    pub fn panel_slot(&self) -> Option<Slot> {
         let p = self.shown.panel.as_ref()?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let grown = crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar).filter(|s| self.screens[n].surface(*s).is_some_and(|x| x.what == p.what));

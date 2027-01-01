@@ -155,7 +155,7 @@ pub fn take(d: &IDataObject, keeps: bool) -> Fell {
             return Fell { later: Some(l), ..Default::default() };
         }
         let (files, lost) = described(d, &new_place());
-        if !files.is_empty() || lost > 0 {
+        if !files.is_empty() || lost > 0 && text.is_none() {
             return Fell { files, lost, ..Default::default() };
         }
     }
@@ -315,7 +315,9 @@ pub fn orphans(used: &[String]) -> Vec<String> {
 fn left_over(place: &Path, used: &[String], old: std::time::Duration) -> Vec<String> {
     let all = std::fs::read_dir(place).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
     let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= old));
-    let wanted = |p: &Path| used.iter().any(|u| Path::new(u).starts_with(p));
+    // Windows does not care how a path is spelled.
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let wanted = |p: &Path| used.iter().any(|u| low(Path::new(u)).starts_with(low(p)));
     all.filter(|e| old(e) && !wanted(&e.path())).map(|e| e.path().to_string_lossy().into_owned()).collect()
 }
 

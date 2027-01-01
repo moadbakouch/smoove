@@ -138,8 +138,9 @@ pub fn draw_nav(ui: &mut Ui, active: Option<Page>, folders_active: bool) -> Rect
     let mut a = ui.p.area();
     let sidebar_w = (a.w * 0.30).clamp(160.0, NAV);
     let sidebar_bg = a.cut_left(sidebar_w);
-    // Subtle macOS sidebar pane separation.
-    ui.p.fill(sidebar_bg, 0.0, c.well.alpha(if c.dark { 0.42 } else { 0.55 }));
+    // Subtle macOS sidebar surface tint (respects dark/light without washing out or clipping corners).
+    let sb_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.025) } else { smooth_core::color::Color::BLACK.alpha(0.025) };
+    ui.p.fill(sidebar_bg.inset(4.0, 4.0), 12.0, sb_tint);
     let mut nav = sidebar_bg.inset(11.0, 12.0);
 
     let groups = nav_groups(ui.st.inbox.mine);

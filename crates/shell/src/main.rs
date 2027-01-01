@@ -39,6 +39,7 @@ mod update;
 mod views;
 mod voice_ctrl;
 mod voice_engine;
+mod vpn;
 mod win;
 
 use smooth_platform::{notify, taskbar, util};
@@ -110,6 +111,11 @@ fn main() {
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        "--tunnel" => {
+            if !smooth_platform::vpn::run_tunnel(arg(1)) {
                 std::process::exit(1);
             }
         }

@@ -60,6 +60,10 @@ pub fn main_pill(st: &State) -> Menu {
         p => Menu::Main(p),
     }
 }
+/// Countries have a name in every language.
+fn tr_place(s: &str) -> &str {
+    smooth_core::vpn::COUNTRIES.iter().find(|c| c.1 == s).map_or(s, |c| tr(c.1))
+}
 /// The menu of a pill on the bar, for every place on it that has none of its own.
 pub fn of(st: &State, i: Island) -> Menu {
     match i {
@@ -339,6 +343,27 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                     v.push(windows(g::GLOBE, tr("Network and internet"), "network"));
                     v
                 }
+                Island::Vpn => {
+                    use crate::vpn::VpnAct;
+                    let kind = st.vpn.kind(&st.cfg);
+                    let mut v = vec![];
+                    if let Some(kind) = kind.filter(|k| k.obeys()) {
+                        let on = st.vpn.connected(&st.cfg);
+                        v.push(i(if on { g::STOP } else { g::PLAY }, if on { tr("Disconnect") } else { tr("Connect") }, Act::Vpn(VpnAct::Turn)));
+                        let liked: Vec<_> =
+                            st.cfg.vpn.favourites.iter().filter(|f| f.kind == kind).take(6).map(|f| i(g::STAR, tr_place(&f.place.name), Act::Vpn(VpnAct::Go(f.place.clone())))).collect();
+                        if !liked.is_empty() {
+                            v.push(None);
+                            v.extend(liked);
+                            v.push(None);
+                        }
+                    }
+                    v.push(match kind {
+                        Some(k) => i(g::WINDOW, &tr("Open {}").replace("{}", k.name()), Act::Vpn(VpnAct::OpenApp)),
+                        None => windows(g::SHIELD, tr("VPN settings of Windows"), "network-vpn"),
+                    });
+                    v
+                }
                 Island::Ai => vec![i(g::AI, tr("Ask an AI"), Act::Open(What::Start))],
                 Island::ScreenTime => vec![focus()],
                 Island::Wallpaper => films(st, st.films.menu_on),
@@ -394,6 +419,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::KeepAwake => vec![setting(tr("Keep awake settings"), Page::Tools, "Keep awake and File Shelf")],
                 Island::Shelf => vec![setting(tr("File Shelf settings"), Page::Tools, "Keep awake and File Shelf")],
                 Island::Network => vec![setting(tr("Network settings"), Page::Tools, "Network display")],
+                Island::Vpn => vec![setting(tr("VPN settings"), Page::Tools, "VPN")],
                 Island::Spaces => vec![setting(tr("Workspace settings"), Page::Windows, "Workspaces")],
                 Island::Memory | Island::Cpu | Island::Disk | Island::ScreenTime => vec![setting(tr("Bar settings"), Page::Bar, "What is on it")],
                 _ => vec![],

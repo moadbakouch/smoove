@@ -246,7 +246,8 @@ impl Page {
                 to.camera = c.camera;
             }
             Page::Tools => {
-                to.qos = c.qos;
+                (to.qos, to.vpn) = (c.qos, c.vpn);
+                same_place(Island::Vpn, from, to);
             }
             // The film that plays has a button of its own.
             Page::Look => (to.look, to.general.size, to.wallpaper.folder) = (c.look, c.general.size, c.wallpaper.folder),
@@ -390,6 +391,8 @@ pub enum Field {
     /// Search inside the Emoji picker (Win + .).
     Emoji,
     SettingsSearch,
+    /// Where the VPN shall go.
+    VpnSearch,
     /// The name for a new workspace, and another one for an old.
     SpaceName,
     /// The search among all apps, for those in the pill.
@@ -729,6 +732,7 @@ pub enum Act {
     GestureRecord(smooth_core::gestures::Gesture),
     /// Only show what the fingers do, without doing it.
     GestureTry,
+    Vpn(crate::vpn::VpnAct),
     /// One-click portable layout config export/import (bar, look, quick, folders, spaces).
     ExportLayout,
     ImportLayout,
@@ -1423,8 +1427,7 @@ pub struct State {
     pub net_top: Option<os::stats::NetApp>,
     /// Up to 5 active network-using apps, populated while the Network flyout is open.
     pub net_apps: Vec<os::stats::NetApp>,
-    /// Active Windows VPN tunnel status (event-driven, zero idle polling).
-    pub vpn: Option<os::system_tools::VpnStatus>,
+    pub vpn: crate::vpn::Vpn,
     /// Safe local fan/thermal sensors (optional LibreHardwareMonitor/FanControl localhost bridge, zero WinRing0).
     pub fans: Vec<os::system_tools::FanSensor>,
     /// True when the one-time `SmooveAdminHelper` scheduled task is ready (or running elevated).
@@ -1814,7 +1817,7 @@ impl State {
             top: vec![],
             net_top: None,
             net_apps: vec![],
-            vpn: None,
+            vpn: Default::default(),
             fans: vec![],
             admin_helper: false,
             stats_pill_hovered: false,
@@ -2714,6 +2717,12 @@ reversed = true
 slide = true
 [gestures.deeds]
 3-tap = "mute"
+[vpn]
+kind = "mullvad"
+look_up = true
+hide_address = false
+show_country = false
+favourites = [{ kind = "mullvad", place = { id = "se", name = "Sweden", code = "SE" } }]
 [general]
 language = "fr"
 name = "Ola"

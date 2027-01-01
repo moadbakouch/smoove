@@ -25,6 +25,7 @@ pub mod switcher;
 pub mod tour;
 pub mod update;
 pub mod voice;
+pub mod vpn;
 pub mod welcome;
 pub mod widgets;
 
@@ -132,6 +133,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(I::Spaces) => VIEW | LISTS | EDIT | ICONS,
         What::Widget(I::SmooveDrop | I::Camera | I::PhoneMirror | I::Shelf) => VIEW | EDIT | NET | ICONS,
         What::Widget(I::KeepAwake) => VIEW | EDIT | TIMER | CLOCK,
+        What::Island(I::Vpn) | What::Widget(I::Vpn) | What::Menu(Menu::Pill(I::Vpn)) => NET | VIEW | EDIT,
         What::Widget(_) => VIEW,
         What::FolderMenu(_) => VIEW | ICONS | APPS,
         What::Folders => VIEW | ICONS | APPS | EDIT,

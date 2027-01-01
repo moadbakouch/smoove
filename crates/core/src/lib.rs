@@ -55,6 +55,7 @@ pub mod toast;
 pub mod tray_menu;
 pub mod usage;
 pub mod voice;
+pub mod vpn;
 pub mod zones;
 
 pub use smooth_shapes::{color, geom, rect, Rect};

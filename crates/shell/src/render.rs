@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -690,6 +690,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             ];
             What::Folders
         }
+        "widget-vpn-off" | "widget-vpn-proton" => {
+            let proton = name == "widget-vpn-proton";
+            st.cfg.vpn.kind = Some(if proton { smooth_core::vpn::Kind::Proton } else { smooth_core::vpn::Kind::Nord });
+            if proton {
+                st.vpn.places.clear();
+                st.vpn.said = Some(smooth_core::vpn::Said { connected: true, server: String::new(), country: "Netherlands".into(), code: "NL".into() });
+            } else {
+                (st.vpn.said, st.vpn.places) = (None, smooth_core::vpn::all_countries());
+                st.vpn.error = tr("That did not work. Try it in the app itself.").into();
+            }
+            What::Widget(Island::Vpn)
+        }
         "widget-spaces-bringing" => {
             st.space_bringing = Some((1, 2, 4));
             What::Widget(Island::Spaces)
@@ -751,6 +763,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Widget(Island::Wallpaper)
             }
         }
+        "menu-vpn" => What::Menu(Menu::Pill(Island::Vpn)),
         "menu-spaces" => What::Menu(Menu::Pill(Island::Spaces)),
         "menu-home" => What::Menu(Menu::Home),
         "menu-pill" => What::Menu(Menu::Pill(Island::Cpu)),
@@ -888,6 +901,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.drafts.insert(Field::SettingsSearch, TextBox::new("color"));
             st.field = Some(Field::SettingsSearch);
             What::Settings(Page::General)
+        }
+        "settings-vpn" | "settings-fans" => {
+            (st.settings_focus, st.settings_focus_pending) = (Some(if name == "settings-vpn" { "VPN" } else { "Temperatures and fans" }), true);
+            What::Settings(Page::Tools)
         }
         "settings-gestures" => {
             use smooth_core::gestures::{Dir, Event, Gesture};
@@ -1415,6 +1432,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let disk = |letter, label: &str, free, total| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB };
     st.stats = os::stats::Stats { ready: true, cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
+    st.vpn = crate::vpn::Vpn::example();
     st.net_apps = [(r"C:\Program Files\BraveSoftware\brave.exe", 1.1e6, 6.4e4), (r"C:\Apps\Discord\Discord.exe", 2.1e5, 2.4e4), (r"C:\Apps\Spotify\Spotify.exe", 9e4, 4e3)]
         .map(|(exe, down, up)| os::stats::NetApp { exe: exe.into(), pids: vec![(4242, 1)], rate_bps: down + up, down, up })
         .into();

@@ -1177,6 +1177,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::GestureRecord(x) => self.record_gesture((self.st.gesture_keys != Some(x)).then_some(x)),
+            Act::Vpn(a) => self.vpn(a),
             Act::GestureTry => self.try_gestures(self.st.pad_try.is_none()),
             Act::KeysTry(a, k) => {
                 self.record_keys(Some(Recording { action: a, about: None }));
@@ -2512,7 +2513,7 @@ impl App {
                     self.act(Act::PhoneUnlockSend(serial), self.keyboard());
                 }
             }
-            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::FolderAppSearch => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Run | Field::Emoji | Field::SettingsSearch | Field::VpnSearch | Field::FolderAppSearch => {}
             Field::NoteReply(uid, idx) => {
                 if let Some(note) = self.st.note_by_uid(uid).cloned() {
                     let input_id = note.inputs.get(idx as usize).map(|i| i.id().to_string());

@@ -26,6 +26,7 @@ Everything Smoove remembers is in one folder, `%LOCALAPPDATA%\Smoove`. *Settings
 - **Local voice** (`voice`): optional on-device Whisper engine and speech models, downloaded only if you choose to enable local voice. Your microphone audio stays in RAM only while you speak and is never uploaded.
 - **Optional tools** (`tools`, `tools/phone-mirror`, `tools/bcu`, `phone-mirror.ico`): optional local binaries (`ffmpeg`, `scrcpy`, `adb`, Bulk Crap Uninstaller) extracted or downloaded privately into `%LOCALAPPDATA%\Smoove\tools` only when you use local media conversion, Android Phone Mirroring, or Deep Uninstall.
 - **Live wallpapers** (`tools/player`, `cache/films`): the video player that comes with Smoove, unpacked when you first use a video as wallpaper, and small pictures of your videos for the list. Your videos are only read, never copied or sent anywhere.
+- **VPN tunnels** (`tunnels`): copies of the WireGuard files you add to the VPN pill, with the keys in them. They stay on this PC.
 - **SmooveDrop & Admin Helper** (`smoovedrop.pem`, `admin-req.json`, `admin-res.json`): your local self-signed TLS certificate for LAN transfers, and temporary local handoff files used only while the optional one-time Admin Helper runs an allowlisted action.
 
 What you type into the search is never written to disk, unless you ask an AI with it.
@@ -44,6 +45,7 @@ Recent files and tasks shown in the menu of an app are read from Windows on the 
 - **Questions to an AI, only when you send one:** the question, and what was said before it in the same conversation, go to the program you chose, such as Codex, Claude Code or Gemini, with your own account and under their terms. Smoove adds no files and nothing else about you. Ollama and LM Studio answer on this PC, and Smoove does not offer the models of Ollama that run in its cloud.
 - **Local voice, only if you download the model:** Smoove downloads the open-source Whisper binary from GitHub and the chosen speech model from `huggingface.co` once into `%LOCALAPPDATA%\Smoove\voice`. Speech recognition then runs 100% offline on this PC.
 - **LAN Share (Beam):** transfers stay on your local Wi-Fi/LAN using the LocalSend v2 protocol; mobile store links (`apps.apple.com`, `play.google.com`, `localsend.org`) are encoded offline into QR codes and Smoove never contacts them.
+- **Your address with a VPN, only if you ask for it:** when you press *Look it up* in the VPN pill, or switch on that it happens by itself, Smoove asks `cloudflare.com` which address and country it sees. Nothing else is sent, and the answer is not saved.
 - **A report about a bug, only when you press Send:** what you wrote, the files you added, your name if you gave one, and the lines under *This goes along*. More about it below.
 
 ## Reports about bugs

@@ -123,6 +123,8 @@ mod tests {
             ("api.open-meteo.com", "Open-Meteo"),
             ("geocoding-api.open-meteo.com", "Open-Meteo"),
             ("smoove-reports.lucidlucid.workers.dev", "Cloudflare"),
+            ("www.cloudflare.com", "VPN pill"),
+            ("www.wireguard.com", "your browser"),
             ("localhost", "answer on this PC"),
             ("127.0.0.1", "answer on this PC"),
             // Opened in the browser: what is searched for, and where to get an AI.

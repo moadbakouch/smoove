@@ -2062,7 +2062,7 @@ impl App {
                 self.st.emoji_selected = 0;
                 self.dirty |= topic::VIEW;
             }
-            Field::SettingsSearch => self.dirty |= topic::VIEW,
+            Field::SettingsSearch | Field::VpnSearch => self.dirty |= topic::VIEW,
             Field::FolderName => {
                 if let Some(id) = self.st.folder_edit {
                     let t = self.st.draft(Field::FolderName).trim().to_string();

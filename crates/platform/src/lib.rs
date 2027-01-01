@@ -46,6 +46,7 @@ pub mod trackpad;
 pub mod tray;
 pub mod util;
 pub mod voice;
+pub mod vpn;
 pub mod wallpaper;
 pub mod web;
 pub mod winkey;

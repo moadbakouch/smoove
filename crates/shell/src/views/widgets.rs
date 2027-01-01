@@ -77,6 +77,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::SmooveDrop => (420.0, (PAD * 2.0 + super::smoovedrop::panel_height(st)).min(max)),
             Island::Camera => (420.0, (PAD * 2.0 + super::camera::PANEL_H).min(max)),
             Island::PhoneMirror => (420.0, (PAD * 2.0 + super::phone_mirror::panel_height(st)).min(max)),
+            Island::Vpn => (384.0, (PAD * 2.0 + super::vpn::height(st)).min(max).min(640.0)),
             Island::KeepAwake => (372.0, 224.0 + if st.keep_awake { 68.0 } else { 0.0 }),
             Island::Shelf => (420.0, (PAD * 2.0 + super::shelf::panel_height(st)).min(max)),
             _ => (300.0, 200.0),
@@ -219,8 +220,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Network => {
             let unit = st.cfg.qos.unit;
-            let right_lbl = match &st.vpn {
-                Some(v) => format!("{} · {}", v.provider, if st.net.name.is_empty() { tr("VPN") } else { &st.net.name }),
+            let right_lbl = match st.vpn.tunnels.first() {
+                Some(v) => format!("{} · {}", v.kind.name(), if st.net.name.is_empty() { tr("VPN") } else { &st.net.name }),
                 None => {
                     if st.net.name.is_empty() {
                         tr("Not connected").into()
@@ -305,6 +306,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Camera => super::camera::draw_panel(ui, a),
         Island::PhoneMirror => super::phone_mirror::draw_panel(ui, a),
         Island::Shelf => super::shelf::draw_panel(ui, a),
+        Island::Vpn => super::vpn::draw_panel(ui, a),
         Island::KeepAwake => {
             use smooth_core::shutdown as sd;
             title_settings(ui, &mut a, tr("Keep awake"), "", Some((Page::Tools, "Keep awake and File Shelf")));
@@ -1020,6 +1022,9 @@ pub fn body(ui: &mut Ui, w: &What) {
         }
         return;
     }
+    if *w == What::Widget(Island::Vpn) {
+        return super::vpn::body(ui);
+    }
     if *w == What::Widget(Island::Shelf) {
         return super::shelf::body(ui);
     }
@@ -1241,7 +1246,7 @@ mod app_media_tests {
             locked: false,
         });
         st.phone_wireless_open = true;
-        st.vpn = Some(smooth_platform::system_tools::VpnStatus { name: "Tailscale".into(), provider: "Tailscale".into() });
+        st.vpn = crate::vpn::Vpn::sample();
         st.fans.push(smooth_platform::system_tools::FanSensor { name: "CPU Fan".into(), rpm: Some(1240), temp_c: None });
         st.net_apps = vec![
             smooth_platform::stats::NetApp { exe: r"C:\Program Files\Brave\brave.exe".into(), pids: vec![(100, 1)], rate_bps: 5_000_000.0, down: 5_000_000.0, up: 0.0 },

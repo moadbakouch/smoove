@@ -37,6 +37,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    /// How fast the VPN is, while its panel is open.
+    Vpn,
+    VpnAddress,
     Minute,
     Second,
     /// The time until the PC shuts down.
@@ -839,7 +842,7 @@ impl App {
         a.sync_wake_listener();
         a.schedule_hidden_tip();
         a.sync_smoovedrop();
-        jobs::detect_vpn(&a.link);
+        crate::vpn::detect(&a.link);
         jobs::check_admin_helper(&a.link);
         if a.st.cfg.general.welcomed && !a.memory.migrated_hide_covered {
             a.memory.migrated_hide_covered = true;
@@ -1530,6 +1533,8 @@ impl App {
                     self.later(Tick::StageStripHide, rem);
                 }
             }
+            Tick::Vpn => self.vpn_tick(),
+            Tick::VpnAddress => self.vpn_look_up_later(),
             Tick::VoiceFrame => self.voice_tick(),
             Tick::HiddenTip => self.fire_hidden_tip(),
             Tick::BarPrompt => self.tick_bar_prompt(),
@@ -1927,7 +1932,7 @@ impl App {
             Msg::Net(n) => {
                 if st.net != n {
                     st.net = n;
-                    jobs::detect_vpn(&self.link);
+                    crate::vpn::detect(&self.link);
                     self.dirty |= topic::NET;
                 }
             }
@@ -2234,12 +2239,7 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
-            Msg::Vpn(vpn) => {
-                if self.st.vpn != vpn {
-                    self.st.vpn = vpn;
-                    self.dirty |= topic::NET | topic::VIEW;
-                }
-            }
+            Msg::Vpn(n) => self.vpn_news(n),
             Msg::Fans(fans) => {
                 if self.st.fans != fans {
                     self.st.fans = fans;
@@ -4126,6 +4126,7 @@ impl App {
                 self.sync_films();
             }
             What::Widget(Island::Ai) => jobs::limits(&self.link, &self.st.cfg.ai, true),
+            What::Widget(Island::Vpn) => self.vpn_opens(),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -4136,7 +4137,7 @@ impl App {
                 self.st.frozen_proc_order.clear();
                 self.st.frozen_net_order.clear();
                 if matches!(w, What::Widget(Island::Network)) {
-                    jobs::detect_vpn(&self.link);
+                    crate::vpn::detect(&self.link);
                 } else if matches!(w, What::Widget(Island::Cpu)) {
                     jobs::read_fans(&self.link);
                 }

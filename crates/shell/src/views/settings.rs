@@ -109,6 +109,7 @@ pub fn island_icon(i: Island) -> char {
         Island::PhoneMirror => g::PHONE,
         Island::KeepAwake => g::PLUG[1],
         Island::Shelf => g::FOLDER,
+        Island::Vpn => g::SHIELD,
     }
 }
 
@@ -132,6 +133,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::PhoneMirror => tr("Phone Mirroring"),
         Island::KeepAwake => tr("Keep awake"),
         Island::Shelf => tr("File Shelf"),
+        Island::Vpn => "VPN",
     }
 }
 
@@ -574,6 +576,10 @@ const ROW_ICONS: &[(&str, char)] = &[
     ("keep awake", g::PLUG[1]),
     ("file shelf", g::FOLDER),
     ("network speed", g::NETWORK),
+    ("vpn country", g::GLOBE),
+    ("vpn address", g::SEARCH),
+    ("vpn hide", g::HIDE),
+    ("vpn", g::SHIELD),
     ("dark light", g::MOON),
     ("glass blur", g::BLUR),
     ("glass opacity", g::BLUR),
@@ -1812,6 +1818,24 @@ fn rows(l: &mut List, p: Page) {
                 l.tags("network speed app rows two lines compact download upload")
                     .toggle(tr("Download and upload below each other"), tr("For each app in the Network pill"), cfg.qos.two_lines, |c| c.qos.two_lines ^= true);
             });
+            l.group("VPN", |l| {
+                let on = cfg.bar.order.contains(&Island::Vpn);
+                l.tags("vpn pill bar proton nord mullvad tailscale warp wireguard openvpn").switch(
+                    tr("VPN on the bar"),
+                    &super::vpn::told(st),
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Vpn) } else { c.bar.order.push(Island::Vpn) })),
+                );
+                l.tags("vpn country flag code pill").toggle(tr("Show the country in the pill"), "", cfg.vpn.show_country, |c| c.vpn.show_country ^= true);
+                l.tags("vpn address ip country look up exit cloudflare privacy").toggle(
+                    tr("Look up my address by itself"),
+                    tr("Asks Cloudflare each time a VPN connects, to show the address and country others see"),
+                    cfg.vpn.look_up,
+                    |c| c.vpn.look_up ^= true,
+                );
+                l.tags("vpn hide address ip stream cover")
+                    .toggle(tr("Keep the address covered"), tr("Until you click the eye, for streams and screenshots"), cfg.vpn.hide_address, |c| c.vpn.hide_address ^= true);
+            });
             l.group(tr("Deep Uninstaller"), |l| {
                 let installed = smooth_platform::bcu::bcu_console_path().is_some();
                 l.tags("bcu uninstall deep remove").badge_row(tr("Deep uninstall"), "", if installed { tr("Ready") } else { tr("Downloads on first use") });
@@ -2052,6 +2076,7 @@ fn rows(l: &mut List, p: Page) {
                         Island::PhoneMirror => "phone mirror scrcpy android screen",
                         Island::KeepAwake => "keep awake plug amphetamine sleep timer",
                         Island::Shelf => "file shelf boringnotch tray drag drop",
+                        Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
                         _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
@@ -3452,6 +3477,7 @@ mod tests {
             (Page::Devices, "Camera Mirror"),
             (Page::Tools, "Keep awake and File Shelf"),
             (Page::Tools, "Network display"),
+            (Page::Tools, "VPN"),
             (Page::Alerts, "Delivery and position"),
             (Page::Apps, "Place"),
             (Page::Apps, "Custom folders"),

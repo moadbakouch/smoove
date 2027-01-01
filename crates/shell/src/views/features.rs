@@ -283,6 +283,9 @@ pub fn all(st: &State) -> Vec<Feature> {
         f("keys", 3, g::KEYBOARD, tr("Press Win + 1 to 9"), tr("That app on the bar opens or comes forward. With Shift it opens another window, and with Alt its menu."), Scene::Keys(&["Win", "1"]))
             .page(Page::Keys)
             .keys(&["Win + 1…9", "Win + Shift + 1…9", "Win + Ctrl + 1…9", "Win + Alt + 1…9", "Win + Ctrl + Shift + 1…9"]),
+        f("vpn", 3, g::SHIELD, tr("Put your VPN on the bar"), tr("Connect, pick a country and see its speed. Right-click it for your favourites."), Scene::Menu(On::App))
+            .since(smooth_core::release::Version(2, 1, 0))
+            .page(Page::Tools),
         f("gestures", 3, g::TAP, tr("Swipe with three fingers"), tr("Switch desktops, open panels or press your own keys from the touchpad. Try every gesture in the settings first."), Scene::Scroll)
             .since(smooth_core::release::Version(2, 1, 0))
             .page(Page::Keys),

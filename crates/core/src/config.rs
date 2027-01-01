@@ -390,6 +390,7 @@ pub enum Island {
     PhoneMirror,
     KeepAwake,
     Shelf,
+    Vpn,
 }
 
 impl Island {
@@ -412,10 +413,11 @@ impl Island {
         Island::PhoneMirror,
         Island::KeepAwake,
         Island::Shelf,
+        Island::Vpn,
     ];
     /// Pills that only tell something. Each of them can turn into any other; the rest holds things of the user, or the bar
     /// needs it.
-    pub const INFO: [Island; 13] = [
+    pub const INFO: [Island; 14] = [
         Island::Memory,
         Island::Cpu,
         Island::Disk,
@@ -429,6 +431,7 @@ impl Island {
         Island::PhoneMirror,
         Island::KeepAwake,
         Island::Shelf,
+        Island::Vpn,
     ];
     pub fn info(self) -> bool {
         Self::INFO.contains(&self)
@@ -480,6 +483,7 @@ pub struct Config {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub wallpaper: crate::live::WallCfg,
     pub gestures: crate::gestures::GestureConfig,
+    pub vpn: crate::vpn::VpnCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1357,6 +1361,7 @@ impl Config {
             shortcuts: section(&t, "shortcuts"),
             wallpaper: section(&t, "wallpaper"),
             gestures: section(&t, "gestures"),
+            vpn: section(&t, "vpn"),
         };
         if !t.is_empty() {
             c.as_it_was(&t);

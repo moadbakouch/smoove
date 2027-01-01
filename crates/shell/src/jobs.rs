@@ -169,7 +169,7 @@ pub enum Msg {
     TtsDone,
     VoiceDevices(Vec<os::voice::AudioDevice>, Vec<os::voice::AudioDevice>),
     AdminHelperReady(bool),
-    Vpn(Option<os::system_tools::VpnStatus>),
+    Vpn(crate::vpn::VpnNews),
     Fans(Vec<os::system_tools::FanSensor>),
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
@@ -369,13 +369,6 @@ pub fn check_admin_helper(link: &Link) {
     let link = link.clone();
     thread("admin-check", move || {
         link.send(Msg::AdminHelperReady(os::admin_helper::is_installed()));
-    });
-}
-
-pub fn detect_vpn(link: &Link) {
-    let link = link.clone();
-    thread("vpn-detect", move || {
-        link.send(Msg::Vpn(os::system_tools::detect_active_vpn()));
     });
 }
 

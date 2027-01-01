@@ -218,7 +218,7 @@ impl App {
             SmooveDrop => self.act(Act::OpenInMainPill(HomeTab::SmooveDrop), at),
             Phone => self.act(Act::OpenInMainPill(HomeTab::Phone), at),
             Notifications => {
-                let on_bar = self.st.cfg.alerts.center != NotesPlace::Home && self.st.cfg.bar.order.contains(&Island::Notifications);
+                let on_bar = self.st.cfg.alerts.center != NotesPlace::Home && self.st.on_a_bar(Island::Notifications);
                 let what = if on_bar { What::Notifications } else { What::Home };
                 self.open(what, Some(here), None);
             }

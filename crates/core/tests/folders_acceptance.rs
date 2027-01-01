@@ -304,7 +304,7 @@ fn bar_edge_menu_direction_and_screen_clamping() {
 #[test]
 fn config_bar_order_and_backwards_compatibility() {
     let default_bar = Bar::default();
-    assert!(default_bar.order.contains(&Island::Folders));
+    assert!(default_bar.face.order.contains(&Island::Folders));
     assert!(Island::ALL.contains(&Island::Folders));
     assert!(!Island::Folders.fixed());
 
@@ -321,9 +321,9 @@ order = ["disk", "memory", "cpu", "status", "pill", "notifications", "apps", "ai
 edge = "bottom"
 "#;
     let legacy = Config::parse(legacy_toml);
-    assert!(!legacy.bar.order.contains(&Island::Folders));
+    assert!(!legacy.bar.face.order.contains(&Island::Folders));
     for required in [Island::Status, Island::Pill, Island::Notifications, Island::Apps] {
-        assert!(legacy.bar.order.contains(&required));
+        assert!(legacy.bar.face.order.contains(&required));
     }
 }
 

@@ -232,7 +232,7 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
-        What::Folded => (bar::pill_h(st), bar::pill_h(st)),
+        What::Folded => (bar::pill_h(st, ctx.monitor), bar::pill_h(st, ctx.monitor)),
         What::Home => home::size(st, ctx),
         What::PillApps | What::BarApps => home::choose_size(ctx),
         What::StartApps => start::choose_size(ctx),

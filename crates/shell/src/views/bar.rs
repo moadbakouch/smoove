@@ -70,6 +70,8 @@ struct Flow<'u, 'a, 'p> {
     room: Option<f32>,
     /// The room for one app.
     slot: f32,
+    /// The screen.
+    on: isize,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     /// The width of the part that gives way. `natural`: what it would like; `grows`: takes more too.
@@ -103,21 +105,21 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
 }
 
-pub fn pill_in_apps(st: &State) -> bool {
-    !st.cfg.bar.order.contains(&Island::Pill)
+pub fn pill_in_apps(st: &State, on: isize) -> bool {
+    !st.face(on).order.contains(&Island::Pill)
 }
-pub fn pill_h(st: &State) -> f32 {
-    if pill_in_apps(st) {
+pub fn pill_h(st: &State, on: isize) -> f32 {
+    if pill_in_apps(st, on) {
         H
     } else {
-        (PILL_H * st.cfg.bar.pill_size).round()
+        (PILL_H * st.face(on).pill_size).round()
     }
 }
-pub fn inline_pill_width(st: &State, sh: &Shared) -> f32 {
-    if !pill_in_apps(st) {
+pub fn inline_pill_width(st: &State, sh: &Shared, on: isize) -> f32 {
+    if !pill_in_apps(st, on) {
         return 0.0;
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, room: None, slot: SLOT };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, room: None, slot: SLOT, on };
     inline_pill(&mut f, st);
     f.x.ceil()
 }
@@ -128,7 +130,7 @@ fn app_slots(st: &State, monitor: isize, shown: usize) -> usize {
 }
 /// How wide the pill of the apps is when it was made as wide as `want` and `shown` of them have room.
 pub fn apps_width(st: &State, sh: &Shared, monitor: isize, shown: usize, want: f32) -> f32 {
-    let (fixed, slots) = (10.0 + inline_pill_width(st, sh), app_slots(st, monitor, shown) as f32);
+    let (fixed, slots) = (10.0 + inline_pill_width(st, sh, monitor), app_slots(st, monitor, shown) as f32);
     want.min(fixed + slots * WIDE_SLOT).max(fixed + slots * SLOT)
 }
 /// What a pill can be resized to by its edges: the least, what it takes by itself, and the most.
@@ -137,9 +139,9 @@ pub fn widths(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32, f32) {
         let all = st.dock_on(ctx.monitor).len();
         return (apps_width(st, sh, ctx.monitor, 0, 0.0), apps_width(st, sh, ctx.monitor, all, 0.0), apps_width(st, sh, ctx.monitor, all, f32::MAX));
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: None, slot: SLOT };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: None, slot: SLOT, on: ctx.monitor };
     island(&mut f, st, ctx, i);
-    (least_pill(st, sh), f.x.ceil(), smooth_core::config::PILL_WIDTH.1)
+    (least_pill(st, sh, ctx.monitor), f.x.ceil(), smooth_core::config::PILL_WIDTH.1)
 }
 /// Natural vertical length of `Island::Apps` for `count` visible apps (ignoring manual `apps_width`).
 pub fn natural_vertical_apps_len(st: &State, monitor: isize, count: usize) -> f32 {
@@ -168,8 +170,8 @@ pub fn natural_vertical_len(st: &State, ctx: Ctx, i: Island) -> f32 {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    if st.cfg.bar.edge.vertical() {
-        let thick = pill_h(st).max(H);
+    if st.face(ctx.monitor).edge.vertical() {
+        let thick = pill_h(st, ctx.monitor).max(H);
         let len = match i {
             Island::Apps => natural_vertical_apps_len(st, ctx.monitor, ctx.apps),
             Island::Folders => {
@@ -183,8 +185,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
             }
             Island::Pill => {
                 let nat = side_len(&st.pill());
-                if st.cfg.bar.pill_width > 0.0 {
-                    st.cfg.bar.pill_width.clamp(54.0, 260.0).max(nat)
+                if st.face(ctx.monitor).pill_width > 0.0 {
+                    st.face(ctx.monitor).pill_width.clamp(54.0, 260.0).max(nat)
                 } else {
                     nat
                 }
@@ -194,23 +196,23 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
         };
         return (thick, len);
     }
-    let h = if i == Island::Pill { pill_height(st) } else { H };
-    if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
-        return (fixed_pill(st, sh, st.cfg.bar.pill_width).2, h);
+    let h = if i == Island::Pill { pill_height(st, ctx.monitor) } else { H };
+    if i == Island::Pill && st.face(ctx.monitor).pill_width > 0.0 {
+        return (fixed_pill(st, sh, ctx.monitor, st.face(ctx.monitor).pill_width).2, h);
     }
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None, slot: SLOT };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, room: None, slot: SLOT, on: ctx.monitor };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
 /// The least a pill of a chosen width can do with, on a screen too narrow for more.
-pub fn least_pill(st: &State, sh: &Shared) -> f32 {
-    fixed_pill(st, sh, smooth_core::config::PILL_WIDTH.0).2
+pub fn least_pill(st: &State, sh: &Shared, on: isize) -> f32 {
+    fixed_pill(st, sh, on, smooth_core::config::PILL_WIDTH.0).2
 }
 /// A pill as wide as `want`: where its content starts, what is left for the part that
 /// gives way, and the width. Only what cannot be made shorter makes it wider.
-fn fixed_pill(st: &State, sh: &Shared, want: f32) -> (f32, f32, f32) {
+fn fixed_pill(st: &State, sh: &Shared, on: isize, want: f32) -> (f32, f32, f32) {
     let with = |room| {
-        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room), slot: SLOT };
+        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: PILL_H, room: Some(room), slot: SLOT, on };
         pill(&mut f, st);
         f.x.ceil()
     };
@@ -218,21 +220,21 @@ fn fixed_pill(st: &State, sh: &Shared, want: f32) -> (f32, f32, f32) {
     let w = with(room);
     (((want - w) / 2.0).max(0.0).floor(), room, w.max(want))
 }
-fn pill_height(st: &State) -> f32 {
+fn pill_height(st: &State, on: isize) -> f32 {
     match st.pill() {
-        Pill::Toast => (62.0 * st.cfg.bar.pill_size).round(),
-        _ => pill_h(st),
+        Pill::Toast => (62.0 * st.face(on).pill_size).round(),
+        _ => pill_h(st, on),
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
-    if let Some(whole) = whole(st, i) {
+    if let Some(whole) = whole(st, i, ctx.monitor) {
         let a = ui.p.area();
         let round = super::radius(st, &What::Island(i), a.h);
         let s = ui.spot(a, &whole.0, 0.0, whole.1);
         s.glow = Some(round);
-        s.alt = Act::Open(What::Menu(super::menu::of(st, i)));
+        s.alt = Act::Open(What::Menu(super::menu::of(st, i, ctx.monitor)));
         if i == Island::Folders && !st.cfg.bar.icon_hover {
             s.glow = None;
         }
@@ -245,19 +247,19 @@ pub fn draw(ui: &mut Ui, i: Island) {
             draw_pill_timer_border(ui, a, round);
         }
     }
-    if st.cfg.bar.edge.vertical() {
+    if st.face(ctx.monitor).edge.vertical() {
         draw_vertical(ui, i);
         return;
     }
-    let (x, room) = if i == Island::Pill && st.cfg.bar.pill_width > 0.0 {
+    let (x, room) = if i == Island::Pill && st.face(ctx.monitor).pill_width > 0.0 {
         // It may have got less than the settings say.
-        let (x, room, _) = fixed_pill(st, sh, st.cfg.bar.pill_width.min(ui.p.area().w));
+        let (x, room, _) = fixed_pill(st, sh, ctx.monitor, st.face(ctx.monitor).pill_width.min(ui.p.area().w));
         (x, Some(room))
     } else {
         (0.0, None)
     };
     let slot = SLOT;
-    island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot }, st, ctx, i);
+    island(&mut Flow { ui: Some(ui), sh, c, x, h, room, slot, on: ctx.monitor }, st, ctx, i);
 }
 
 /// What the pill tells on the side of the screen, in a narrow column. `false`: nothing at the moment.
@@ -357,7 +359,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 s.tip = Some(tr("Choose apps").into());
             }
             let n = dock.len().min(ctx.apps);
-            let on_right = st.cfg.bar.edge == smooth_core::config::Edge::Right;
+            let on_right = st.face(ctx.monitor).edge == smooth_core::config::Edge::Right;
             for t in &dock[..n] {
                 let r = a.cut_top(SLOT);
                 let name = st.app_name(&t.id);
@@ -522,7 +524,7 @@ fn draw_vertical(ui: &mut Ui, i: Island) {
                 }
             } else if !side_pill(ui, a) {
                 // Start has the house already, if it is there.
-                if st.cfg.bar.order.contains(&Island::Apps) {
+                if st.face(ctx.monitor).order.contains(&Island::Apps) {
                     ui.p.circle(a.cx(), a.cy(), 4.5, c.accent);
                 } else {
                     let icon = a.center(26.0, 26.0);
@@ -676,7 +678,7 @@ fn detail(st: &State, i: Island) -> String {
 }
 
 /// Islands that are one big button: what they are called and what they open.
-fn whole(st: &State, i: Island) -> Option<(String, Act)> {
+fn whole(st: &State, i: Island, on: isize) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
         Island::Pill => Some(match st.pill() {
@@ -707,14 +709,14 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Fans => w("Temperatures and fans"),
         Island::Shelf => w("File Shelf"),
         Island::Folders if st.folders.is_empty() => Some((tr("App folders").to_string(), Act::Open(What::Folders))),
-        Island::Folders => only_folder(st).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
+        Island::Folders => only_folder(st, on).map(|f| (folder_name(f).to_string(), Act::Toggle(What::FolderMenu(f.id)))),
         Island::Status | Island::Apps => None,
     }
 }
 /// The folder on the bar, if there is just one. Then the whole island stands for it.
-pub fn only_folder(st: &State) -> Option<&smooth_core::folders::Folder> {
+pub fn only_folder(st: &State, on: isize) -> Option<&smooth_core::folders::Folder> {
     let mut all = smooth_core::folders::inside(&st.folders, 0);
-    all.next().filter(|_| all.next().is_none() && st.cfg.bar.order.contains(&Island::Folders))
+    all.next().filter(|_| all.next().is_none() && st.face(on).order.contains(&Island::Folders))
 }
 fn folder_name(f: &smooth_core::folders::Folder) -> &str {
     if f.name.trim().is_empty() {
@@ -1171,7 +1173,7 @@ fn folders(f: &mut Flow, st: &State) {
         });
         return;
     }
-    let alone = only_folder(st).is_some();
+    let alone = only_folder(st, f.on).is_some();
     f.gap(5.0);
     for (idx, folder) in smooth_core::folders::inside(&st.folders, 0).enumerate() {
         if idx > 0 {
@@ -1297,7 +1299,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
         });
     }
-    if pill_in_apps(st) {
+    if pill_in_apps(st, ctx.monitor) {
         inline_pill(f, st);
     }
     f.gap(5.0);
@@ -1433,7 +1435,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
             }
         }
         Pill::Shot => {
-            if let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) {
+            if let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st, f.on)?))) {
                 f.gap(4.0);
                 f.add(place.w, |ui, r| {
                     let r = r.center(place.w, place.h);
@@ -1478,7 +1480,7 @@ fn inline_pill(f: &mut Flow, st: &State) {
         }
     }
     let end_x = f.x;
-    if let (Some(ui), Some((label, act))) = (&mut f.ui, whole(st, Island::Pill)) {
+    if let (Some(ui), Some((label, act))) = (&mut f.ui, whole(st, Island::Pill, f.on)) {
         let r = rect(start_x, 3.0, (end_x - start_x).max(28.0), f.h - 6.0);
         let s = ui.spot(r, &label, (r.h / 2.0).min(14.0), act);
         s.alt = Act::Open(What::Menu(super::menu::main_pill(st)));
@@ -1519,12 +1521,12 @@ pub fn music_color(st: &State) -> Color {
 }
 
 /// Where the picture of a screenshot sits in the pill.
-pub fn shot_place(st: &State) -> Option<Rect> {
+pub fn shot_place(st: &State, on: isize) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let s = if pill_in_apps(st) { 0.82 } else { st.cfg.bar.pill_size };
+    let s = if pill_in_apps(st, on) { 0.82 } else { st.face(on).pill_size };
     let sh = (SHOT_H * s).round();
     let w = (sh * p.w as f32 / p.h.max(1) as f32).clamp(sh, (64.0 * s).round()).round();
-    Some(rect(SHOT_GAP, ((pill_h(st) - sh) / 2.0).round(), w, sh))
+    Some(rect(SHOT_GAP, ((pill_h(st, on) - sh) / 2.0).round(), w, sh))
 }
 
 fn pill(f: &mut Flow, st: &State) {
@@ -1558,13 +1560,13 @@ fn pill(f: &mut Flow, st: &State) {
 }
 /// The small arrow that folds a floating bar.
 fn fold_away(f: &mut Flow, st: &State, back: f32) {
-    if !st.floating() || st.cfg.bar.folded {
+    if !st.floating(f.on) || st.face(f.on).folded {
         return;
     }
     // The end of the pill has room to spare.
     f.x -= back;
     f.add(24.0, |ui, r| {
-        let glyph = match ui.st.cfg.bar.edge {
+        let glyph = match ui.st.face(ui.ctx.monitor).edge {
             smooth_core::config::Edge::Bottom => g::DOWN,
             smooth_core::config::Edge::Top => g::UP,
             smooth_core::config::Edge::Left => g::LEFT,
@@ -1589,7 +1591,7 @@ pub fn folded(ui: &mut Ui) {
 }
 fn face(f: &mut Flow, st: &State) {
     let c = f.c;
-    let s = st.cfg.bar.pill_size;
+    let s = st.face(f.on).pill_size;
     match st.pill() {
         Pill::Idle => {
             f.gap(18.0);
@@ -1723,7 +1725,7 @@ fn face(f: &mut Flow, st: &State) {
             f.gap((12.0 * s).round());
         }
         Pill::Shot => {
-            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
+            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st, f.on)?))) else { return };
             f.gap(SHOT_GAP);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);

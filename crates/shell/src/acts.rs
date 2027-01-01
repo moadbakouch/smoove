@@ -43,7 +43,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p, at.monitor) != Some(i))) {
                     self.close(false);
                 }
                 // Preserve the open menu's anchor when morphing into a submenu or going back so the glass box glides cleanly in place.
@@ -1620,7 +1620,7 @@ impl App {
             Act::BarPromptKeep => self.bar_prompt_keep(),
             Act::BarPromptChoose => self.bar_prompt_choose(),
             Act::Fold => {
-                self.fold();
+                self.fold(at.monitor);
                 self.long(Habit::Fold);
             }
             Act::SearchHere => self.search_here(""),
@@ -1758,11 +1758,7 @@ impl App {
                 self.stage_unfinished();
             }
             Act::SpacesShowOnBar => {
-                self.set(|c| {
-                    if !c.bar.order.contains(&smooth_core::config::Island::Spaces) {
-                        c.bar.order.push(smooth_core::config::Island::Spaces);
-                    }
-                });
+                self.put_on_bar(Island::Spaces);
             }
             Act::FolderPage(page) => {
                 self.st.folder_page = page;
@@ -1805,13 +1801,8 @@ impl App {
                     smooth_core::folders::set_parent(&mut self.st.folders, id, parent);
                     smooth_core::folders::set_layout(&mut self.st.folders, id, layout, cols, rows);
                 }
-                if !self.st.cfg.bar.order.contains(&smooth_core::config::Island::Folders) {
-                    self.set(|c| {
-                        if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
-                            let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
-                            c.bar.order.insert(pos, smooth_core::config::Island::Folders);
-                        }
-                    });
+                if !self.st.on_a_bar(Island::Folders) {
+                    self.put_on_bar(Island::Folders);
                 }
                 if !self.folders_open() {
                     self.open(What::Folders, Some(at.monitor), None);
@@ -1825,14 +1816,7 @@ impl App {
                 self.set_field(Some(Field::FolderName));
                 self.folders_changed();
             }
-            Act::FoldersShowOnBar => {
-                self.set(|c| {
-                    if !c.bar.order.contains(&smooth_core::config::Island::Folders) {
-                        let pos = c.bar.order.iter().position(|i| *i == smooth_core::config::Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
-                        c.bar.order.insert(pos, smooth_core::config::Island::Folders);
-                    }
-                });
-            }
+            Act::FoldersShowOnBar => self.put_on_bar(Island::Folders),
             Act::FolderSelect(id) => {
                 if self.st.field == Some(Field::FolderName) {
                     self.commit_field();
@@ -2143,22 +2127,38 @@ impl App {
             wins::activate(w);
         }
     }
+    /// A pill for the bar of the screen in use, unless it is there.
+    fn put_on_bar(&mut self, i: Island) {
+        let name = self.st.my_screen();
+        self.set(|c| c.bar.on_mut(&name).put(i));
+    }
+    /// Change the bar the settings are showing.
+    pub fn set_bar(&mut self, f: impl Fn(&mut smooth_core::config::Face)) {
+        let name = self.st.bar_of.clone();
+        self.set(|c| f(c.bar.on_mut(&name)));
+    }
     fn switch_pill(&mut self, a: Island, b: Island, monitor: isize) {
         // The menu may have been open for a while: whoever has gone from the bar since stays away.
-        if !self.st.cfg.bar.clone().switch(a, b) {
+        if !self.st.face(monitor).clone().switch(a, b) {
             return;
         }
         if matches!(self.panel(), Some(What::Widget(i)) if *i == a || *i == b) {
             self.close(false);
         }
-        if let Some(ctx) = self.screen(monitor).map(|s| s.ctx).filter(|_| self.st.cfg.bar.free) {
+        if let Some(ctx) = self.screen(monitor).map(|s| s.ctx).filter(|_| self.st.face(monitor).free) {
             crate::layout::settle(&mut self.st, &self.gfx.shared, ctx);
         }
+        let name = self.st.screen_name(monitor).to_string();
         self.set(|c| {
-            c.bar.switch(a, b);
+            c.bar.on_mut(&name).switch(a, b);
         });
+        // The others that have the same bar, too.
+        let own = self.st.cfg.bar.screens.contains_key(&name);
         for s in &mut self.screens {
-            s.rename(a, b);
+            let same = if own { s.m.id == monitor } else { !self.st.cfg.bar.screens.contains_key(self.st.screen_name(s.m.id)) };
+            if same {
+                s.rename(a, b);
+            }
         }
         // What was under the pointer or had the focus goes by its new name.
         for slot in self.hover.iter_mut().map(|h| &mut h.1).chain(self.focus.iter_mut().map(|f| &mut f.1)) {

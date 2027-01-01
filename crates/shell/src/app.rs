@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::glass::Shape;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{AlertPlace, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, NotesPlace, Seat, Theme};
+use smooth_core::config::{AlertPlace, Config, Edge, Face, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, NotesPlace, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -865,8 +865,8 @@ impl App {
         if a.st.cfg.general.welcomed && !a.memory.migrated_hide_covered {
             a.memory.migrated_hide_covered = true;
             let _ = smooth_core::store::save(&crate::update::memory_file(), &a.memory);
-            if a.st.cfg.bar.hide == Hide::Always {
-                a.st.cfg.bar.hide = Hide::Covered;
+            if a.st.cfg.bar.face.hide == Hide::Always {
+                a.st.cfg.bar.face.hide = Hide::Covered;
                 a.unsaved.config = true;
                 a.after(Tick::Save, 400);
                 a.notify_self(
@@ -1061,7 +1061,7 @@ impl App {
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let hovering_dl = matches!(self.panel(), Some(What::Windows(id)) if self.st.download_info(id).is_some());
         let any_marks = self.st.cfg.bar.marks && self.has_active_progress();
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured) || hovering_dl || any_marks;
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.faces().any(|f| f.order.iter().any(measured)) || hovering_dl || any_marks;
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: processor load and top-CPU need two fresh looks.
             self.after(
@@ -1092,7 +1092,7 @@ impl App {
             self.after(Tick::Second, 1000);
         }
         // Seconds cost a picture each, so only while somebody can see them.
-        let seen = self.st.cfg.general.seconds && self.visible && !self.game && bar && self.st.cfg.bar.order.contains(&Island::Status) && self.screens.iter().any(|s| s.side == Side::Here);
+        let seen = self.st.cfg.general.seconds && self.visible && !self.game && bar && self.screens.iter().any(|s| s.side == Side::Here && self.st.face(s.m.id).order.contains(&Island::Status));
         if !seen {
             self.cancel(Tick::Clock);
         } else if !self.waiting(Tick::Clock) {
@@ -1130,7 +1130,7 @@ impl App {
         let hidden_edge = self.visible
             && !self.game
             && !self.run.hands_off
-            && ((!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch());
+            && (self.screens.iter().any(|s| s.side != Side::Here && !self.st.floating(s.m.id) && !self.played.contains(&s.m.id)) || self.stage_needs_edge_watch());
         if hidden_edge && !self.waiting(Tick::Edge) {
             self.watch_edge();
         } else if !hidden_edge {
@@ -1274,11 +1274,11 @@ impl App {
                     self.stage_check_edge();
                     let button_down = win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON) || win::down(windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON);
                     let (cx, cy) = self.pointer();
-                    let hit_id = if button_down || self.st.floating() {
+                    let hit_id = if button_down {
                         None
                     } else {
                         self.screens.iter().find_map(|s| {
-                            if s.side == Side::Here || self.played.contains(&s.m.id) || !self.at_edge(s) {
+                            if s.side == Side::Here || self.st.floating(s.m.id) || self.played.contains(&s.m.id) || !self.at_edge(s) {
                                 return None;
                             }
                             let (ux, uy) = s.point(cx - s.m.x, cy - s.m.y);
@@ -1291,7 +1291,7 @@ impl App {
                     if let Some(id) = hit_id {
                         self.reveal_on(id);
                     }
-                    let want_more = (!self.st.floating() && self.screens.iter().any(|s| s.side != Side::Here && !self.played.contains(&s.m.id))) || self.stage_needs_edge_watch();
+                    let want_more = self.screens.iter().any(|s| s.side != Side::Here && !self.st.floating(s.m.id) && !self.played.contains(&s.m.id)) || self.stage_needs_edge_watch();
                     if want_more && hit_id.is_none() {
                         self.watch_edge();
                     }
@@ -1482,7 +1482,7 @@ impl App {
                 if !self.game && self.st.net.online {
                     jobs::limits(&self.link, &self.st.cfg.ai, false);
                 }
-                self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+                self.after(Tick::Limits, if self.st.on_a_bar(Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() && self.waits.is_none() {
@@ -2701,8 +2701,12 @@ impl App {
         jobs::wallpaper(&self.link, self.reels.asked.get(), main, v);
     }
 
+    /// Is something the same on the bar of every screen that is there?
+    fn same_bars<T: PartialEq>(&self, was: &Config, now: &Config, of: impl Fn(&Face) -> T) -> bool {
+        of(&was.bar.face) == of(&now.bar.face) && self.st.named.iter().all(|(_, n)| of(was.bar.on(n)) == of(now.bar.on(n)))
+    }
     fn has_bar(&self, n: usize) -> bool {
-        self.st.cfg.bar.all_screens || self.screens.get(n).is_some_and(|s| s.m.primary) || n == 0
+        self.screens.get(n).is_some_and(|s| self.st.has_bar(s.m.id))
     }
 
     fn stage_enabled_on(&self, m: &util::Monitor) -> bool {
@@ -2722,6 +2726,7 @@ impl App {
         self.st.monitors = mons.clone();
         self.st.monitor_count = mons.len().max(1);
         self.st.primary_monitor = mons.iter().find(|m| m.primary).or_else(|| mons.first()).map_or(0, |m| m.id);
+        self.st.named = mons.iter().map(|m| (m.id, util::monitor_details(m).1)).collect();
         for m in mons {
             let mut s = Overlay::new(&self.gfx, &self.st, &m)?;
             if let Some(o) = old.iter().find(|o| o.m == s.m) {
@@ -2877,7 +2882,7 @@ impl App {
         let start = on && g.win_key && plain_win_start && (!game || games.start_key);
         winkey::want(on && locked || start, self.link.post(Msg::Key));
         let voice_on = crate::voice_ctrl::voice_unlocked(&self.st) && self.st.cfg.voice.enabled;
-        let now = shortcuts::Now { game, floating: self.st.floating(), voice: voice_on };
+        let now = shortcuts::Now { game, floating: self.st.any_floating(), voice: voice_on };
         let mut list = if on { shortcuts::table(&self.st.cfg, now) } else { vec![] };
         list.retain(|x| x.1 != shortcuts::Action::Start || !(game && locked));
         // While a game is focused, all of these stay off except for the Start key and Alt+Tab if enabled.
@@ -2962,14 +2967,16 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        let need_follow = c.bar.hide == Hide::Covered || (c.bar.stage.enabled && c.bar.stage.hide == smooth_core::config::StageHide::Auto);
+        let need_follow = self.st.faces().any(|f| f.hide == Hide::Covered) || (c.bar.stage.enabled && c.bar.stage.hide == smooth_core::config::StageHide::Auto);
         wins::set_follow(!self.game && need_follow);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = c.general.replace_taskbar && !self.run.trial;
         for n in 0..self.screens.len() {
             let has_bar = self.has_bar(n);
             let s = &mut self.screens[n];
             let blocked_here = self.game || self.played.contains(&s.m.id) || self.covered.contains(&s.m.id);
-            s.reserve(&self.st, on && has_bar && !blocked_here);
+            let f = self.st.face(s.m.id);
+            let keeps = f.reserve_space && f.hide == Hide::Never;
+            s.reserve(&self.st, on && keeps && has_bar && !blocked_here);
         }
     }
 
@@ -3195,7 +3202,7 @@ impl App {
         self.reached.clear();
         for s in &self.screens {
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
+            if self.st.face(s.m.id).hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // Determine whether a fullscreen window is genuinely ON TOP of this screen (never let a borderless
@@ -3387,16 +3394,17 @@ impl App {
             }
         }
     }
-    /// Fold a floating bar into its button, or bring it back.
-    pub fn fold(&mut self) {
-        if !self.st.floating() {
+    /// Fold the floating bar of a screen into its button, or bring it back.
+    pub fn fold(&mut self, on: isize) {
+        if !self.st.floating(on) {
             return;
         }
-        let folded = !self.st.cfg.bar.folded;
+        let folded = !self.st.face(on).folded;
         if folded {
             self.close(true);
         }
-        self.set(|c| c.bar.folded = folded);
+        let name = self.st.screen_name(on).to_string();
+        self.set(|c| c.bar.on_mut(&name).folded = folded);
     }
     /// The pointer has called the bar on this screen.
     pub fn reveal_on(&mut self, id: isize) {
@@ -3476,9 +3484,9 @@ impl App {
             // While somebody chooses how it should look, it can be seen.
             let shown = has_bar && matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_)));
             // Folded by hand; the edge does not bring it back, and it leaves from under the pointer.
-            let floating = has_bar && self.st.floating();
-            let folded = floating && self.st.cfg.bar.folded && !shown;
-            let away = !has_bar || full || folded || !shown && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
+            let floating = has_bar && self.st.floating(id);
+            let folded = floating && self.st.face(id).folded && !shown;
+            let away = !has_bar || full || folded || !shown && (self.st.face(id).hide == Hide::Always || self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
             if has_bar && away && !full && !floating && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
                 self.revealed = Some(id);
@@ -3492,7 +3500,7 @@ impl App {
             // The card of a screenshot is the pill still, and the rest of the bar stays away.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill while it is pointed at.
-            let home = crate::overlay::home_island(&self.st);
+            let home = crate::overlay::home_island(&self.st, id);
             let pointed = has_bar && s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(i), _)) if w == s.input && i == home);
             let side = Side::of(Scene {
                 away,
@@ -3540,7 +3548,7 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(match self.st.cfg.bar.edge {
+        (util::monitor_at(x, y) == s.m.id).then_some(match self.st.face(s.m.id).edge {
             Edge::Bottom => s.m.y + s.m.h - y,
             Edge::Top => y - s.m.y,
             Edge::Left => x - s.m.x,
@@ -3550,7 +3558,7 @@ impl App {
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| if self.st.cfg.bar.edge.vertical() { s.point(0, y - s.m.y).1 } else { s.point(x - s.m.x, 0).0 })
+        (util::monitor_at(x, y) == s.m.id).then(|| if self.st.face(s.m.id).edge.vertical() { s.point(0, y - s.m.y).1 } else { s.point(x - s.m.x, 0).0 })
     }
     /// Look again soon whether the pointer wants the bar.
     fn watch_edge(&mut self) {
@@ -3573,7 +3581,7 @@ impl App {
         self.depth(s).is_some_and(|d| (d as f32) <= lim)
     }
     fn near(&self, s: &Overlay) -> bool {
-        let zone = (crate::layout::strip(&self.st) + 14.0) * s.scale;
+        let zone = (crate::layout::strip(&self.st, s.m.id) + 14.0) * s.scale;
         self.depth(s).is_some_and(|d| (d as f32) < zone)
     }
 
@@ -3874,14 +3882,14 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
-        let home = crate::overlay::home_island(&self.st);
+        let home = crate::overlay::home_island(&self.st, monitor);
         let island = match &what {
             What::Widget(i) => *i,
             What::Notifications => Island::Notifications,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Windows(_) => Island::Apps,
             What::FolderMenu(_) => Island::Folders,
-            What::Start | What::StartApps if crate::overlay::start_over_apps(&self.st) => Island::Apps,
+            What::Start | What::StartApps if crate::overlay::start_over_apps(&self.st, monitor) => Island::Apps,
             _ => home,
         };
         let from = from.or_else(|| {
@@ -4390,7 +4398,7 @@ impl App {
     /// Open a context menu anchored near the Start button (or bottom-left of the screen) for `Win + X`.
     pub fn open_menu_at_start(&mut self, menu: Menu, monitor: isize) {
         let (x, y) = if let Some(s) = self.screens.number_of(monitor).map(|n| &self.screens[n]) {
-            let edge_y = if self.st.cfg.bar.edge == Edge::Top { 64.0 } else { (s.m.h as f32 / s.scale) - 64.0 };
+            let edge_y = if self.st.face(monitor).edge == Edge::Top { 64.0 } else { (s.m.h as f32 / s.scale) - 64.0 };
             (28.0, edge_y)
         } else {
             (28.0, 600.0)
@@ -4517,7 +4525,6 @@ impl App {
         // Stage Manager live drag-back-to-strip feedback (auto-reveals occluded strip + glowing drop zone!).
         // Never draw drop-zone overlay or reveal strip during a border resize or over a fullscreen/borderless game!
         if want_stage && !shift && !is_resize {
-            let side = self.st.cfg.bar.effective_stage_side();
             let hit = self
                 .screens
                 .iter()
@@ -4531,13 +4538,14 @@ impl App {
                 })
                 .and_then(|s| {
                     let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
+                    let side = self.st.stage_side(s.m.id);
                     let dist = match side {
                         smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
                         smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
                     };
-                    (dist <= sw).then(|| (s.m.clone(), s.show, sw, s.scale))
+                    (dist <= sw).then(|| (s.m.clone(), s.show, sw, s.scale, side))
                 });
-            if let Some((m, bar_hwnd, sw, scale)) = hit {
+            if let Some((m, bar_hwnd, sw, scale, side)) = hit {
                 let pad_x = (14.0 * scale).round();
                 let pad_y = (64.0 * scale).round();
                 let zx = match side {
@@ -4632,7 +4640,7 @@ impl App {
                     })
                     .and_then(|s| {
                         let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-                        let dist = match self.st.cfg.bar.effective_stage_side() {
+                        let dist = match self.st.stage_side(s.m.id) {
                             smooth_core::config::StageSide::Left => (cx - s.m.x) as f32,
                             smooth_core::config::StageSide::Right => (s.m.x + s.m.w - cx) as f32,
                         };
@@ -4984,7 +4992,7 @@ impl App {
                             self.screens.iter().find(|s| s.m.id == mon).and_then(|s| {
                                 let layouts = self.stage_strip_layouts(s);
                                 let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
-                                let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.cfg.bar.effective_stage_side() == smooth_core::config::StageSide::Right, &poses);
+                                let peek_x = smooth_compose::stage3d::strip_peek_offset(s.m.w as f32, s.scale, self.st.stage_side(mon) == smooth_core::config::StageSide::Right, &poses);
                                 let gid = self.stage_mgr.revealed_group_id(mon).or_else(|| self.stage_mgr.active_group_id(mon))?;
                                 layouts.into_iter().find(|c| c.group_id == gid).map(|c| (rect(c.rect.x + peek_x, c.rect.y, c.rect.w, c.rect.h), c.tilt_y_deg, c.tilt_x_deg))
                             })
@@ -5607,7 +5615,8 @@ impl App {
             format!("{} {}", smooth_core::APP, smooth_core::release::own_name()),
             format!("Windows {}", util::build()),
             format!("Screens: {}", screens.join(", ")),
-            format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.edge, c.bar.hide, c.bar.free, c.general.size),
+            format!("Bar: {:?}, hides: {:?}, free: {}, size: {:?}", c.bar.face.edge, c.bar.face.hide, c.bar.face.free, c.general.size),
+            format!("Bars of their own: {:?}", c.bar.screens.values().map(|f| (f.shown, f.edge, f.hide, f.free)).collect::<Vec<_>>()),
             format!("Look: {:?}, {:?}, {:?}, {:?}, corners {}", c.look.theme, c.look.glass, c.look.style, c.look.speed, c.look.corners),
         ];
         if !self.st.ai.is_empty() || !self.st.ai_apps.is_empty() {
@@ -5929,10 +5938,10 @@ impl App {
                 self.stage_sync_strips();
             }
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.all_screens != now.bar.all_screens || !self.same_bars(&was, &now, |f| (f.edge, f.shown)) {
             self.start_over();
         }
-        if was.bar.effective_stage_side() != now.bar.effective_stage_side() && now.bar.stage.enabled {
+        if (was.bar.stage.side != now.bar.stage.side || !self.same_bars(&was, &now, |f| f.edge)) && now.bar.stage.enabled {
             (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover) = (None, None, None, None);
             self.stage_host.hide_all();
             self.stage_sync_strips();
@@ -5951,13 +5960,13 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key), c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, (g.quiet_windows, g.welcomed), g.win_key, g.alt_tab, g.media_keys, (g.clips_key && c.feeds.clipboard, g.fold_key))
         };
-        if g(&was) != g(&now) {
+        if g(&was) != g(&now) || !self.same_bars(&was, &now, |f| (f.reserve_space, f.hide)) {
             self.take_over();
             self.look_around();
         }
-        if was.bar.folded != now.bar.folded {
+        if !self.same_bars(&was, &now, |f| f.folded) {
             self.aside();
         }
         if !now.alerts.shots || !now.feeds.clipboard {
@@ -6023,7 +6032,7 @@ impl App {
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.magnify_style != now.bar.magnify_style {
             self.recolour = true;
         }
-        if was.bar.pill_size != now.bar.pill_size || was.bar.edge_gap.to_bits() != now.bar.edge_gap.to_bits() || was.bar.order.contains(&Island::Pill) != now.bar.order.contains(&Island::Pill) {
+        if !self.same_bars(&was, &now, |f| (f.pill_size.to_bits(), f.edge_gap.to_bits(), f.order.contains(&Island::Pill))) {
             self.reserve();
         }
         if was.home.media_disabled != now.home.media_disabled {
@@ -6297,7 +6306,7 @@ impl App {
                 self.st.lan_offer = Some(offer);
                 self.say_keyed("smoovedrop-offer", None, &title, &body);
                 if !self.game {
-                    if self.st.cfg.bar.order.contains(&Island::SmooveDrop) {
+                    if self.st.on_a_bar(Island::SmooveDrop) {
                         self.open(What::Widget(Island::SmooveDrop), None, None);
                     } else {
                         self.st.home_tab = HomeTab::SmooveDrop;
@@ -6609,10 +6618,11 @@ impl App {
 
     // Stage Manager v2: macOS-style focus stages + GPU 3D-tilted recent strip & sideways transitions.
 
-    /// Effective StageFlow config with `side` automatically forced to the opposite edge while the bar is vertical.
+    /// StageFlow as it is used: on a screen with an upright bar its strip is on the other side.
     pub(crate) fn stage_config(&self) -> smooth_core::config::StageConfig {
         let mut cfg = self.st.cfg.bar.stage.clone();
-        cfg.side = self.st.cfg.bar.effective_stage_side();
+        cfg.sides = self.st.named.iter().map(|n| (n.0, self.st.stage_side(n.0))).collect();
+        cfg.side = self.st.stage_side(self.st.primary_monitor);
         cfg
     }
 
@@ -6779,7 +6789,7 @@ impl App {
         let items: Vec<(u64, f32)> = groups.iter().map(|g| (g.id, self.stage_mgr.aspect_of(g))).collect();
         let hovered = self.stage_hover.and_then(|(m, gid)| (m == s.m.id).then_some(gid));
         let reduce = self.motion.panel().is_none();
-        smooth_core::stage::layout_strip_cards(s.m.w as f32, s.m.h as f32, s.scale, cfg.side, &items, hovered, reduce)
+        smooth_core::stage::layout_strip_cards(s.m.w as f32, s.m.h as f32, s.scale, cfg.side_on(s.m.id), &items, hovered, reduce)
     }
 
     pub(crate) fn stage_engage(&mut self) {
@@ -7162,7 +7172,6 @@ impl App {
         mons.sort_unstable();
         mons.dedup();
         let pal = self.st.pal;
-        let side = self.st.cfg.bar.effective_stage_side();
         let screens: Vec<(util::Monitor, isize)> = self.screens.iter().filter(|s| mons.contains(&s.m.id)).map(|s| (s.m.clone(), s.show)).collect();
         let mut out = vec![];
         for (m, bar) in screens {
@@ -7188,7 +7197,7 @@ impl App {
                 pal,
                 icons: vec![],
             };
-            if self.stage_host.prepare_transition(&self.gfx, &m, side, bar, &[still]) {
+            if self.stage_host.prepare_transition(&self.gfx, &m, self.st.stage_side(m.id), bar, &[still]) {
                 out.push(m.id);
             }
         }
@@ -7286,7 +7295,7 @@ impl App {
         // so hidden `Auto`/`EdgeOnly` strips never block left-half split-screen snapshots.
         let strip_band = target_mon.and_then(|mid| self.screens.iter().find(|s| s.m.id == mid)).map(|s| {
             let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-            match self.st.cfg.bar.effective_stage_side() {
+            match self.st.stage_side(s.m.id) {
                 smooth_core::config::StageSide::Left => rect(s.m.x as f32, s.m.y as f32, sw, s.m.h as f32),
                 smooth_core::config::StageSide::Right => rect((s.m.x + s.m.w) as f32 - sw, s.m.y as f32, sw, s.m.h as f32),
             }
@@ -7354,13 +7363,14 @@ impl App {
                 let cfg = self.stage_config();
                 let layouts = self.stage_strip_layouts(s);
                 let top_card = layouts.first().copied();
-                let default_tilt_y = match cfg.side {
+                let side = cfg.side_on(m.id);
+                let default_tilt_y = match side {
                     smooth_core::config::StageSide::Left => 18.0,
                     smooth_core::config::StageSide::Right => -18.0,
                 };
                 let sw = smooth_core::stage::strip_width(m.w as f32, m.h as f32, s.scale);
                 let fallback_card_r = rect(
-                    match cfg.side {
+                    match side {
                         smooth_core::config::StageSide::Left => 28.0 * s.scale,
                         smooth_core::config::StageSide::Right => (m.w as f32) - sw + 14.0 * s.scale,
                     },
@@ -7379,14 +7389,14 @@ impl App {
                 let revealed_now = self.stage_mgr.is_desktop_revealed(m.id);
                 let peek_shift = if revealed_now {
                     let poses: Vec<(Rect, f32)> = layouts.iter().map(|c| (c.rect, c.tilt_y_deg)).collect();
-                    smooth_compose::stage3d::strip_peek_offset(m.w as f32, s.scale, cfg.side == smooth_core::config::StageSide::Right, &poses)
+                    smooth_compose::stage3d::strip_peek_offset(m.w as f32, s.scale, side == smooth_core::config::StageSide::Right, &poses)
                 } else {
                     0.0
                 };
                 let (out_base, out_ty, out_tx) = from_card.unwrap_or_else(|| top_card.map_or((fallback_card_r, default_tilt_y, 0.0), |c| (c.rect, c.tilt_y_deg, c.tilt_x_deg)));
                 let out_slot = (rect(out_base.x + peek_shift, out_base.y, out_base.w, out_base.h), out_ty, out_tx);
                 let out_to_opacity = if revealed_now { 0.72 } else { 0.96 };
-                let strip_pivot = match cfg.side {
+                let strip_pivot = match side {
                     smooth_core::config::StageSide::Left => 0.0,
                     smooth_core::config::StageSide::Right => 1.0,
                 };
@@ -7537,7 +7547,7 @@ impl App {
         //   the returning miniature vanishes in the exact same DWM vblank that its Frame 0 appears on `fx_hwnd`!
         // - For desktop-reveal tucks (`fx.restore.is_empty()`), defer the strip bezel-peek slide until `StageLaunch`
         //   so the existing strip cards and the active window glide to the bezel peek on the exact same vblank!
-        let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.cfg.bar.effective_stage_side(), *bar, &flights));
+        let anim_started = animated_mon.as_ref().is_some_and(|(m, bar)| self.stage_host.prepare_transition(&self.gfx, m, self.st.stage_side(m.id), *bar, &flights));
         if anim_started {
             // Only suppress groups whose windows ACTUALLY have an active outgoing flight visual on `m`.
             self.stage_flying_out = flights.iter().map(|f| f.source_hwnd).filter(|h| fx.tuck.contains(h)).collect();
@@ -8096,7 +8106,7 @@ impl App {
                 let h = (w / aspect).clamp(110.0 * s.scale, 180.0 * s.scale).round();
                 let lx = (px - m.x) as f32 - w * 0.5;
                 let ly = (py - m.y) as f32 - h * 0.5;
-                let side = self.st.cfg.bar.effective_stage_side();
+                let side = self.st.stage_side(m.id);
                 let base_tilt = match side {
                     smooth_core::config::StageSide::Left => 18.0,
                     smooth_core::config::StageSide::Right => -18.0,
@@ -8185,7 +8195,7 @@ impl App {
                         return;
                     }
                     let sw = smooth_core::stage::strip_width(ds.m.w as f32, ds.m.h as f32, ds.scale);
-                    let dist = match self.st.cfg.bar.effective_stage_side() {
+                    let dist = match self.st.stage_side(ds.m.id) {
                         smooth_core::config::StageSide::Left => (px - ds.m.x) as f32,
                         smooth_core::config::StageSide::Right => (ds.m.x + ds.m.w - px) as f32,
                     };
@@ -8250,7 +8260,7 @@ impl App {
         let active_rects: Vec<Rect> = self.stage_mgr.active_group(s.m.id).map(|g| g.windows.iter().filter_map(|&h| wins::frame_info(h).map(|(r, _)| r)).collect()).unwrap_or_default();
         let mon_r = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
         let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-        smooth_core::stage::strip_occluded(cfg.hide, cfg.side, mon_r, sw, &active_rects)
+        smooth_core::stage::strip_occluded(cfg.hide, cfg.side_on(s.m.id), mon_r, sw, &active_rects)
     }
 
     fn stage_needs_edge_watch(&self) -> bool {
@@ -8279,7 +8289,7 @@ impl App {
         let at_edge = self.screens.iter().any(|s| {
             cy >= s.m.y
                 && cy < s.m.y + s.m.h
-                && match cfg.side {
+                && match cfg.side_on(s.m.id) {
                     smooth_core::config::StageSide::Left => cx >= s.m.x && cx <= s.m.x + 12,
                     smooth_core::config::StageSide::Right => cx >= s.m.x + s.m.w - 12 && cx <= s.m.x + s.m.w,
                 }
@@ -8312,7 +8322,7 @@ impl App {
                             return false;
                         }
                         let sw = smooth_core::stage::strip_width(s.m.w as f32, s.m.h as f32, s.scale);
-                        let dist = match cfg.side {
+                        let dist = match cfg.side_on(s.m.id) {
                             smooth_core::config::StageSide::Left => cx - s.m.x,
                             smooth_core::config::StageSide::Right => s.m.x + s.m.w - cx,
                         };
@@ -8346,7 +8356,7 @@ impl App {
                     continue;
                 }
                 let mon_r = rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32);
-                match smooth_core::stage::edge_trigger_hit(mon_r, &all_mons, cfg.side, s.scale, (cx as f32, cy as f32)) {
+                match smooth_core::stage::edge_trigger_hit(mon_r, &all_mons, cfg.side_on(s.m.id), s.scale, (cx as f32, cy as f32)) {
                     smooth_core::stage::EdgeTrigger::Instant => {
                         instant_mon = Some(s.m.id);
                         break;
@@ -8447,7 +8457,7 @@ impl App {
             specs.push(crate::stage::MonitorStripSpec {
                 monitor: s.m.clone(),
                 bar_hwnd: s.show,
-                side: cfg.side,
+                side: cfg.side_on(s.m.id),
                 visible,
                 edge_peek,
                 pal,

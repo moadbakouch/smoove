@@ -233,7 +233,8 @@ fn lists(ui: &mut Ui, mut a: Rect) {
 
 /// Without the dock Start has to be somewhere too.
 fn house_inside(st: &State) -> bool {
-    !st.cfg.bar.order.contains(&Island::Apps)
+    // The open panel is on this one.
+    !st.face(st.monitor).order.contains(&Island::Apps)
 }
 /// The apps of the line, and whether they were pinned to it.
 pub fn strip(st: &State) -> Vec<(String, bool)> {

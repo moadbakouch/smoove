@@ -113,7 +113,7 @@ pub fn reader(link: &Link) -> Sender<()> {
 impl App {
     /// Whether anybody wants to know how hot it is. In a game only the warning does.
     pub fn heat_demand(&mut self, widget: Option<Island>, bar: bool) {
-        let seen = matches!(widget, Some(Island::Fans | Island::Cpu)) || bar && self.st.cfg.bar.order.contains(&Island::Fans);
+        let seen = matches!(widget, Some(Island::Fans | Island::Cpu)) || bar && self.st.on_a_bar(Island::Fans);
         let need = seen || self.st.cfg.fans.warn;
         if need && self.heat.is_none() {
             self.heat = Some(reader(&self.link));

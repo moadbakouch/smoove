@@ -254,23 +254,28 @@ impl Page {
             Page::Look => (to.look, to.general.size, to.wallpaper.folder) = (c.look, c.general.size, c.wallpaper.folder),
             Page::Bar => {
                 // Where the apps live (bar vs inside pill) belongs to `Page::Apps`.
-                let apps_on_bar = to.bar.order.contains(&Island::Apps);
+                let apps_on_bar = to.bar.face.order.contains(&Island::Apps);
                 let apps_in_pill = to.home.apps;
-                (to.bar.order, to.bar.spots, to.bar.placed, to.bar.free, to.bar.locked, to.bar.gap, to.bar.edge_gap) =
-                    (c.bar.order, c.bar.spots, c.bar.placed, c.bar.free, c.bar.locked, c.bar.gap, c.bar.edge_gap);
+                (to.bar.face.order, to.bar.face.spots, to.bar.face.placed, to.bar.face.free, to.bar.locked, to.bar.face.gap, to.bar.face.edge_gap) =
+                    (c.bar.face.order, c.bar.face.spots, c.bar.face.placed, c.bar.face.free, c.bar.locked, c.bar.face.gap, c.bar.face.edge_gap);
                 (to.bar.pinned_tray, to.bar.show_tray_chevron) = (c.bar.pinned_tray, c.bar.show_tray_chevron);
-                (to.bar.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.edge, c.bar.all_screens, c.bar.show_desktop);
-                (to.bar.hide, to.bar.reserve_space) = (c.bar.hide, c.bar.reserve_space);
-                (to.bar.folded, to.bar.folds) = (c.bar.folded, c.bar.folds);
-                (to.home, to.bar.pill_size, to.bar.pill_width) = (c.home, c.bar.pill_size, c.bar.pill_width);
+                (to.bar.face.edge, to.bar.all_screens, to.bar.show_desktop) = (c.bar.face.edge, c.bar.all_screens, c.bar.show_desktop);
+                (to.bar.face.hide, to.bar.face.reserve_space) = (c.bar.face.hide, c.bar.face.reserve_space);
+                (to.bar.screens, to.bar.face.shown) = (c.bar.screens, c.bar.face.shown);
+                (to.bar.face.folded, to.bar.face.folds) = (c.bar.face.folded, c.bar.face.folds);
+                (to.home, to.bar.face.pill_size, to.bar.face.pill_width) = (c.home, c.bar.face.pill_size, c.bar.face.pill_width);
                 to.home.apps = apps_in_pill;
                 if !apps_on_bar {
-                    to.bar.order.retain(|i| *i != Island::Apps);
+                    to.bar.face.order.retain(|i| *i != Island::Apps);
                 }
             }
             Page::Apps => {
                 (to.home.apps, to.bar.launcher, to.bar.pins, to.bar.hidden_apps, to.bar.icons) = (c.home.apps, c.bar.launcher, c.bar.pins, c.bar.hidden_apps, c.bar.icons);
-                (to.bar.apps_width, to.bar.apps_auto_fit) = (c.bar.apps_width, c.bar.apps_auto_fit);
+                (to.bar.face.apps_width, to.bar.face.apps_auto_fit) = (c.bar.face.apps_width, c.bar.face.apps_auto_fit);
+                for (name, f) in &mut to.bar.screens {
+                    let c = from.bar.on(name);
+                    (f.apps_width, f.apps_auto_fit) = (c.apps_width, c.apps_auto_fit);
+                }
                 (to.bar.magnify, to.bar.magnify_style, to.bar.icon_hover) = (c.bar.magnify, c.bar.magnify_style, c.bar.icon_hover);
                 (to.bar.labels, to.bar.app_scroll_volume, to.bar.marks, to.bar.app_recent, to.bar.apps_on) = (c.bar.labels, c.bar.app_scroll_volume, c.bar.marks, c.bar.app_recent, c.bar.apps_on);
                 (to.bar.app_recent_pins, to.bar.app_recent_hidden) = (c.bar.app_recent_pins, c.bar.app_recent_hidden);
@@ -320,9 +325,9 @@ impl Page {
 
 /// On the bar or not, as in `from`. The others stay where they are.
 fn same_place(i: Island, from: &Config, to: &mut Config) {
-    match (from.bar.order.iter().position(|x| *x == i), to.bar.order.contains(&i)) {
-        (Some(at), false) => to.bar.order.insert(at.min(to.bar.order.len()), i),
-        (None, true) => to.bar.order.retain(|x| *x != i),
+    match (from.bar.face.order.iter().position(|x| *x == i), to.bar.face.order.contains(&i)) {
+        (Some(at), false) => to.bar.face.order.insert(at.min(to.bar.face.order.len()), i),
+        (None, true) => to.bar.face.order.retain(|x| *x != i),
         _ => {}
     }
 }
@@ -1253,7 +1258,8 @@ impl State {
     fn try_changed(&self) -> bool {
         self.trying.as_ref().is_some_and(|t| {
             let mut was = (*t.was).clone();
-            was.folded = self.cfg.bar.folded;
+            was.face.folded = self.cfg.bar.face.folded;
+            was.screens.iter_mut().for_each(|(n, f)| f.folded = self.cfg.bar.on(n).folded);
             t.volume.is_some() || was != self.cfg.bar
         })
     }
@@ -1540,6 +1546,10 @@ pub struct State {
     pub kbd_current: Option<isize>,
     /// Primary monitor handle, total active monitor count, and attached monitor geometry (for StageFlow monitor map).
     pub primary_monitor: isize,
+    /// The screen whose bar the settings show; empty for the one all share.
+    pub bar_of: String,
+    /// The screens that are there, with the names that stay the same when they are plugged in again.
+    pub named: Vec<(isize, String)>,
     pub monitor_count: usize,
     pub monitors: Vec<os::util::Monitor>,
     /// Remembered pairs of tiled windows (kept in memory only, up to 5).
@@ -1909,6 +1919,8 @@ impl State {
             kbd_layouts: Vec::new(),
             kbd_current: None,
             primary_monitor: 0,
+            named: vec![],
+            bar_of: String::new(),
             monitor_count: 1,
             monitors: Vec::new(),
             pairs: Vec::new(),
@@ -2099,9 +2111,56 @@ impl State {
     pub fn answers_usually(&self) -> Option<Who> {
         ask::usual(self.cfg.search.ai, &self.ai).map(|t| self.with_model(t))
     }
+    /// What a screen is called in the settings.
+    pub fn screen_name(&self, monitor: isize) -> &str {
+        self.named.iter().find(|n| n.0 == monitor).map_or("", |n| &n.1)
+    }
+    /// The bar of a screen: its own, or the one of all.
+    pub fn face(&self, monitor: isize) -> &smooth_core::config::Face {
+        if self.cfg.bar.screens.is_empty() {
+            return &self.cfg.bar.face;
+        }
+        self.cfg.bar.on(self.screen_name(monitor))
+    }
+    pub fn face_mut(&mut self, monitor: isize) -> &mut smooth_core::config::Face {
+        let name = self.named.iter().find(|n| n.0 == monitor).map_or("", |n| &n.1);
+        self.cfg.bar.on_mut(name)
+    }
+    /// The bars that can be seen on the screens that are there.
+    pub fn faces(&self) -> impl Iterator<Item = &smooth_core::config::Face> {
+        // Before the screens are known, and in tests, there is one.
+        let none = self.named.is_empty().then_some(&self.cfg.bar.face);
+        none.into_iter().chain(self.named.iter().filter(|n| self.has_bar(n.0)).map(|n| self.cfg.bar.on(&n.1)))
+    }
+    /// Is this on any of them?
+    pub fn on_a_bar(&self, i: Island) -> bool {
+        self.faces().any(|f| f.order.contains(&i))
+    }
+    /// What the screen that is used now is called, to change its bar.
+    pub fn my_screen(&self) -> String {
+        let on = if self.has_bar(self.monitor) { self.monitor } else { self.primary_monitor };
+        self.screen_name(on).to_string()
+    }
+    pub fn my_face(&self) -> &smooth_core::config::Face {
+        self.cfg.bar.on(&self.my_screen())
+    }
+    /// Is there a bar on this screen? Nobody is left without one: then it is on the main one.
+    pub fn has_bar(&self, monitor: isize) -> bool {
+        let wants = |m: isize| match self.cfg.bar.screens.get(self.screen_name(m)) {
+            Some(own) => own.shown,
+            None => self.cfg.bar.all_screens || m == self.primary_monitor,
+        };
+        wants(monitor) || monitor == self.primary_monitor && !self.named.iter().any(|n| wants(n.0))
+    }
+    pub fn stage_side(&self, monitor: isize) -> smooth_core::config::StageSide {
+        self.face(monitor).stage_side(self.cfg.bar.stage.side)
+    }
+    pub fn any_floating(&self) -> bool {
+        self.faces().any(|f| f.hide == smooth_core::config::Hide::Floating)
+    }
     /// The bar lies over the apps and is folded by hand.
-    pub fn floating(&self) -> bool {
-        self.cfg.bar.hide == smooth_core::config::Hide::Floating
+    pub fn floating(&self, monitor: isize) -> bool {
+        self.face(monitor).hide == smooth_core::config::Hide::Floating
     }
     /// What was found, one line each. Without paths, because the name of the user is in them.
     pub fn ai_found(&self, say: fn(&'static str) -> &'static str) -> Vec<String> {
@@ -2387,7 +2446,7 @@ impl State {
     /// A bar on the side has no room for words, so messages meant for the pill are banners there.
     pub fn bannered(&self) -> bool {
         let a = self.cfg.alerts.place;
-        a.is_banner() || a == smooth_core::config::AlertPlace::Pill && self.cfg.bar.edge.vertical()
+        a.is_banner() || a == smooth_core::config::AlertPlace::Pill && self.face(self.primary_monitor).edge.vertical()
     }
     pub fn pill_toast(&self) -> Option<&Toast> {
         if self.bannered() || self.cfg.alerts.place == smooth_core::config::AlertPlace::Off {
@@ -2800,7 +2859,12 @@ speed = "snappy"
 marquee = false
 album_colour = false
 corners = 0.25
+[bar.screens.two]
+edge = "right"
+shown = false
+apps_width = 300.0
 [bar]
+shown = false
 edge = "top"
 order = ["pill", "status", "network", "notifications"]
 all_screens = false
@@ -2976,8 +3040,8 @@ warn = false
         c.bar.stage.remember_sizes = true;
         c.bar.stage.disabled_monitors = vec![r"\\.\DISPLAY2".into()];
         c.bar.stage.live_previews = true;
-        c.bar.edge_gap = 24.0;
-        c.bar.apps_auto_fit = false;
+        c.bar.face.edge_gap = 24.0;
+        c.bar.face.apps_auto_fit = false;
         c.bar.locked = true;
         c.bar.pinned_tray = vec!["discord.exe|1".into()];
         c.bar.show_tray_chevron = false;
@@ -3094,7 +3158,7 @@ warn = false
         // The apps stay in the pill when only the bar starts afresh.
         let mut c = changed();
         Page::Bar.copy(&Config::default(), &mut c);
-        assert!(c.home.apps && !c.bar.order.contains(&Island::Apps));
+        assert!(c.home.apps && !c.bar.face.order.contains(&Island::Apps));
     }
     #[test]
     fn everything_goes_back_but_the_welcome() {

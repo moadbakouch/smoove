@@ -984,7 +984,7 @@ impl<'u, 'a, 'p, 'q> List<'u, 'a, 'p, 'q> {
         }
         Some(r)
     }
-    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
+    fn toggle(&mut self, title: &str, sub: &str, on: bool, f: impl Fn(&mut Config) + 'static) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
     fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
@@ -1413,6 +1413,18 @@ macro_rules! picks {
     ($cur:expr, $a:ident . $b:ident . $d:ident; $($label:expr => $val:expr),+ $(,)?) => {
         &[$(($label, $cur == $val, Rc::new(|c: &mut Config| c.$a.$b.$d = $val) as Change)),+]
     };
+}
+
+/// The same for the bar of the screen called `$at`.
+macro_rules! bar_picks {
+    ($at:expr, $cur:expr, $b:ident; $($label:expr => $val:expr),+ $(,)?) => {
+        &[$(($label, $cur == $val, Rc::new(on_bar($at, |f| f.$b = $val)) as Change)),+]
+    };
+}
+/// A change to the bar of the screen `at`.
+fn on_bar(at: &str, f: impl Fn(&mut smooth_core::config::Face) + 'static) -> impl Fn(&mut Config) + 'static {
+    let at = at.to_string();
+    move |c| f(c.bar.on_mut(&at))
 }
 
 /// On two pages, because it belongs to both.
@@ -1928,13 +1940,13 @@ fn rows(l: &mut List, p: Page) {
             });
             l.group(tr("Temperatures and fans"), |l| {
                 use smooth_core::fans::{FanCfg, GUARD};
-                let on = cfg.bar.order.contains(&Island::Fans);
+                let on = cfg.bar.face.order.contains(&Island::Fans);
                 let part = |v: u8, (a, b): (u8, u8)| (v - a) as f32 / (b - a) as f32;
                 l.tags("temperature pill bar cpu gpu fan heat").switch(
                     tr("Temperatures on the bar"),
                     &crate::fans::told(st),
                     on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Fans) } else { c.bar.order.push(Island::Fans) })),
+                    Act::Set(Rc::new(move |c| if on { c.bar.face.order.retain(|x| *x != Island::Fans) } else { c.bar.face.order.push(Island::Fans) })),
                 );
                 l.tags("fan speed curve preset cooling rpm").button(tr("Fans"), tr("Speed, presets and curves, next to the temperatures"), tr("Open"), Act::Open(What::Widget(Island::Fans)));
                 l.tags("temperature warning alert notification too hot").toggle(
@@ -1965,12 +1977,12 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group("VPN", |l| {
-                let on = cfg.bar.order.contains(&Island::Vpn);
+                let on = cfg.bar.face.order.contains(&Island::Vpn);
                 l.tags("vpn pill bar proton nord mullvad tailscale warp wireguard openvpn").switch(
                     tr("VPN on the bar"),
                     &super::vpn::told(st),
                     on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Vpn) } else { c.bar.order.push(Island::Vpn) })),
+                    Act::Set(Rc::new(move |c| if on { c.bar.face.order.retain(|x| *x != Island::Vpn) } else { c.bar.face.order.push(Island::Vpn) })),
                 );
                 l.tags("vpn country flag code pill").toggle(tr("Show the country in the pill"), "", cfg.vpn.show_country, |c| c.vpn.show_country ^= true);
                 l.tags("vpn address ip country look up exit cloudflare privacy").toggle(
@@ -2130,20 +2142,16 @@ fn rows(l: &mut List, p: Page) {
             });
         }
         Page::Bar => {
+            let at = &*st.bar_of;
+            let face = cfg.bar.on(at);
             l.group(tr("Position"), |l| {
                 l.tags("position edge bottom top left right vertical dock taskbar").pick(
                     tr("Place on the screen"),
                     "",
-                    picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
+                    bar_picks!(at, face.edge, edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
                 );
-                l.tags("distance margin offset height edge gap float taskbar").slider(
-                    tr("Distance from edge"),
-                    "",
-                    cfg.bar.edge_gap / MAX_EDGE_GAP,
-                    &format!("{:.0} px", cfg.bar.edge_gap),
-                    Slide::EdgeGap,
-                );
-                if cfg.bar.edge.vertical() && st.monitor_count > 1 {
+                l.tags("distance margin offset height edge gap float taskbar").slider(tr("Distance from edge"), "", face.edge_gap / MAX_EDGE_GAP, &format!("{:.0} px", face.edge_gap), Slide::EdgeGap);
+                if face.edge.vertical() && st.monitor_count > 1 {
                     l.note(tr("Tip: on multi-monitor setups, place the bar on an outer edge so it does not sit between screens."));
                 }
                 l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -2157,13 +2165,16 @@ fn rows(l: &mut List, p: Page) {
             l.group(tr("Hiding"), |l| {
                 l.tags("autohide auto hide vanish edge reveal").pick(
                     tr("Hide by itself"),
-                    if matches!(cfg.bar.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
-                    picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("Covered") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
+                    if matches!(face.hide, Hide::Covered | Hide::Always) { tr("Touch the edge of the screen to bring it back") } else { "" },
+                    bar_picks!(at, face.hide, hide; tr("Never") => Hide::Never, tr("Covered") => Hide::Covered, tr("Always") => Hide::Always, tr("Floating") => Hide::Floating),
                 );
-                match cfg.bar.hide {
-                    Hide::Never => l
-                        .tags("workarea reserve space maximized windows overlap")
-                        .toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                match face.hide {
+                    Hide::Never => l.tags("workarea reserve space maximized windows overlap").toggle(
+                        tr("Keep space for the bar"),
+                        tr("Maximised windows end above it"),
+                        face.reserve_space,
+                        on_bar(at, |f| f.reserve_space ^= true),
+                    ),
                     Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                     Hide::Floating => l.note(&st.keyed(if cfg.general.fold_key && !shortcuts::of(cfg, Action::Fold).is_none() {
                         tr("Stays on top of your apps without taking room from them. The house button or Ctrl + Alt + B hides it and brings it back.")
@@ -2174,24 +2185,24 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Arrangement"), |l| {
-                l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", cfg.bar.gap / MAX_GAP, &format!("{:.0} px", cfg.bar.gap), Slide::Gap);
+                l.tags("gap spacing space distance between pills islands margin").slider(tr("Space between pills"), "", face.gap / MAX_GAP, &format!("{:.0} px", face.gap), Slide::Gap);
                 l.tags("lock pills freeze fixed stop moving dragging resize accidental").toggle(tr("Lock pills"), "", cfg.bar.locked, |c| c.bar.locked ^= true);
                 l.tags("free position drag move place left middle right anywhere split apart").toggle(
                     tr("Pills stay where you drop them"),
                     tr("Drag each one to its own place along the bar"),
-                    cfg.bar.free,
-                    |c| c.bar.free ^= true,
+                    face.free,
+                    on_bar(at, |f| f.free ^= true),
                 );
-                if cfg.bar.free {
-                    if !cfg.bar.spots.is_empty() {
+                if face.free {
+                    if !face.spots.is_empty() {
                         l.tags("reset position row middle").button(
                             tr("Back to one row"),
                             tr("Forgets where each pill was put"),
                             tr("Reset"),
-                            Act::Set(Rc::new(|c| {
-                                c.bar.spots.clear();
-                                c.bar.placed.clear()
-                            })),
+                            Act::Set(Rc::new(on_bar(at, |f| {
+                                f.spots.clear();
+                                f.placed.clear()
+                            }))),
                         );
                     }
                     l.note(tr("They stick to both ends and snap to the middle, where a line shows up. Take the apps by the house to move them."));
@@ -2203,7 +2214,7 @@ fn rows(l: &mut List, p: Page) {
                 .copied()
                 .filter(|i| !i.fixed())
                 .map(|i| {
-                    let on = cfg.bar.order.contains(&i);
+                    let on = face.order.contains(&i);
                     let kw = match i {
                         Island::Pill => "centre media pill remove dynamic island home",
                         Island::Notifications => "notifications bell alerts badge pill",
@@ -2225,21 +2236,21 @@ fn rows(l: &mut List, p: Page) {
                         Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
                         _ => "island bar widget",
                     };
-                    (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })))
+                    (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(on_bar(at, move |f| if on { f.order.retain(|x| *x != i) } else { f.order.push(i) }))))
                 })
                 .collect();
             l.grid_toggles(island_items);
-            if !cfg.bar.free {
+            if !face.free {
                 l.note(tr("Drag islands along the bar to arrange them."));
             }
             l.group(tr("Pill"), |l| {
-                l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (cfg.bar.pill_size - 0.8) / 0.55, (cfg.bar.pill_size * 100.0).round() as i32, Slide::PillSize);
-                if cfg.bar.pill_width > 0.0 {
+                l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (face.pill_size - 0.8) / 0.55, (face.pill_size * 100.0).round() as i32, Slide::PillSize);
+                if face.pill_width > 0.0 {
                     l.tags("pill width reset auto resize drag edge").button(
                         tr("Pill width"),
-                        &format!("{:.0} px", cfg.bar.pill_width),
+                        &format!("{:.0} px", face.pill_width),
                         tr("Reset width"),
-                        Act::Set(Rc::new(|c| c.bar.pill_width = 0.0)),
+                        Act::Set(Rc::new(on_bar(at, |f| f.pill_width = 0.0))),
                     );
                 }
                 l.heading(tr("Main Pill tabs"));
@@ -2385,17 +2396,17 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Apps => {
             l.group(tr("Place"), |l| {
-                let (dock, inside) = (cfg.bar.order.contains(&Island::Apps), cfg.home.apps);
+                let (dock, inside) = (cfg.bar.face.order.contains(&Island::Apps), cfg.home.apps);
                 let to = |dock: bool, inside: bool| -> Change {
                     Rc::new(move |c: &mut Config| {
                         c.home.apps = inside;
-                        if inside && !c.bar.order.contains(&Island::Pill) {
-                            c.bar.order.push(Island::Pill);
+                        if inside && !c.bar.face.order.contains(&Island::Pill) {
+                            c.bar.face.order.push(Island::Pill);
                         }
                         if !dock {
-                            c.bar.order.retain(|i| *i != Island::Apps);
-                        } else if !c.bar.order.contains(&Island::Apps) {
-                            c.bar.order.push(Island::Apps);
+                            c.bar.face.order.retain(|i| *i != Island::Apps);
+                        } else if !c.bar.face.order.contains(&Island::Apps) {
+                            c.bar.face.order.push(Island::Apps);
                         }
                     })
                 };
@@ -2408,23 +2419,23 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
                         tr("Auto-fit apps pill"),
                         tr("Expands with your open apps and stops cleanly at nearby pills"),
-                        cfg.bar.apps_auto_fit,
+                        cfg.bar.face.apps_auto_fit,
                         |c| {
-                            c.bar.apps_auto_fit ^= true;
-                            if c.bar.apps_auto_fit {
-                                c.bar.apps_width = 0.0;
+                            c.bar.face.apps_auto_fit ^= true;
+                            if c.bar.face.apps_auto_fit {
+                                c.bar.face.apps_width = 0.0;
                             }
                         },
                     );
                 }
-                if dock && cfg.bar.apps_width > 0.0 {
+                if dock && cfg.bar.face.apps_width > 0.0 {
                     l.tags("apps pill width reset resize edge").button(
                         tr("Width of the app pill"),
-                        &format!("{:.0} px", cfg.bar.apps_width),
+                        &format!("{:.0} px", cfg.bar.face.apps_width),
                         tr("Fit to the apps"),
                         Act::Set(Rc::new(|c| {
-                            c.bar.apps_width = 0.0;
-                            c.bar.apps_auto_fit = true;
+                            c.bar.face.apps_width = 0.0;
+                            c.bar.face.apps_auto_fit = true;
                         })),
                     );
                 }
@@ -2522,7 +2533,7 @@ fn rows(l: &mut List, p: Page) {
                             tr("Edge only") => StageHide::EdgeOnly
                         ),
                     );
-                    if cfg.bar.edge.vertical() {
+                    if cfg.bar.face.edge.vertical() {
                         l.note(tr("Strip side is placed automatically on the opposite side of your bar."));
                     } else {
                         l.tags("stageflow stage manager side left right").pick(
@@ -2698,7 +2709,7 @@ fn rows(l: &mut List, p: Page) {
                     l.tags("recent files documents history start").toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
                 }
                 if cfg.search.style == StartStyle::Panel {
-                    if cfg.bar.order.contains(&Island::Pill) && cfg.bar.order.contains(&Island::Apps) {
+                    if cfg.bar.face.order.contains(&Island::Pill) && cfg.bar.face.order.contains(&Island::Apps) {
                         l.tags("start menu opens from apps pill where position windows").pick(
                             tr("Opens from"),
                             tr("Above your apps like in Windows, or out of the pill"),
@@ -2955,7 +2966,7 @@ fn rows(l: &mut List, p: Page) {
                 );
                 l.tags("ctrl alt b floating fold hide show bar shortcut hotkey").keys(
                     Action::Fold,
-                    if st.floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
+                    if st.any_floating() { tr("Hides the floating bar and brings it back") } else { tr("Only while the bar is floating, under Bar → Hiding") },
                     Some((cfg.general.fold_key, |c| c.general.fold_key ^= true)),
                 );
             });
@@ -3052,7 +3063,7 @@ fn rows(l: &mut List, p: Page) {
                 }
             });
             l.group(tr("Limits on the bar"), |l| {
-                if !cfg.bar.order.contains(&Island::Ai) {
+                if !cfg.bar.face.order.contains(&Island::Ai) {
                     l.tags("ai island widget show bar").button(tr("AI limits pill is hidden"), tr("Enable it under Bar and pill"), tr("Open Bar settings"), Act::Open(What::Settings(Page::Bar)));
                 }
                 l.tags("ai detail rings numbers names bar").pick(
@@ -3571,7 +3582,7 @@ fn draw_stageflow_monitor_map(l: &mut List) {
     let k = (avail_w / span_w).min(avail_h / span_h);
     let ox = canvas.x + pad + (avail_w - span_w * k) * 0.5;
     let oy = canvas.y + pad + (avail_h - span_h * k) * 0.5;
-    let side = l.ui.st.cfg.bar.effective_stage_side();
+    let st = l.ui.st;
 
     for (idx, m) in mons.iter().enumerate() {
         let bx = ox + (m.x as f32 - min_x) * k;
@@ -3584,7 +3595,7 @@ fn draw_stageflow_monitor_map(l: &mut List) {
         l.ui.p.fill(box_r, 9.0, if on { c.accent.alpha(0.18) } else { c.card });
         l.ui.p.stroke(box_r, 9.0, if on { 1.6 } else { 1.0 }, if on { c.accent } else { c.line });
         if on {
-            let sx = match side {
+            let sx = match st.stage_side(m.id) {
                 StageSide::Left => box_r.x + 5.0,
                 StageSide::Right => box_r.right() - 9.0,
             };

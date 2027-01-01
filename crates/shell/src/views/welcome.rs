@@ -93,8 +93,8 @@ pub fn draw(ui: &mut Ui, step: u8) {
             );
             a.cut_top(16.0);
             ui.text(tr("Place on the screen"), a.cut_top(24.0), 12.5, 600, c.dim);
-            let e = st.cfg.bar.edge;
-            let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
+            let e = st.cfg.bar.face.edge;
+            let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.face.edge = e));
             ui.segments(
                 a.cut_top(42.0),
                 &[
@@ -106,8 +106,8 @@ pub fn draw(ui: &mut Ui, step: u8) {
             );
             a.cut_top(16.0);
             ui.text(tr("Hide by itself"), a.cut_top(24.0), 12.5, 600, c.dim);
-            let h = st.cfg.bar.hide;
-            let set = |h: Hide| Act::Set(Rc::new(move |c| c.bar.hide = h));
+            let h = st.cfg.bar.face.hide;
+            let set = |h: Hide| Act::Set(Rc::new(move |c| c.bar.face.hide = h));
             let choices = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always), (tr("Floating"), Hide::Floating)];
             ui.segments(a.cut_top(42.0), &choices.map(|(t, x)| (t.into(), h == x, set(x))));
             a.cut_top(6.0);
@@ -122,14 +122,14 @@ pub fn draw(ui: &mut Ui, step: u8) {
         }
         2 => {
             head(ui, &mut a, tr("What do you want on your bar?"), tr("Click any preset or pill. Your bar updates live."));
-            let order = &st.cfg.bar.order;
+            let order = &st.cfg.bar.face.order;
             let has_folders = !st.folders.is_empty();
             let set_preset = |p: Preset| {
                 Act::Set(Rc::new(move |c| {
-                    c.bar.order = p.islands().to_vec();
-                    if has_folders && !c.bar.order.contains(&Island::Folders) {
-                        let pos = c.bar.order.iter().position(|i| *i == Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
-                        c.bar.order.insert(pos, Island::Folders);
+                    c.bar.face.order = p.islands().to_vec();
+                    if has_folders && !c.bar.face.order.contains(&Island::Folders) {
+                        let pos = c.bar.face.order.iter().position(|i| *i == Island::Apps).map_or(c.bar.face.order.len(), |i| i + 1);
+                        c.bar.face.order.insert(pos, Island::Folders);
                     }
                     c.repair();
                 }))
@@ -156,9 +156,9 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 let name = island_name(island);
                 let act = Act::Set(Rc::new(move |c| {
                     if on {
-                        c.bar.order.retain(|x| *x != island);
-                    } else if !c.bar.order.contains(&island) {
-                        c.bar.order.push(island);
+                        c.bar.face.order.retain(|x| *x != island);
+                    } else if !c.bar.face.order.contains(&island) {
+                        c.bar.face.order.push(island);
                     }
                     c.repair();
                 }));
@@ -244,11 +244,11 @@ mod tests {
     fn welcome_presets_produce_valid_repaired_bar_order() {
         for p in [Preset::Minimal, Preset::Balanced, Preset::Power] {
             let mut cfg = Config::default();
-            cfg.bar.order = p.islands().to_vec();
+            cfg.bar.face.order = p.islands().to_vec();
             cfg.repair();
-            assert!(cfg.bar.order.contains(&Island::Status));
-            assert!(cfg.bar.order.contains(&Island::Apps));
-            assert!(p.matches(&cfg.bar.order));
+            assert!(cfg.bar.face.order.contains(&Island::Status));
+            assert!(cfg.bar.face.order.contains(&Island::Apps));
+            assert!(p.matches(&cfg.bar.face.order));
         }
     }
 }

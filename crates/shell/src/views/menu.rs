@@ -65,18 +65,23 @@ fn tr_place(s: &str) -> &str {
     smooth_core::vpn::COUNTRIES.iter().find(|c| c.1 == s).map_or(s, |c| tr(c.1))
 }
 /// The menu of a pill on the bar, for every place on it that has none of its own.
-pub fn of(st: &State, i: Island) -> Menu {
+pub fn of(st: &State, i: Island, on: isize) -> Menu {
     match i {
         Island::Pill => main_pill(st),
         Island::Status => Menu::Quick,
-        Island::Folders => super::bar::only_folder(st).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
+        Island::Folders => super::bar::only_folder(st, on).map_or(Menu::FoldersBar, |f| Menu::Folder(f.id)),
         i => Menu::Pill(i),
     }
 }
 /// A line only stands between two things.
-fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
+/// Something about the bar of the screen the menu is on.
+fn change(st: &State, on: isize, f: impl Fn(&mut smooth_core::config::Face) + 'static) -> Act {
+    let name = st.screen_name(on).to_string();
+    Act::Set(Rc::new(move |c| f(c.bar.on_mut(&name))))
+}
+fn items(st: &State, m: &Menu, on: isize) -> Vec<Option<Item>> {
     let mut v: Vec<Option<Item>> = vec![];
-    for i in all(st, m) {
+    for i in all(st, m, on) {
         if i.is_some() || v.last().is_some_and(|l| l.is_some()) {
             v.push(i);
         }
@@ -86,7 +91,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     }
     v
 }
-fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
+fn all(st: &State, m: &Menu, on: isize) -> Vec<Option<Item>> {
     let page = |label: &str, p| Some(Item::new(g::SETTINGS, label, Act::Open(What::Settings(p))));
     let setting = |label: &str, p, section: &'static str| Some(Item::new(g::SETTINGS, label, Act::OpenSetting(p, section)));
     let focus = || Some(Item::new(g::FOCUS, format!("{} {} min", tr("Focus"), st.cfg.home.focus_minutes), Act::Focus));
@@ -326,8 +331,8 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Island::Notifications => notes(st),
                 Island::Apps => {
                     let mut v = vec![i(g::ADD, tr("Choose apps"), Act::Open(What::BarApps))];
-                    if st.cfg.bar.apps_width > 0.0 {
-                        v.push(i(g::DOCK, tr("Fit to the apps"), Act::Set(Rc::new(|c| c.bar.apps_width = 0.0))));
+                    if st.face(on).apps_width > 0.0 {
+                        v.push(i(g::DOCK, tr("Fit to the apps"), change(st, on, |f| f.apps_width = 0.0)));
                     }
                     v.push(tasks());
                     v
@@ -430,7 +435,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if id.info() {
                 let id = *id;
                 v.push(i(g::SWITCH, tr("Switch pill…"), Act::Open(What::Menu(Menu::SwitchPill(id)))));
-                v.push(i(g::HIDE, tr("Take off the bar"), Act::Set(Rc::new(move |c| c.bar.order.retain(|x| *x != id)))));
+                v.push(i(g::HIDE, tr("Take off the bar"), change(st, on, move |f| f.order.retain(|x| *x != id))));
             }
             v
         }
@@ -459,7 +464,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 Pill::Idle | Pill::Toast | Pill::Shot => vec![i(g::SEARCH, tr("Search or ask an AI"), Act::Open(What::Start)), i(g::PASTE, tr("Clipboard"), Act::Open(What::Clips)), focus()],
             };
             v.extend([None, setting(tr("Pill settings"), Page::Bar, "Pill")]);
-            if st.floating() {
+            if st.floating(on) {
                 v.push(i(g::HIDE, tr("Hide the bar"), Act::Fold));
             }
             v
@@ -511,7 +516,7 @@ fn all(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
         Menu::SwitchPill(id) => {
-            let name = |to: Island| match st.cfg.bar.order.contains(&to) {
+            let name = |to: Island| match st.face(on).order.contains(&to) {
                 true if to != *id => format!("{} · {}", settings::island_name(to), tr("swaps places")),
                 _ => settings::island_name(to).to_string(),
             };
@@ -1005,7 +1010,7 @@ fn mute(st: &State) -> Option<Item> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
-    let v = items(st, m);
+    let v = items(st, m, ctx.monitor);
     let w = v.iter().flatten().map(|i| {
         let base = if i.glyph == HEADER {
             sh.measure(&i.label, 11.5, 600, None).0 - 28.0
@@ -1069,7 +1074,7 @@ fn items_height(v: &[Option<Item>]) -> f32 {
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let a = ui.p.area().inset(7.0, 7.0);
-    let v = items(ui.st, m);
+    let v = items(ui.st, m, ui.ctx.monitor);
     let total_h = items_height(&v);
     if total_h > a.h + 0.5 {
         ui.out.body = Some((a, total_h));
@@ -1080,7 +1085,7 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
 
 pub fn body(ui: &mut Ui, m: &Menu) {
     let a = ui.p.area();
-    let v = items(ui.st, m);
+    let v = items(ui.st, m, ui.ctx.monitor);
     draw_items(ui, a, v);
 }
 
@@ -1156,7 +1161,7 @@ mod tests {
         State::new(Default::default(), look)
     }
     fn words(st: &State, m: &Menu) -> Vec<String> {
-        items(st, m).into_iter().flatten().map(|i| i.label).collect()
+        items(st, m, 0).into_iter().flatten().map(|i| i.label).collect()
     }
     /// What belongs to the whole of Smoove or Windows has one place, and that is the home icon.
     #[test]
@@ -1164,7 +1169,7 @@ mod tests {
         let mut st = state();
         let mut seen: Vec<Vec<String>> = vec![];
         let more = [Menu::Weather, Menu::Clock, Menu::Main(Pill::Volume), Menu::Main(Pill::Code), Menu::Main(Pill::Next(0)), Menu::Main(Pill::Shutdown)];
-        for m in Island::ALL.iter().map(|i| of(&st, *i)).chain(more) {
+        for m in Island::ALL.iter().map(|i| of(&st, *i, 0)).chain(more) {
             let w = words(&st, &m);
             assert!(!w.is_empty(), "{m:?}");
             assert!(!w.iter().any(|t| ["Quit Smoove", "Restart Explorer", "Report a bug", "What is on the bar"].contains(&t.as_str())), "{m:?}: {w:?}");
@@ -1174,11 +1179,11 @@ mod tests {
         assert!(["Settings", "What is on the bar", "Restart Explorer", "Quit Smoove", "Shut down"].iter().all(|t| words(&st, &Menu::Home).iter().any(|w| w == t)));
         assert!(!words(&st, &Menu::Power).iter().any(|w| w == "Quit Smoove"));
         for i in Island::INFO {
-            let v = items(&st, &of(&st, i));
+            let v = items(&st, &of(&st, i, 0), 0);
             let Some(Some(Item { act: Act::Set(f), .. })) = v.last() else { panic!("{i:?} cannot be taken off") };
-            st.cfg.bar.order = vec![Island::Status, i, Island::Apps];
+            st.cfg.bar.face.order = vec![Island::Status, i, Island::Apps];
             f(&mut st.cfg);
-            assert_eq!(st.cfg.bar.order, [Island::Status, Island::Apps]);
+            assert_eq!(st.cfg.bar.face.order, [Island::Status, Island::Apps]);
         }
     }
     /// They have no pill of their own unless somebody wants one.
@@ -1189,13 +1194,13 @@ mod tests {
         st.cfg.alerts.center = NotesPlace::Home;
         assert!(has(&st, &Menu::Clock));
         st.cfg.alerts.center = NotesPlace::Pill;
-        assert!(!has(&st, &Menu::Clock) && has(&st, &of(&st, Island::Notifications)));
+        assert!(!has(&st, &Menu::Clock) && has(&st, &of(&st, Island::Notifications, 0)));
     }
     #[test]
     fn lines_stand_between_things() {
         let st = state();
-        for m in Island::ALL.iter().map(|i| of(&st, *i)).chain([Menu::Home, Menu::Power, Menu::Main(Pill::Media), Menu::Main(Pill::Timer)]) {
-            let v = items(&st, &m);
+        for m in Island::ALL.iter().map(|i| of(&st, *i, 0)).chain([Menu::Home, Menu::Power, Menu::Main(Pill::Media), Menu::Main(Pill::Timer)]) {
+            let v = items(&st, &m, 0);
             assert!(v.first().is_some_and(|i| i.is_some()) && v.last().is_some_and(|i| i.is_some()), "{m:?}");
             assert!(!v.windows(2).any(|w| w[0].is_none() && w[1].is_none()), "{m:?}");
         }
@@ -1293,11 +1298,11 @@ mod tests {
         st.shell_verbs = vec![smooth_core::shell_verbs::ShellVerb { label: "Open with Code".into(), command: r#""C:\Code.exe" "%1""#.into(), icon_path: Some(r"C:\Code.exe".into()) }];
         st.open_with_apps = vec![smooth_core::shell_verbs::OpenWithApp { name: "Notepad++".into(), command: r#""C:\npp.exe" "%1""#.into(), icon_path: r"C:\npp.exe".into() }];
         for m in [Menu::Desktop, Menu::DesktopIcon, Menu::ExplorerFiles, Menu::ExplorerBg] {
-            let entries: Vec<Item> = items(&st, &m).into_iter().flatten().collect();
+            let entries: Vec<Item> = items(&st, &m, 0).into_iter().flatten().collect();
             assert!(entries.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::ShellWindowsMenu)), "{m:?} missing Show more options -> ShellWindowsMenu");
             assert!(entries.iter().any(|x| x.label == "Show normal Windows 11 menu" && matches!(x.act, Act::ShellWindows11Menu)), "{m:?} missing Show normal Windows 11 menu -> ShellWindows11Menu");
         }
-        let titlebar: Vec<Item> = items(&st, &Menu::Titlebar(123)).into_iter().flatten().collect();
+        let titlebar: Vec<Item> = items(&st, &Menu::Titlebar(123), 0).into_iter().flatten().collect();
         assert!(titlebar.iter().any(|x| x.label == "Show more options" && matches!(x.act, Act::DesktopWindowsMenu)), "Titlebar missing Show more options -> DesktopWindowsMenu");
         assert!(!titlebar.iter().any(|x| x.label == "Show normal Windows 11 menu"), "Titlebar should not show Windows 11 menu option");
         let desk_icon = words(&st, &Menu::DesktopIcon);

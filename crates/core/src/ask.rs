@@ -203,7 +203,7 @@ impl Tool {
             for f in OFF {
                 v.extend(["-c".into(), format!("features.{f}=false")]);
             }
-            v.extend(["-c", "web_search=cached", "-c", "model_reasoning_effort=low", "-"].map(String::from));
+            v.extend(["-c", "check_for_update_on_startup=false", "-c", "web_search=cached", "-c", "model_reasoning_effort=low", "-"].map(String::from));
         }
         if let Some(m) = model {
             // Behind the word that says what is to be done.

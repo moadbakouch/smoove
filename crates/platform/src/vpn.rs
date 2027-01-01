@@ -188,7 +188,7 @@ fn run(exe: &Path, args: &[&str], most: Duration) -> std::result::Result<String,
 
 /// For a program that may turn out to be the app itself: it is never ended, and says nothing.
 fn hand_over(exe: &Path, args: &[&str]) -> std::result::Result<(), String> {
-    let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(|e| e.to_string())?;
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(8) {
         match c.try_wait() {
@@ -273,11 +273,11 @@ pub fn order(app: &App, what: &Order, now: &[Tunnel], dir: &Path) -> std::result
         }
         (Kind::OpenVpn, Order::Connect(_)) => {
             // Its window stays open and takes the commands of later ones.
-            Command::new(&app.cli).args(["--command", "disconnect_all"]).spawn().map_err(|e| e.to_string())?;
+            Command::new(&app.cli).args(["--command", "disconnect_all"]).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(|e| e.to_string())?;
             std::thread::sleep(Duration::from_millis(600));
-            Command::new(&app.cli).args(["--command", "connect", &format!("{to}.ovpn")]).spawn().map(|_| ()).map_err(|e| e.to_string())
+            Command::new(&app.cli).args(["--command", "connect", &format!("{to}.ovpn")]).creation_flags(CREATE_NO_WINDOW.0).spawn().map(|_| ()).map_err(|e| e.to_string())
         }
-        (Kind::OpenVpn, Order::Disconnect) => Command::new(&app.cli).args(["--command", "disconnect_all"]).spawn().map(|_| ()).map_err(|e| e.to_string()),
+        (Kind::OpenVpn, Order::Disconnect) => Command::new(&app.cli).args(["--command", "disconnect_all"]).creation_flags(CREATE_NO_WINDOW.0).spawn().map(|_| ()).map_err(|e| e.to_string()),
         (Kind::Windows, _) => {
             let ras = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\rasdial.exe");
             if let Some(name) = mine {

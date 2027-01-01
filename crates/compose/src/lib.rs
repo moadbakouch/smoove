@@ -11,6 +11,6 @@ pub mod thumbs;
 
 pub use gfx::{Gfx, Layer};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};
-pub use painter::{Align, Bitmap, Painter, TextStyle};
+pub use painter::{Align, Bitmap, Cut, Painter, TextStyle};
 pub use stage3d::{DragPreviewSpec, StageCardSpec, StageStripScene, StageTransitionScene, TransitionFlight};
 pub use thumbs::{Thumbs, TiltedThumb};

@@ -382,7 +382,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             "stageflow-1",
             3,
             g::SPACES,
-            tr("Meet StageFlow — your clean desk"),
+            tr("Meet StageFlow, your clean desk"),
             tr("Think of your screen like a desk. StageFlow puts only the one thing you are doing right in the middle, while your other open apps wait neatly tilted on the side. Toggle it here or press Ctrl + Alt + S anytime."),
             Scene::StageDesk,
         )
@@ -393,7 +393,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             "stageflow-2",
             3,
             g::SWITCH,
-            tr("Switch with one click — or Alt + Tab"),
+            tr("Switch with one click, or Alt + Tab"),
             tr("Click any waiting card on the side and it glides smoothly into the middle while your old app takes its exact spot. While StageFlow is on, Alt + Tab switches whole stages together instead of messy single windows."),
             Scene::StageSwitch,
         )
@@ -405,7 +405,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             3,
             g::WINDOW,
             tr("Put 2 or 3 apps on the same stage"),
-            tr("Need two apps side by side, like notes and a browser? Grab a card from the side and drop it into the middle — or Shift + click it. Now they are glued together as one team and wait as a stacked card with all their icons."),
+            tr("Need two apps side by side, like notes and a browser? Grab a card from the side and drop it into the middle, or Shift + click it. Now they are glued together as one team and wait as a stacked card with all their icons."),
             Scene::StageGroup,
         )
         .since(v)
@@ -445,7 +445,7 @@ pub fn stageflow_guide() -> Vec<Feature> {
             3,
             g::DOCK,
             tr("Every Virtual Desktop keeps its own stages"),
-            tr("Switch Windows Virtual Desktops (Win + Ctrl + Left / Right) and each desktop remembers its own stages and app groups separately. Turning StageFlow off brings all windows back — and turning it on later remembers every group."),
+            tr("Switch Windows Virtual Desktops (Win + Ctrl + Left / Right) and each desktop remembers its own stages and app groups separately. Turning StageFlow off brings all windows back, and turning it on later remembers every group."),
             Scene::StageDesktops,
         )
         .since(v)

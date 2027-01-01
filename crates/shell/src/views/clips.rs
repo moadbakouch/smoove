@@ -337,7 +337,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
             if !smart.is_empty() {
                 let mut bar = a.cut_bottom(30.0);
                 for act_item in smart.into_iter().take(3) {
-                    let w = (ui.p.measure(&act_item.label, 11.5, 600) + 18.0).min(bar.w);
+                    let w = ui.button_width(false, &act_item.label);
                     if bar.w < w {
                         break;
                     }
@@ -354,7 +354,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 let mut bar = a.cut_bottom(30.0);
                 for tgt in targets.into_iter().take(3) {
                     let lbl = format!("→ {}", tgt.ext().to_ascii_uppercase());
-                    let w = (ui.p.measure(&lbl, 11.5, 600) + 18.0).min(bar.w);
+                    let w = ui.button_width(false, &lbl);
                     if bar.w < w {
                         break;
                     }
@@ -371,7 +371,7 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
                 let mut bar = a.cut_bottom(30.0);
                 for tgt in targets.into_iter().take(3) {
                     let lbl = format!("→ {}", tgt.ext().to_ascii_uppercase());
-                    let w = (ui.p.measure(&lbl, 11.5, 600) + 18.0).min(bar.w);
+                    let w = ui.button_width(false, &lbl);
                     if bar.w < w {
                         break;
                     }

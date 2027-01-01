@@ -694,7 +694,7 @@ impl App {
                 if let Some(id) = target_id {
                     self.act(Act::Launch(id), at);
                 }
-                let body = format!("{recipient}: \"{text}\" — {} {app_title}", tr("copied, press Ctrl+V in"));
+                let body = format!("{recipient}: \"{text}\", {} {app_title}", tr("copied, press Ctrl+V in"));
                 self.notify_self("voice-act", tr("Draft ready"), body, 8, To::SelfToggle, None);
             }
             LocalIntent::AddTodo(item) => {
@@ -834,7 +834,7 @@ impl App {
                 }
             }
             LocalIntent::WhatsPlaying => {
-                let info = self.st.track.as_ref().map(|m| if m.artist.is_empty() { m.title.clone() } else { format!("{} — {}", m.title, m.artist) }).unwrap_or_else(|| tr("Nothing playing").into());
+                let info = self.st.track.as_ref().map(|m| if m.artist.is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) }).unwrap_or_else(|| tr("Nothing playing").into());
                 self.notify_self("voice-act", tr("Now playing"), info, 5, To::SelfToggle, None);
             }
             LocalIntent::AdjustVolume(delta) => {

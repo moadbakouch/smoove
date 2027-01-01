@@ -152,7 +152,7 @@ pub fn draw(ui: &mut Ui) {
             r.cut_bottom(8.0);
             if st.preview_media_error.is_some() {
                 let note = r.cut_bottom(24.0);
-                ui.center(tr("Cannot play this format here — click Open"), note, 11.5, 500, c.dim);
+                ui.center(tr("Cannot play this format here. Click Open."), note, 11.5, 500, c.dim);
             }
             if let Some(bmp) = &st.preview_image {
                 draw_zoomed_image(ui, bmp, r, 1.0);
@@ -288,7 +288,7 @@ pub fn sample_payload() -> PreviewPayload {
         size: 1482,
         modified: 0,
         content: PreviewContent::Text {
-            text: "// Smoove Preview — instant Spacebar viewer\npub fn greet(name: &str) -> String {\n    let msg = format!(\"Hello, {name}!\");\n    msg\n}\n\nfn main() {\n    println!(\"{}\", greet(\"Smoove 1.0\"));\n}\n".into(),
+            text: "// Smoove Preview: instant Spacebar viewer\npub fn greet(name: &str) -> String {\n    let msg = format!(\"Hello, {name}!\");\n    msg\n}\n\nfn main() {\n    println!(\"{}\", greet(\"Smoove 1.0\"));\n}\n".into(),
             ext: "rs".into(),
             truncated: false,
         },

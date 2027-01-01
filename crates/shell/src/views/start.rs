@@ -308,7 +308,7 @@ pub fn body(ui: &mut Ui) {
                 ui.p.icon(pin_gl, pin_r, 12.0, pin_col);
                 ui.spot(pin_r, pin_lbl, 12.0, Act::AskPin(t.id)).tip = Some(pin_lbl.into());
                 r.cut_right(4.0);
-                ui.text(q, r, 12.5, 400, c.text);
+                ui.lines(q, r, 12.5, 400, c.text);
             }
         }
     }

@@ -13,7 +13,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -226,10 +226,8 @@ impl App {
                 });
             }
             Act::DesktopNextWallpaper => {
-                if let Some(next) = self.st.wallpapers.get(1).or_else(|| self.st.wallpapers.first()).cloned() {
-                    self.act(Act::Wallpaper(next), at);
-                } else {
-                    self.act(Act::Url("ms-settings:personalization-background".into()), at);
+                if !self.run.hands_off {
+                    jobs::set_wallpaper(&self.link, None);
                 }
             }
             Act::DesktopWindowsMenu => {
@@ -944,9 +942,11 @@ impl App {
                 }
             }
 
-            Act::Wallpaper(p) => util::thread("set wallpaper", move || {
-                wallpaper::set(&p);
-            }),
+            Act::Wallpaper(p) => {
+                if !self.run.hands_off {
+                    jobs::set_wallpaper(&self.link, Some(p));
+                }
+            }
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;

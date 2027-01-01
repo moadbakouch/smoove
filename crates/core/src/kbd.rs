@@ -33,7 +33,7 @@ pub fn list_label(layout: &Layout, all: &[Layout]) -> String {
     let duplicate_name = all.iter().filter(|other| other.name.trim().eq_ignore_ascii_case(&base)).count() > 1;
     let variant = layout.layout_name.trim();
     if duplicate_name && !variant.is_empty() && !base.to_lowercase().contains(&variant.to_lowercase()) {
-        format!("{base} — {variant}")
+        format!("{base} ({variant})")
     } else {
         base
     }
@@ -99,8 +99,8 @@ mod tests {
         ];
         assert_eq!(list_label(&all[0], &all), "French (France)");
         assert_eq!(list_label(&all[1], &all), "French (Canada)");
-        assert_eq!(list_label(&all[2], &all), "English (United States) — US");
-        assert_eq!(list_label(&all[3], &all), "English (United States) — Dvorak");
+        assert_eq!(list_label(&all[2], &all), "English (United States) (US)");
+        assert_eq!(list_label(&all[3], &all), "English (United States) (Dvorak)");
     }
 
     #[test]

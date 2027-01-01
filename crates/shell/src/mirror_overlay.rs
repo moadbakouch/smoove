@@ -893,7 +893,7 @@ unsafe extern "system" fn unlock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         SelectObject(hdc, st.font_small.into());
                         SetTextColor(hdc, dim);
                         let mut r2 = RECT { left: 16, top: 30, right: UNLOCK_W - 16, bottom: 48 };
-                        draw_str(hdc, "Enter PIN once — unlocks phone directly", &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        draw_str(hdc, "Enter PIN once to unlock the phone", &mut r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                         let mut r3 = RECT { left: 16, top: 90, right: UNLOCK_W - 16, bottom: 112 };
                         draw_str(hdc, "Press Enter to unlock (PIN is never saved)", &mut r3, DT_LEFT | DT_VCENTER | DT_SINGLELINE);

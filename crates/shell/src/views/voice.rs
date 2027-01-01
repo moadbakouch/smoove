@@ -64,7 +64,7 @@ pub fn draw(ui: &mut Ui) {
         st.voice_text.as_str()
     } else {
         match &st.voice_phase {
-            VoicePhase::Listening { latched: true } => tr("Speak freely — stops automatically"),
+            VoicePhase::Listening { latched: true } => tr("Speak freely, it stops by itself"),
             VoicePhase::Listening { latched: false } => tr("Listening… release to send"),
             VoicePhase::Thinking => tr("Understanding…"),
             VoicePhase::Done(msg) => msg.as_str(),

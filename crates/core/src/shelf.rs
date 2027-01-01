@@ -96,13 +96,16 @@ impl Shelf {
     }
     fn add(&mut self, i: ShelfItem) -> bool {
         let same = |o: &ShelfItem| if i.text.is_empty() { o.text.is_empty() && o.path.eq_ignore_ascii_case(&i.path) } else { o.text == i.text };
-        if self.items.iter().any(same) {
+        // What is there may exist nowhere else, so nothing makes way.
+        if self.full() || self.items.iter().any(same) {
             return false;
         }
         self.next_id = self.next_id.saturating_add(1).max(1);
         self.items.insert(0, ShelfItem { id: self.next_id, ..i });
-        self.items.truncate(MAX_SHELF_ITEMS);
         true
+    }
+    pub fn full(&self) -> bool {
+        self.items.len() >= MAX_SHELF_ITEMS
     }
 
     /// Says what was there.

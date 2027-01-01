@@ -110,7 +110,8 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
-    Wallpapers(Vec<String>),
+    /// Those to choose from, and the one that is there.
+    Wallpapers(Vec<String>, String),
     ChosenIcon(String, String),
     MatchFolder(Option<String>),
     ChosenMediaBlock(Option<String>),
@@ -140,8 +141,9 @@ pub enum Msg {
     SmooveDrop(os::lanshare::SmooveDropEvent),
     SmooveDropPicked(String, Vec<std::path::PathBuf>),
     ShelfPicked(Vec<std::path::PathBuf>),
-    /// Files that were read out of another program. `true`: they go to the device nearby and not onto the shelf.
-    CameIn(Vec<String>, bool),
+    /// Files that were read out of another program, and how many could not be. `true`: they go to the device nearby and not onto
+    /// the shelf.
+    CameIn(Vec<String>, usize, bool),
     Camera(os::camera::CameraEvent),
     AdbDevices(Vec<os::scrcpy::AdbDevice>),
     AdbMdns(Vec<os::scrcpy::MdnsDevice>),
@@ -372,7 +374,10 @@ pub fn pick_shelf_files(link: &Link) {
 /// Read what a browser, a mail program or a phone has handed over.
 pub fn read_later(link: &Link, l: crate::incoming::Later, send: bool) {
     let link = link.clone();
-    apartment("shelf-read", move || link.send(Msg::CameIn(l.read(), send)));
+    apartment("shelf-read", move || {
+        let (files, lost) = l.read();
+        link.send(Msg::CameIn(files, lost, send))
+    });
 }
 
 fn refresh_adb_and_mdns(link: &Link) {
@@ -672,7 +677,23 @@ pub fn jump_list(link: &Link, seq: u64, app_id: String, app_target: String, extr
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
-    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
+    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60), wallpaper_now())));
+}
+fn wallpaper_now() -> String {
+    match os::wallpaper::current(0, 0) {
+        os::wallpaper::Picture::File(f) => f,
+        os::wallpaper::Picture::Colour(..) => String::new(),
+    }
+}
+/// `None`: the one after the one that is there.
+pub fn set_wallpaper(link: &Link, to: Option<String>) {
+    let link = link.clone();
+    thread("set-wallpaper", move || {
+        let Some(p) = to.or_else(|| os::wallpaper::after(&os::wallpaper::choices(500), &wallpaper_now()).cloned()) else { return };
+        if os::wallpaper::set(&p) {
+            link.send(Msg::Wallpapers(os::wallpaper::choices(60), p));
+        }
+    });
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
@@ -1820,9 +1841,9 @@ fn run_hidden_login(link: &Link, leash: &Arc<os::child::Leash>, tool: Tool, plac
                 }
                 if changed {
                     let detail = if g.1.is_some() {
-                        smooth_core::i18n::tr("Code copied — paste it in your browser to finish signing in").into()
+                        smooth_core::i18n::tr("Code copied. Paste it in your browser to finish signing in.").into()
                     } else {
-                        smooth_core::i18n::tr("Browser opened — click Sign in to finish").into()
+                        smooth_core::i18n::tr("Browser opened. Click Sign in to finish.").into()
                     };
                     link.send(Msg::AiSetup(tool, Some(crate::state::AiSetupState { phase: SetupPhase::WaitingSignIn, pct: 92, detail, url: g.0.clone(), code: g.1.clone() })));
                 }

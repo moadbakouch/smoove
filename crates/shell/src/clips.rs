@@ -504,7 +504,7 @@ impl App {
         let b = Bitmap::new(p.w, p.h, p.bgra);
         self.st.icons.borrow_mut().insert(format!("{BIG}{path}"), Some(b.clone()));
         // Only deduplicate Snipping Tool inside the pill; top-right banners still show it through Smoove.
-        if self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Pill {
+        if self.st.cfg.alerts.place == smooth_core::config::AlertPlace::Pill && !self.st.bannered() {
             self.st.toasts.retain(|t| !smooth_core::toast::is_snipping_aumid(&t.note.aumid));
         }
         // The old one makes room.

@@ -97,13 +97,13 @@ fn draw_start(ui: &mut Ui) {
     mark(ui, hero.cut_left(44.0).center(42.0, 42.0));
     hero.cut_left(14.0);
     let label = tr("Not now");
-    let w = ui.p.measure(label, 12.5, 600) + 24.0;
+    let w = ui.button_width(false, label);
     ui.button(hero.cut_right(w).center(w, 30.0), None, label, Kind::Quiet, Act::TourSkip);
     ui.text(&if st.tour_new { tr("What's new in {}").replace("{}", &version()) } else { tr("Get to know Smoove").into() }, rect(hero.x, hero.y, hero.w, 28.0), 21.0, 600, c.text);
     let sub = if some > 0 {
         tr("{} of {} pages seen").replacen("{}", &some.to_string(), 1).replacen("{}", &all.len().to_string(), 1)
     } else {
-        tr("Short, visual guides — try anything live on your bar.").into()
+        tr("Short, visual guides. Try anything live on your bar.").into()
     };
     ui.text(&sub, rect(hero.x, hero.y + 29.0, hero.w, 20.0), 12.5, 400, c.dim);
     a.cut_top(18.0);
@@ -202,11 +202,11 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
     // Chapter pill + Skip / Settings.
     let mut top = a.cut_top(28.0);
     let skip = tr("Skip");
-    let w = ui.p.measure(skip, 12.5, 600) + 24.0;
+    let w = ui.button_width(false, skip);
     ui.button(top.cut_right(w), None, skip, Kind::Quiet, Act::TourSkip);
     if let Some(p) = f.page.filter(|_| f.pick == Pick::No) {
         let label = tr("Settings");
-        let w = ui.p.measure(label, 12.5, 600) + 24.0;
+        let w = ui.button_width(false, label);
         ui.button(top.cut_right(w), None, label, Kind::Quiet, Act::Open(What::Settings(p)));
     }
     let chapter = if f.id.starts_with("stageflow-") { tr("StageFlow guide") } else { chapters()[f.chapter as usize].1 };
@@ -263,12 +263,12 @@ fn draw_page(ui: &mut Ui, n: u8, f: &Feature) {
                 // Offer one-click action to unblock hidden pills or missing AI setup right inside the tour!
                 if matches!(f.id, "ask" | "commands") && st.ai.is_empty() {
                     let lbl = tr("Set up AI");
-                    let bw = ui.p.measure(lbl, 12.0, 600) + 24.0;
+                    let bw = ui.button_width(false, lbl);
                     ui.button(row.cut_right(bw).center(bw, 30.0), None, lbl, Kind::Primary, Act::Open(What::Settings(Page::Ai)));
                     row.cut_right(8.0);
                 } else if let Some(isl) = f.real.filter(|i| !st.cfg.bar.order.contains(i)) {
                     let lbl = tr("Add pill");
-                    let bw = ui.p.measure(lbl, 12.0, 600) + 24.0;
+                    let bw = ui.button_width(false, lbl);
                     ui.button(
                         row.cut_right(bw).center(bw, 30.0),
                         None,

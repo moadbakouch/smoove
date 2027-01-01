@@ -147,7 +147,7 @@ impl ActiveSession {
                     playing: false,
                     muted: self.muted,
                     volume: self.volume,
-                    error: Some("Cannot play this format here — click Open".into()),
+                    error: Some("Cannot play this format here. Click Open.".into()),
                 });
             }
             return;
@@ -260,9 +260,7 @@ pub fn start_service(post: Post<MediaUpdate>) -> Sender<MediaCmd> {
                             muted = m;
                             active = ActiveSession::open(seq, &path, is_video, volume, muted);
                             if active.is_none() {
-                                post(MediaUpdate {
-                                    seq, frame: None, position_ms: 0, duration_ms: 0, playing: false, muted, volume, error: Some("Cannot play this format here — click Open".into())
-                                });
+                                post(MediaUpdate { seq, frame: None, position_ms: 0, duration_ms: 0, playing: false, muted, volume, error: Some("Cannot play this format here. Click Open.".into()) });
                             }
                         }
                         MediaCmd::TogglePause => {

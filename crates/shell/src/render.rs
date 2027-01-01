@@ -35,10 +35,21 @@ pub fn run(args: &[String]) -> Result<()> {
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
         smooth_core::i18n::set_french(has("fr"));
+        SMALL.store(has("small"), std::sync::atomic::Ordering::Relaxed);
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        if has("side") {
+            st.cfg.bar.edge = smooth_core::config::Edge::Left;
+        }
+        if let Some(k) = val("corners").and_then(|s| s.parse().ok()) {
+            st.cfg.look.corners = k;
+            gfx.shared.corners.set(k);
+        }
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "cuts" {
+            return cuts(&gfx, &args[1..]);
+        }
         if name == "icon" {
             return icon(&gfx, args.get(1).map_or(".", |s| s.as_str()));
         }
@@ -78,6 +89,54 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         Ok(())
     }
+}
+
+/// The screen is 1280×720 and not 1920×1080.
+static SMALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every view, to find what does not fit.
+const VIEWS: &str = "\
+    bar bar-seconds bar-marks bar-floating home home-clocks home-own home-camera home-smoovedrop home-phone phone-on phone-set phone-keys phone-locked drop-busy menu-power settings-zones shelf shelf-drop shelf-empty \
+    pill-apps month notes notes-time menu-note quick-edit quick-mixer quick-add app-volume start start-apps search search-files search-media ask ask-new ask-thinking \
+    ask-signed-out ask-limit ask-long ask-pill ask-who ask-none ask-past ask-local start-big start-asked start-last start-last-small settings-ask-models settings-ask-app \
+    code update updating updated stuck clips clips-pictures clips-search clips-empty shot pill-shot run emoji preview about newer shutdown shutdown-runs switcher \
+    switcher-icons windows windows-sound folder-menu folder-grid folder-list folders folders-suggest folders-search folders-search-files widget-spaces-bringing carried \
+    quick wifi bluetooth sound power weather calendar menu menu-window menu-windows menu-main menu-timer menu-idle menu-weather menu-quick menu-clock menu-notes menu-apps \
+    menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
+    banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
+    banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
+    settings-search-empty pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+
+/// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
+fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
+    let side = args.iter().any(|a| a == "side");
+    SMALL.store(args.iter().any(|a| a == "small"), std::sync::atomic::Ordering::Relaxed);
+    let only: Vec<&String> = args.iter().filter(|a| *a != "side" && *a != "small").collect();
+    let mut names: Vec<String> = VIEWS.split_whitespace().map(String::from).collect();
+    names.extend(Page::ALL.iter().map(|p| format!("settings-{p:?}").to_lowercase()));
+    names.extend(Island::ALL.iter().map(|i| format!("widget-{i:?}").to_lowercase()));
+    names.extend(views::features::all(&demo(true, None, None)).iter().map(|f| format!("tour-{}", f.id)));
+    for name in names.iter().filter(|n| only.is_empty() || only.contains(n)) {
+        for fr in [false, true] {
+            smooth_core::i18n::set_french(fr);
+            let mut st = demo(true, None, None);
+            if side {
+                st.cfg.bar.edge = smooth_core::config::Edge::Left;
+            }
+            let Some(list) = pick(&mut st, name) else {
+                println!("? {name}");
+                break;
+            };
+            *gfx.shared.cuts.borrow_mut() = Some(vec![]);
+            paint(gfx, &st, &list, 1.0)?;
+            let mut v = gfx.shared.cuts.take().unwrap_or_default();
+            v.dedup();
+            for c in v {
+                println!("{name}{} | {} | {:.0}x{:.0} of {:.0}x{:.0}", if fr { " fr" } else { "" }, c.text.replace('\n', " "), c.has.0, c.has.1, c.needs.0, c.needs.1);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The icon of the program, one picture for each size Windows asks for.
@@ -172,6 +231,55 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.shelf.add_text("Meet at the station at ten, and bring the tickets for everybody", 1);
                 st.shelf.add_link("https://www.example.com/a/long/path", "A page with a title that is rather long", 1);
             }
+            What::Home
+        }
+        "home-camera" | "home-smoovedrop" | "home-phone" => {
+            st.home_tab = match name {
+                "home-camera" => HomeTab::Camera,
+                "home-phone" => HomeTab::Phone,
+                _ => HomeTab::SmooveDrop,
+            };
+            What::Home
+        }
+        "phone-on" | "phone-set" | "phone-keys" | "phone-locked" => {
+            let phone = |model: &str, serial: &str, wireless, locked| os::scrcpy::AdbDevice { serial: serial.into(), hw_serial: serial.into(), model: model.into(), wireless, has_wifi: true, locked };
+            if name != "phone-set" {
+                st.adb_devices = vec![phone("Galaxy S24 Ultra", "R58M1234ABC", false, name == "phone-locked"), phone("Pixel 9", "192.168.1.22:37123", true, false)];
+            }
+            (st.phone_wireless_open, st.phone_guide_open) = (name == "phone-set", name == "phone-set");
+            st.phone_shortcuts_open = name == "phone-keys";
+            st.home_tab = HomeTab::Phone;
+            What::Home
+        }
+        "drop-busy" => {
+            use smooth_core::lanshare::{IncomingOffer, LanTransfer, Peer, TransferDirection, TransferFile, TransferStatus};
+            st.cfg.lan_share.enabled = true;
+            let who = |alias: &str, kind: &str| Peer {
+                alias: alias.into(),
+                device_model: kind.into(),
+                device_type: "mobile".into(),
+                fingerprint: alias.into(),
+                ip: "192.168.1.22".into(),
+                port: 53317,
+                https: true,
+            };
+            st.lan_peers = vec![who("iPhone 16 Pro", "iPhone"), who("Galaxy S24 Ultra", "Samsung")];
+            let f = TransferFile { id: "f".into(), name: "IMG_1024.JPG".into(), size: 4_200_000, mime: "image/jpeg".into(), preview: None };
+            st.lan_offer = Some(IncomingOffer { session_id: "s".into(), sender_alias: "iPhone 16 Pro".into(), sender_model: "iPhone".into(), files: vec![f], total_bytes: 4_200_000 });
+            st.lan_transfer = Some(LanTransfer {
+                session_id: "s".into(),
+                direction: TransferDirection::Receive,
+                peer_alias: "iPhone 16 Pro".into(),
+                peer_model: "iPhone".into(),
+                files: vec![],
+                current_file: "IMG_1024.JPG".into(),
+                bytes_done: 2_100_000,
+                bytes_total: 4_200_000,
+                speed_bps: 18_500_000.0,
+                status: TransferStatus::Active,
+                saved_dir: String::new(),
+            });
+            st.home_tab = HomeTab::SmooveDrop;
             What::Home
         }
         "home-own" => {
@@ -947,7 +1055,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = match SMALL.load(std::sync::atomic::Ordering::Relaxed) {
+        true => Ctx { apps: 10, monitor: 1, w: 1280.0, h: 720.0 },
+        false => Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 },
+    };
     let (w, h) = match list {
         [] => (1920.0, 130.0),
         [_, _] => (1920.0, 380.0),
@@ -1281,6 +1392,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
+    st.wallpaper_now = st.wallpapers.get(1).cloned().unwrap_or_default();
     st.towns = vec![];
     st
 }

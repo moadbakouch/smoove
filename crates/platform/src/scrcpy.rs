@@ -284,10 +284,10 @@ pub fn usb_to_wifi_handoff(serial: &str) -> Result<String, String> {
         return Err("Could not enable wireless mode on USB device".into());
     }
     let route = hidden_cmd(&bundle.adb_exe).args(["-s", serial, "shell", "ip", "route"]).output().map_err(|e| e.to_string())?;
-    let ip = parse_ip_route(&String::from_utf8_lossy(&route.stdout)).ok_or_else(|| "Phone Wi-Fi IP not found — make sure phone is on the same Wi-Fi".to_string())?;
+    let ip = parse_ip_route(&String::from_utf8_lossy(&route.stdout)).ok_or_else(|| "The phone's Wi-Fi address was not found. Make sure it is on the same Wi-Fi.".to_string())?;
     std::thread::sleep(std::time::Duration::from_millis(750));
     let target = format!("{ip}:5555");
-    connect_wireless_adb(&target).map(|_| format!("Switched to Wi-Fi ({target}) — you can unplug USB"))
+    connect_wireless_adb(&target).map(|_| format!("Switched to Wi-Fi ({target}). You can unplug the cable."))
 }
 
 pub fn parse_ip_route(output: &str) -> Option<String> {

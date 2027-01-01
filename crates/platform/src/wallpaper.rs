@@ -82,6 +82,15 @@ pub fn set(path: &str) -> bool {
     unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
 }
 
+/// The one after `now`, among those in the same folder if there are others in it, and the first after the last.
+pub fn after<'a>(list: &'a [String], now: &str) -> Option<&'a String> {
+    let folder = |p: &str| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().to_lowercase());
+    let same: Vec<&String> = list.iter().filter(|p| folder(p) == folder(now)).collect();
+    let all = if same.len() > 1 { same } else { list.iter().collect() };
+    let at = all.iter().position(|p| p.eq_ignore_ascii_case(now)).map_or(0, |i| i + 1);
+    all.get(at % all.len().max(1)).copied()
+}
+
 /// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.
 pub fn choices(max: usize) -> Vec<String> {
     let mut dirs = vec![];
@@ -114,4 +123,19 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_picture_is_another_one_until_all_were_there() {
+        let v = [r"C:\w\a.jpg", r"C:\w\b.jpg", r"C:\w\c.jpg", r"C:\Windows\x.jpg"].map(String::from);
+        let next = |now: &str| after(&v, now).map(|s| s.as_str());
+        assert_eq!((next(r"C:\w\a.jpg"), next(r"c:\W\B.jpg"), next(r"C:\w\c.jpg")), (Some(r"C:\w\b.jpg"), Some(r"C:\w\c.jpg"), Some(r"C:\w\a.jpg")));
+        // Alone in its folder, or not in the list at all.
+        assert_eq!((next(r"C:\Windows\x.jpg"), next("")), (Some(r"C:\w\a.jpg"), Some(r"C:\w\a.jpg")));
+        assert_eq!(after(&[], "a"), None);
+    }
 }

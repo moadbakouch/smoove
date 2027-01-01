@@ -173,7 +173,7 @@ pub fn smart_actions(text: &str) -> Vec<SmartAction> {
         ClipContext::EmailMessage => vec![
             SmartAction { label: "Reply: Got it".into(), output: "Thanks, got it!".into(), ask_ai: false },
             SmartAction { label: "Reply: Sounds good".into(), output: "Sounds good, let's do it.".into(), ask_ai: false },
-            SmartAction { label: "Reply: Will follow up".into(), output: "Thanks for reaching out — I'll look into this and get back to you shortly.".into(), ask_ai: false },
+            SmartAction { label: "Reply: Will follow up".into(), output: "Thanks for reaching out. I'll look into this and get back to you shortly.".into(), ask_ai: false },
             SmartAction { label: "Draft reply with AI".into(), output: format!("Write a concise, polite reply to this email:\n\n{t}"), ask_ai: true },
         ],
         ClipContext::Url => {

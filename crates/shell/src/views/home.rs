@@ -122,7 +122,7 @@ pub fn draw(ui: &mut Ui) {
             HomeTabId::Shelf => (if st.shelf.items.is_empty() { tr("Shelf").to_string() } else { format!("{} · {}", tr("Shelf"), st.shelf.items.len()) }, HomeTab::Shelf),
             HomeTabId::Camera => (tr("Camera").to_string(), HomeTab::Camera),
             HomeTabId::SmooveDrop => (if !st.lan_peers.is_empty() || st.lan_offer.is_some() { format!("Drop · {}", st.lan_peers.len().max(1)) } else { "Drop".into() }, HomeTab::SmooveDrop),
-            HomeTabId::Phone => (if st.adb_devices.len() > 1 { format!("{} · {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").to_string() }, HomeTab::Phone),
+            HomeTabId::Phone => (if st.adb_devices.len() > 1 { format!("{} {}", tr("Phone"), st.adb_devices.len()) } else { tr("Phone").to_string() }, HomeTab::Phone),
         };
         top_tabs.push((lbl, st.home_tab == tab, Act::HomeTab(tab)));
     }
@@ -440,7 +440,9 @@ fn copied(ui: &mut Ui, mut r: Rect, i: &StashItem) {
     let (pin_gl, pin_lbl, pin_col) = if i.pinned { (g::UNPIN, tr("Unpin"), c.accent) } else { (g::PIN, tr("Keep"), c.dim) };
     ui.p.icon(pin_gl, pin_r, 13.0, pin_col);
     ui.spot(pin_r, pin_lbl, pin_r.h / 2.0, Act::StashPin(i.id)).tip = Some(pin_lbl.into());
-    ui.right(&ago(st, i.at), r.cut_right(54.0), 11.5, 400, c.faint);
+    let when = ago(st, i.at);
+    let w = (ui.p.measure(&when, 11.5, 400).ceil() + 2.0).max(54.0);
+    ui.right(&when, r.cut_right(w), 11.5, 400, c.faint);
     r.cut_right(6.0);
     if sub.is_empty() {
         ui.text(&title, r, 13.0, 400, c.text);
@@ -526,13 +528,13 @@ fn timer(ui: &mut Ui, r: Rect) {
         ui.text(if t.focus { tr("Focus: alerts are quiet") } else { tr("Timer") }, a, 12.5, 400, c.dim);
         return;
     }
-    let focus = a.cut_right(112.0);
-    let m = st.cfg.home.focus_minutes;
-    ui.button(focus, Some(g::FOCUS), &format!("{} {m}", tr("Focus")), Kind::Primary, Act::PomodoroStart);
+    let label = format!("{} {}", tr("Focus"), st.cfg.home.focus_minutes);
+    let w = ui.button_width(true, &label);
+    ui.button(a.cut_right(w), Some(g::FOCUS), &label, Kind::Primary, Act::PomodoroStart);
     a.cut_right(6.0);
     let fm_on = st.cfg.home.focus_hide_pills;
     let fm_lbl = if fm_on { tr("Focused") } else { tr("Focus bar") };
-    let fm_w = (ui.p.measure(fm_lbl, 11.5, 600) + 18.0).min(86.0);
+    let fm_w = ui.button_width(false, fm_lbl);
     ui.button(a.cut_right(fm_w), None, fm_lbl, if fm_on { Kind::Primary } else { Kind::Normal }, Act::FocusModeToggle);
     a.cut_right(6.0);
     for n in [15, 5] {
@@ -542,7 +544,7 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
     ui.p.icon(g::TIMER, a.cut_left(18.0), 14.0, c.dim);
     a.cut_left(4.0);
-    ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 12.5);
+    ui.edit(a, Field::Timer, tr("Timer: 1h 30"), 12.5);
 }
 
 fn rows(st: &State, t: Tab) -> usize {
@@ -573,6 +575,9 @@ pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     if st.home_tab == HomeTab::Shelf {
         return super::shelf::body(ui);
+    }
+    if st.home_tab == HomeTab::Phone {
+        return super::phone_mirror::body(ui);
     }
     if st.home_tab != HomeTab::Home {
         return;
@@ -671,7 +676,7 @@ pub fn draw_calendar_panel(ui: &mut Ui) {
         let mut inner = wr.inset(14.0, 0.0);
         ui.p.icon(g::SUN, inner.cut_left(22.0), 16.0, c.dim);
         inner.cut_left(8.0);
-        let bw = ui.p.measure(tr("Set up"), 12.5, 600) + 22.0;
+        let bw = ui.button_width(false, tr("Set up"));
         ui.button(inner.cut_right(bw).center(bw, 28.0), None, tr("Set up"), Kind::Quiet, Act::Open(What::Settings(Page::Feeds)));
         ui.text(tr("Weather"), inner, 13.5, 600, c.text);
     }

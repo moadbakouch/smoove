@@ -47,6 +47,15 @@ pub struct Shared {
     widths: RefCell<Widths>,
     /// How round corners are, from 0 to 1. What is round as a whole stays so.
     pub corners: Cell<f32>,
+    /// While screens are checked: every text that did not fit, its place, and how much it needs.
+    pub cuts: RefCell<Option<Vec<Cut>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    pub text: String,
+    pub has: (f32, f32),
+    pub needs: (f32, f32),
 }
 
 /// The size of a line of text, by its text, size and weight.
@@ -64,6 +73,7 @@ impl Shared {
                 tabular,
                 widths: Default::default(),
                 corners: Cell::new(1.0),
+                cuts: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
@@ -261,6 +271,10 @@ impl<'a> Painter<'a> {
     }
     /// Whether any of `a` shows.
     pub fn sees(&self, a: Rect) -> bool {
+        // To check a screen is to check all of it.
+        if self.gfx.shared.cuts.borrow().is_some() {
+            return true;
+        }
         a.x < self.seen.right() && a.right() > self.seen.x && a.y < self.seen.bottom() && a.bottom() > self.seen.y
     }
     fn brush(&self, col: Color) -> Option<ID2D1SolidColorBrush> {
@@ -510,6 +524,12 @@ impl<'a> Painter<'a> {
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            if let Some(v) = sh.cuts.borrow_mut().as_mut() {
+                let needs = sh.measure(s, t.size, t.weight, t.wrap.then_some(a.w));
+                if !t.wrap && needs.0 > a.w + 0.5 || t.wrap && needs.1 > a.h + 2.0 {
+                    v.push(Cut { text: s.into(), has: (a.w, a.h), needs });
+                }
+            }
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }

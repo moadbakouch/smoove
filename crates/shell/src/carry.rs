@@ -9,7 +9,7 @@ use crate::views::shelf::GLOW;
 use crate::views::topic;
 use crate::win;
 use smooth_core::config::Island;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{plural, tr};
 use smooth_platform::{openers, util, wins};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
@@ -245,6 +245,7 @@ impl App {
             self.point(n, None);
             self.no_place();
             self.light(None);
+            self.home_again();
             // Only a panel this has opened: over a gap on the way to it, the pointer has left as well.
             return self.after(Tick::Unhover, 350);
         };
@@ -261,7 +262,7 @@ impl App {
         self.point(n, Some((x, y)));
         self.carry_between(n);
         let ours = self.carry.as_ref().is_some_and(|c| c.ours);
-        let on = !ours && self.on_shelf() && self.hover.is_some_and(|h| Some(h.1) == self.panel_slot());
+        let on = !ours && self.on_shelf() && self.over_panel();
         self.light(on.then_some((n, x, y)));
     }
     /// The pointer has come to something else with it.
@@ -273,7 +274,7 @@ impl App {
         }
         let over_it = match self.hover {
             Some((_, Slot::Pop | Slot::Sheet, _)) => true,
-            Some((_, Slot::Bar(i), _)) => self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i)),
+            Some((win, Slot::Bar(i), _)) => self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&self.st, &p.what) == Some(i) && self.is_on(win, p.monitor)),
             _ => false,
         };
         if !self.soft || over_it {
@@ -305,7 +306,7 @@ impl App {
         let (ours, files) = (c.ours, c.files.is_some());
         let (over, aim, r) = self.under()?;
         let (rest, fall) = plan(over, files, ours);
-        crate::drop::verdict(fall != Fall::Nothing);
+        crate::drop::verdict(fall != Fall::Nothing, fall == Fall::Keep);
         // Files are only fetched from the program they come from once that matters.
         if (matches!(over, Over::App { .. }) || matches!(self.hover, Some((_, Slot::Bar(Island::Apps), _)))) && !ours && !files {
             crate::drop::want();
@@ -454,7 +455,7 @@ impl App {
     /// The shelf opens under what is being dragged.
     fn shelf_comes(&mut self, n: usize, slot: Slot) {
         // It was open at something else.
-        if self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::Home && Some(slot) == self.panel_slot() {
+        if self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::Home && self.over_panel() {
             return self.turn_to_shelf();
         }
         let (what, island) = match slot {
@@ -462,9 +463,9 @@ impl App {
             Slot::Bar(_) => (What::Home, crate::overlay::home_island(&self.st)),
             _ => return,
         };
-        let free = self.shown.panel.as_ref().is_none_or(|p| self.soft && p.what != what);
-        let Some(r) = self.screens[n].island(island).filter(|_| free) else { return };
         let m = self.screens[n].m.id;
+        let free = self.shown.panel.as_ref().is_none_or(|p| self.soft && (p.what != what || p.monitor != m));
+        let Some(r) = self.screens[n].island(island).filter(|_| free) else { return };
         if what == What::Home {
             self.turn_to_shelf();
         }
@@ -482,8 +483,23 @@ impl App {
             self.st.home_tab = t;
         }
     }
+    /// What was open stays open, so it shows again what it did.
+    fn home_again(&mut self) {
+        if !self.soft && self.tab_was.is_some() {
+            self.tab_back();
+            self.dirty |= topic::VIEW;
+        }
+    }
+    fn is_on(&self, win: isize, monitor: isize) -> bool {
+        self.index(win).is_some_and(|n| self.screens[n].m.id == monitor)
+    }
+    /// The pointer is on the open panel, and not on the same pill of another screen.
+    fn over_panel(&self) -> bool {
+        let Some((h, p)) = self.hover.zip(self.shown.panel.as_ref()) else { return false };
+        Some(h.1) == self.panel_slot() && self.is_on(h.0, p.monitor)
+    }
     /// A panel grows out of its pill and then is that pill; one without a pill floats.
-    fn panel_slot(&self) -> Option<Slot> {
+    pub fn panel_slot(&self) -> Option<Slot> {
         let p = self.shown.panel.as_ref()?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
         let grown = crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar).filter(|s| self.screens[n].surface(*s).is_some_and(|x| x.what == p.what));
@@ -522,6 +538,8 @@ impl App {
 
     /// Keep it on the shelf. `at`: where it was let go, on the panel; it goes to its place from there.
     pub fn shelve(&mut self, f: Fell, at: Option<(f32, f32)>) -> bool {
+        let wanted = f.files.len() + f.link.is_some() as usize + f.text.is_some() as usize;
+        self.missed(f.lost);
         let (now, before) = (util::now(), self.st.shelf.items.iter().map(|i| i.id).max().unwrap_or(0));
         let shelf = &mut self.st.shelf;
         let mut new = shelf.add_paths(&f.files, now);
@@ -531,6 +549,9 @@ impl App {
             self.st.shelf_waits += 1;
             jobs::read_later(&self.link, l, false);
             self.dirty |= topic::VIEW;
+        }
+        if new < wanted && self.st.shelf.full() {
+            self.say(tr("File Shelf"), tr("The shelf is full. Take something off it first."));
         }
         if new == 0 {
             return false;
@@ -550,6 +571,12 @@ impl App {
         }
         true
     }
+    /// Nobody should think that everything is here when it is not.
+    pub fn missed(&mut self, n: usize) {
+        if n > 0 {
+            self.say(tr("File Shelf"), &tr("{} could not be read from the other program").replace("{}", &plural(n as u64, "file", "files", ["fichier", "fichiers"])));
+        }
+    }
     /// These are no longer on the shelf. Copies that exist only with us go to the Recycle Bin; files of the user stay where they are.
     pub fn unshelve(&mut self, gone: Vec<smooth_core::shelf::ShelfItem>) {
         if gone.is_empty() {
@@ -558,8 +585,9 @@ impl App {
         let root = crate::incoming::place();
         let real = std::fs::canonicalize(&root).ok();
         let ours = |p: &std::path::Path| {
-            let inside = p.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(real.as_ref()).is_some_and(|(d, r)| d != *r && d.starts_with(r));
-            smooth_core::stash::safe_stash_path(&root, p) && inside && std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink())
+            // By its name first: to ask a server that is switched off takes long.
+            let inside = || p.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(real.as_ref()).is_some_and(|(d, r)| d != *r && d.starts_with(r));
+            smooth_core::stash::safe_stash_path(&root, p) && inside() && std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_symlink())
         };
         let list: Vec<String> = gone.into_iter().map(|i| i.path).filter(|p| !p.is_empty() && ours(std::path::Path::new(p))).collect();
         if self.run.hands_off {
@@ -587,7 +615,7 @@ impl App {
 
     pub fn dropped(&mut self, fell: Fell) {
         let drop_panel = self.panel() == Some(&What::Widget(Island::SmooveDrop)) || (self.panel() == Some(&What::Home) && self.st.home_tab == HomeTab::SmooveDrop);
-        if drop_panel && (!fell.files.is_empty() || fell.later.is_some()) {
+        if drop_panel && self.over_panel() && (!fell.files.is_empty() || fell.later.is_some()) {
             let c = self.carry.take().unwrap_or_default();
             self.back_to(c.order);
             self.carry_end(c.unfolded);
@@ -596,13 +624,16 @@ impl App {
                     self.st.shelf_waits += 1;
                     jobs::read_later(&self.link, l, true);
                 }
-                None => self.beam(fell.files),
+                None => {
+                    self.beam(fell.files);
+                    self.missed(fell.lost);
+                }
             }
             return;
         }
         let found = self.under();
         let (over, aim) = found.map_or((Over::Elsewhere, Aim::default()), |(o, a, _)| (o, a));
-        let at = self.hover.zip(self.pointer).filter(|(h, _)| Some(h.1) == self.panel_slot()).and_then(|((win, slot, _), (_, x, y))| {
+        let at = self.hover.zip(self.pointer).filter(|_| self.over_panel()).and_then(|((win, slot, _), (_, x, y))| {
             let r = self.screens[self.index(win)?].surface(slot)?.rect;
             Some((x - r.x, y - r.y))
         });
@@ -643,6 +674,7 @@ impl App {
         let order = self.carry.take().and_then(|c| c.order);
         self.back_to(order);
         self.carry_end(unfolded);
+        self.home_again();
         if self.soft {
             self.after(Tick::Unhover, 350);
         }

@@ -534,7 +534,11 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
 
     // 1. Folder settings card
     let has_custom_icon = folder.icon.contains(":\\") || folder.icon.starts_with("\\\\");
-    let settings_h = if has_custom_icon { 272.0 } else { 244.0 };
+    let browse_w = ui.p.measure(tr("Custom…"), 13.0, 600) + 38.0;
+    let fit = |w: f32| ((w - 28.0) / 31.0).floor().max(0.0) as usize + 1;
+    let (first, full) = (fit(a.w - 28.0 - browse_w - 6.0), fit(a.w - 28.0));
+    let more = FOLDER_GLYPHS.len().saturating_sub(first).div_ceil(full);
+    let settings_h = if has_custom_icon { 272.0 } else { 244.0 } + more as f32 * 34.0;
     let card_r = a.cut_top(settings_h);
     if !dry {
         ui.card(card_r);
@@ -607,12 +611,12 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
         inner.cut_top(4.0);
         let mut icon_row = inner.cut_top(30.0);
         let browse_lbl = tr("Custom…");
-        let browse_w = ui.p.measure(browse_lbl, 13.0, 600) + 38.0;
         ui.button(icon_row.cut_right(browse_w), Some(g::PICTURE), browse_lbl, Kind::Normal, Act::FolderChooseIcon(fid));
         icon_row.cut_right(6.0);
         for (key, glyph) in FOLDER_GLYPHS {
             if icon_row.w < 28.0 {
-                break;
+                inner.cut_top(4.0);
+                icon_row = inner.cut_top(30.0);
             }
             let chip = icon_row.cut_left(28.0).center(28.0, 28.0);
             let active = folder.icon == *key || (folder.icon.is_empty() && *key == "glyph:folder");
@@ -625,7 +629,7 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
         if has_custom_icon {
             inner.cut_top(6.0);
             let mut custom_r = inner.cut_top(22.0);
-            let reset_w = ui.p.measure(tr("Reset icon"), 11.5, 600) + 20.0;
+            let reset_w = ui.button_width(false, tr("Reset icon"));
             ui.button(custom_r.cut_right(reset_w), None, tr("Reset icon"), Kind::Quiet, Act::FolderIcon(fid, String::new()));
             ui.picture(&IconRef::File(folder.icon.clone()), custom_r.cut_left(20.0).center(20.0, 20.0));
             custom_r.cut_left(8.0);
@@ -655,7 +659,7 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
         let mut h = hdr_r;
         if editing_bar {
             let cancel_act = if st.folder_item_edit.is_some() { Act::FolderItemEdit(fid, None) } else { Act::FolderItemStartAdd(false) };
-            let cw = ui.p.measure(tr("Cancel"), 12.5, 600) + 26.0;
+            let cw = ui.button_width(false, tr("Cancel"));
             ui.button(h.cut_right(cw).center(cw, 30.0), None, tr("Cancel"), Kind::Normal, cancel_act);
             ui.text(&title, h, 14.5, 600, c.text);
         } else if stacked {
@@ -697,7 +701,7 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
 
                 let mut row = f.cut_top(34.0);
                 ui.text(tr("Target"), row.cut_left(82.0), 12.5, 400, c.dim);
-                let bw = ui.p.measure(tr("Browse…"), 12.0, 600) + 34.0;
+                let bw = ui.button_width(true, tr("Browse…"));
                 ui.button(row.cut_right(bw), Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::FolderItemBrowse(fid));
                 row.cut_right(6.0);
                 ui.field(row, Field::FolderItemTarget, tr("Path, app ID, or https://…"), None, 13.0);
@@ -716,11 +720,11 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
                 ui.button(btns.cut_right(cw), None, tr("Cancel"), Kind::Normal, Act::FolderItemEdit(fid, None));
 
                 if let Some(iid) = st.folder_item_edit {
-                    let iw = ui.p.measure(tr("Change icon…"), 12.5, 600) + 36.0;
+                    let iw = ui.button_width(true, tr("Change icon…"));
                     ui.button(btns.cut_left(iw), Some(g::PICTURE), tr("Change icon…"), Kind::Normal, Act::FolderItemChooseIcon(fid, iid));
                     if folder.items.iter().find(|it| it.id == iid).is_some_and(|it| !it.icon.is_empty()) {
                         btns.cut_left(6.0);
-                        let rw = ui.p.measure(tr("Reset icon"), 12.5, 600) + 22.0;
+                        let rw = ui.button_width(false, tr("Reset icon"));
                         ui.button(btns.cut_left(rw), None, tr("Reset icon"), Kind::Quiet, Act::FolderItemResetIcon(fid, iid));
                     }
                 }
@@ -920,7 +924,9 @@ fn render_manage_content(ui: &mut Ui, folder: &Folder, mut a: Rect, dry: bool) -
                 if !item.icon.is_empty() {
                     button(ui, &mut q, g::RESTART, tr("Reset icon"), Act::FolderItemResetIcon(fid, item.id));
                 }
-                (st.folder_item_name(item), if item.args.is_empty() { item.target.clone() } else { format!("{} {}", item.target, item.args) })
+                // The id of an app tells nobody anything.
+                let target = if item.target.contains(['\\', ':']) { item.target.as_str() } else { tr("App") };
+                (st.folder_item_name(item), if item.args.is_empty() { target.to_string() } else { format!("{target} {}", item.args) })
             }
         };
         arrows(ui, &mut q, 26.0, idx > 0, idx + 1 < all.len(), |by| Act::FolderEntryMove(fid, entry.id(), by));

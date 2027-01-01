@@ -249,7 +249,11 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Folders => folders::manage_size(st, ctx),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Tip(t) => {
+            let w = t.lines().map(|l| sh.measure(l, 12.5, 400, None).0).fold(0.0, f32::max).min(TIP).ceil();
+            let h = if one_line(sh, t) { 30.0 } else { sh.measure(t, 12.5, 400, Some(w + 1.0)).1.min(300.0).ceil() + 16.0 };
+            (w + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, h)
+        }
         What::AppVolume => bar::APP_MIXER_SIZE,
         What::Banner(seq) => banner::size(st, sh, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
@@ -282,6 +286,11 @@ pub fn settles(w: &What) -> bool {
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
 pub fn flows(a: &What, b: &What) -> bool {
     matches!((a, b), (What::AppVolume, What::AppVolume)) || matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
+}
+/// Longer tips go on in the next line.
+const TIP: f32 = 420.0;
+fn one_line(sh: &Shared, t: &str) -> bool {
+    !t.contains('\n') && sh.measure(t, 12.5, 400, None).0 <= TIP
 }
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
@@ -341,7 +350,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 a.cut_left(9.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
-            ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            if one_line(ui.p.shared(), t) {
+                ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            } else {
+                ui.para(t, a.inset(10.5, 8.0), 12.5, ui.c.text);
+            }
         }
         What::AppVolume => bar::app_volume(ui),
         What::Banner(seq) => banner::draw(ui, *seq),
@@ -350,6 +363,10 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Privacy(all) => privacy::draw(ui, *all),
         What::Tour(n) => tour::draw(ui, *n),
         What::Voice => voice::draw(ui),
+    }
+    // The pill changes by itself: a tip about what it said would outlive it.
+    if !matches!(w, What::Island(smooth_core::config::Island::Pill)) {
+        ui.settle();
     }
 }
 
@@ -374,6 +391,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Menu(m) => menu::body(ui, m),
         _ => {}
     }
+    ui.settle();
 }
 
 #[cfg(test)]

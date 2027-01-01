@@ -31,9 +31,9 @@ Needs Windows 11 on x64.
 
 ## What it does
 
-- **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more — place each pill wherever you like along the edge.
+- **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more. Place each pill wherever you like along the edge.
 - **StageFlow.** A macOS-style focus workspace (`Ctrl + Alt + S`) with 3D-tilted side cards, stacked multi-app groups, cross-monitor dragging, per-Virtual-Desktop memory, and automatic fullscreen game respect. (`Win + Tab` stays native Windows.)
-- **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, sounds, lock screen and folder icons to Windows — with a 15-second preview and full undo.
+- **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, sounds, lock screen and folder icons to Windows, with a 15-second preview and full undo.
 - **Smoove Preview.** Hold or tap Space on any file in Explorer, the desktop, or supported file managers to preview images, code, Markdown, PDFs, video, audio, archives and fonts in an isolated process.
 - **Menus, pop-ups & snap zones.** Smoove-styled `Win + X`, empty desktop menu, `Ctrl + right-click` file menu, `Win + R` Run, `Win + .` Emoji picker, Caps/Num Lock pill, and `Shift`-drag glass Snap Zones.
 - **Desktop widgets.** Optional clock, weather and music glass widgets anchored quietly on the desktop.
@@ -42,7 +42,7 @@ Needs Windows 11 on x64.
 - **Workspaces, window pairs & Peek.** Save multi-monitor and split-screen layouts, restore side-by-side pairs in one click, and peek at windows from their previews.
 - **Start and search** for apps, files, settings, sums and the web.
 - **Ask an AI** in the search: type a question and press Shift + Enter, then go on asking (the settings can swap the two, so that Enter asks and Shift + Enter searches the web). Codex, Claude Code or Gemini answers, with the account you have there, or a model on your own PC through Ollama or LM Studio (with optional warm-idle mode and automatic VRAM unload in games). Choose who in the settings, or ask one directly with `/codex`, `/claude`, `/gemini` or the name of a model, like `/gemma4`.
-- **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them — including direct Night Light toggle and precision Colour Picker.
+- **Quick settings you arrange yourself.** Drag tiles around, resize them, add or remove them, including direct Night Light toggle and precision Colour Picker.
 - **Controls & live info on hover.** Hover over a running app for media controls, per-app mute, live download speed/ETA, and Windows Jump Lists (tasks and recent files on right click).
 - **Volume per app.** Scroll over a running app on the bar, or put the whole mixer in the quick settings.
 - **Clipboard history** with pictures, pins, and screenshots you can drag straight into a chat.

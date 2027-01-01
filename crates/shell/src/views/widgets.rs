@@ -348,7 +348,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let mut btns = Rect { h: 38.0, ..a };
             let indef_on = st.keep_awake && st.keep_awake_until.is_none();
             let indef_lbl = if indef_on { tr("Indefinite (On)") } else { tr("Indefinite") };
-            let iw = (ui.p.measure(indef_lbl, 12.5, 600) + 26.0).min(btns.w * 0.44);
+            let iw = ui.button_width(false, indef_lbl).min(btns.w * 0.44);
             ui.button(btns.cut_right(iw), None, indef_lbl, if indef_on { Kind::Primary } else { Kind::Normal }, Act::KeepAwakeFor(u64::MAX));
             btns.cut_right(8.0);
             if wrong {
@@ -537,7 +537,7 @@ fn share(v: f32) -> String {
 }
 /// Width of the themed one-click End task pill (`× End`).
 fn end_task_width(ui: &Ui) -> f32 {
-    (ui.p.measure(tr("End"), 11.5, 600) + 28.0).max(52.0)
+    (ui.p.measure(tr("End"), 11.5, 600) + 32.0).ceil().max(54.0)
 }
 /// Theme-matched red-tinted pill button (`× End`) used across CPU, Memory, and Network widgets.
 fn end_task_button(ui: &mut Ui, r: Rect, name: &str, exe: String, pids: Vec<(u32, u64)>) {
@@ -561,7 +561,7 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        let kill_r = r.cut_right(kw).center(kw, 24.0);
+        let kill_r = r.cut_right(kw).center(kw, 28.0);
         let killable = smooth_core::stats::can_end_process_exe(&p.exe) && p.pids.iter().any(|&(pid, _)| pid > 4 && pid != own);
         if killable {
             let name = st.app_name(&p.exe);
@@ -1040,6 +1040,9 @@ pub fn body(ui: &mut Ui, w: &What) {
     if *w == What::Widget(Island::Shelf) {
         return super::shelf::body(ui);
     }
+    if *w == What::Widget(Island::PhoneMirror) {
+        return super::phone_mirror::body(ui);
+    }
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
@@ -1050,8 +1053,16 @@ pub fn body(ui: &mut Ui, w: &What) {
                 Some(b) => ui.p.image(&b, r, 12.0, 1.0),
                 None => ui.p.fill(r, 12.0, ui.c.card),
             }
-            let name = smooth_platform::util::file_stem(p);
-            ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
+            let (name, on) = (smooth_platform::util::file_stem(p), *p == st.wallpaper_now);
+            if on {
+                ui.p.stroke(r.inset(1.0, 1.0), 11.0, 2.0, ui.c.accent);
+                let mark = rect(r.right() - 24.0, r.bottom() - 24.0, 18.0, 18.0);
+                ui.p.circle(mark.cx(), mark.cy(), 9.0, ui.c.accent);
+                ui.p.icon(g::CHECK, mark, 10.0, ui.c.on_accent);
+            }
+            let s = ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
+            s.role = Role::Radio(on);
+            s.tip = Some(name);
         }
     }
 }

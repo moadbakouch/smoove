@@ -866,10 +866,16 @@ impl StageManager {
         self.desk_mut().engaged = true;
         let mut fx = StageActions::default();
 
-        // Any monitor currently hosting a visible fullscreen app or borderless/exclusive game is protected.
-        let protected_mons: HashSet<isize> = wins.iter().filter(|w| !w.minimized && (w.fullscreen || w.is_game)).map(|w| w.monitor).collect();
-
         let focused_idx = self.desk().and_then(|d| d.groups.iter().position(|g| g.windows.contains(&focused)));
+        // A monitor is left alone while a game or fullscreen app is what is being looked at there. One that sits behind
+        // other windows is only skipped itself (`wins` is front-to-back).
+        let mut seen: HashSet<isize> = HashSet::new();
+        let mut protected_mons: HashSet<isize> = wins.iter().filter(|w| !w.minimized && seen.insert(w.monitor) && is_protected(w)).map(|w| w.monitor).collect();
+        // An always-on-top game comes first in the list even when a window of this monitor has the focus.
+        if let Some(f) = wins.iter().find(|w| w.hwnd == focused && focused_idx.is_some() && !is_protected(w)) {
+            protected_mons.remove(&f.monitor);
+        }
+
         if let Some(idx) = focused_idx {
             let ts = self.tick();
             let d = self.desk_mut();
@@ -914,7 +920,7 @@ impl StageManager {
     /// Called when an external window gains foreground focus while Stage Manager is active.
     pub fn on_focus(&mut self, hwnd: isize, wins: &[StageWindow], cfg: &StageConfig, work_areas: &HashMap<isize, (Rect, f32)>) -> StageActions {
         self.sync_windows(wins, &cfg.excluded, cfg.grouping);
-        // Never touch a monitor hosting an active fullscreen app or game.
+        // Never touch a monitor whose fullscreen app or game has just been given the focus.
         if wins.iter().any(|w| w.hwnd == hwnd && (w.fullscreen || w.is_game)) {
             return StageActions::default();
         }
@@ -922,9 +928,7 @@ impl StageManager {
         let Some((idx, gid, mon)) = found else {
             return StageActions::default();
         };
-        if wins.iter().any(|w| w.monitor == mon && !w.minimized && (w.fullscreen || w.is_game)) {
-            return StageActions::default();
-        }
+        // A game or fullscreen app behind this window is no reason to stop: it is skipped window by window.
         self.desk_mut().desktop_revealed.remove(&mon);
         if self.desk().and_then(|d| d.active.get(&mon).copied()) == Some(gid) {
             let ts = self.tick();
@@ -1017,10 +1021,12 @@ impl StageManager {
         }
         g.last_used = ts;
         let focus = if g.last_active != 0 { g.last_active } else { g.windows.last().copied().unwrap_or(0) };
-        fx.restore = g.windows.clone();
+        let members = g.windows.clone();
+        // What is still fullscreen on the screen only needs the focus: restoring it would change its size.
+        fx.restore = members.iter().copied().filter(|h| !visibly_protected(wins, *h)).collect();
         fx.focus = (focus != 0).then_some(focus);
         d.active.insert(monitor, group_id);
-        self.tucked_by_us.retain(|h| !fx.restore.contains(h));
+        self.tucked_by_us.retain(|h| !members.contains(h));
         self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, &mut fx.place);
         fx
     }
@@ -1066,9 +1072,9 @@ impl StageManager {
             promote_last(dst, focus);
         }
         dst.last_used = ts;
-        fx.restore = restore;
+        self.tucked_by_us.retain(|h| !restore.contains(h));
+        fx.restore = restore.into_iter().filter(|h| !visibly_protected(wins, *h)).collect();
         fx.focus = (focus != 0).then_some(focus);
-        self.tucked_by_us.retain(|h| !fx.restore.contains(h));
         self.plan_framing(monitor, wins, work_areas.get(&monitor).copied(), cfg, &mut fx.place);
         fx
     }
@@ -1333,6 +1339,16 @@ pub fn strip_yields_for_ui(panel_on_monitor: bool, non_stage_menu_on_monitor: bo
     panel_on_monitor || non_stage_menu_on_monitor || tray_menu_on_monitor
 }
 
+/// A game or fullscreen window is never tucked, framed, moved or minimized.
+pub fn is_protected(w: &StageWindow) -> bool {
+    w.fullscreen || w.is_game
+}
+
+/// Is this window on the screen as a game or fullscreen app?
+fn visibly_protected(wins: &[StageWindow], h: isize) -> bool {
+    wins.iter().any(|w| w.hwnd == h && !w.minimized && is_protected(w))
+}
+
 /// Unified fullscreen & game respect gate for a monitor's Stage Strip:
 /// hides the strip and disables edge-reveal on any monitor hosting an exclusive/borderless game
 /// OR any fullscreen app/video, as well as whenever Smoove's bar UI is open there.
@@ -1542,6 +1558,88 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].0, 1);
         assert!(saved[0].1.maximized);
+    }
+
+    fn game(hwnd: isize, monitor: isize) -> StageWindow {
+        StageWindow { fullscreen: true, is_game: true, rect: rect(0.0, 0.0, 1920.0, 1080.0), ..win(hwnd, "game", monitor, false) }
+    }
+
+    fn touches(fx: &StageActions, h: isize) -> bool {
+        fx.tuck.contains(&h) || fx.restore.contains(&h) || fx.focus == Some(h) || fx.place.iter().any(|(x, _)| *x == h) || fx.rehome.iter().any(|(x, _)| *x == h)
+    }
+
+    #[test]
+    fn a_game_in_the_background_does_not_stop_switching() {
+        let c = cfg();
+        let mut work = HashMap::new();
+        work.insert(1, (rect(0.0, 0.0, 1920.0, 1040.0), 1.0));
+        let mut sm = StageManager::new();
+        let g = game(10, 1);
+        // The game is being played: nothing on its screen moves.
+        let fx = sm.engage(&[g.clone(), win(1, "code", 1, false), win(2, "brave", 1, false)], 10, &c, &work);
+        assert!(fx.is_empty());
+        // The other window gets the focus over the game: it takes the stage, the old one goes to the strip.
+        let fx = sm.on_focus(2, &[win(2, "brave", 1, false), g.clone(), win(1, "code", 1, false)], &c, &work);
+        assert_eq!(fx.tuck, vec![1]);
+        assert!(!touches(&fx, 10));
+        assert!(sm.active_group(1).unwrap().windows.contains(&2));
+        // Back by its card.
+        let gid = sm.strip_groups(1)[0].id;
+        let fx = sm.switch_to(1, gid, &[win(2, "brave", 1, false), g.clone(), win(1, "code", 1, true)], &c, &work);
+        assert_eq!((fx.tuck.clone(), fx.restore.clone(), fx.focus), (vec![2], vec![1], Some(1)));
+        assert!(!touches(&fx, 10));
+        // The focus on the game itself changes nothing.
+        assert!(sm.on_focus(10, &[g, win(1, "code", 1, false), win(2, "brave", 1, true)], &c, &work).is_empty());
+        assert!(sm.active_group(1).unwrap().windows.contains(&1));
+    }
+
+    #[test]
+    fn engaging_arranges_in_front_of_a_game_even_one_that_is_always_on_top() {
+        let c = cfg();
+        let work = HashMap::new();
+        for wins in [vec![win(1, "code", 1, false), game(10, 1), win(2, "brave", 1, false)], vec![game(10, 1), win(1, "code", 1, false), win(2, "brave", 1, false)]] {
+            let fx = StageManager::new().engage(&wins, 1, &c, &work);
+            assert_eq!(fx.tuck, vec![2]);
+            assert!(!touches(&fx, 10));
+        }
+    }
+
+    #[test]
+    fn a_switch_that_is_cut_off_over_a_game_leaves_every_window_on_the_strip() {
+        let c = cfg();
+        let work = HashMap::new();
+        let mut sm = StageManager::new();
+        sm.engage(&[win(1, "code", 1, false), win(2, "brave", 1, false), game(10, 1)], 1, &c, &work);
+        let gid = sm.strip_groups(1)[0].id;
+        let now = [win(1, "code", 1, false), game(10, 1), win(2, "brave", 1, true)];
+        let fx = sm.switch_to(1, gid, &now, &c, &work);
+        sm.revert_aborted_restore(1, &fx.restore, fx.tuck.last().copied());
+        sm.sync_windows(&[game(10, 1), win(1, "code", 1, true), win(2, "brave", 1, true)], &c.excluded, c.grouping);
+        let mut on_strip: Vec<isize> = sm.strip_groups(1).iter().flat_map(|g| g.windows.clone()).collect();
+        on_strip.sort_unstable();
+        assert_eq!(on_strip, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_fullscreen_video_is_brought_forward_without_being_resized() {
+        let c = cfg();
+        let work = HashMap::new();
+        let mut sm = StageManager::new();
+        let video = StageWindow { fullscreen: true, ..win(3, "vlc", 1, false) };
+        sm.engage(&[win(1, "code", 1, false), video.clone()], 1, &c, &work);
+        let gid = sm.strip_groups(1)[0].id;
+        let now = [win(1, "code", 1, false), video];
+        // Also when it joins the stage.
+        let mut merged = StageManager::new();
+        merged.engage(&now, 1, &c, &work);
+        let card = merged.strip_groups(1)[0].id;
+        let fx = merged.merge_into_active(1, card, &now, &c, &work);
+        assert_eq!((fx.restore, fx.focus), (vec![], Some(3)));
+        assert!(fx.place.iter().all(|(h, _)| *h != 3));
+
+        let fx = sm.switch_to(1, gid, &now, &c, &work);
+        assert_eq!((fx.tuck, fx.restore, fx.focus), (vec![1], vec![], Some(3)));
+        assert!(fx.place.is_empty());
     }
 
     #[test]

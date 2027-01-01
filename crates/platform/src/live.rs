@@ -6,7 +6,7 @@ use crate::child::Leash;
 use crate::util::{data_dir, sha256, thread};
 use crate::Post;
 use serde::{Deserialize, Serialize};
-use smooth_core::live::{settings, Show};
+use smooth_core::live::{as_one, lies, settings, together, Film, Show};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::Gdi::{GetStockObject, MapWindowPoints, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -35,10 +36,10 @@ const DLL: &str = "libmpv-2.dll";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Ask {
     Scene(Vec<Show>),
-    /// Seconds from where it is.
-    Step(String, f64),
+    /// Seconds from where it is, in all these places.
+    Step(Vec<String>, f64),
     /// From 0 to 1.
-    To(String, f64),
+    To(Vec<String>, f64),
     /// Say where the films are, several times a second.
     Watch(bool),
 }
@@ -119,12 +120,19 @@ struct Property {
     data: *mut c_void,
 }
 const END_FILE: c_int = 7;
+const RESIZED: c_int = 17;
 const RESTARTED: c_int = 21;
 const CHANGED: c_int = 22;
 const FLAG: c_int = 3;
+const INT64: c_int = 4;
 const DOUBLE: c_int = 5;
+/// What asks to be told about the size of the picture, among what is observed.
+const SIZE: u64 = 2;
 /// The reason of `END_FILE` when a file cannot be played.
 const ERROR: c_int = 4;
+/// Nothing could be drawn to, and then also: without sound that leaves nothing of the film.
+const NO_PICTURE: c_int = -15;
+const NOTHING: c_int = -16;
 
 type Ctx = *mut c_void;
 #[derive(Clone, Copy)]
@@ -295,6 +303,7 @@ const EVENTS: u32 = WM_APP + 2;
 const LOST: u32 = WM_APP + 3;
 const WATCH: usize = 1;
 const SEARCH: usize = 2;
+const SEEN: usize = 3;
 const SETTLED: usize = 77;
 /// The window that hears everything.
 static EAR: AtomicIsize = AtomicIsize::new(0);
@@ -316,18 +325,39 @@ fn say(n: &News) {
     }
 }
 
+/// A film, in all the places where it is seen.
 struct Player {
-    show: Show,
-    win: HWND,
+    shows: Vec<Show>,
+    /// One for each of `shows`.
+    wins: Vec<HWND>,
     ctx: Ctx,
+    /// With this the player draws into no window of its own, and Windows puts its picture into all of them.
+    shared: Option<Shared>,
     /// Nothing but black until then, so the picture of Windows is left to be seen.
     seen: bool,
+    /// It has a picture, which is on its way to the screen.
+    due: bool,
     over: bool,
+}
+type View = (IDCompositionTarget, IDCompositionVisual2);
+/// A window that a player has given up, with what is seen in it.
+type Lost = (String, HWND, Option<View>);
+struct Shared {
+    dev: IDCompositionDesktopDevice,
+    /// One for each window.
+    views: Vec<View>,
+    chain: Option<IUnknown>,
 }
 struct Stage {
     mpv: Mpv,
     shows: Vec<Show>,
     players: Vec<Player>,
+    /// What others take the place of, until these can be seen.
+    going: Vec<Player>,
+    /// The same for single windows, whose player stays for other places.
+    lost: Vec<Lost>,
+    /// Sharing works here.
+    share: bool,
     /// The window of the desktop, and the one in it that films go behind.
     desk: Option<(isize, isize)>,
     searched: u32,
@@ -365,64 +395,236 @@ fn desktop() -> Option<(HWND, HWND)> {
     }
 }
 
-impl Player {
-    fn open(mpv: &Mpv, show: &Show, desk: (HWND, HWND), from: Option<f64>) -> Option<Player> {
+/// What is seen in them belongs to a player that goes on, so they let go of it themselves.
+fn shut(lost: Vec<Lost>) {
+    for (_, win, view) in lost {
         unsafe {
-            let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY;
-            let win = CreateWindowExW(style, w!("SmooveFilm"), None, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(desk.0), None, None, None).ok()?;
-            let _ = SetLayeredWindowAttributes(win, COLORREF(0), 255, LWA_ALPHA);
-            let mut p = Player { show: show.clone(), win, ctx: std::ptr::null_mut(), seen: false, over: false };
-            p.place(desk);
-            let wid = (win.0 as isize).to_string();
-            let more = [("wid", wid.as_str()), ("vo", "gpu-next"), ("audio-client-name", "Smoove"), ("keep-open", "yes"), ("image-display-duration", "inf"), ("force-window", "no")];
-            let Some(c) = mpv.make(&more) else {
-                let _ = DestroyWindow(win);
-                return None;
-            };
-            p.ctx = c;
+            if let Some((_, v)) = &view {
+                let _ = v.SetContent(None);
+            }
+            _ = DestroyWindow(win);
+        }
+    }
+}
+fn window(s: &Show, desk: (HWND, HWND)) -> Option<HWND> {
+    unsafe {
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY;
+        let win = CreateWindowExW(style, w!("SmooveFilm"), None, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(desk.0), None, None, None).ok()?;
+        let _ = SetLayeredWindowAttributes(win, COLORREF(0), 255, LWA_ALPHA);
+        place(win, s, desk, false);
+        Some(win)
+    }
+}
+fn place(win: HWND, s: &Show, desk: (HWND, HWND), seen: bool) {
+    unsafe {
+        let mut at = [POINT { x: s.x, y: s.y }];
+        MapWindowPoints(None, Some(desk.0), &mut at);
+        let show = if seen { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
+        let _ = SetWindowPos(win, Some(desk.1), at[0].x, at[0].y, s.w, s.h, SWP_NOACTIVATE | show);
+    }
+}
+impl Shared {
+    fn new() -> Option<Shared> {
+        let dev = unsafe { DCompositionCreateDevice2::<_, IDCompositionDesktopDevice>(None) }.ok()?;
+        Some(Shared { dev, views: vec![], chain: None })
+    }
+    fn view(&self, win: HWND) -> Result<View> {
+        unsafe {
+            let (t, v) = (self.dev.CreateTargetForHwnd(win, true)?, self.dev.CreateVisual()?);
+            v.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
+            if let Some(c) = &self.chain {
+                v.SetContent(c)?;
+            }
+            t.SetRoot(&v)?;
+            Ok((t, v))
+        }
+    }
+}
+impl Player {
+    fn open(mpv: &Mpv, shows: &[Show], desk: (HWND, HWND), from: Option<f64>) -> Option<Player> {
+        let mut p = Player { shows: vec![], wins: vec![], ctx: std::ptr::null_mut(), shared: None, seen: false, due: false, over: false };
+        if shows.len() > 1 {
+            p.shared = Some(Shared::new()?);
+        }
+        let ready = p.dress(shows, desk, &mut vec![]);
+        let wid = p.wins.first().map_or(0, |w| w.0 as isize).to_string();
+        let mut more = vec![("vo", "gpu-next"), ("audio-client-name", "Smoove"), ("keep-open", "yes"), ("image-display-duration", "inf"), ("force-window", "no")];
+        more.extend(match p.shared {
+            Some(_) => vec![("gpu-context", "d3d11"), ("d3d11-output-mode", "composition"), ("d3d11-composition-size", "1280x720")],
+            None => vec![("wid", wid.as_str())],
+        });
+        let Some(c) = ready.then(|| mpv.make(&more)).flatten() else {
+            p.undress();
+            return None;
+        };
+        p.ctx = c;
+        let (film, paused) = as_one(shows);
+        unsafe {
             (mpv.wakeup)(c, Some(woken), std::ptr::null_mut());
             (mpv.observe)(c, 1, c"eof-reached".as_ptr(), FLAG);
-            for (n, v) in settings(&show.film) {
-                mpv.set(c, n, &v);
+            if p.shared.is_some() {
+                (mpv.observe)(c, SIZE, c"osd-width".as_ptr(), DOUBLE);
+                (mpv.observe)(c, SIZE, c"osd-height".as_ptr(), DOUBLE);
             }
-            mpv.set(c, "pause", if show.paused { "yes" } else { "no" });
-            // Only for this file, and only the first time it is played.
-            mpv.run(c, &["loadfile", &show.film.path, "replace", "-1", &format!("start={:.2}", from.unwrap_or(0.0))]);
-            Some(p)
+        }
+        for (n, v) in p.words(&film) {
+            mpv.set(c, n, &v);
+        }
+        mpv.set(c, "pause", if paused { "yes" } else { "no" });
+        // Only for this file, and only the first time it is played.
+        mpv.run(c, &["loadfile", &film.path, "replace", "-1", &format!("start={:.2}", from.unwrap_or(0.0))]);
+        Some(p)
+    }
+    /// One that is shared is drawn whole, and each place cuts out what it shows.
+    fn words(&self, f: &Film) -> Vec<(&'static str, String)> {
+        let mut all = settings(f);
+        if self.shared.is_some() {
+            all.retain(|s| !["panscan", "video-zoom", "video-align-x", "video-align-y"].contains(&s.0));
+            all.iter_mut().filter(|s| s.0 == "keepaspect").for_each(|s| s.1 = "no".into());
+        }
+        all
+    }
+    fn has(&self, key: &str) -> bool {
+        self.shows.iter().any(|s| s.key == key)
+    }
+    /// Have a window for each of these, and no other. Those left over go to `lost`.
+    fn dress(&mut self, to: &[Show], desk: (HWND, HWND), lost: &mut Vec<Lost>) -> bool {
+        let old = std::mem::take(&mut self.shows);
+        let mut wins: Vec<Option<HWND>> = std::mem::take(&mut self.wins).into_iter().map(Some).collect();
+        let mut views: Vec<Option<_>> = self.shared.as_mut().map(|s| std::mem::take(&mut s.views)).unwrap_or_default().into_iter().map(Some).collect();
+        let mut fine = true;
+        for s in to {
+            let i = old.iter().position(|o| o.key == s.key);
+            let was = i.and_then(|i| Some((wins[i].take()?, views.get_mut(i).and_then(|v| v.take()))));
+            let (win, view) = match was {
+                // The icons can have got a new window in the meantime, which is above all others then.
+                Some((w, v)) => {
+                    place(w, s, desk, self.seen);
+                    (w, v)
+                }
+                None => {
+                    let Some(w) = window(s, desk) else {
+                        fine = false;
+                        continue;
+                    };
+                    (w, self.shared.as_ref().and_then(|x| x.view(w).ok()))
+                }
+            };
+            if let Some(x) = &mut self.shared {
+                match view {
+                    Some(v) => x.views.push(v),
+                    None => {
+                        unsafe { _ = DestroyWindow(win) };
+                        fine = false;
+                        continue;
+                    }
+                }
+            }
+            self.wins.push(win);
+            self.shows.push(s.clone());
+        }
+        for (i, w) in wins.into_iter().enumerate() {
+            lost.extend(w.map(|w| (old[i].key.clone(), w, views.get_mut(i).and_then(|v| v.take()))));
+        }
+        fine
+    }
+    fn undress(&mut self) {
+        self.shared = None;
+        for w in self.wins.drain(..) {
+            unsafe { _ = DestroyWindow(w) };
+        }
+    }
+    /// Ask for a picture as large as the place that needs the most of it, and put it into all of them.
+    /// False when Windows cannot do that here.
+    fn lay(&mut self, mpv: &Mpv) -> bool {
+        let Some(x) = &mut self.shared else { return true };
+        let n = |name: &CStr| mpv.number(self.ctx, name).filter(|n| *n >= 1.0);
+        let (Some(mut w), Some(mut h)) = (n(c"dwidth"), n(c"dheight")) else { return true };
+        // Lying on its side in the file.
+        if mpv.number(self.ctx, c"video-out-params/rotate").is_some_and(|r| r as i64 % 180 == 90) {
+            std::mem::swap(&mut w, &mut h);
+        }
+        let film = (w as f32, h as f32);
+        let need = self.shows.iter().fold(0f32, |n, s| {
+            // While somebody draws the zoom it must not change all the time.
+            let zoom = [1.0, 1.5, 2.5].into_iter().find(|z| *z >= s.film.zoom).unwrap_or(2.5);
+            let l = lies(&Film { zoom, ..s.film.clone() }, film, (s.w as f32, s.h as f32));
+            n.max(l.2 * s.w as f32 / film.0).max(l.3 * s.h as f32 / film.1)
+        });
+        let k = if need > 0.8 { 1.0 } else { need };
+        let size = ((film.0 * k).round().max(16.0), (film.1 * k).round().max(16.0));
+        mpv.set(self.ctx, "d3d11-composition-size", &format!("{}x{}", size.0, size.1));
+        let mut chain = 0i64;
+        unsafe {
+            if (mpv.get)(self.ctx, c"display-swapchain".as_ptr(), INT64, &mut chain as *mut i64 as _) < 0 || chain == 0 {
+                return !self.seen;
+            }
+            let raw = chain as *mut c_void;
+            let Some(new) = IUnknown::from_raw_borrowed(&raw) else { return false };
+            let other = x.chain.as_ref() != Some(new);
+            // What it is now: it grows a moment after it was asked to.
+            let (Some(w), Some(h)) = (n(c"osd-width"), n(c"osd-height")) else { return true };
+            let put = || -> Result<()> {
+                for (s, v) in self.shows.iter().zip(&x.views) {
+                    if other {
+                        v.1.SetContent(new)?;
+                    }
+                    let (sw, sh) = (s.w as f32, s.h as f32);
+                    let l = lies(&s.film, film, (sw, sh));
+                    v.1.SetTransform2(&windows_numerics::Matrix3x2 { M11: l.2 * sw / w as f32, M12: 0.0, M21: 0.0, M22: l.3 * sh / h as f32, M31: l.0 * sw, M32: l.1 * sh })?;
+                }
+                x.dev.Commit()
+            };
+            let fine = put().is_ok();
+            // Only now: until then the next try has to put it in again.
+            if fine && other {
+                x.chain = Some(new.clone());
+            }
+            fine
         }
     }
     fn place(&self, desk: (HWND, HWND)) {
-        unsafe {
-            let mut at = [POINT { x: self.show.x, y: self.show.y }];
-            MapWindowPoints(None, Some(desk.0), &mut at);
-            let show = if self.seen { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
-            let _ = SetWindowPos(self.win, Some(desk.1), at[0].x, at[0].y, self.show.w, self.show.h, SWP_NOACTIVATE | show);
+        for (w, s) in self.wins.iter().zip(&self.shows) {
+            place(*w, s, desk, self.seen);
         }
     }
-    fn change(&mut self, mpv: &Mpv, to: &Show, desk: (HWND, HWND)) {
-        let was = std::mem::replace(&mut self.show, to.clone());
-        // The icons can have got a new window in the meantime, which is above all others then.
-        self.place(desk);
-        let old = settings(&was.film);
-        for (n, v) in settings(&to.film).into_iter().filter(|x| !old.contains(x)) {
+    fn change(&mut self, mpv: &Mpv, to: &[Show], desk: (HWND, HWND), lost: &mut Vec<Lost>) {
+        if self.shows == to {
+            return self.place(desk);
+        }
+        let (was, was_paused) = as_one(&self.shows);
+        let (film, paused) = as_one(to);
+        self.dress(to, desk, lost);
+        let old = self.words(&was);
+        for (n, v) in self.words(&film).into_iter().filter(|x| !old.contains(x)) {
             mpv.set(self.ctx, n, &v);
         }
-        let again = self.over && to.film.again;
-        if was.film.path != to.film.path || again {
+        let again = self.over && film.again;
+        if was.path != film.path || again {
             self.over = false;
-            mpv.run(self.ctx, &["loadfile", &to.film.path, "replace"]);
+            mpv.run(self.ctx, &["loadfile", &film.path, "replace"]);
         }
         // At its end the player has paused it.
-        if was.paused != to.paused || was.film.path != to.film.path || again {
-            mpv.set(self.ctx, "pause", if to.paused { "yes" } else { "no" });
+        if was_paused != paused || was.path != film.path || again {
+            mpv.set(self.ctx, "pause", if paused { "yes" } else { "no" });
+        }
+        if self.seen {
+            self.lay(mpv);
+            // A place that has just joined is shown with the picture in it.
+            self.place(desk);
         }
     }
-    fn close(self, mpv: &Mpv) {
+    fn close(mut self, mpv: &Mpv) {
         unsafe {
             (mpv.wakeup)(self.ctx, None, std::ptr::null_mut());
+            // What Windows still holds of it would keep all its memory.
+            if let Some(x) = self.shared.take() {
+                x.views.iter().for_each(|v| _ = v.1.SetContent(None));
+                let _ = x.dev.Commit();
+            }
             (mpv.destroy)(self.ctx);
-            let _ = DestroyWindow(self.win);
         }
+        self.undress();
     }
 }
 
@@ -430,36 +632,85 @@ impl Stage {
     /// Make what is there into what it should be.
     fn agree(&mut self) {
         let Some(desk) = self.desk.map(|d| (HWND(d.0 as _), HWND(d.1 as _))) else { return };
-        let shows = self.shows.clone();
-        let (stay, go): (Vec<_>, Vec<_>) = std::mem::take(&mut self.players).into_iter().partition(|p| shows.iter().any(|s| s.key == p.show.key));
-        self.players = stay;
-        for s in &shows {
-            match self.players.iter_mut().find(|p| p.show.key == s.key) {
-                Some(p) if p.show == *s => p.place(desk),
-                Some(p) => p.change(&self.mpv, s, desk),
-                None => match Player::open(&self.mpv, s, desk, self.was(s)) {
-                    Some(p) => self.players.push(p),
-                    None => say(&News::Cannot("player".into())),
-                },
+        let groups = if self.share { together(&self.shows) } else { self.shows.iter().map(|s| vec![s.clone()]).collect() };
+        let mut old = std::mem::take(&mut self.players);
+        // What stays comes first, so that no group takes the player of another.
+        let common = |p: &Player, g: &[Show]| g.iter().filter(|s| p.shows.iter().any(|o| o.key == s.key && o.film.path == s.film.path)).count() * 10 + g.iter().filter(|s| p.has(&s.key)).count();
+        // Before anything changes: a place that leaves a player goes on where that is now.
+        for p in &old {
+            self.note(p);
+        }
+        let mut open = vec![];
+        let mut order: Vec<&Vec<Show>> = groups.iter().collect();
+        order.sort_by_key(|g| std::cmp::Reverse(old.iter().map(|p| common(p, g)).max().unwrap_or(0)));
+        for g in order {
+            let best = (0..old.len()).filter(|&i| (g.len() == 1 || old[i].shared.is_some()) && common(&old[i], g) > 0).max_by_key(|&i| common(&old[i], g));
+            match best {
+                Some(i) => {
+                    let mut p = old.swap_remove(i);
+                    p.change(&self.mpv, g, desk, &mut self.lost);
+                    self.players.push(p);
+                }
+                None => open.push(g),
+            }
+        }
+        for g in open {
+            let from = g.iter().find_map(|s| self.was(s));
+            match Player::open(&self.mpv, g, desk, from) {
+                Some(p) => self.players.push(p),
+                // The desktop has gone in the meantime.
+                None if !self.there() => {
+                    old.into_iter().for_each(|p| p.close(&self.mpv));
+                    return self.again();
+                }
+                None if g.len() > 1 => return self.alone(old),
+                None => say(&News::Cannot("player".into())),
             }
         }
         // Last, so that the picture of Windows does not flash in between.
-        go.into_iter().for_each(|p| self.part(p));
+        for p in &old {
+            // The new one is heard already.
+            self.mpv.set(p.ctx, "aid", "no");
+        }
+        self.going.extend(old);
+        self.clear();
     }
-    /// Close one, and remember where it was.
-    fn part(&mut self, p: Player) {
+    /// Sharing does not work here: each place gets a player of its own.
+    fn alone(&mut self, rest: Vec<Player>) {
+        self.share = false;
+        rest.into_iter().for_each(|p| p.close(&self.mpv));
+        self.again();
+    }
+    /// Close what was waiting for others to be seen.
+    fn clear(&mut self) {
+        let wait = |p: &Player| self.players.iter().any(|n| !n.seen && p.shows.iter().any(|s| n.has(&s.key)));
+        let (stay, go): (Vec<_>, Vec<_>) = std::mem::take(&mut self.going).into_iter().partition(wait);
+        self.going = stay;
+        go.into_iter().for_each(|p| p.close(&self.mpv));
+        let (stay, go): (Vec<_>, Vec<_>) = std::mem::take(&mut self.lost).into_iter().partition(|l| self.players.iter().any(|n| !n.seen && n.has(&l.0)));
+        self.lost = stay;
+        shut(go);
+    }
+    /// Remember where it is.
+    fn note(&mut self, p: &Player) {
         let at = self.mpv.number(p.ctx, c"time-pos");
-        // One that has not begun yet knows nothing better than what was remembered.
-        self.left.retain(|l| l.0 != p.show.key || at.is_none() && l.1 == p.show.film.path);
-        self.left.extend(at.map(|at| (p.show.key.clone(), p.show.film.path.clone(), at)));
-        p.close(&self.mpv);
+        for s in &p.shows {
+            // One that has not begun yet knows nothing better than what was remembered.
+            self.left.retain(|l| l.0 != s.key || at.is_none() && l.1 == s.film.path);
+            self.left.extend(at.map(|at| (s.key.clone(), s.film.path.clone(), at)));
+        }
     }
     fn was(&self, s: &Show) -> Option<f64> {
         self.left.iter().find(|l| l.0 == s.key && l.1 == s.film.path).map(|l| l.2)
     }
     /// Explorer has ended and taken its windows along: wait for the next one, and go on where the films were.
     fn again(&mut self) {
-        std::mem::take(&mut self.players).into_iter().for_each(|p| self.part(p));
+        for p in std::mem::take(&mut self.players) {
+            self.note(&p);
+            p.close(&self.mpv);
+        }
+        std::mem::take(&mut self.going).into_iter().for_each(|p| p.close(&self.mpv));
+        shut(std::mem::take(&mut self.lost));
         self.desk = None;
         self.searched += 1;
         let Some(d) = desktop() else {
@@ -469,15 +720,14 @@ impl Stage {
         self.searched = 0;
         unsafe { _ = KillTimer(Some(ear()), SEARCH) };
         self.desk = Some((d.0 .0 as isize, d.1 .0 as isize));
-        for s in self.shows.clone() {
-            self.players.extend(Player::open(&self.mpv, &s, d, self.was(&s)));
-        }
+        self.agree();
     }
     fn there(&self) -> bool {
         self.desk.is_some_and(|d| unsafe { IsWindow(Some(HWND(d.0 as _))).as_bool() && (d.1 == 0 || IsWindow(Some(HWND(d.1 as _))).as_bool()) })
     }
     fn hear(&mut self, a: Ask) {
-        let find = |key: &str| self.players.iter().find(|p| p.show.key == key).map(|p| p.ctx);
+        // Places that share a player ask it once.
+        let find = |keys: &[String]| self.players.iter().filter(|p| keys.iter().any(|k| p.has(k))).collect::<Vec<_>>();
         match a {
             Ask::Scene(v) => {
                 self.shows = v;
@@ -488,15 +738,15 @@ impl Stage {
                 }
             }
             Ask::Step(k, by) => {
-                if let Some(c) = find(&k) {
-                    self.mpv.run(c, &["seek", &by.to_string(), "relative+exact"]);
-                    self.go_on(&k);
+                for p in find(&k) {
+                    self.mpv.run(p.ctx, &["seek", &by.to_string(), "relative+exact"]);
+                    self.go_on(p);
                 }
             }
             Ask::To(k, at) => {
-                if let Some(c) = find(&k) {
-                    self.mpv.run(c, &["seek", &(at.clamp(0.0, 1.0) * 100.0).to_string(), "absolute-percent+exact"]);
-                    self.go_on(&k);
+                for p in find(&k) {
+                    self.mpv.run(p.ctx, &["seek", &(at.clamp(0.0, 1.0) * 100.0).to_string(), "absolute-percent+exact"]);
+                    self.go_on(p);
                 }
             }
             Ask::Watch(on) => unsafe {
@@ -510,47 +760,74 @@ impl Stage {
         }
     }
     /// At its end a film is paused by the player. Somewhere else it goes on, unless it should not.
-    fn go_on(&self, key: &str) {
-        if let Some(p) = self.players.iter().find(|p| p.show.key == key && p.over && !p.show.paused) {
+    fn go_on(&self, p: &Player) {
+        if p.over && !as_one(&p.shows).1 {
             self.mpv.set(p.ctx, "pause", "no");
         }
     }
     fn tell(&self) {
         for p in &self.players {
             if let (Some(pos), Some(len)) = (self.mpv.number(p.ctx, c"time-pos"), self.mpv.number(p.ctx, c"duration")) {
-                say(&News::At { key: p.show.key.clone(), pos, len });
+                p.shows.iter().for_each(|s| say(&News::At { key: s.key.clone(), pos, len }));
             }
         }
     }
+    /// Now they can take the place of what was there.
+    fn due(&mut self) {
+        unsafe { _ = KillTimer(Some(ear()), SEEN) };
+        let mut alone = false;
+        for p in self.players.iter_mut().filter(|p| p.due) {
+            (p.seen, p.due) = (true, false);
+            alone |= !p.lay(&self.mpv);
+            if let Some(d) = self.desk {
+                p.place((HWND(d.0 as _), HWND(d.1 as _)));
+            }
+        }
+        if alone {
+            self.alone(vec![]);
+        } else {
+            self.clear();
+        }
+    }
     fn events(&mut self) {
-        let desk = self.desk;
+        let (mut shown, mut alone) = (false, false);
         for p in &mut self.players {
             loop {
                 let e = unsafe { &*(self.mpv.wait)(p.ctx, 0.0) };
                 match e.id {
                     0 => break,
-                    RESTARTED if !p.seen => {
-                        p.seen = true;
-                        if let Some(d) = desk {
-                            p.place((HWND(d.0 as _), HWND(d.1 as _)));
+                    RESIZED if p.seen => _ = p.lay(&self.mpv),
+                    // It says so some moments before anything but black is there.
+                    RESTARTED if !p.seen && !p.due => {
+                        p.due = true;
+                        unsafe { SetTimer(Some(ear()), SEEN, 200, None) };
+                    }
+                    // It had nowhere to draw to: not the fault of the film, which a player of its own can show.
+                    END_FILE if p.shared.is_some() && !e.data.is_null() && unsafe { matches!(*(e.data as *const [c_int; 2]), [ERROR, NO_PICTURE | NOTHING]) } => alone = true,
+                    END_FILE if !e.data.is_null() && unsafe { *(e.data as *const c_int) } == ERROR => {
+                        (p.seen, p.due, shown) = (false, false, true);
+                        for (w, s) in p.wins.iter().zip(&p.shows) {
+                            unsafe { _ = ShowWindow(*w, SW_HIDE) };
+                            say(&News::Bad { key: s.key.clone(), path: s.film.path.clone() });
                         }
                     }
-                    END_FILE if !e.data.is_null() && unsafe { *(e.data as *const c_int) } == ERROR => {
-                        p.seen = false;
-                        unsafe { _ = ShowWindow(p.win, SW_HIDE) };
-                        say(&News::Bad { key: p.show.key.clone(), path: p.show.film.path.clone() });
-                    }
+                    CHANGED if e.about == SIZE => _ = p.seen && p.lay(&self.mpv),
                     CHANGED if !e.data.is_null() => unsafe {
                         let q = &*(e.data as *const Property);
                         let over = q.format == FLAG && !q.data.is_null() && *(q.data as *const c_int) != 0;
-                        if over && !p.over && !p.show.film.again {
-                            say(&News::Over(p.show.key.clone()));
+                        if over && !p.over {
+                            p.shows.iter().filter(|s| !s.film.again).for_each(|s| say(&News::Over(s.key.clone())));
                         }
                         p.over = over;
                     },
                     _ => {}
                 }
             }
+        }
+        if alone {
+            self.alone(vec![]);
+        } else if shown {
+            self.clear();
         }
     }
 }
@@ -588,12 +865,13 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         // Only a window that is still wanted was taken from us.
         LOST => with(&|s| {
-            if s.players.iter().any(|p| p.win.0 as isize == l.0) {
+            if s.players.iter().any(|p| p.wins.iter().any(|w| w.0 as isize == l.0)) {
                 s.again();
             }
         }),
         WM_TIMER if w.0 == WATCH => with(&|s| s.tell()),
         WM_TIMER if w.0 == SEARCH => with(&|s| s.again()),
+        WM_TIMER if w.0 == SEEN => with(&|s| s.due()),
         // The desktop begins at the leftmost screen: with another one there, everything on it has moved.
         WM_DISPLAYCHANGE => _ = SetTimer(Some(h), SETTLED, 1000, None),
         WM_TIMER if w.0 == SETTLED => {
@@ -623,7 +901,8 @@ pub fn run_worker() {
         // Whatever is being worked on comes first.
         let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
         for (name, f) in [(w!("SmooveFilm"), film as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (w!("SmooveFilms"), heard)] {
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(f), lpszClassName: name, ..Default::default() });
+            // Black is what is left beside a film that does not fill its screen.
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(f), lpszClassName: name, hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() });
         }
         // A real window, though never shown: Windows tells only those about a new taskbar.
         let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("SmooveFilms"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None) else { return };
@@ -637,7 +916,7 @@ pub fn run_worker() {
             let _ = PostMessageW(Some(ear()), WM_CLOSE, WPARAM(0), LPARAM(0));
         });
         match Mpv::load() {
-            Ok(mpv) => STAGE.with(|s| *s.borrow_mut() = Some(Stage { mpv, shows: vec![], players: vec![], desk: None, searched: 0, left: vec![] })),
+            Ok(mpv) => STAGE.with(|s| *s.borrow_mut() = Some(Stage { mpv, shows: vec![], players: vec![], going: vec![], lost: vec![], share: true, desk: None, searched: 0, left: vec![] })),
             Err(e) => return say(&News::Cannot(e)),
         }
         let mut m = MSG::default();
@@ -647,7 +926,7 @@ pub fn run_worker() {
         }
         if let Some(mut s) = STAGE.with(|s| s.borrow_mut().take()) {
             let mpv = s.mpv;
-            s.players.drain(..).for_each(|p| p.close(&mpv));
+            s.players.drain(..).chain(s.going.drain(..)).for_each(|p| p.close(&mpv));
         }
     }
 }

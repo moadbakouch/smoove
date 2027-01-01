@@ -172,6 +172,31 @@ pub fn scene(cfg: &WallCfg, screens: &[Screen], rest: Rest) -> Vec<Show> {
     out
 }
 
+/// What can be played once and seen in several places. Each has a picture of its own, but moves and is heard as one.
+pub fn together(shows: &[Show]) -> Vec<Vec<Show>> {
+    let mut out: Vec<Vec<Show>> = vec![];
+    for s in shows {
+        let f = &s.film;
+        // Two that each go on with the next film by themselves would come apart at the end.
+        let same = |o: &&mut Vec<Show>| {
+            let g = &o[0].film;
+            (&g.path, g.speed, g.again, g.stopped) == (&f.path, f.speed, f.again, f.stopped) && (f.again || g.on == f.on)
+        };
+        match out.iter_mut().find(same) {
+            Some(o) => o.push(s.clone()),
+            None => out.push(vec![s.clone()]),
+        }
+    }
+    out
+}
+/// What the player of such a group is told: it is heard when one of them is, and rests when all do.
+pub fn as_one(shows: &[Show]) -> (Film, bool) {
+    // One that rests, because something covers it, is not heard: then the others decide.
+    let goes = |s: &&Show| !s.paused;
+    let heard = shows.iter().filter(goes).find(|s| !s.film.muted).or(shows.iter().find(goes)).unwrap_or(&shows[0]);
+    (heard.film.clone(), shows.iter().all(|s| s.paused))
+}
+
 /// How a film is played, in the words of mpv. All of it can change while it plays.
 pub fn settings(f: &Film) -> Vec<(&'static str, String)> {
     let zoom = if f.fit == Fit::Stretch { 1.0 } else { f.zoom };
@@ -260,6 +285,34 @@ mod tests {
         s[1].hidden = true;
         assert!(scene(&c, &s, Rest::No)[0].paused && scene(&c, &s, Rest::Game).is_empty());
         assert!(scene(&c, &[], Rest::No).is_empty());
+    }
+    #[test]
+    fn the_same_film_is_played_once() {
+        let mut c = WallCfg { films: vec![film("1", On::Screen("A".into())), film("1", On::Screen("B".into()))], ..Default::default() };
+        let groups = |c: &WallCfg| together(&scene(c, &screens(), Rest::No)).iter().map(|g| g.len()).collect::<Vec<_>>();
+        // Another cut-out is no other film, and one of them can be heard.
+        (c.films[1].zoom, c.films[1].fit, c.films[1].muted) = (2.0, Fit::Whole, false);
+        assert_eq!(groups(&c), [2]);
+        let mut all = scene(&c, &screens(), Rest::No);
+        assert!(!as_one(&all).0.muted && !as_one(&all).1);
+        all[0].paused = true;
+        assert!(!as_one(&all).1);
+        // What is covered is not heard either, as if it had a player of its own.
+        (all[0].paused, all[1].paused) = (false, true);
+        assert!(as_one(&all).0.muted && !as_one(&all).1);
+        (all[0].paused, all[1].paused) = (true, false);
+        all[1].paused = true;
+        assert!(as_one(&all).1);
+        for change in [|f: &mut Film| f.stopped = true, |f: &mut Film| f.speed = 2.0, |f: &mut Film| f.path = "2".into()] {
+            let mut c = c.clone();
+            change(&mut c.films[1]);
+            assert_eq!(groups(&c), [1, 1]);
+        }
+        // Each looks for its own next film, unless it is one and the same setting.
+        c.films.iter_mut().for_each(|f| f.again = false);
+        assert_eq!(groups(&c), [1, 1]);
+        c.films = vec![Film { again: false, ..film("1", On::All) }];
+        assert_eq!(groups(&c), [2]);
     }
     #[test]
     fn what_was_written_by_hand_is_made_right() {

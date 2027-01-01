@@ -809,7 +809,7 @@ impl App {
         a.stage_host.set_post(a.link.post(Msg::Stage));
         a.tidy();
         a.look();
-        a.build()?;
+        a.build(None)?;
         // Draw and present the first frame immediately before starting slower background scans.
         let _ = a.settle();
         a.windows();
@@ -2720,14 +2720,23 @@ impl App {
             bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
         }
     }
-    fn build(&mut self) -> Result<()> {
+    /// `only`: the bars of these screens look different now, and the others stay as they are.
+    fn build(&mut self, only: Option<&[isize]>) -> Result<()> {
         let mut old = self.screens.take_all();
         let mons = self.monitors();
         self.st.monitors = mons.clone();
         self.st.monitor_count = mons.len().max(1);
         self.st.primary_monitor = mons.iter().find(|m| m.primary).or_else(|| mons.first()).map_or(0, |m| m.id);
-        self.st.named = mons.iter().map(|m| (m.id, util::monitor_details(m).1)).collect();
+        self.st.named = mons.iter().map(|m| (m.id, Some(util::monitor_details(m).1).filter(|n| !n.is_empty()).unwrap_or_else(|| m.name.clone()))).collect();
+        if !self.st.named.iter().any(|n| n.1 == self.st.bar_of) {
+            self.st.bar_of = self.st.screen_name(self.st.primary_monitor).into();
+        }
         for m in mons {
+            let stays = only.is_some_and(|o| !o.contains(&m.id));
+            if let Some(i) = old.iter().position(|o| stays && o.m == m) {
+                self.screens.push(old.remove(i));
+                continue;
+            }
             let mut s = Overlay::new(&self.gfx, &self.st, &m)?;
             if let Some(o) = old.iter().find(|o| o.m == s.m) {
                 s.follow(o, &self.st);
@@ -2743,7 +2752,9 @@ impl App {
         for s in &self.screens {
             crate::drop::accept(s.input);
         }
-        self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
+        if only.is_none() || self.screen(self.st.monitor).is_none() {
+            self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
+        }
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:") || k.starts_with("button:"));
@@ -2782,6 +2793,28 @@ impl App {
         self.stage_sync_strips();
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
+    /// The bars of these screens are somewhere else now, or have come or gone.
+    fn bars_again(&mut self, on: &[isize]) {
+        // What is shown there goes, or moves along with the bar. And with the one on the other screen nothing happens.
+        let stays = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Start));
+        if stays || on.len() >= self.screens.len() || self.failed > 0 {
+            return self.start_over();
+        }
+        if self.shown.panel.as_ref().is_some_and(|p| on.contains(&p.monitor)) {
+            self.close(false);
+            self.shown.panel = None;
+        }
+        self.close_menu();
+        (self.hover, self.pointer, self.focus, self.switch_cursor, self.shown.tip) = (None, None, None, None, None);
+        self.grab = crate::input::Grab::None;
+        (self.st.lead, self.st.glide) = (None, None);
+        if self.build(Some(on)).is_err() {
+            return self.start_over();
+        }
+        self.reserve();
+        self.look_around();
+        self.dirty |= topic::VIEW;
+    }
     pub fn start_over(&mut self) {
         // Stay in the welcome or feature tour while trying things out. Anything else is closed in an orderly way.
         if !matches!(self.panel(), Some(What::Welcome(_) | What::Privacy(_) | What::Tour(_) | What::Start)) {
@@ -2801,7 +2834,7 @@ impl App {
         (self.st.lead, self.st.glide) = (None, None);
         self.gfx.recover();
         self.desk_again();
-        if self.build().is_ok() {
+        if self.build(None).is_ok() {
             if let (Some(mut p), Some(first)) = (open, self.screens.first().map(|s| s.m.id)) {
                 if self.screen(p.monitor).is_none() {
                     p.monitor = first;
@@ -3682,6 +3715,9 @@ impl App {
         self.st.drafts.insert(Field::SettingsSearch, TextBox::default());
         self.shown.tip = None;
         let fresh = self.screens.desk.is_none();
+        if fresh && !self.st.screen_name(id).is_empty() {
+            self.st.bar_of = self.st.screen_name(id).into();
+        }
         let switched_kind = self.shown.desk.is_some_and(|was| std::mem::discriminant(&was) != std::mem::discriminant(&desk));
         if fresh {
             let Some(m) = self.screen(id).or(self.screens.first()).map(|s| s.m.clone()) else { return };
@@ -5859,6 +5895,8 @@ impl App {
     /// Change the settings and do whatever follows from the change.
     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
         let was = self.st.cfg.clone();
+        let bars = |st: &State| st.named.iter().map(|n| (n.0, st.has_bar(n.0), st.face(n.0).edge)).collect::<Vec<_>>();
+        let bars_were = bars(&self.st);
         f(&mut self.st.cfg);
         self.st.cfg.repair();
         let now = self.st.cfg.clone();
@@ -5938,8 +5976,11 @@ impl App {
                 self.stage_sync_strips();
             }
         }
-        if was.general.size != now.general.size || was.bar.all_screens != now.bar.all_screens || !self.same_bars(&was, &now, |f| (f.edge, f.shown)) {
+        let moved: Vec<isize> = bars(&self.st).iter().zip(&bars_were).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+        if was.general.size != now.general.size {
             self.start_over();
+        } else if !moved.is_empty() {
+            self.bars_again(&moved);
         }
         if (was.bar.stage.side != now.bar.stage.side || !self.same_bars(&was, &now, |f| f.edge)) && now.bar.stage.enabled {
             (self.stage_reveal, self.stage_reveal_left, self.stage_dwell, self.stage_hover) = (None, None, None, None);

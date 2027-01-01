@@ -540,6 +540,8 @@ pub enum DropHighlight {
 pub enum Act {
     None,
     Open(What),
+    /// The settings show the bar of this screen.
+    BarOf(String),
     /// Open Settings directly on a page, auto-scroll to the named section, and highlight it briefly.
     OpenSetting(Page, &'static str),
     Toggle(What),

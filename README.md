@@ -31,7 +31,7 @@ Needs Windows 11 on x64.
 
 ## What it does
 
-- **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more. Place each pill wherever you like along the edge.
+- **A bar of pills** for apps, clock, weather, network, memory, processor, AI limits and more. Place each pill wherever you like along the edge. Each screen can have its own bar: another edge, other pills, other sizes.
 - **StageFlow.** A macOS-style focus workspace (`Ctrl + Alt + S`) with 3D-tilted side cards, stacked multi-app groups, cross-monitor dragging, per-Virtual-Desktop memory, and automatic fullscreen game respect. (`Win + Tab` stays native Windows.)
 - **Sounds.** Three free sound sets and Smoove's own chimes can replace what Windows plays, each sound on its own if you like, with full undo.
 - **Match Windows to Smoove.** Optionally bring Smoove's accent colour, light/dark theme, borders, title bars, cursors, lock screen and folder icons to Windows, with a 15-second preview and full undo.

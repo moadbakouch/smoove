@@ -179,7 +179,7 @@ menu-film wall-plays wall-waits wall-new wall-edit wall-across wall-empty     ba
     menu-memory menu-disk menu-network menu-ai menu-screen menu-wall menu-spaces menu-home menu-pill menu-switch menu-folder menu-start menu-uninstall tip banner \
     banner-clip banner-clips banner-offer banner-fetching banner-updated banner-crash welcome0 welcome1 welcome2 welcome3 privacy privacy-new settings-privacy tour \
     banner-try banner-tried banner-hint report report-failed report-sending report-sent users settings-search settings-reset-ask settings-reset-done settings-reset-then \
-    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-sounds settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
+    settings-search-empty widget-fans-more widget-fans-ask widget-fans-wait widget-vpn-off widget-vpn-proton menu-vpn settings-vpn settings-fans settings-record settings-gestures settings-sounds settings-screens settings-screens-none settings-taken pill-toast pill-clip pill-offer pill-code pill-volume pill-shutdown pill-timer pill-music pill-house";
 
 /// `cuts [side] [names]`: lists every text that ends in dots, in both languages.
 fn cuts(gfx: &Rc<Gfx>, args: &[String]) -> Result<()> {
@@ -931,6 +931,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             (st.settings_focus, st.settings_focus_pending) = (Some("Touchpad gestures"), true);
             st.pad_try = Some(crate::gestures::PadTry { fingers: 3, last: Some(Event::Did(Gesture::Swipe(3, Dir::Left))) });
             What::Settings(Page::Keys)
+        }
+        "settings-screens" | "settings-screens-none" => {
+            let m = |id, x, y, w, h| smooth_platform::util::Monitor { id, name: format!("DISPLAY{id}"), x, y, w, h, scale: 1.0, primary: id == 1 };
+            st.monitors = vec![m(1, 0, 0, 1920, 1080), m(2, -1080, -300, 1080, 1920), m(3, 1920, 0, 2560, 1440)];
+            st.named = vec![(1, "one".into()), (2, "two".into()), (3, "three".into())];
+            (st.primary_monitor, st.monitor_count) = (1, 3);
+            let mut own = smooth_core::config::Face { edge: smooth_core::config::Edge::Right, ..st.cfg.bar.face.clone() };
+            own.order = vec![Island::Status, Island::Pill, Island::Cpu];
+            st.cfg.bar.all_screens = false;
+            st.cfg.bar.screens.insert("two".into(), own);
+            st.bar_of = if name == "settings-screens" { "two" } else { "three" }.into();
+            What::Settings(Page::Bar)
         }
         "settings-sounds" => {
             use smooth_core::sounds::{Choice, SoundEvent, SoundSet};

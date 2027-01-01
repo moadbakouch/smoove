@@ -81,6 +81,17 @@ fn any(d: &mut Dice) -> (State, Ctx, Vec<u64>) {
             b.face.placed.push(i);
         }
     }
+    // Or all of that is only on this screen, and the other one has something else.
+    let others = smooth_core::config::Face { edge: d.of(&[Edge::Left, Edge::Right, Edge::Top]), hide: d.of(smooth_core::config::Hide::ALL), ..Default::default() };
+    (st.named, st.primary_monitor, st.monitor_count) = (vec![(1, "one".into()), (2, "two".into())], 1, 2);
+    match d.roll(3) {
+        0 => _ = st.cfg.bar.screens.insert("two".into(), others),
+        1 => {
+            let own = std::mem::replace(&mut st.cfg.bar.face, others);
+            st.cfg.bar.screens.insert("one".into(), own);
+        }
+        _ => {}
+    }
     st.cfg.look.corners = d.of(&[0.0, 0.5, 1.0]);
     st.cfg.alerts.center = d.of(&[NotesPlace::Pill, NotesPlace::Home]);
     st.cfg.search.style = d.of(&[StartStyle::Panel, StartStyle::Pill]);
@@ -101,18 +112,18 @@ fn any(d: &mut Dice) -> (State, Ctx, Vec<u64>) {
     (st, ctx, on_bar)
 }
 fn told(st: &State, ctx: &Ctx, id: u64) -> String {
-    let (b, f) = (&st.cfg.bar, st.folder(id).unwrap());
+    let (b, f) = (st.face(1), st.folder(id).unwrap());
     format!(
         "{}x{} {:?} free {} gap {} pill {}/{} folders {} of {:?}: {:?} {:?} {}x{} with {}",
         ctx.w,
         ctx.h,
-        b.face.edge,
-        b.face.free,
-        b.face.gap,
-        b.face.pill_size,
-        b.face.pill_width,
+        b.edge,
+        b.free,
+        b.gap,
+        b.pill_size,
+        b.pill_width,
         st.folders.len(),
-        b.face.order,
+        b.order,
         f.view,
         f.layout,
         f.cols,
@@ -152,7 +163,7 @@ fn opens_out_of_its_pill_with_any_settings() {
                 let r = places.iter().find(|r| r.0 == Island::Folders).map(|r| r.1);
                 bad.check(r.is_some(), "the open folder is nowhere", say);
                 let r = r.unwrap_or_default();
-                let same_edge = if st.cfg.bar.face.edge == Edge::Bottom { (r.bottom() - p.bottom()).abs() } else { (r.y - p.y).abs() };
+                let same_edge = if st.face(1).edge == Edge::Bottom { (r.bottom() - p.bottom()).abs() } else { (r.y - p.y).abs() };
                 bad.check(same_edge < 0.5, "it does not stand where its pill stood", || format!("{p:?} -> {r:?} {}", say()));
                 // As close to the pill as the screen lets it.
                 let held = clicked.cx() >= r.x - 1.0 && clicked.cx() <= r.right() + 1.0;
@@ -182,22 +193,22 @@ fn a_switched_pill_stands_where_the_other_stood() {
     let (tries, mut switched, mut swapped) = (6000, 0, 0);
     for _ in 0..tries {
         let (mut st, mut ctx, _) = any(&mut d);
-        if st.cfg.bar.face.free {
+        if st.face(1).free {
             layout::settle(&mut st, &sh, ctx);
         }
         let old = layout::islands(&st, &sh, &mut ctx);
         let Some((a, was)) = old.iter().find(|p| p.0.info()).copied() else { continue };
         let b = d.of(&Island::INFO);
-        let both = st.cfg.bar.face.order.contains(&b);
-        let before = st.cfg.bar.clone();
-        if !st.cfg.bar.face.switch(a, b) {
+        let both = st.face(1).order.contains(&b);
+        let before = st.face(1).clone();
+        if !st.face_mut(1).switch(a, b) {
             bad.check(a == b, "it did not switch", || format!("{a:?} -> {b:?}"));
             continue;
         }
         switched += 1;
         swapped += both as usize;
         let new = layout::islands(&st, &sh, &mut ctx);
-        let (screen, free) = ((ctx.w, ctx.h), st.cfg.bar.face.free);
+        let (screen, free) = ((ctx.w, ctx.h), st.face(1).free);
         let say = || format!("{a:?} -> {b:?} on {screen:?}, free {free}: {old:?} -> {new:?}");
         bad.check(new.iter().all(|p| p.1.x >= -0.5 && p.1.right() <= ctx.w + 0.5), "something leaves the screen", say);
         let mut line: Vec<Rect> = new.iter().map(|p| p.1).collect();
@@ -219,8 +230,8 @@ fn a_switched_pill_stands_where_the_other_stood() {
             bad.check(free || (now.cx() - was.cx()).abs() <= room, "it stands somewhere else", say);
         }
         // Back again, it is as it was.
-        st.cfg.bar.face.switch(b, a);
-        if both || !before.face.spots.contains_key(&b) && !before.face.placed.contains(&b) {
+        st.face_mut(1).switch(b, a);
+        if both || !before.spots.contains_key(&b) && !before.placed.contains(&b) {
             bad.check(layout::islands(&st, &sh, &mut ctx) == old, "there and back is not the same", say);
         }
     }
@@ -239,7 +250,7 @@ fn every_page_of_every_grid_can_be_used() {
             for (w, h) in [(1920.0, 1080.0), (900.0, 420.0), (420.0, 700.0)] {
                 for inside in [false, true] {
                     let mut st = state();
-                    st.cfg.bar.face.pill_size = d.of(&[0.8, 1.0, 1.35]);
+                    st.face_mut(1).pill_size = d.of(&[0.8, 1.0, 1.35]);
                     let top = folders::add_folder(&mut st.folders, d.of(NAMES));
                     let sub = folders::add_folder(&mut st.folders, d.of(NAMES));
                     folders::set_parent(&mut st.folders, sub, top);
@@ -292,7 +303,7 @@ fn a_pill_can_be_resized_by_either_edge() {
         let n = d.of(&[0, 1, 3, 12, 40]);
         st.tasks = (0..n).map(|i| Task { id: format!("app{i}"), pinned: true, windows: vec![] }).collect();
         let who = d.of(&[Island::Apps, Island::Pill]);
-        if st.cfg.bar.face.free {
+        if st.face(1).free {
             layout::settle(&mut st, &sh, ctx);
         }
         let old = layout::islands(&st, &sh, &mut ctx);
@@ -300,16 +311,16 @@ fn a_pill_can_be_resized_by_either_edge() {
         let (right, by) = (d.roll(2) == 0, d.roll(1200) as f32 - 600.0);
         let (least, own, most) = bar::widths(&st, &sh, ctx, who);
         // What is there when nobody has chosen a width.
-        let chosen = st.cfg.bar.face.apps_width;
+        let chosen = st.face(1).apps_width;
         if who == Island::Apps {
-            st.cfg.bar.face.apps_width = 0.0;
+            st.face_mut(1).apps_width = 0.0;
         }
         let usual = layout::islands(&st, &sh, &mut ctx.clone());
-        st.cfg.bar.face.apps_width = chosen;
+        st.face_mut(1).apps_width = chosen;
         layout::resize(&mut st, &sh, ctx, who, right, from, by);
         let new = layout::islands(&st, &sh, &mut ctx);
-        let (b, k) = (st.cfg.bar.clone(), if st.cfg.bar.face.free { 1.0 } else { 2.0 });
-        let say = || format!("{who:?} right {right} by {by} of {least}/{own}/{most} {n} apps on {} free {} gap {} order {:?}: {old:?} -> {new:?}", ctx.w, b.face.free, b.face.gap, b.face.order);
+        let (b, k) = (st.face(1).clone(), if st.face(1).free { 1.0 } else { 2.0 });
+        let say = || format!("{who:?} right {right} by {by} of {least}/{own}/{most} {n} apps on {} free {} gap {} order {:?}: {old:?} -> {new:?}", ctx.w, b.free, b.gap, b.order);
         let now = new.iter().find(|p| p.0 == who).map(|p| p.1);
         bad.check(now.is_some(), "it is gone", say);
         let now = now.unwrap_or_default();
@@ -319,7 +330,7 @@ fn a_pill_can_be_resized_by_either_edge() {
         bad.check(by >= 0.0 || now.w <= from.w + 9.0, "pushed in, it became wider", say);
         // With room on all sides the edge is where the pointer is.
         let want = from.w + by * k;
-        let far = if b.face.free {
+        let far = if b.free {
             if right {
                 ctx.w - layout::MARGIN - from.x
             } else {
@@ -330,7 +341,7 @@ fn a_pill_can_be_resized_by_either_edge() {
         };
         // The narrowest screens give up the clock first.
         let easy = ctx.w > 500.0 && old.len() == new.len() && want < far && want > least + 1.0 && want < most - 1.0 && (want - own).abs() > 9.0;
-        let others: f32 = new.iter().filter(|p| p.0 != who).map(|p| p.1.w + b.face.gap).sum();
+        let others: f32 = new.iter().filter(|p| p.0 != who).map(|p| p.1.w + b.gap).sum();
         let room = ctx.w - 2.0 * layout::MARGIN - others;
         if easy && want < room - 1.0 {
             if who == Island::Apps {

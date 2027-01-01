@@ -8,6 +8,7 @@ those who use Smoove: what they will notice, in plain words.
 ### New
 
 - **New sounds for Windows**: three sets of free sounds and the one of Smoove take the place of what Windows plays for notifications, messages, calls, alarms, errors and devices. Hear them under *Settings → Notifications → Sounds*. Each single sound can be another one, a file of yours, or silent. Nothing changes until you choose, and your Windows sounds come back whenever you like.
+- **A bar of its own for each screen**: open *Settings → Bar and pill*, click a screen on the map and switch on *This screen has its own bar*. It can be on another edge, with other pills, sizes and hiding, or there can be no bar at all. The other screens stay as they are, and a screen you unplug finds its bar again.
 - **Lighter live wallpapers**: the same video on several screens is played once and shown on all of them, each with its own framing. That takes about 40% less memory.
 - **SmooveDrop sleeps** until somebody sends something, instead of looking 25 times a second. Laptops last longer.
 - **Do not disturb is quiet now**: notification sounds are silent too, not only the banners. Alarms and calls are still heard.

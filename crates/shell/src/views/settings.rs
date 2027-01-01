@@ -514,6 +514,9 @@ fn paint_search(ui: &mut Ui, mut a: Rect, query: &str, hits: &[Hit]) {
 
 /// The icon of a row, by the first of the words it is found with. The first that fits counts.
 const ROW_ICONS: &[(&str, char)] = &[
+    ("screens which", g::SCREEN),
+    ("own bar screen", g::COPY),
+    ("screen show bar", g::EYE),
     ("report done", g::CHECK),
     ("report number", g::COPY),
     ("report name", g::EDIT),
@@ -2143,7 +2146,10 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             let at = &*st.bar_of;
-            let face = cfg.bar.on(at);
+            let (face, own) = (cfg.bar.on(at), cfg.bar.screens.contains_key(at));
+            if st.monitors.len() > 1 {
+                l.group(tr("Screens"), bar_screens);
+            }
             l.group(tr("Position"), |l| {
                 l.tags("position edge bottom top left right vertical dock taskbar").pick(
                     tr("Place on the screen"),
@@ -2154,7 +2160,9 @@ fn rows(l: &mut List, p: Page) {
                 if face.edge.vertical() && st.monitor_count > 1 {
                     l.note(tr("Tip: on multi-monitor setups, place the bar on an outer edge so it does not sit between screens."));
                 }
-                l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+                if !own {
+                    l.tags("monitors dual multi display screen everywhere").toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+                }
                 l.tags("show desktop corner minimize hide windows strip").toggle(
                     tr("Show desktop button"),
                     tr("Click the bottom-right corner to hide or bring back your windows"),
@@ -2212,12 +2220,15 @@ fn rows(l: &mut List, p: Page) {
             let island_items: Vec<_> = Island::ALL
                 .iter()
                 .copied()
-                .filter(|i| !i.fixed())
+                // Others have the clock, the apps and the bell. Messages and the volume come out of the pill.
+                .filter(|i| !i.fixed() || own && *i != Island::Pill)
                 .map(|i| {
                     let on = face.order.contains(&i);
                     let kw = match i {
                         Island::Pill => "centre media pill remove dynamic island home",
                         Island::Notifications => "notifications bell alerts badge pill",
+                        Island::Status => "clock time status wifi volume quick settings",
+                        Island::Apps => "apps taskbar dock windows pinned",
                         Island::Memory => "ram memory usage widget monitor stats",
                         Island::Cpu => "cpu processor usage widget monitor stats",
                         Island::Disk => "disk storage drive ssd space widget",
@@ -2234,7 +2245,6 @@ fn rows(l: &mut List, p: Page) {
                         Island::Shelf => "file shelf boringnotch tray drag drop",
                         Island::Fans => "temperature cpu gpu fan speed curve heat cooling rpm",
                         Island::Vpn => "vpn proton nord mullvad tailscale warp wireguard country tunnel",
-                        _ => "island bar widget",
                     };
                     (island_icon(i), island_name(i), kw, on, Act::Set(Rc::new(on_bar(at, move |f| if on { f.order.retain(|x| *x != i) } else { f.order.push(i) }))))
                 })
@@ -2242,6 +2252,21 @@ fn rows(l: &mut List, p: Page) {
             l.grid_toggles(island_items);
             if !face.free {
                 l.note(tr("Drag islands along the bar to arrange them."));
+            }
+            if own && face.order.contains(&Island::Apps) {
+                l.group(tr("Apps"), |l| {
+                    l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
+                        tr("Auto-fit apps pill"),
+                        tr("Expands with your open apps and stops cleanly at nearby pills"),
+                        face.apps_auto_fit,
+                        on_bar(at, |f| {
+                            f.apps_auto_fit ^= true;
+                            if f.apps_auto_fit {
+                                f.apps_width = 0.0;
+                            }
+                        }),
+                    );
+                });
             }
             l.group(tr("Pill"), |l| {
                 l.tags("pill size height scale dynamic island resize").slider_pct(tr("Pill size"), "", (face.pill_size - 0.8) / 0.55, (face.pill_size * 100.0).round() as i32, Slide::PillSize);
@@ -2415,6 +2440,9 @@ fn rows(l: &mut List, p: Page) {
                     tr("Inside the pill they show when you open it"),
                     &[(tr("On the bar"), dock && !inside, to(true, false)), (tr("In the pill"), !dock, to(false, true)), (tr("Both"), dock && inside, to(true, true))],
                 );
+                if !cfg.bar.screens.is_empty() {
+                    l.note(tr("A screen with its own bar has its own choice, under Bar and pill."));
+                }
                 if dock {
                     l.tags("apps pill width auto fit dynamic expand resize edge").toggle(
                         tr("Auto-fit apps pill"),
@@ -3548,15 +3576,12 @@ fn gradient_slider(ui: &mut Ui, mut row: Rect, label: &str, value: f32, stops: &
     s.value = v;
 }
 
-/// Windows-Settings-style interactive monitor layout diagram for toggling StageFlow per screen.
-fn draw_stageflow_monitor_map(l: &mut List) {
-    let title = tr("Screens using StageFlow");
-    let sub = tr("Click a screen to turn StageFlow on or off on that monitor");
-    l.tags("stageflow monitor display multi screen layout enable disable");
+/// The screens as they stand on the desk, each with what `draw` puts into it.
+fn screen_map(l: &mut List, h: f32, title: &str, sub: &str, draw: impl Fn(&mut List, &smooth_platform::util::Monitor, Rect, bool) -> (bool, String, String, Act, Option<Edge>)) {
     if !l.begin_item(title, sub) {
         return;
     }
-    let Some(r) = l.slot(172.0) else { return };
+    let Some(r) = l.slot(h) else { return };
     let c = l.ui.c;
     let mut inner = r.inset(ROW_PAD, 10.0);
     l.ui.text(title, inner.cut_top(20.0), 13.5, 500, c.text);
@@ -3567,59 +3592,104 @@ fn draw_stageflow_monitor_map(l: &mut List) {
     l.ui.p.stroke(canvas, 12.0, 1.0, c.line);
 
     let mons = &l.ui.st.monitors;
-    if mons.is_empty() {
-        return;
-    }
-    let min_x = mons.iter().map(|m| m.x).min().unwrap_or(0) as f32;
-    let min_y = mons.iter().map(|m| m.y).min().unwrap_or(0) as f32;
-    let max_x = mons.iter().map(|m| m.x + m.w).max().unwrap_or(1920) as f32;
-    let max_y = mons.iter().map(|m| m.y + m.h).max().unwrap_or(1080) as f32;
-    let span_w = (max_x - min_x).max(1.0);
-    let span_h = (max_y - min_y).max(1.0);
+    let (Some(min_x), Some(min_y)) = (mons.iter().map(|m| m.x).min(), mons.iter().map(|m| m.y).min()) else { return };
+    let span_w = (mons.iter().map(|m| m.x + m.w).max().unwrap_or(0) - min_x).max(1) as f32;
+    let span_h = (mons.iter().map(|m| m.y + m.h).max().unwrap_or(0) - min_y).max(1) as f32;
     let pad = 12.0;
     let avail_w = (canvas.w - pad * 2.0).max(40.0);
     let avail_h = (canvas.h - pad * 2.0).max(40.0);
     let k = (avail_w / span_w).min(avail_h / span_h);
     let ox = canvas.x + pad + (avail_w - span_w * k) * 0.5;
     let oy = canvas.y + pad + (avail_h - span_h * k) * 0.5;
-    let st = l.ui.st;
-
     for (idx, m) in mons.iter().enumerate() {
-        let bx = ox + (m.x as f32 - min_x) * k;
-        let by = oy + (m.y as f32 - min_y) * k;
-        let bw = (m.w as f32 * k).max(42.0);
-        let bh = (m.h as f32 * k).max(32.0);
-        let box_r = rect(bx, by, bw, bh).inset(2.0, 2.0);
-        let disabled = l.ui.st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name));
-        let on = !disabled;
+        let (bx, by) = (ox + (m.x - min_x) as f32 * k, oy + (m.y - min_y) as f32 * k);
+        let box_r = rect(bx, by, (m.w as f32 * k).max(42.0), (m.h as f32 * k).max(32.0)).inset(2.0, 2.0);
+        let (on, line, label, act, beside) = draw(l, m, box_r, false);
         l.ui.p.fill(box_r, 9.0, if on { c.accent.alpha(0.18) } else { c.card });
         l.ui.p.stroke(box_r, 9.0, if on { 1.6 } else { 1.0 }, if on { c.accent } else { c.line });
-        if on {
-            let sx = match st.stage_side(m.id) {
-                StageSide::Left => box_r.x + 5.0,
-                StageSide::Right => box_r.right() - 9.0,
-            };
-            l.ui.p.fill(rect(sx, box_r.y + box_r.h * 0.2, 4.0, box_r.h * 0.6), 2.0, c.accent);
-        }
+        draw(l, m, box_r, true);
         let num = if m.primary { format!("{} ★", idx + 1) } else { format!("{}", idx + 1) };
-        l.ui.center(&num, rect(box_r.x, box_r.cy() - 15.0, box_r.w, 18.0), 14.0, 700, if on { c.text } else { c.dim });
-        let res = format!("{}×{}", m.w, m.h);
-        l.ui.center(&res, rect(box_r.x, box_r.cy() + 2.0, box_r.w, 14.0), 10.0, 400, c.faint);
-        let mon_name = m.name.clone();
-        let lbl = format!("{} {} ({})", tr("Screen"), idx + 1, if on { tr("On") } else { tr("Off") });
-        let s = l.ui.spot(
-            box_r,
-            &lbl,
-            9.0,
-            Act::Set(Rc::new(move |c| {
-                if c.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&mon_name)) {
-                    c.bar.stage.disabled_monitors.retain(|d| !d.eq_ignore_ascii_case(&mon_name));
-                } else {
-                    c.bar.stage.disabled_monitors.push(mon_name.clone());
-                }
-            })),
-        );
+        // The words keep clear of the line on that edge.
+        let words = match beside {
+            Some(Edge::Left) => rect(box_r.x + 8.0, box_r.y, box_r.w - 9.0, box_r.h),
+            Some(Edge::Right) => rect(box_r.x + 1.0, box_r.y, box_r.w - 9.0, box_r.h),
+            Some(Edge::Top) => rect(box_r.x, box_r.y + 5.0, box_r.w, box_r.h),
+            Some(Edge::Bottom) => rect(box_r.x, box_r.y - 5.0, box_r.w, box_r.h),
+            None => box_r,
+        };
+        l.ui.center(&num, rect(words.x, words.cy() - 15.0, words.w, 18.0), 14.0, 700, if on { c.text } else { c.dim });
+        l.ui.center(&line, rect(words.x, words.cy() + 2.0, words.w, 14.0), 10.0, 400, c.faint);
+        let s = l.ui.spot(box_r, &format!("{} {} ({label})", tr("Screen"), idx + 1), 9.0, act);
         s.role = Role::Toggle(on);
+    }
+}
+/// Turns StageFlow on or off for each screen.
+fn draw_stageflow_monitor_map(l: &mut List) {
+    l.tags("stageflow monitor display multi screen layout enable disable");
+    screen_map(l, 172.0, tr("Screens using StageFlow"), tr("Click a screen to turn StageFlow on or off on that monitor"), |l, m, r, over| {
+        let st = l.ui.st;
+        let on = !st.cfg.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&m.name));
+        if over && on {
+            let x = match st.stage_side(m.id) {
+                StageSide::Left => r.x + 5.0,
+                StageSide::Right => r.right() - 9.0,
+            };
+            l.ui.p.fill(rect(x, r.y + r.h * 0.2, 4.0, r.h * 0.6), 2.0, l.ui.c.accent);
+        }
+        let name = m.name.clone();
+        let act = Act::Set(Rc::new(move |c| {
+            if c.bar.stage.disabled_monitors.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
+                c.bar.stage.disabled_monitors.retain(|d| !d.eq_ignore_ascii_case(&name));
+            } else {
+                c.bar.stage.disabled_monitors.push(name.clone());
+            }
+        }));
+        (on, format!("{}×{}", m.w, m.h), (if on { tr("On") } else { tr("Off") }).to_string(), act, None)
+    });
+}
+/// Which screen the page below is about, and whether that has a bar of its own.
+fn bar_screens(l: &mut List) {
+    let st = l.ui.st;
+    let (cfg, at) = (&st.cfg, st.bar_of.clone());
+    l.tags("screens which monitor dual multi own different bar map");
+    screen_map(l, 204.0, tr("Your screens"), tr("Click a screen to change its bar"), |l, m, r, over| {
+        let st = l.ui.st;
+        let (name, has) = (st.screen_name(m.id), st.has_bar(m.id));
+        if over && has {
+            let long = |w: f32| (w * 0.62).max(16.0);
+            let bar = match st.face(m.id).edge {
+                Edge::Bottom => rect(r.cx() - long(r.w) / 2.0, r.bottom() - 7.0, long(r.w), 3.5),
+                Edge::Top => rect(r.cx() - long(r.w) / 2.0, r.y + 3.5, long(r.w), 3.5),
+                Edge::Left => rect(r.x + 3.5, r.cy() - long(r.h) / 2.0, 3.5, long(r.h)),
+                Edge::Right => rect(r.right() - 7.0, r.cy() - long(r.h) / 2.0, 3.5, long(r.h)),
+            };
+            l.ui.p.fill(bar, 1.75, l.ui.c.accent);
+        }
+        let what = match (has, st.cfg.bar.screens.contains_key(name)) {
+            (false, _) => (tr("No bar"), tr("No bar")),
+            (_, true) => (tr("Own"), tr("Own bar")),
+            _ => (tr("Shared"), tr("Shared bar")),
+        };
+        (name == st.bar_of, what.0.into(), what.1.into(), Act::BarOf(name.into()), has.then(|| st.face(m.id).edge))
+    });
+    let Some(m) = st.monitors.iter().find(|m| !at.is_empty() && st.screen_name(m.id) == at) else { return };
+    let own = cfg.bar.screens.get(&at);
+    let key = at.clone();
+    l.tags("own bar screen different separate monitor second same others").toggle(
+        tr("This screen has its own bar"),
+        if own.is_some() { tr("Everything below is for this screen only. Switched off, it looks like the others again") } else { tr("Its own edge, pills and sizes. It starts as a copy") },
+        own.is_some(),
+        move |c| {
+            if c.bar.screens.remove(&key).is_none() {
+                c.bar.screens.insert(key.clone(), smooth_core::config::Face { shown: true, ..c.bar.face.clone() });
+            }
+        },
+    );
+    if let Some(f) = own {
+        l.tags("screen show bar hide none remove monitor").toggle(tr("Show a bar on this screen"), "", f.shown, on_bar(&at, |f| f.shown ^= true));
+        if !f.shown && st.has_bar(m.id) {
+            l.note(tr("One screen needs a bar, so this one keeps it."));
+        }
     }
 }
 

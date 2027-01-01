@@ -63,6 +63,10 @@ impl App {
                 };
                 self.open(w, Some(at.monitor), from)
             }
+            Act::BarOf(name) => {
+                self.st.bar_of = name;
+                self.dirty |= topic::VIEW;
+            }
             Act::OpenSetting(page, section) => {
                 self.st.settings_focus = Some(section);
                 self.st.settings_focus_pending = true;

@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
+## 2.0.2
+
+### Fixed
+
+- **Alt + Tab with games open**: releasing Alt + Tab while a game is running now reliably switches to the chosen window instead of staying stuck on the game, including minimized apps, StageFlow windows, and games with secondary focus windows.
+- **System-wide notification sounds**: custom Smoove sound packs now play across all Windows notifications, and switching sound packs updates every event cleanly without leaving old overrides behind.
+
+### New
+
+- **20 curated sound packs**: Calm (reworked), Zen, Dreamy, Glass, Crystal, Minimal, Clean, Organic, Studio, Modern, Ocean, Oxygen, Yaru, Deepin, Tactile, Mechanical, Cinematic, Sci-Fi, Arcade, and Bright.
+- **One-time admin setup**: granting admin permission once after installing or updating now covers SmooveDrop firewall rules, VPN tunnels, and fan control together.
+
 ## 2.0.1
 
 ### Fixed

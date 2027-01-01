@@ -3,30 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smoove: what they will notice, in plain words.
 
-## Next
+## 2.0.1
+
+### Fixed
+
+- **No more random Command Prompt pop-ups**: Smoove checks Antigravity CLI in the background for AI usage limits, and Antigravity's built-in auto-updater was spawning a detached check that flashed a Command Prompt window on screen. Background auto-updaters are now disabled for Antigravity, Codex, and Claude, so those pop-ups are gone.
+- **Submenus and copying AI answers**: submenus like *Switch pill…* show their items again, and you can select and copy any part of an AI answer.
+- **Cleaner StageFlow and Do Not Disturb**: smoother StageFlow switches, and Do Not Disturb now silences notification sounds too.
 
 ### New
 
-- **New sounds for Windows**: three sets of free sounds and the one of Smoove take the place of what Windows plays for notifications, messages, calls, alarms, errors and devices. Hear them under *Settings → Notifications → Sounds*. Each single sound can be another one, a file of yours, or silent. Nothing changes until you choose, and your Windows sounds come back whenever you like.
-- **A bar of its own for each screen**: open *Settings → Bar and pill*, click a screen on the map and switch on *This screen has its own bar*. It can be on another edge, with other pills, sizes and hiding, or there can be no bar at all. The other screens stay as they are, and a screen you unplug finds its bar again.
-- **Lighter live wallpapers**: the same video on several screens is played once and shown on all of them, each with its own framing. That takes about 40% less memory.
-- **SmooveDrop sleeps** until somebody sends something, instead of looking 25 times a second. Laptops last longer.
-- **Do not disturb is quiet now**: notification sounds are silent too, not only the banners. Alarms and calls are still heard.
-- **Touchpad gestures**: swipe, tap and pinch with three or four fingers to switch desktops or stages, open panels, control music, or press keys of your own. Rest three fingers and slide for volume and brightness. Everything is under *Settings → Shortcuts*, with a place to try it first. Needs a precision touchpad.
-- **Temperatures and fans**: a new pill shows how hot the processor and the graphics card are, with the fan speeds right below. For NVIDIA cards you can pick a preset, a speed or a curve. Smoove warns you before anything risky, asks for full speed when it gets too hot, and gives the fans back when it closes. A small helper of its own does that even when Smoove crashes or is ended by force. It installs no driver, so the cores of the processor and the fans of the case need LibreHardwareMonitor to be running.
-- **A warning when it gets too hot**, at temperatures you choose.
-- **A VPN pill**: connect, disconnect, pick a country or a server, keep favourites, and see how fast it is. NordVPN, Mullvad, Tailscale, Cloudflare WARP, Private Internet Access, WireGuard, OpenVPN and the VPNs of Windows do what you click. Proton VPN, Surfshark and ExpressVPN take no commands from other apps, so Smoove shows how they stand and opens them.
-- **Download and upload for every app** in the Network pill, each with its own number. They are estimates, because Windows keeps the exact ones to administrators.
-- **Workspaces can close other apps**: switch it on under *Settings → Windows → Workspaces*, and apps that are not part of the workspace are asked to close. What is minimised, sits in the tray or is on a screen the workspace does not use stays, and an app with unsaved work can still ask you first.
-- **Workspaces remember StageFlow**: a saved workspace brings its stages back, groups included.
-- **Both right-click menus of Windows**: *Show more options* opens the classic menu, and the one of Windows 11 is a click away too.
-
-### Better
-
-- **Windows come ready with StageFlow**: when you turn it on or off, windows get their new size behind a still picture and appear once they have drawn themselves. Nothing looks stretched any more.
-- **Steadier StageFlow switches** when a stage holds several windows side by side.
-- **Copy just a part of an answer**: mark text in what an AI answered with the mouse, then right-click or press Ctrl + C. A double click takes a word, a triple click all of it. *Copy* still copies the whole answer.
-- **Menus that open from another menu** show what is in them again, such as *Switch pill…*. They were empty boxes.
+- **Per-screen bars**: give each monitor its own bar position, pills, and size under *Settings → Bar and pill*.
+- **VPN pill**: check status, connect or disconnect, and switch countries or servers from the bar.
+- **Temperatures and Fans pill**: live CPU and GPU temperatures, fan speeds, fan presets and curves, and heat warnings.
+- **Touchpad gestures**: custom 3- and 4-finger swipes, taps, pinches, and volume or brightness slides.
+- **Per-app download and upload** in the Network pill.
+- **Custom Windows sound packs**, lighter multi-monitor live wallpapers, lower idle power for SmooveDrop, and cleaner Wallpaper, Phone, SmooveDrop, and Settings views.
+- **Workspaces and right-click menus**: Workspaces remember StageFlow and can close other apps; Glass right-click menus include both classic and Windows 11 menus.
 
 ## 2.0.0
 
